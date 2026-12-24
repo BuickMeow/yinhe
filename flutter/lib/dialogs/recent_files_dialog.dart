@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/ffi.dart' as rust;
 import '../core/models.dart';
+import '../core/snack.dart';
 import '../core/theme.dart';
 import '../l10n.dart';
 import '../l10n/app_localizations.dart';
@@ -114,13 +115,20 @@ class _RecentFilesDialogState extends State<_RecentFilesDialog> {
     }
     if (action == 'remove') {
       final p = item.path.toNativeUtf8();
+      var ok = 0;
       try {
-        if (rust.recentRemove(p) == 1) {
-          _reload();
-          widget.onChanged?.call();
-        }
+        ok = rust.recentRemove(p);
       } finally {
         calloc.free(p);
+      }
+      if (!mounted) {
+        return;
+      }
+      if (ok == 1) {
+        _reload();
+        widget.onChanged?.call();
+      } else {
+        showSnack(context, zh ? '移除失败' : 'Remove failed');
       }
       return;
     }
@@ -136,14 +144,21 @@ class _RecentFilesDialogState extends State<_RecentFilesDialog> {
     }
     final p = item.path.toNativeUtf8();
     final n = name.trim().toNativeUtf8();
+    var ok = 0;
     try {
-      if (rust.recentRename(p, n) == 1) {
-        _reload();
-        widget.onChanged?.call();
-      }
+      ok = rust.recentRename(p, n);
     } finally {
       calloc.free(p);
       calloc.free(n);
+    }
+    if (!mounted) {
+      return;
+    }
+    if (ok == 1) {
+      _reload();
+      widget.onChanged?.call();
+    } else {
+      showSnack(context, zh ? '重命名失败' : 'Rename failed');
     }
   }
 
