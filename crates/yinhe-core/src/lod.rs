@@ -92,8 +92,7 @@ impl LodCache {
         // 切档时清掉旧档；只有真正用到摘要时才释放旧内存。
         let _ = self.reset(block_ticks);
 
-        let bucket = Arc::clone(&model.notes[key as usize]);
-        let summary = Arc::new(build_key_summary(&bucket, key, block_ticks));
+        let summary = Arc::new(build_key_summary(model.view_bucket(key), key, block_ticks));
         self.insert(key, block_ticks, revision, &summary);
         summary
     }

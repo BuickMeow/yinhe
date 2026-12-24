@@ -346,10 +346,50 @@ impl Region {
         }
     }
 
+    /// 只返回与 `[tick_lo, tick_hi)` 相交的音符区间（视口/播放窗口裁剪）。
+    pub fn note_slots_in_window(
+        &self,
+        ppq: u32,
+        key_lo: u8,
+        key_hi: u8,
+        tick_lo: u32,
+        tick_hi: u32,
+    ) -> Vec<(u8, u32, u32)> {
+        self.note_slots_in_range(ppq, key_lo, key_hi)
+            .into_iter()
+            .filter(|&(_, start, end)| end > tick_lo && start < tick_hi)
+            .collect()
+    }
+
     pub fn translate(&mut self, dtick: f64, dkey: f64) {
         for c in &mut self.contours {
             c.translate(dtick, dkey);
         }
+    }
+
+    /// 区域锚点/手柄的粗略逻辑包围盒 `(min_tick, max_tick, min_key, max_key)`。
+    /// 用于在完整扫描线/包含判断前快速排除候选。
+    pub fn rough_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let mut b: Option<(f64, f64, f64, f64)> = None;
+        for c in &self.contours {
+            for a in &c.anchors {
+                let (mut lo_t, mut hi_t) = (a.tick, a.tick);
+                let (mut lo_k, mut hi_k) = (a.key, a.key);
+                for h in [a.in_handle, a.out_handle].into_iter().flatten() {
+                    lo_t = lo_t.min(a.tick + h.0);
+                    hi_t = hi_t.max(a.tick + h.0);
+                    lo_k = lo_k.min(a.key + h.1);
+                    hi_k = hi_k.max(a.key + h.1);
+                }
+                b = Some(match b {
+                    Some((x0, x1, y0, y1)) => {
+                        (x0.min(lo_t), x1.max(hi_t), y0.min(lo_k), y1.max(hi_k))
+                    }
+                    None => (lo_t, hi_t, lo_k, hi_k),
+                });
+            }
+        }
+        b
     }
 
     /// 点是否位于区域内（非零环绕，射线法）。边界由交互层先做命中，不在此特殊处理。

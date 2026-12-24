@@ -76,6 +76,22 @@ impl MirinaeRegion {
         self.geometry.note_slots(ppq)
     }
 
+    /// 只展开与指定音高键范围/时间窗口相交的音符区间。
+    pub fn note_slots_in_window(
+        &self,
+        ppq: u32,
+        key_lo: u8,
+        key_hi: u8,
+        tick_lo: u32,
+        tick_hi: u32,
+    ) -> Vec<(u8, u32, u32)> {
+        if !self.generator_is_current() {
+            return Vec::new();
+        }
+        self.geometry
+            .note_slots_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi)
+    }
+
     /// 只展开指定音高键范围的音符区间。
     pub fn note_slots_in_key_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
         if !self.generator_is_current() {

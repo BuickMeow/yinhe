@@ -65,10 +65,6 @@ impl NoteSource for YinModel {
     }
 
     fn key_summary(&self, key: u8, block_ticks: u32) -> Option<Arc<KeySummary>> {
-        if self.has_region_view(key) {
-            // 区域合并视图不写入 LOD 缓存；让 AR 回退原始桶遍历，避免缓存陈旧。
-            return None;
-        }
         Some(self.key_summary_for_render(key, block_ticks))
     }
 }

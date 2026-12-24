@@ -544,6 +544,9 @@ fn find_permanent_region(
         .rev()
         .find(|r| {
             track_editable(r.track, track_visible, track_locked)
+                && r.geometry.rough_bounds().is_some_and(|(x0, x1, y0, y1)| {
+                    point.0 >= x0 && point.0 <= x1 && point.1 >= y0 && point.1 <= y1
+                })
                 && r.geometry.contains_point(point, step)
         })
         .map(|r| (r.id, r.geometry.clone(), r.links.clone()))
