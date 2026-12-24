@@ -118,7 +118,7 @@ impl SelectionFilter {
 }
 
 /// PR 可编辑键约束：当前视图键集 + 每矩形框选时固化的键集。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct KeyFilterState {
     current: Option<KeySet>,
     rect_keys: Vec<Option<KeySet>>,
@@ -494,6 +494,25 @@ impl Selection {
         }
         self.automation_members = Some(builder.build());
         self.materialized_automation_rects = self.rects.len();
+    }
+
+    /// 异步物化回填前校验：当前选区仍与排程时的输入完全一致。
+    ///
+    /// 除矩形和筛选外，还必须确认没有新出现显式成员、可编辑键限制或
+    /// 自动化选区变化，且尚未物化的矩形范围未变；否则旧结果必须丢弃。
+    pub fn materialization_input_unchanged(&self, snapshot: &Selection) -> bool {
+        self.rects == snapshot.rects
+            && self.filter == snapshot.filter
+            && self.members.is_none()
+            && snapshot.members.is_none()
+            && self.materialized_rects == snapshot.materialized_rects
+            && self.key_filter == snapshot.key_filter
+            && self.materialized_automation_rects == snapshot.materialized_automation_rects
+            && match (&self.automation_members, &snapshot.automation_members) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.state_hash() == b.state_hash(),
+                _ => false,
+            }
     }
 
     /// 渲染缓存用的选择状态指纹：矩形 + 音符属性边界 + 成员位图。

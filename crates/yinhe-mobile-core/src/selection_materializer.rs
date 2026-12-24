@@ -16,8 +16,7 @@ use crate::scene::RenderScene;
 
 struct Pending {
     generation: u64,
-    rects: Vec<(u32, u32, u8, u8, u16, u16)>,
-    filter: yinhe_core::SelectionFilter,
+    original: Selection,
     selection: Selection,
 }
 
@@ -45,8 +44,7 @@ pub fn schedule(s: &RenderScene) {
         return;
     }
     let selection = doc.edit.selected.clone();
-    let rects = selection.rects.clone();
-    let filter = selection.filter.clone();
+    let original = selection.clone();
     let model = doc.data.model.clone();
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     std::thread::spawn(move || {
@@ -58,8 +56,7 @@ pub fn schedule(s: &RenderScene) {
         if let Ok(mut slot) = result_slot().lock() {
             *slot = Some(Pending {
                 generation,
-                rects,
-                filter,
+                original,
                 selection: materialized,
             });
         }
@@ -77,10 +74,88 @@ pub fn apply_pending(s: &mut RenderScene) {
     let Some(doc) = s.document.as_mut() else {
         return;
     };
-    // 只比较选区矩形和筛选条件。模型可能因无关编辑已经换代，但成员位图
-    // 里记录的是选区建立时的 note id，正是桌面端“不把后来音符带进来”的语义。
-    if doc.edit.selected.rects != pending.rects || doc.edit.selected.filter != pending.filter {
+    // 只有选区输入与排程时完全一致才允许回填：显式单选/清空/筛选/
+    // 可编辑键变化都必须让旧物化结果作废，不能只看矩形。
+    if !doc
+        .edit
+        .selected
+        .materialization_input_unchanged(&pending.original)
+    {
         return;
     }
     doc.edit.selected = pending.selection;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    use yinhe_core::NoteEvent;
+
+    #[test]
+    fn pending_materialization_does_not_override_new_explicit_selection() {
+        invalidate();
+        let mut doc = yinhe_editor_core::Document::empty();
+        doc.add_note(
+            1,
+            NoteEvent {
+                id: 0,
+                key: 60,
+                start_tick: 0,
+                end_tick: 10,
+                velocity: 100,
+            },
+        )
+        .unwrap();
+        doc.add_note(
+            1,
+            NoteEvent {
+                id: 0,
+                key: 60,
+                start_tick: 0,
+                end_tick: 100,
+                velocity: 100,
+            },
+        )
+        .unwrap();
+        let short_id = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.end_tick == 10)
+            .unwrap()
+            .id;
+        let long_id = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.end_tick == 100)
+            .unwrap()
+            .id;
+        doc.edit.selected.add_rect_track(0, 1, 60, 60, 1, 1);
+        let mut s = RenderScene {
+            num_tracks: doc.data.model.tracks.len(),
+            document: Some(doc),
+            ..Default::default()
+        };
+        schedule(&s);
+        // 用户紧接着显式单选短音（矩形与待物化矩形恰好相同）。
+        s.document
+            .as_mut()
+            .unwrap()
+            .edit
+            .selected
+            .set_members([short_id]);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let ready = result_slot().lock().ok().is_some_and(|slot| slot.is_some());
+            if ready {
+                break;
+            }
+            assert!(Instant::now() < deadline, "后台物化应在 2 秒内完成");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        apply_pending(&mut s);
+        let selected = &s.document.as_ref().unwrap().edit.selected;
+        assert!(selected.members_contains(short_id));
+        assert!(!selected.members_contains(long_id), "旧物化不得吸回长音");
+        assert_eq!(selected.explicit_member_count(), Some(1));
+        invalidate();
+    }
 }
