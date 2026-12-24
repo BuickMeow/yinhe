@@ -15,6 +15,8 @@ use yinhe_audio::channel_layout::ChannelLayout;
 use yinhe_audio::export::{ExportProgress, WavBitDepth};
 use yinhe_audio::{AudioCommand, CpalAudioHandle};
 use yinhe_core::YinModel;
+use yinhe_editor_core::{Profile, engine_mixer_params};
+use yinhe_mixer::MixerParams;
 use yinhe_types::Interpolation;
 
 use crate::scene;
@@ -23,6 +25,11 @@ struct AudioState {
     handle: CpalAudioHandle,
     /// 当前音频引擎的通道布局（定型后不可变；不覆盖新 model 时重建引擎）。
     layout: ChannelLayout,
+    /// 最近一次下发给引擎的混音参数（重建引擎后要重新下发）。
+    ///
+    /// 混音图里每个通道都必须通过 Master send 才出声；移动端没有混音台，
+    /// 但仍需要这份中性化（每通道 0 dB 直连 Master）的参数。
+    mixer_params: MixerParams,
     /// 暂停/停止时的光标 tick（播放中由 sample_position 换算）。
     cursor_tick: f64,
     /// 最近一次已真正下发的音色库路径列表（避免重复解析）。
@@ -620,6 +627,59 @@ fn lock_audio() -> Option<std::sync::MutexGuard<'static, Option<AudioState>>> {
     }
 }
 
+/// 移动端按黑乐谱工作区语义中性化混音：通道 0 dB 直连 Master、忽略不可用
+/// 的插件/路由配置，确保工程能出声。
+fn neutral_mixer_params(source: &MixerParams) -> MixerParams {
+    engine_mixer_params(source, Profile::BlackMidi)
+}
+
+/// 最近一次从当前文档刷新出的混音参数（新引擎创建/重建时下发）。
+static MIXER_PARAMS: OnceLock<Mutex<MixerParams>> = OnceLock::new();
+
+fn mixer_params_slot() -> &'static Mutex<MixerParams> {
+    MIXER_PARAMS.get_or_init(|| Mutex::new(neutral_mixer_params(&MixerParams::default())))
+}
+
+fn cached_mixer_params() -> MixerParams {
+    let guard = match mixer_params_slot().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    guard.clone()
+}
+
+/// 从当前文档刷新混音参数缓存并返回。
+///
+/// 必须在未持有 scene 锁时调用（锁顺序 scene → audio；缓存锁是叶子锁）。
+/// 无文档时保留已有缓存。
+fn refresh_mixer_params() -> MixerParams {
+    let source = scene::scene()
+        .lock()
+        .ok()
+        .and_then(|s| s.document.as_ref().map(|d| d.mixer.clone()));
+    let Some(source) = source else {
+        return cached_mixer_params();
+    };
+    let updated = neutral_mixer_params(&source);
+    let mut guard = match mixer_params_slot().lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    *guard = updated.clone();
+    updated
+}
+
+/// 把混音参数同步给当前引擎（内容相同则跳过）。
+fn apply_mixer_params(st: &mut AudioState, mixer: MixerParams) {
+    if st.mixer_params == mixer {
+        return;
+    }
+    st.mixer_params = mixer.clone();
+    st.handle.handle.send(AudioCommand::SetMixerParams {
+        params: Box::new(mixer),
+    });
+}
+
 /// 按给定布局创建音频引擎（首次初始化与文档通道变化共用）。
 fn spawn_audio(layout: ChannelLayout, cursor_tick: f64, skip: Vec<bool>) -> Option<AudioState> {
     let cfg = settings();
@@ -643,9 +703,11 @@ fn spawn_audio(layout: ChannelLayout, cursor_tick: f64, skip: Vec<bool>) -> Opti
                 handle.sample_rate,
                 layout.num_channels()
             );
+            let mixer_params = cached_mixer_params();
             let mut st = AudioState {
                 handle,
                 layout,
+                mixer_params: mixer_params.clone(),
                 cursor_tick,
                 sf_sent: None,
                 skip,
@@ -655,6 +717,9 @@ fn spawn_audio(layout: ChannelLayout, cursor_tick: f64, skip: Vec<bool>) -> Opti
                 preview_session: None,
                 preview_next_session: 0,
             };
+            st.handle.handle.send(AudioCommand::SetMixerParams {
+                params: Box::new(mixer_params),
+            });
             apply_soundfonts(&mut st);
             if !st.skip.is_empty() {
                 st.handle.handle.send(AudioCommand::SkipTracks {
@@ -946,6 +1011,9 @@ pub fn update_notes(model: Arc<YinModel>) {
 
 /// 自动化/轨道/撤销重做等结构性编辑：重建 CC + audible_notes，不中断播放。
 pub fn reload_notes(model: Arc<YinModel>) {
+    // 结构性编辑可能增删轨道/通道与混音节点；先更新混音快照再下发
+    // （scene 锁先取后放，再取 AUDIO，不反向嵌套）。
+    let mixer = refresh_mixer_params();
     let Some(mut guard) = lock_audio() else {
         return;
     };
@@ -957,11 +1025,14 @@ pub fn reload_notes(model: Arc<YinModel>) {
     let Some(st) = guard.as_mut() else {
         return;
     };
+    apply_mixer_params(st, mixer);
     st.handle.handle.send(AudioCommand::ReloadNotes { model });
 }
 
 /// 文档加载完成：把模型交给音频引擎，并确保音色库已下发。
 pub fn on_model_loaded(model: Arc<YinModel>) {
+    // 文档替换：刷新混音参数（必须在取 AUDIO 锁前读 scene 文档）。
+    let mixer = refresh_mixer_params();
     let Some(mut guard) = lock_audio() else {
         return;
     };
@@ -972,6 +1043,7 @@ pub fn on_model_loaded(model: Arc<YinModel>) {
         return;
     };
     apply_soundfonts(st);
+    apply_mixer_params(st, mixer);
     st.handle.handle.send(AudioCommand::LoadModel { model });
     st.cursor_tick = 0.0;
     log::info!("音频模型已加载（{} 通道）", st.layout.num_channels());
@@ -1247,7 +1319,9 @@ fn seconds_to_tick(model: &YinModel, seconds: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::is_soundfont_path;
+    use super::{is_soundfont_path, neutral_mixer_params};
+    use yinhe_editor_core::{Document, Profile, engine_mixer_params};
+    use yinhe_types::ChannelId;
 
     #[test]
     fn soundfont_path_extensions() {
@@ -1258,5 +1332,50 @@ mod tests {
         assert!(!is_soundfont_path("/files/bare.sf2x"));
         assert!(!is_soundfont_path("/files/font.sf3"));
         assert!(!is_soundfont_path("/files/no_ext"));
+    }
+
+    /// 回归：混音图只通过 Master send 出声。移动端漏发 SetMixerParams 时
+    /// 所有通道都没有 Master send，输出恒为 0（播放无声）。
+    #[test]
+    fn neutral_mixer_routes_every_project_node_to_master() {
+        let doc = Document::empty_new_project();
+        let params = engine_mixer_params(&doc.mixer, Profile::BlackMidi);
+        assert!(!params.nodes.is_empty(), "新工程应有轨道 LC 节点");
+        for node in &params.nodes {
+            assert!(
+                params.channel_sends.iter().any(|s| s.source == node.id
+                    && s.target == ChannelId::Master
+                    && s.amount > 0.0),
+                "节点 {:?} 缺少到 Master 的发送",
+                node.id
+            );
+        }
+        assert_eq!(params.master.strip.gain, 1.0);
+    }
+
+    /// 移动端没有混音台 UI：DAW 工程里的静音/推子/路由不能把手机端锁成无声。
+    #[test]
+    fn neutral_mixer_overrides_unavailable_daw_routing() {
+        let doc = Document::empty_new_project();
+        let mut raw = doc.mixer.clone();
+        for node in &mut raw.nodes {
+            node.strip.gain = 0.0;
+            node.strip.mute = true;
+            node.output = Some(ChannelId::Master);
+        }
+        raw.channel_sends.clear();
+
+        let params = neutral_mixer_params(&raw);
+        assert!(!params.nodes.is_empty());
+        for node in &params.nodes {
+            assert_eq!(node.strip.gain, 1.0, "节点 {:?} gain 应恢复 1.0", node.id);
+            assert!(!node.strip.mute, "节点 {:?} 不应静音", node.id);
+            assert!(node.output.is_none());
+            assert!(
+                params.channel_sends.iter().any(|s| s.source == node.id
+                    && s.target == ChannelId::Master
+                    && s.amount == 1.0)
+            );
+        }
     }
 }

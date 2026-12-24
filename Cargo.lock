@@ -7864,6 +7864,7 @@ dependencies = [
  "yinhe-core",
  "yinhe-editor-core",
  "yinhe-midi",
+ "yinhe-mixer",
  "yinhe-theme",
  "yinhe-types",
  "yinhe-wgpu",
