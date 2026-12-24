@@ -141,6 +141,47 @@ fn panel_automation_target(
     panel.target.clone()
 }
 
+/// 把面板 target 解析成可编辑的 `(track_idx, raw_lane_idx, target)`。
+/// Tempo 固定在 Conductor 的 `(0, 0)`，其余按轨道内 target 查 lane。
+fn panel_lane_location(
+    doc: &Document,
+    panel: &AutomationPanelState,
+) -> Option<(usize, usize, AutomationTarget)> {
+    let target = panel_automation_target(doc, panel)?;
+    if matches!(target, AutomationTarget::Tempo) {
+        return Some((0, 0, target));
+    }
+    let track_idx = panel.active_track;
+    let raw_idx = doc
+        .data
+        .model
+        .tracks
+        .get(track_idx)?
+        .automation_lanes
+        .iter()
+        .position(|lane| lane.target == target)?;
+    Some((track_idx, raw_idx, target))
+}
+
+fn panel_lane_events<'a>(
+    doc: &'a Document,
+    track_idx: usize,
+    raw_idx: usize,
+    target: &AutomationTarget,
+) -> Option<&'a [yinhe_types::automation::AutomationEvent]> {
+    if matches!(target, AutomationTarget::Tempo) {
+        Some(&doc.data.model.conductor.tempo.events)
+    } else {
+        doc.data
+            .model
+            .tracks
+            .get(track_idx)?
+            .automation_lanes
+            .get(raw_idx)
+            .map(|lane| lane.events.as_slice())
+    }
+}
+
 /// 复制当前 AM lane 选中的锚点到应用内剪贴板。成功 1。
 pub fn automation_copy() -> i32 {
     let Ok(s) = scene().lock() else {
@@ -435,13 +476,13 @@ pub fn automation_batch_edit(value_expr: &str, tick_expr: &str) -> i32 {
         let Ok(s) = scene().lock() else {
             return 0;
         };
-        if s.document.is_none() {
+        let Some(doc) = s.document.as_ref() else {
+            return 0;
+        };
+        if panel_automation_target(doc, &s.automation_panel).is_none() {
             return 0;
         }
         s.automation_panel.clone()
-    };
-    let Some(target) = panel.target.clone() else {
-        return 0;
     };
     if panel.selected_ticks.is_empty() {
         return 0;
@@ -457,24 +498,18 @@ pub fn automation_batch_edit(value_expr: &str, tick_expr: &str) -> i32 {
             if value_ops.is_none() && tick_ops.is_none() {
                 return false;
             }
-            let track = panel.active_track;
-            let Some(raw_idx) = doc.data.model.tracks.get(track).and_then(|t| {
-                yinhe_types::AutomationLane::index_by_target(&t.automation_lanes, &target)
-            }) else {
+            let Some((track, raw_idx, target)) = panel_lane_location(doc, &panel) else {
                 return false;
             };
-            let display_max = f64::from(target.display_max().unwrap_or(1.0));
-            let Some(lane) = doc
-                .data
-                .model
-                .tracks
-                .get(track)
-                .and_then(|t| t.automation_lanes.get(raw_idx))
-            else {
+            let display_max = match target.display_max() {
+                Some(max) => f64::from(max),
+                None if matches!(target, AutomationTarget::Tempo) => 60_000_000.0,
+                None => 1.0,
+            };
+            let Some(lane_events) = panel_lane_events(doc, track, raw_idx, &target) else {
                 return false;
             };
-            let events: Vec<(u32, f32)> = lane
-                .events
+            let events: Vec<(u32, f32)> = lane_events
                 .iter()
                 .filter(|e| panel.selected_ticks.binary_search(&e.tick).is_ok())
                 .map(|e| (e.tick, e.value))
@@ -529,33 +564,18 @@ pub(super) fn automation_selection_action(
     action: i32,
 ) -> bool {
     use yinhe_types::automation::AutomationEdit;
-    let Some(target) = panel.target.clone() else {
-        return false;
-    };
     let ticks = &panel.selected_ticks;
     if ticks.is_empty() {
         return false;
     }
-    let track_idx = panel.active_track;
-    let Some(raw_idx) =
-        doc.data.model.tracks.get(track_idx).and_then(|t| {
-            yinhe_types::AutomationLane::index_by_target(&t.automation_lanes, &target)
-        })
-    else {
+    let Some((track_idx, raw_idx, target)) = panel_lane_location(doc, panel) else {
         return false;
     };
-    let Some(lane) = doc
-        .data
-        .model
-        .tracks
-        .get(track_idx)
-        .and_then(|t| t.automation_lanes.get(raw_idx))
-    else {
+    let Some(lane_events) = panel_lane_events(doc, track_idx, raw_idx, &target) else {
         return false;
     };
     // 选中事件（按 tick 升序，lane 本身有序）。
-    let selected: Vec<(u32, f32, yinhe_types::SegmentShape)> = lane
-        .events
+    let selected: Vec<(u32, f32, yinhe_types::SegmentShape)> = lane_events
         .iter()
         .filter(|e| ticks.binary_search(&e.tick).is_ok())
         .map(|e| (e.tick, e.value, e.shape))
@@ -595,7 +615,9 @@ pub(super) fn automation_selection_action(
         }
         10 => {
             let delta = if t1 > t0 { t1 - t0 } else { interval };
-            let existing: HashSet<u32> = lane.events.iter().map(|e| e.tick).collect();
+            let existing: HashSet<u32> = panel_lane_events(doc, track_idx, raw_idx, &target)
+                .map(|events| events.iter().map(|e| e.tick).collect())
+                .unwrap_or_default();
             for (tick, value, shape) in &selected {
                 let new_tick = tick.saturating_add(delta);
                 if existing.contains(&new_tick) {
@@ -1120,5 +1142,78 @@ mod target_addressing_tests {
             yinhe_types::AutomationLane::index_by_target(&track.automation_lanes, &stored),
             Some(0)
         );
+    }
+    fn tempo_doc() -> Document {
+        use yinhe_types::automation::{AutomationEvent, AutomationTarget};
+        let mut doc = Document::empty();
+        doc.add_automation_event(
+            0,
+            AutomationTarget::Tempo,
+            AutomationEvent {
+                id: 0,
+                tick: 100,
+                value: 120.0,
+                shape: yinhe_types::SegmentShape::linear_curve(),
+            },
+        )
+        .expect("tempo 100");
+        doc.add_automation_event(
+            0,
+            AutomationTarget::Tempo,
+            AutomationEvent {
+                id: 0,
+                tick: 300,
+                value: 180.0,
+                shape: yinhe_types::SegmentShape::linear_curve(),
+            },
+        )
+        .expect("tempo 300");
+        doc
+    }
+
+    fn tempo_panel(ticks: &[u32]) -> AutomationPanelState {
+        AutomationPanelState {
+            active_track: 0,
+            target: Some(AutomationTarget::Tempo),
+            selected_ticks: ticks.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    /// 回归：Conductor Tempo 的选区删除/翻转/重复必须真正落到 conductor.tempo。
+    #[test]
+    fn tempo_selection_actions_touch_conductor_lane() {
+        let mut doc = tempo_doc();
+        let panel = tempo_panel(&[100]);
+        assert!(automation_selection_action(&mut doc, &panel, 11));
+        assert_eq!(
+            doc.data.model.conductor.tempo.events.len(),
+            1,
+            "删除选中 Tempo 锚点"
+        );
+        assert_eq!(doc.data.model.conductor.tempo.events[0].tick, 300);
+        assert!(doc.undo());
+        assert_eq!(doc.data.model.conductor.tempo.events.len(), 2);
+
+        let panel = tempo_panel(&[100, 300]);
+        assert!(automation_selection_action(&mut doc, &panel, 21));
+        let events = &doc.data.model.conductor.tempo.events;
+        assert_eq!(
+            events.iter().map(|e| e.tick).collect::<Vec<_>>(),
+            vec![100, 300]
+        );
+        assert_eq!(events[0].value, 180.0, "水平翻转交换值");
+        assert_eq!(events[1].value, 120.0);
+        assert!(doc.undo());
+
+        let panel = tempo_panel(&[300]);
+        assert!(automation_selection_action(&mut doc, &panel, 10));
+        let events = &doc.data.model.conductor.tempo.events;
+        assert_eq!(
+            events.iter().map(|e| e.tick).collect::<Vec<_>>(),
+            vec![100, 300, 420],
+            "单锚点重复 Tempo 按量化间隔平移"
+        );
+        assert_eq!(events[2].value, 180.0);
     }
 }
