@@ -224,6 +224,9 @@ class _AutomationPanelState extends State<AutomationPanel>
   /// 不能每帧用 _movePreview 当基准，否则会把上一帧位移重复叠加，越拖越快。
   final Map<int, int> _dragBaseTicks = <int, int>{};
 
+  /// 本次拖动开始时选中锚点的原始位置（old tick -> point），拖动预览只遍历选中项。
+  final Map<int, Offset> _dragAnchors = <int, Offset>{};
+
   /// 直线工具拖动状态（绘制区局部坐标）。
   bool _lineActive = false;
   Offset? _lineStartPos;
@@ -877,6 +880,7 @@ class _AutomationPanelState extends State<AutomationPanel>
     }
     _awaitSnapBreak = false;
     _dragBaseTicks.clear();
+    _dragAnchors.clear();
     _syncGhost();
     _syncSelection();
   }
@@ -938,10 +942,24 @@ class _AutomationPanelState extends State<AutomationPanel>
   }
 
   /// 命中锚点（屏幕欧氏距离 24px 内，触摸目标更大）。
+  ///
+  /// 先按横向 24px 把屏幕位置换算成 tick 区间，再二分定位候选锚点；
+  /// 只检查窗口内锚点，避免每帧线性扫整条 lane。
   double? _hitAnchor(AutomationLaneData lane, Offset p) {
+    final points = lane.points;
+    if (points.isEmpty || widget.snap.value[SnapField.ppu] <= 0) {
+      return null;
+    }
+    const radius = 24.0;
+    final loTick = _tickAt(p.dx - radius - 1.0);
+    final hiTick = _tickAt(p.dx + radius + 1.0);
     double? best;
-    var bestDist = 24.0 * 24.0;
-    for (final q in lane.points) {
+    var bestDist = radius * radius;
+    for (var i = lowerBoundTick(points, loTick); i < points.length; i++) {
+      final q = points[i];
+      if (q.dx > hiTick) {
+        break;
+      }
       final dx = _xOfTick(q.dx) - p.dx;
       final dy = _yOfValue(q.dy) - p.dy;
       final dist = dx * dx + dy * dy;
@@ -1210,11 +1228,13 @@ class _AutomationPanelState extends State<AutomationPanel>
   bool _snapSelectionToGrid(AutomationLaneData lane) {
     final preview = <int, (int, double)>{};
     _dragBaseTicks.clear();
-    for (final p in lane.points) {
-      final oldTick = p.dx.round();
-      if (!_selectedTicks.contains(oldTick)) {
+    _dragAnchors.clear();
+    for (final oldTick in _selectedTicks) {
+      final p = pointAtTick(lane.points, oldTick);
+      if (p == null) {
         continue;
       }
+      _dragAnchors[oldTick] = p;
       final snapped = _snapTickAt(_xOfTick(p.dx)).round();
       _dragBaseTicks[oldTick] = snapped;
       if (snapped != oldTick) {
@@ -1424,6 +1444,8 @@ class _AutomationPanelState extends State<AutomationPanel>
     _selectedTicks.clear();
     _singleSelection = false;
     _dragAnchorTick = null;
+    _dragBaseTicks.clear();
+    _dragAnchors.clear();
     _movePreview = {};
     _marqueeTicks = null;
     _marqueeActive = true;
@@ -1608,11 +1630,9 @@ class _AutomationPanelState extends State<AutomationPanel>
     final minSel = _selectedTicks.isEmpty ? 0 : _selectedTicks.reduce(math.min);
     final effectiveDt = math.max(dt, -minSel.toDouble());
     final preview = <int, (int, double)>{};
-    for (final p in lane.points) {
-      final oldTick = p.dx.round();
-      if (!_selectedTicks.contains(oldTick)) {
-        continue;
-      }
+    for (final entry in _dragAnchors.entries) {
+      final oldTick = entry.key;
+      final p = entry.value;
       final baseTick = _dragBaseTicks[oldTick] ?? p.dx.round();
       final newTick = math.max(0, (baseTick + effectiveDt).round());
       final newValue = _singleSelection ? (p.dy + dv).clamp(0.0, 1.0) : p.dy;
@@ -1704,18 +1724,17 @@ class _AutomationPanelState extends State<AutomationPanel>
     }
     final laneIdx = _laneIdx;
     final moves = <(int, int, double)>[];
-    if (laneIdx != null) {
-      for (final p in widget.lanes[laneIdx].points) {
-        final oldTick = p.dx.round();
-        final moved = _movePreview[oldTick];
-        if (moved == null) {
-          continue;
-        }
-        if (moved.$1 == oldTick && (moved.$2 - p.dy).abs() < 1e-6) {
-          continue;
-        }
-        moves.add((oldTick, moved.$1, moved.$2));
+    for (final entry in _movePreview.entries) {
+      final oldTick = entry.key;
+      final moved = entry.value;
+      final original = _dragAnchors[oldTick];
+      if (original == null) {
+        continue;
       }
+      if (moved.$1 == oldTick && (moved.$2 - original.dy).abs() < 1e-6) {
+        continue;
+      }
+      moves.add((oldTick, moved.$1, moved.$2));
     }
     final oldSelected = Set<int>.from(_selectedTicks);
     final wasSingle = _singleSelection;
@@ -1725,6 +1744,7 @@ class _AutomationPanelState extends State<AutomationPanel>
     _movePreview = {};
     _awaitSnapBreak = false;
     _dragBaseTicks.clear();
+    _dragAnchors.clear();
     _syncGhost();
     widget.status.value = null;
     setState(() {});
@@ -1773,10 +1793,13 @@ class _AutomationPanelState extends State<AutomationPanel>
         laneIdx != null) {
       // 与 PR/AR 一致：起止点都吸附到当前量化档，选区为 [lo, hi)。
       final range = _snapMarquee(start, end);
-      for (final p in widget.lanes[laneIdx].points) {
-        if (p.dx >= range.$1 && p.dx < range.$2) {
-          _selectedTicks.add(p.dx.round());
+      final points = widget.lanes[laneIdx].points;
+      for (var i = lowerBoundTick(points, range.$1); i < points.length; i++) {
+        final p = points[i];
+        if (p.dx >= range.$2) {
+          break;
         }
+        _selectedTicks.add(p.dx.round());
       }
       // 松手后选框保留（即使没框到锚点），直到点空白/换轨/换 lane。
       // PR/AR 的选框也不会因为没有命中音符而消失。
@@ -1821,6 +1844,7 @@ class _AutomationPanelState extends State<AutomationPanel>
     _movePreview = {};
     _awaitSnapBreak = false;
     _dragBaseTicks.clear();
+    _dragAnchors.clear();
     _syncGhost();
     _syncSelection();
     widget.status.value = null;
