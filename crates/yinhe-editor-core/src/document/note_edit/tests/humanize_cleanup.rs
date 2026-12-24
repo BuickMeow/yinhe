@@ -44,6 +44,39 @@ fn humanize_undo_restores_original() {
     assert_eq!(restored.id, before.id);
 }
 
+/// 人性化移动音符起点后，选区矩形必须跟随，后续删除不能漏掉移出旧框的音符。
+#[test]
+fn humanize_keeps_moved_note_selected_for_followup_delete() {
+    for seed in 0..256u64 {
+        let mut doc = make_doc_with_note(); // [100,200) 选框从 100 起
+        doc.edit.sel_rect.rects = vec![(100.0, 201.0, 60, 60)];
+        let before = doc.data.model.notes[60][0];
+        let action = doc.humanize_selected_with_seed(tick_params(20, 0, 0), seed);
+        let Some(_action) = action else {
+            continue;
+        };
+        let after = doc.data.model.notes[60][0];
+        if after.start_tick >= before.start_tick {
+            continue;
+        }
+        assert!(
+            doc.edit.selected.accepts_note(&after, 60),
+            "移出旧选框左侧的音符仍应被选中"
+        );
+        assert!(
+            doc.edit.sel_rect.rects[0].0 <= f64::from(after.start_tick),
+            "可视选框左缘跟随新起点"
+        );
+        assert!(
+            doc.delete_selected().is_some(),
+            "人性化后的选区内音符应可继续删除"
+        );
+        assert_eq!(doc.data.model.notes[60].len(), 0);
+        return;
+    }
+    panic!("测试参数应在 256 个种子内产生一次向左偏移");
+}
+
 #[test]
 fn humanize_noop_or_empty_returns_none() {
     let mut doc = make_doc_with_note();

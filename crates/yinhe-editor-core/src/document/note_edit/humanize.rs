@@ -35,9 +35,11 @@ impl Document {
 
         // Phase 1（只读）：扫描选中音符并计算新值，只保留实际发生变化的音符。
         let mut changes: Vec<(yinhe_types::Note, yinhe_types::Note, u8)> = Vec::new();
+        let mut selected_ids: Vec<u32> = Vec::new();
         {
             let model: &yinhe_core::YinModel = &self.data.model;
             crate::batch_ops::for_each_selected(model, &self.edit.selected, |note, key| {
+                selected_ids.push(note.id);
                 let updated = humanize_note(model, *note, key, params, sync, seed);
                 if updated.start_tick != note.start_tick
                     || updated.end_tick != note.end_tick
@@ -74,6 +76,24 @@ impl Document {
         }
         model.rebuild_dirty();
         self.data.bump_revision();
+        // 选区显式锁定为本次实际被操作音符，并让矩形跟随新起止点；
+        // 时间/时值随机变化后音符仍保持在选区内，不会被下一次删除/编辑漏掉。
+        if !selected_ids.is_empty() {
+            self.edit.selected.set_members(selected_ids);
+            for (_, after, key) in &changes {
+                self.edit.selected.follow_member_note(after, *key);
+            }
+            if !self.edit.sel_rect.rects.is_empty() {
+                self.edit.sel_rect.rects = self
+                    .edit
+                    .selected
+                    .rects
+                    .iter()
+                    .map(|&(t0, t1, k0, k1, _, _)| (f64::from(t0), f64::from(t1), k0, k1))
+                    .collect();
+                self.edit.sel_rect.auto_vertical = vec![false; self.edit.sel_rect.rects.len()];
+            }
+        }
 
         let before: Vec<_> = changes.iter().map(|(b, _, k)| (*b, *k)).collect();
         let after: Vec<_> = changes.iter().map(|(_, a, k)| (*a, *k)).collect();
