@@ -117,6 +117,25 @@ pub fn for_each_selected(model: &YinModel, selection: &Selection, mut f: impl Fn
     }
 }
 
+/// 给操作式 undo 的选区锁定本次实际操作的音符身份。
+///
+/// 矩形态选区只记录几何范围；平移后反向重放时，同一矩形可能覆盖原本
+/// 未被选中的旁观音符。保留矩形几何不变，把实际参与操作的音符 id
+/// 写入成员位图；选区已有成员位图时保持不变。
+pub(crate) fn bind_undo_members(
+    selection: &mut Selection,
+    note_ids: impl IntoIterator<Item = u32>,
+) {
+    if selection.has_explicit_members() {
+        return;
+    }
+    let mut builder = yinhe_types::NoteBitsetBuilder::new();
+    for id in note_ids {
+        builder.insert(id);
+    }
+    selection.set_members_bitset(builder.build());
+}
+
 /// 原地更新选中音符：逐桶 `update_matching`（按块预检、只深拷贝命中块）+
 /// 命中桶 `sort`（`is_sorted` 早退，未破坏排序键时零重排）+ `mark_dirty`。
 ///

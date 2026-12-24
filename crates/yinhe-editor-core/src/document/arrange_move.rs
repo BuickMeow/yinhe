@@ -93,7 +93,12 @@ impl Document {
         // ── 1. Move notes (tick + track in one pass) ──
         if fast_ok {
             // 原地改：track 只是 Note 字段，不换桶；start 变化后重排桶。
+            let needs_materialize = !selection.has_explicit_members();
+            let mut moved_ids = yinhe_types::NoteBitsetBuilder::new();
             batch_ops::update_selected_in_place(model, &selection, |n, _k| {
+                if needs_materialize {
+                    moved_ids.insert(n.id);
+                }
                 let length = n.end_tick - n.start_tick;
                 n.start_tick = (n.start_tick as i64 + delta_ticks) as u32;
                 n.end_tick = n.start_tick + length;
@@ -106,8 +111,12 @@ impl Document {
                 .unwrap_or(n.track);
             });
             if hit_any {
+                let mut undo_selection = selection.clone();
+                if needs_materialize {
+                    undo_selection.set_members_bitset(moved_ids.build());
+                }
                 sub_actions.push(UndoAction::ArrangeMoveNotes {
-                    selection: selection.clone(),
+                    selection: undo_selection,
                     delta_ticks,
                     delta_tracks,
                 });

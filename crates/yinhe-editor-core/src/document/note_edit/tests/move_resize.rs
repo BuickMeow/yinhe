@@ -484,6 +484,135 @@ fn move_with_velocity_filter_moves_subset_and_undo_restores() {
     );
 }
 
+/// 回归：矩形选框横移后撤销，不得把选区外落点旁观音符一起搬回。
+///
+/// 操作前选区矩形只覆盖 A 的起点 0（`[0, 8)`），B 起点在 8；A 移动 +1 后
+/// 撤销时若仍按平移后的矩形 `[1, 9)` 反向收集，B 也会被搬成 7。
+#[test]
+fn undo_rect_move_keeps_neighbor_outside_selection() {
+    let mut doc = make_doc_with_note();
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        for bucket in &mut model.notes {
+            *bucket = Arc::new(yinhe_types::NoteBucket::default());
+        }
+        model.rebuild_dirty();
+    }
+    doc.edit.selected.clear();
+    doc.add_note(0, ev(0, 3, 60));
+    doc.add_note(0, ev(8, 11, 60));
+    doc.edit.selected.add_rect_track(0, 8, 60, 60, 0, 0);
+    assert!(
+        !doc.edit.selected.has_explicit_members(),
+        "前提：矩形态选区"
+    );
+
+    let snap = doc.capture_snapshot();
+    let action = doc.move_selected_notes(1, 0).expect("应产生 undo");
+    doc.push_undo(action, "move", snap);
+    let starts = |doc: &Document| -> Vec<u32> {
+        doc.data.model.notes[60]
+            .iter()
+            .map(|n| n.start_tick)
+            .collect()
+    };
+    assert_eq!(starts(&doc), vec![1, 8]);
+
+    assert!(doc.undo());
+    assert_eq!(starts(&doc), vec![0, 8], "撤销不能移动未选中的旁观音符 B");
+    assert!(doc.redo());
+    assert_eq!(starts(&doc), vec![1, 8], "重做只移动 A");
+}
+
+/// 回归：矩形选区跨音高移动后撤销，不得移动落点音高上的旁观音符。
+#[test]
+fn undo_rect_pitch_move_keeps_neighbor() {
+    let mut doc = make_doc_with_note();
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        for bucket in &mut model.notes {
+            *bucket = Arc::new(yinhe_types::NoteBucket::default());
+        }
+        model.rebuild_dirty();
+    }
+    doc.edit.selected.clear();
+    // A 在 key60 [0,3)；B 在 key61 [2,5) 不在选区（key60）内。
+    doc.add_note(0, ev(0, 3, 60));
+    doc.add_note(0, ev(2, 5, 61));
+    doc.edit.selected.add_rect_track(0, 8, 60, 60, 0, 0);
+
+    let snap = doc.capture_snapshot();
+    let action = doc.move_selected_notes(0, 1).expect("应产生 undo");
+    doc.push_undo(action, "move-key", snap);
+    let key_of = |doc: &Document, id: u32| -> u8 {
+        (0..=yinhe_types::MAX_KEY)
+            .find(|&k| doc.data.model.notes[k as usize].iter().any(|n| n.id == id))
+            .expect("音符应存在")
+    };
+    let (a_id, b_id) = {
+        let notes: Vec<(u32, u8)> = (0..=yinhe_types::MAX_KEY)
+            .flat_map(|k| {
+                doc.data.model.notes[k as usize]
+                    .iter()
+                    .map(move |n| (n.id, k))
+            })
+            .collect();
+        assert_eq!(notes.len(), 2);
+        // B 是起点 2 的那个
+        let b = doc.data.model.notes[61]
+            .iter()
+            .find(|n| n.start_tick == 2)
+            .map(|n| n.id)
+            .expect("B 在 key61");
+        let a = notes.iter().find(|&&(id, _)| id != b).unwrap().0;
+        (a, b)
+    };
+    assert_eq!(key_of(&doc, a_id), 61, "A 应上移半音到 key61");
+    assert_eq!(key_of(&doc, b_id), 61, "B 仍在 key61");
+
+    assert!(doc.undo());
+    assert_eq!(key_of(&doc, a_id), 60, "A 回到 key60");
+    assert_eq!(key_of(&doc, b_id), 61, "B 不得被撤销搬到 key60");
+    assert!(doc.redo());
+    assert_eq!(key_of(&doc, a_id), 61);
+    assert_eq!(key_of(&doc, b_id), 61);
+}
+
+/// 回归：矩形选框右拉伸撤销，不得把落在拉伸后选框右缘的旁观音符一起缩短。
+#[test]
+fn undo_rect_resize_keeps_neighbor() {
+    let mut doc = make_doc_with_note();
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        for bucket in &mut model.notes {
+            *bucket = Arc::new(yinhe_types::NoteBucket::default());
+        }
+        model.rebuild_dirty();
+    }
+    doc.edit.selected.clear();
+    doc.add_note(0, ev(0, 100, 60));
+    doc.add_note(0, ev(108, 120, 60));
+    doc.edit.selected.add_rect_track(0, 101, 60, 60, 0, 0);
+
+    let snap = doc.capture_snapshot();
+    let action = doc
+        .resize_selected_notes(ResizeSide::Right, 10)
+        .expect("应产生 undo");
+    doc.push_undo(action, "resize", snap);
+    let ends = |doc: &Document| -> Vec<u32> {
+        doc.data.model.notes[60]
+            .iter()
+            .map(|n| n.end_tick)
+            .collect()
+    };
+    assert_eq!(ends(&doc), vec![110, 120], "A 右缘 +10 到 110，B 保持 120");
+
+    assert!(doc.undo());
+    assert_eq!(ends(&doc), vec![100, 120], "撤销只缩短 A，B 仍为 120");
+    assert!(doc.redo());
+    assert_eq!(ends(&doc), vec![110, 120]);
+}
+
 /// 共用拉伸/平移规则：左缘收缩受 min_gate 约束，右缘扩展不越过 u32。
 #[test]
 fn shared_resize_and_translate_helpers_clamp() {

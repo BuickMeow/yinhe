@@ -135,8 +135,10 @@ impl Document {
                 && (*k as i16 + semitones as i16) <= yinhe_types::MAX_KEY as i16
         });
         if clamp_free && !has_dest_overlap {
+            let mut undo_selection = selection_before;
+            batch_ops::bind_undo_members(&mut undo_selection, before.iter().map(|(n, _)| n.id));
             Some(UndoAction::MoveNotes {
-                selection: selection_before,
+                selection: undo_selection,
                 delta_ticks: 0,
                 delta_keys: semitones as i32,
             })
@@ -327,8 +329,10 @@ impl Document {
                 .iter()
                 .all(|(n, _)| (n.end_tick as u64) <= t1 && (n.start_tick as u64) >= t0);
         if flip_safe && !has_dest_overlap {
+            let mut undo_selection = self.edit.selected.clone();
+            batch_ops::bind_undo_members(&mut undo_selection, originals.iter().map(|(n, _)| n.id));
             Some(UndoAction::FlipNotes {
-                selection: self.edit.selected.clone(),
+                selection: undo_selection,
                 bounds: (t0, t1, kl, kh),
                 axis,
             })

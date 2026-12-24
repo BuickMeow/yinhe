@@ -10,6 +10,43 @@ fn transpose_follows_visual_rects() {
     assert_eq!(doc.edit.sel_rect.rects[0], (100.0, 201.0, 62, 62));
 }
 
+/// 回归：矩形选框移调后撤销，不得移动目标音高上的旁观音符。
+#[test]
+fn undo_rect_transpose_keeps_neighbor() {
+    let mut doc = make_doc_with_note();
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        for bucket in &mut model.notes {
+            *bucket = Arc::new(yinhe_types::NoteBucket::default());
+        }
+        model.rebuild_dirty();
+    }
+    doc.edit.selected.clear();
+    // A 在 key60 [0,3)；B 在 key61 [2,5) 不入选区（选区只覆盖 key60）。
+    doc.add_note(0, ev(0, 3, 60));
+    doc.add_note(0, ev(2, 5, 61));
+    doc.edit.selected.add_rect_track(0, 8, 60, 60, 0, 0);
+    let b_id = doc.data.model.notes[61][0].id;
+
+    let snap = doc.capture_snapshot();
+    let action = doc.transpose_selected(1).expect("应产生 undo");
+    doc.push_undo(action, "transpose", snap);
+    let key_of = |doc: &Document, id: u32| -> u8 {
+        (0..=yinhe_types::MAX_KEY)
+            .find(|&k| doc.data.model.notes[k as usize].iter().any(|n| n.id == id))
+            .expect("音符应存在")
+    };
+    assert_eq!(doc.data.model.notes[60].len(), 0, "A 已离开 key60");
+    assert_eq!(doc.data.model.notes[61].len(), 2, "A 与 B 同处 key61");
+
+    assert!(doc.undo());
+    assert_eq!(key_of(&doc, b_id), 61, "未选中的 B 不得被撤销搬到 key60");
+    assert_eq!(doc.data.model.notes[61].len(), 1);
+    assert_eq!(doc.data.model.notes[60].len(), 1);
+    assert!(doc.redo());
+    assert_eq!(doc.data.model.notes[61].len(), 2);
+}
+
 #[test]
 fn rescale_selection_span_doubles_notes_and_rects() {
     let mut doc = make_doc_with_note();

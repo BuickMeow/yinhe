@@ -132,12 +132,15 @@ impl Document {
                 });
                 model.rebuild_dirty();
                 self.edit.selected.offset(delta_ticks, 0);
+                let mut undo_selection = selection_before;
                 if needs_materialize {
-                    self.edit.selected.set_members_bitset(moved_ids.build());
+                    let bits = moved_ids.build();
+                    self.edit.selected.set_members_bitset(bits.clone());
+                    undo_selection.set_members_bitset(bits);
                 }
                 self.data.bump_revision();
                 return Some(UndoAction::MoveNotes {
-                    selection: selection_before,
+                    selection: undo_selection,
                     delta_ticks,
                     delta_keys: 0,
                 });
@@ -205,14 +208,16 @@ impl Document {
             || !tally.deleted_before.is_empty()
             || !tally.replaced_before.is_empty();
         if clamp_free && !has_blocked_handling && !has_dest_overlap {
+            let mut undo_selection = selection_before;
+            batch_ops::bind_undo_members(&mut undo_selection, originals.iter().map(|(n, _)| n.id));
             Some(match pitch {
                 PitchShift::Semitones(d) => UndoAction::MoveNotes {
-                    selection: selection_before,
+                    selection: undo_selection,
                     delta_ticks,
                     delta_keys: *d,
                 },
                 PitchShift::Rows { layout, delta_rows } => UndoAction::MoveNotesRows {
-                    selection: selection_before,
+                    selection: undo_selection,
                     delta_ticks,
                     layout: layout.clone(),
                     delta_rows: *delta_rows,
@@ -350,14 +355,17 @@ impl Document {
                     }
                 }
             }
+            let mut undo_selection = selection_before;
             if needs_materialize {
-                self.edit.selected.set_members_bitset(resized_ids.build());
+                let bits = resized_ids.build();
+                self.edit.selected.set_members_bitset(bits.clone());
+                undo_selection.set_members_bitset(bits);
             }
             model.rebuild_dirty();
             self.data.bump_revision();
             if hit_any {
                 return Some(UndoAction::ResizeNotes {
-                    selection: selection_before,
+                    selection: undo_selection,
                     side,
                     delta_ticks: dt,
                 });
