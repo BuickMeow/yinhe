@@ -20,6 +20,10 @@ impl NoteSource for YinModel {
         self.region_bucket(key)
     }
 
+    fn region_revisions(&self) -> Option<&[u64; yinhe_types::KEY_COUNT]> {
+        Some(&self.region_revisions)
+    }
+
     fn duration(&self) -> f64 {
         self.tempo_map.duration_seconds()
     }

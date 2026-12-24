@@ -952,6 +952,8 @@ pub struct YinModel {
     pub next_region_id: u32,
     /// 区域几何/属性变更计数（派生视图失效用）。
     pub region_revision: u64,
+    /// 区域派生桶按 key 的版本：区域重建时推进受影响 key，普通编辑不动。
+    pub region_revisions: [u64; KEY_COUNT],
     /// 区域展开后的只读派生桶：只包含区域生成音符，不复制普通音符。
     /// 渲染/播放/导出通过 `NoteSource` 的双流 API 与 `notes` 合并消费；
     /// 普通编辑仍只看 `notes`，不会把区域音符写回权威音符桶。
@@ -998,6 +1000,7 @@ impl Default for YinModel {
             regions: BTreeMap::new(),
             next_region_id: 1,
             region_revision: 0,
+            region_revisions: [0; KEY_COUNT],
             region_views: Box::new(core::array::from_fn(|_| None)),
             region_views_region_revision: 0,
             region_max_end_tick: 0,
@@ -1717,6 +1720,7 @@ impl YinModel {
         // 与 LOD 缓存都按它判断脏 key；否则区域移动/删除后仍显示旧内容。
         for key in affected_keys {
             self.note_revisions[key] = self.note_revisions[key].wrapping_add(1);
+            self.region_revisions[key] = self.region_revisions[key].wrapping_add(1);
         }
         self.region_max_end_tick = max_end;
         self.region_note_count = count;
@@ -3290,6 +3294,7 @@ mod tests {
         assert!(m.view_tick_length() > 0);
 
         // 原始音符编辑不复制进区域派生桶；合并流按 start_tick 输出两者。
+        let region_revs_before = m.region_revisions;
         m.insert_note(
             62,
             Note {
@@ -3301,6 +3306,10 @@ mod tests {
             },
         );
         m.sync_region_views();
+        assert_eq!(
+            m.region_revisions, region_revs_before,
+            "普通音符编辑不得推进区域派生版本"
+        );
         assert_eq!(m.notes[62].len(), 1, "权威桶只保留手工音符");
         let merged: Vec<Note> = yinhe_types::NoteSource::key_notes_all(&m, 62)
             .copied()
@@ -3395,10 +3404,12 @@ mod tests {
         m.rebuild_region_views();
         for k in 60..=64 {
             assert!(m.note_revisions[k] > before[k - 60]);
+            assert!(m.region_revisions[k] > 0);
             assert!(!m.has_region_view(k as u8), "旧 key 视图应清空");
         }
         assert!(m.has_region_view(70), "新 key 应生成视图");
         assert!(m.note_revisions[70] > 0);
+        assert!(m.region_revisions[70] > 0);
     }
 
     #[test]

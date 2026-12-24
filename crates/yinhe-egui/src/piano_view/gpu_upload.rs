@@ -300,6 +300,7 @@ pub fn upload(state: GpuUploadState) {
             lod_enabled,
             note_revisions,
             uploaded_revisions,
+            region_revisions: midi.and_then(|src| src.region_revisions()),
             pending_deltas: pending,
             hidden_mask,
             sync,
@@ -324,6 +325,7 @@ pub fn upload(state: GpuUploadState) {
         sync.commit(note_key_value, revision, hidden_hash, hidden_mask);
         return;
     };
+    let region_snapshot = midi_src.region_revisions().copied();
 
     let mut full_done = false;
     match plan.action {
@@ -418,6 +420,9 @@ pub fn upload(state: GpuUploadState) {
     }
 
     sync.commit(note_key_value, revision, hidden_hash, hidden_mask);
+    if let Some(region_revisions) = region_snapshot {
+        sync.done_region_revisions = region_revisions;
+    }
 }
 
 #[cfg(test)]

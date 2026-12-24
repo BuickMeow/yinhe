@@ -55,6 +55,52 @@ pub(crate) fn inst_size() -> u64 {
 /// 只影响同一 65536 块（及共享同起点的相邻块）内的元素归属。因此每个
 /// 256-note GPU chunk 用模型块起点作下界、用相邻同起点块组的 max_end 作
 /// 上界，保证可见 chunk 范围不漏。复杂度 O(块数 + chunk 数)。
+/// 一个 key 的双流视图：普通音符权威桶 + 区域派生桶。
+///
+/// 下游规划只需要按 tick 查询起点分组/前缀数量，不能为了普通编辑重新
+/// 构造合并后的整桶（那会复制上千万普通音符）。
+struct KeyView<'a> {
+    raw: &'a NoteBucket,
+    region: Option<&'a NoteBucket>,
+}
+
+impl KeyView<'_> {
+    fn total_len(&self) -> usize {
+        self.raw.len() + self.region.map_or(0, NoteBucket::len)
+    }
+
+    fn count_before_tick(&self, tick: u32) -> usize {
+        self.raw.count_before_tick(tick)
+            + self
+                .region
+                .map_or(0, |region| region.count_before_tick(tick))
+    }
+
+    fn for_each_starting_at(&self, tick: u32, f: impl FnMut(&Note)) {
+        let mut f = f;
+        self.raw.for_each_starting_at(tick, &mut f);
+        if let Some(region) = self.region {
+            region.for_each_starting_at(tick, &mut f);
+        }
+    }
+
+    /// 含区域时使用保守全键索引（chunk_total 仍按实际音符数计算），
+    /// 避免扫描/复制整个普通音符桶来重建 chunk 边界；无区域时保持原索引。
+    fn conservative_index(&self) -> Option<KeyBucketIndex> {
+        let total = self.total_len();
+        if total == 0 {
+            return None;
+        }
+        if self.region.is_some_and(|region| !region.is_empty()) {
+            Some(KeyBucketIndex::full(
+                (total as u64).div_ceil(256).min(u64::from(u32::MAX)) as u32,
+            ))
+        } else {
+            conservative_raw_index(self.raw)
+        }
+    }
+}
+
 pub(crate) fn conservative_raw_index(bucket: &NoteBucket) -> Option<KeyBucketIndex> {
     let metas = bucket.chunk_metas();
     let total: usize = metas.iter().map(|m| m.len).sum();
@@ -147,7 +193,7 @@ pub(crate) fn conservative_raw_index(bucket: &NoteBucket) -> Option<KeyBucketInd
 type InstanceRanks = (Vec<(u32, NoteInstance)>, Vec<(u32, NoteInstance)>);
 
 fn rank_key_changes(
-    bucket: &NoteBucket,
+    view: &KeyView<'_>,
     key: u8,
     old_insts: &mut [NoteInstance],
     new_insts: &mut [NoteInstance],
@@ -211,7 +257,7 @@ fn rank_key_changes(
         // 当前模型中起点为 s 的完整 run：O(run * log U)。
         let mut diff = vec![0u32; targets.len() + 1];
         let mut run_count = 0u64;
-        bucket.for_each_starting_at(s, |note| {
+        view.for_each_starting_at(s, |note| {
             run_count += 1;
             let inst = inst_from_note(note, key);
             let j = targets.partition_point(|t| !inst_less(&inst, t));
@@ -226,7 +272,7 @@ fn rank_key_changes(
             counts_run[i] = acc;
         }
 
-        let before_current = bucket.count_before_tick(s) as i64;
+        let before_current = view.count_before_tick(s) as i64;
         let before_old_state = before_current - new_before(s) as i64 + old_before(s) as i64;
         debug_assert!(before_old_state >= 0);
         debug_assert!(counts_run.iter().all(|&c| (c as u64) <= run_count));
@@ -313,6 +359,7 @@ pub(crate) enum RawEditPlan {
 pub(crate) fn plan_raw_key_edit(
     key: u8,
     bucket: &NoteBucket,
+    region: Option<&NoteBucket>,
     old_count: u32,
     new_count: u32,
     old_notes: &[Note],
@@ -326,7 +373,11 @@ pub(crate) fn plan_raw_key_edit(
         old_notes.iter().map(|n| inst_from_note(n, key)).collect();
     let mut new_insts: Vec<NoteInstance> =
         new_notes.iter().map(|n| inst_from_note(n, key)).collect();
-    let (removed, inserted) = rank_key_changes(bucket, key, &mut old_insts, &mut new_insts);
+    let view = KeyView {
+        raw: bucket,
+        region,
+    };
+    let (removed, inserted) = rank_key_changes(&view, key, &mut old_insts, &mut new_insts);
     if (removed.len() as u32) > old_count
         || (new_count as i64) != old_count as i64 - removed.len() as i64 + inserted.len() as i64
     {
@@ -343,7 +394,7 @@ pub(crate) fn plan_raw_key_edit(
     if direct && has_existing_buffer {
         return Ok(RawEditPlan::Direct {
             inserted,
-            bucket_index: conservative_raw_index(bucket),
+            bucket_index: view.conservative_index(),
         });
     }
 
@@ -381,7 +432,7 @@ pub(crate) fn plan_raw_key_edit(
         new_size,
         inserted,
         copy_plan,
-        bucket_index: conservative_raw_index(bucket),
+        bucket_index: view.conservative_index(),
     })
 }
 

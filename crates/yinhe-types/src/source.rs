@@ -87,6 +87,12 @@ pub trait NoteSource: Sync {
         self.key_notes(key).range(lo, tick_end)
     }
 
+    /// 区域派生内容按 key 的独立版本（GPU 上传计划用来区分区域变化与普通
+    /// 音符变化；普通音符编辑不推进它，区域重建会推进受影响 key）。
+    fn region_revisions(&self) -> Option<&[u64; crate::KEY_COUNT]> {
+        None
+    }
+
     /// 该 key 的区域生成音符桶（只读派生数据）。默认没有区域。
     ///
     /// 编辑、选择、命中只应使用 `key_notes`/`key_notes_in_range` 的权威

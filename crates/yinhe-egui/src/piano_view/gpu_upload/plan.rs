@@ -16,7 +16,7 @@ use super::edit_delta;
 pub(crate) type HiddenKeyMask = [u64; KEY_COUNT / 64];
 
 /// 跨帧上传同步状态：已写入的 mask 与已完成的原始/摘要版本分开记录。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UploadSyncState {
     /// 已写入 GPU `track_mask` 的 `track_visible` hash。
     pub mask_tv_hash: u64,
@@ -28,6 +28,22 @@ pub(crate) struct UploadSyncState {
     pub done_hidden_hash: u64,
     /// 最近一次完整提交时 hidden_notes 按 key 的位图（用于恢复时新旧并集）。
     pub done_hidden_keys: HiddenKeyMask,
+    /// 最近一次完整提交时各 key 的区域派生版本；用于区分区域变化与普通
+    /// 音符增量日志，区域参与变化的 key 不能只应用普通音符增量。
+    pub done_region_revisions: [u64; KEY_COUNT],
+}
+
+impl Default for UploadSyncState {
+    fn default() -> Self {
+        Self {
+            mask_tv_hash: 0,
+            done_key: 0,
+            done_revision: 0,
+            done_hidden_hash: 0,
+            done_hidden_keys: [0; KEY_COUNT / 64],
+            done_region_revisions: [0; KEY_COUNT],
+        }
+    }
 }
 
 impl UploadSyncState {
@@ -87,6 +103,8 @@ pub(crate) struct PlanInput<'a> {
     pub lod_enabled: bool,
     pub note_revisions: &'a [u64; KEY_COUNT],
     pub uploaded_revisions: &'a [u64; KEY_COUNT],
+    /// 当前区域派生版本（数据源不提供区域时为 None，按全零处理）。
+    pub region_revisions: Option<&'a [u64; KEY_COUNT]>,
     pub pending_deltas: &'a [NoteDelta],
     pub hidden_mask: HiddenKeyMask,
     pub sync: &'a UploadSyncState,
@@ -104,8 +122,15 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
     let tv_changed = input.tv_hash != input.sync.mask_tv_hash;
     let hidden_changed = input.hidden_hash != input.sync.done_hidden_hash;
     let revision_changed = input.revision != input.sync.done_revision;
+    let region_dirty: [bool; KEY_COUNT] = core::array::from_fn(|key| {
+        input
+            .region_revisions
+            .is_some_and(|revs| revs[key] != input.sync.done_region_revisions[key])
+    });
+    let region_dirty_any = region_dirty.iter().any(|&dirty| dirty);
     let write_track_mask = tv_changed;
-    let skip = input.cull_was_ready && input.note_key_value == input.sync.done_key;
+    let skip =
+        input.cull_was_ready && !region_dirty_any && input.note_key_value == input.sync.done_key;
     let base = |action, edits, rebuild_all_summaries| UploadPlan {
         write_track_mask,
         action,
@@ -133,15 +158,18 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
             }
         }
     }
-    let dirty_any = dirty_rev.iter().any(|&d| d);
+    let dirty_any = dirty_rev.iter().any(|&d| d) || region_dirty_any;
 
     let mut action = UploadAction::MarkOnly;
     let mut edits = Vec::new();
-    if hidden_changed || revision_changed {
-        // 纯音符编辑且日志完整覆盖脏 key 才走增量；显隐变化或同时切轨时
-        // 摘要必须按新可见集合整体重建，不能把旧摘要增量套到新显隐上。
-        let try_incremental =
-            !hidden_changed && !(tv_changed && input.lod_enabled) && revision_changed;
+    if hidden_changed || revision_changed || region_dirty_any {
+        // 纯音符编辑且日志完整覆盖脏 key 才走增量；显隐变化、同时切轨或
+        // 区域内容变化时必须整键重建：普通音符增量日志不包含区域音符，
+        // 混合编辑同一 key 若只套增量会把区域留在旧位置。
+        let try_incremental = !hidden_changed
+            && !(tv_changed && input.lod_enabled)
+            && !region_dirty_any
+            && revision_changed;
         let mut incremental_done = false;
         if try_incremental {
             let coalesced = edit_delta::coalesce(input.pending_deltas);
@@ -157,14 +185,14 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
             }
         }
         if !incremental_done && (hidden_changed || dirty_any) {
-            // 旧隐藏 key ∪ 新隐藏 key ∪ revision 脏 key。
+            // 旧隐藏 key ∪ 新隐藏 key ∪ revision 脏 key ∪ 区域脏 key。
             let mut affected = if hidden_changed {
                 mask_union(&input.hidden_mask, &input.sync.done_hidden_keys)
             } else {
                 [0u64; KEY_COUNT / 64]
             };
-            for (key, &dirty) in dirty_rev.iter().enumerate() {
-                if dirty {
+            for (key, (&dirty, &region)) in dirty_rev.iter().zip(region_dirty.iter()).enumerate() {
+                if dirty || region {
                     affected[key / 64] |= 1u64 << (key % 64);
                 }
             }
@@ -213,6 +241,7 @@ mod tests {
             lod_enabled: true,
             note_revisions: revisions,
             uploaded_revisions: uploaded,
+            region_revisions: None,
             pending_deltas: pending,
             hidden_mask: [0; KEY_COUNT / 64],
             sync,
@@ -226,6 +255,7 @@ mod tests {
             done_revision: 3,
             done_hidden_hash: 9,
             done_hidden_keys: [0; KEY_COUNT / 64],
+            done_region_revisions: [0; KEY_COUNT],
         }
     }
 
@@ -405,6 +435,57 @@ mod tests {
                 assert!(mask[60 / 64] & (1u64 << 60) == 0, "未变化 key 不应重传");
             }
             other => panic!("区域变化无增量日志应退回按 key 重建，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mixed_raw_and_region_edit_on_same_key_forces_dirty_key_rebuild() {
+        let mut uploaded = [0u64; KEY_COUNT];
+        uploaded[62] = 1;
+        let mut revisions = uploaded;
+        revisions[62] = 2;
+        let region_revs = {
+            let mut revs = [0u64; KEY_COUNT];
+            revs[62] = 1;
+            revs
+        };
+        let mut sync = done_state(&uploaded);
+        sync.done_revision = 4;
+        sync.done_key = 0xCAFE;
+        // 同一 key 既有普通音符增量日志，又有区域内容变化。
+        let pending = vec![delta(vec![(note(1, 10), 62)])];
+        let input = PlanInput {
+            revision: 5,
+            note_key_value: 0xBEEF,
+            region_revisions: Some(&region_revs),
+            ..base_input(&sync, &revisions, &uploaded, &pending)
+        };
+        match plan_upload(&input).action {
+            UploadAction::DirtyKeys(mask) => {
+                assert!(
+                    mask[62 / 64] & (1u64 << 62) != 0,
+                    "混合编辑的 key 必须整键重建，不能只套普通音符增量"
+                );
+            }
+            other => panic!("混合编辑期望 DirtyKeys，实际 {other:?}"),
+        }
+
+        // 只有区域变化（无普通音符日志）同样只标脏受影响 key。
+        let mut region_only = [0u64; KEY_COUNT];
+        region_only[70] = 1;
+        let input = PlanInput {
+            revision: 5,
+            note_key_value: 0xBEEF,
+            region_revisions: Some(&region_only),
+            ..base_input(&sync, &revisions, &uploaded, &[])
+        };
+        match plan_upload(&input).action {
+            UploadAction::DirtyKeys(mask) => {
+                assert!(mask[62 / 64] & (1u64 << 62) != 0);
+                assert!(mask[70 / 64] & (1u64 << 6) != 0);
+                assert!(mask[60 / 64] & (1u64 << 60) == 0);
+            }
+            other => panic!("区域变化期望 DirtyKeys，实际 {other:?}"),
         }
     }
 

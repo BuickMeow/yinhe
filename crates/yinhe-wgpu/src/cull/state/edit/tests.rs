@@ -426,3 +426,95 @@ fn randomized_incremental_edits_match_full_buffers_both_modes() {
         }
     }
 }
+
+/// 区域与普通音符共存的 key：普通音符增量编辑不再物化整桶，且原始层与
+/// 摘要层结果与全量重建一致（覆盖区域排序/重叠/摘要合并）。
+#[test]
+fn incremental_raw_edit_with_region_matches_full_build() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    use std::sync::Arc;
+    use yinhe_core::{NoteEvent, ProjectMeta, TrackData, YinModel};
+    use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+    let uniform_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("region_edit_uniform"),
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut model = YinModel {
+        tracks: vec![
+            Arc::new(TrackData::new(0, 0)),
+            Arc::new(TrackData::new(0, 1)),
+        ],
+        meta: ProjectMeta {
+            ppq: 480,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    model.load_track_notes(vec![
+        vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 240,
+                end_tick: 300,
+                key: 62,
+                velocity: 50,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 1000,
+                end_tick: 1100,
+                key: 62,
+                velocity: 60,
+            },
+        ],
+        Vec::new(),
+    ]);
+    model.rebuild();
+    let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
+    model.bump_region_revision();
+    model.rebuild_region_views();
+    assert_eq!(model.region_note_count, 3);
+
+    let tv = vec![true, true];
+    let mut inc = new_cull(&device, false);
+    full_upload(&mut inc, &device, &queue, &uniform_buf, &model, &tv);
+    let old = model.notes[62]
+        .iter()
+        .find(|n| n.start_tick == 240)
+        .copied()
+        .expect("raw note");
+    model.update_note_by_id(62, old.id, |n| {
+        n.start_tick = 20;
+        n.end_tick = 80;
+        n.velocity = 120;
+    });
+    model.rebuild_dirty();
+    let new = model.notes[62]
+        .iter()
+        .find(|n| n.id == old.id)
+        .copied()
+        .expect("moved note");
+    let edits = vec![IncrementalKeyEdit {
+        key: 62,
+        old_notes: vec![old],
+        new_notes: vec![new],
+    }];
+    assert!(
+        inc.apply_note_edits(&device, &queue, &uniform_buf, &model, &tv, &edits)
+            .is_some(),
+        "含区域 key 的普通音符增量编辑应成功"
+    );
+
+    let mut reference = new_cull(&device, false);
+    full_upload(&mut reference, &device, &queue, &uniform_buf, &model, &tv);
+    let (inc_raw, inc_sums) = snapshot(&inc, &device, &queue);
+    let (ref_raw, ref_sums) = snapshot(&reference, &device, &queue);
+    assert_eq!(inc_raw, ref_raw, "原始层应与全量重建一致");
+    assert_eq!(inc_sums, ref_sums, "摘要层应与全量重建一致");
+}

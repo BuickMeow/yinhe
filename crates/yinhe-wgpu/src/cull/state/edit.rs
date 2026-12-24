@@ -74,14 +74,11 @@ impl CullState {
         let mut total = GpuEditStats::default();
         for edit in edits {
             let key = edit.key;
-            let merged;
-            let bucket: &NoteBucket = if midi_src.region_notes(key).is_some() {
-                merged = NoteBucket::from_sorted(midi_src.key_notes_all(key).copied().collect());
-                &merged
-            } else {
-                midi_src.key_notes(key)
-            };
-            let current_count = bucket.len() as u32;
+            let raw = midi_src.key_notes(key);
+            let region = midi_src
+                .region_notes(key)
+                .filter(|bucket| !bucket.is_empty());
+            let current_count = raw.len() as u32 + region.map_or(0, NoteBucket::len) as u32;
             let old_count = self.raw.count(key);
             let expected_new =
                 old_count as i64 - edit.old_notes.len() as i64 + edit.new_notes.len() as i64;
@@ -95,7 +92,8 @@ impl CullState {
             }
             let plan = match plan_raw_key_edit(
                 key,
-                bucket,
+                raw,
+                region,
                 old_count,
                 current_count,
                 &edit.old_notes,
