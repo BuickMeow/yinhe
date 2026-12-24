@@ -24,6 +24,7 @@ pub mod progress;
 pub mod project_data;
 pub mod quantize;
 pub mod region;
+pub mod region_edit;
 pub mod right_panel_layout;
 pub mod sel_hint;
 pub mod selection_handle;

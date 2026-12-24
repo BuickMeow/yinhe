@@ -12,7 +12,7 @@ use yinhe_types::MAX_KEY;
 pub type Pt = (f64, f64);
 
 /// 三次贝塞尔求值。
-fn cubic(p0: Pt, c0: Pt, c1: Pt, p1: Pt, t: f64) -> Pt {
+pub(crate) fn cubic(p0: Pt, c0: Pt, c1: Pt, p1: Pt, t: f64) -> Pt {
     let u = 1.0 - t;
     let (uu, tt) = (u * u, t * t);
     let a = uu * u;
@@ -126,6 +126,108 @@ impl Contour {
         Some((a.pos(), a.out_ctrl(), b.in_ctrl(), b.pos()))
     }
 
+    /// 闭合段的起止锚点下标 `(start, end)`。
+    pub fn edge_anchors(&self, seg: usize) -> Option<(usize, usize)> {
+        let n = self.anchors.len();
+        if n < 2 || seg >= n {
+            return None;
+        }
+        Some((seg, (seg + 1) % n))
+    }
+
+    /// 闭合段的三次贝塞尔控制点 `[p0, c1, c2, p3]`。
+    pub fn segment_controls(&self, seg: usize) -> Option<[Pt; 4]> {
+        self.closed_segment(seg)
+            .map(|(p0, c0, c1, p1)| [p0, c0, c1, p1])
+    }
+
+    pub fn translate(&mut self, dtick: f64, dkey: f64) {
+        for a in &mut self.anchors {
+            a.translate(dtick, dkey);
+        }
+    }
+
+    /// 清除某段两端对应的方向手柄，使该段恢复为直线段；相邻段的手柄不受影响。
+    pub fn clear_segment_handles(&mut self, seg: usize) -> bool {
+        let Some((start, end)) = self.edge_anchors(seg) else {
+            return false;
+        };
+        self.anchors[start].out_handle = None;
+        self.anchors[end].in_handle = None;
+        true
+    }
+
+    /// 在参数 `t` 处分割线段并插入锚点，保持原曲线几何形状不变（De Casteljau）。
+    /// 返回新锚点下标。
+    pub fn insert_anchor_on_segment(&mut self, seg: usize, t: f64) -> Option<usize> {
+        let (start, end) = self.edge_anchors(seg)?;
+        let controls = self.segment_controls(seg)?;
+        let [p0, p1, p2, p3] = controls;
+        let t = t.clamp(0.0, 1.0);
+        let s = cubic(p0, p1, p2, p3, t);
+        let curved =
+            self.anchors[start].out_handle.is_some() || self.anchors[end].in_handle.is_some();
+        if !curved {
+            // 直线段：新锚点也是角点，两段几何上仍沿原直线。
+            let idx = seg + 1;
+            self.anchors.insert(idx, Anchor::new(s.0, s.1));
+            return Some(idx);
+        }
+        let q0 = lerp(p0, p1, t);
+        let q1 = lerp(p1, p2, t);
+        let q2 = lerp(p2, p3, t);
+        let r0 = lerp(q0, q1, t);
+        let r1 = lerp(q1, q2, t);
+        self.anchors[start].out_handle = Some((q0.0 - p0.0, q0.1 - p0.1));
+        self.anchors[end].in_handle = Some((q2.0 - p3.0, q2.1 - p3.1));
+        let mut inserted = Anchor::new(s.0, s.1);
+        inserted.in_handle = Some((r0.0 - s.0, r0.1 - s.1));
+        inserted.out_handle = Some((r1.0 - s.0, r1.1 - s.1));
+        let idx = seg + 1;
+        self.anchors.insert(idx, inserted);
+        Some(idx)
+    }
+
+    /// 捏弯线段：固定两端锚点，修改该段两个控制点，使参数 `t` 处的曲线点
+    /// 移动 `delta`。直线段会先建立等价控制点。返回是否发生了修改。
+    pub fn pinch_segment(&mut self, seg: usize, t: f64, delta: Pt) -> bool {
+        if !delta.0.is_finite() || !delta.1.is_finite() {
+            return false;
+        }
+        if delta.0.abs() < 1e-9 && delta.1.abs() < 1e-9 {
+            return false;
+        }
+        let Some((start, end)) = self.edge_anchors(seg) else {
+            return false;
+        };
+        let Some([p0, mut c1, mut c2, p3]) = self.segment_controls(seg) else {
+            return false;
+        };
+        // 直线段（两端均无本段手柄）：先换成标准参数化的等价控制点。
+        if self.anchors[start].out_handle.is_none() && self.anchors[end].in_handle.is_none() {
+            c1 = (p0.0 + (p3.0 - p0.0) / 3.0, p0.1 + (p3.1 - p0.1) / 3.0);
+            c2 = (
+                p0.0 + (p3.0 - p0.0) * 2.0 / 3.0,
+                p0.1 + (p3.1 - p0.1) * 2.0 / 3.0,
+            );
+        }
+        let t = t.clamp(0.0, 1.0);
+        let u = 1.0 - t;
+        let b1 = 3.0 * u * u * t;
+        let b2 = 3.0 * u * t * t;
+        let denom = b1 * b1 + b2 * b2;
+        if denom < 1e-12 {
+            return false;
+        }
+        let a = b1 / denom;
+        let b = b2 / denom;
+        let new_c1 = (c1.0 + delta.0 * a, c1.1 + delta.1 * a);
+        let new_c2 = (c2.0 + delta.0 * b, c2.1 + delta.1 * b);
+        self.anchors[start].out_handle = Some((new_c1.0 - p0.0, new_c1.1 - p0.1));
+        self.anchors[end].in_handle = Some((new_c2.0 - p3.0, new_c2.1 - p3.1));
+        true
+    }
+
     /// 折线化。`step_ticks` 为期望的最大时间步长（越小越精细）；音高方向额外
     /// 保证每行至少 4 个采样。返回含首尾的连续点列。
     pub fn flatten(&self, step_ticks: f64) -> Vec<Pt> {
@@ -177,6 +279,10 @@ impl Contour {
         pts.push(self.anchors[0].pos());
         pts
     }
+}
+
+fn lerp(a: Pt, b: Pt, t: f64) -> Pt {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
 }
 
 fn append_segment_samples(pts: &mut Vec<Pt>, (p0, c0, c1, p1): (Pt, Pt, Pt, Pt), step: f64) {
@@ -236,6 +342,38 @@ impl Region {
                 closed: true,
             }],
         }
+    }
+
+    pub fn translate(&mut self, dtick: f64, dkey: f64) {
+        for c in &mut self.contours {
+            c.translate(dtick, dkey);
+        }
+    }
+
+    /// 点是否位于区域内（非零环绕，射线法）。边界由交互层先做命中，不在此特殊处理。
+    pub fn contains_point(&self, point: Pt, step_ticks: f64) -> bool {
+        let (px, py) = point;
+        let mut winding = 0i32;
+        for c in &self.contours {
+            if c.anchors.len() < 2 {
+                continue;
+            }
+            let pts = c.flatten_closed(step_ticks);
+            for w in pts.windows(2) {
+                let (x0, y0) = w[0];
+                let (x1, y1) = w[1];
+                if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+                    continue;
+                }
+                if (y0 > py) != (y1 > py) {
+                    let x = x0 + (x1 - x0) * (py - y0) / (y1 - y0);
+                    if x > px {
+                        winding += if y1 > y0 { 1 } else { -1 };
+                    }
+                }
+            }
+        }
+        winding != 0
     }
 
     /// 区域 → 音符槽位 `(key, start_tick, end_tick)`。
@@ -505,5 +643,77 @@ mod tests {
         let pts = c.flatten(10.0);
         assert_eq!(pts[0], (0.0, 60.0));
         assert_eq!(*pts.last().unwrap(), (240.0, 72.0));
+    }
+
+    fn sample_seg(c: &Contour, seg: usize, t: f64) -> Pt {
+        let [p0, c0, c1, p1] = c.segment_controls(seg).unwrap();
+        cubic(p0, c0, c1, p1, t)
+    }
+
+    #[test]
+    fn insert_anchor_preserves_curved_segment_geometry() {
+        let mut c = contour(&[(0.0, 60.0), (480.0, 66.0)], false);
+        c.anchors[0].out_handle = Some((120.0, 10.0));
+        c.anchors[1].in_handle = Some((-120.0, -5.0));
+        let before: Vec<Pt> = (0..=20)
+            .map(|i| sample_seg(&c, 0, i as f64 / 20.0))
+            .collect();
+        let idx = c.insert_anchor_on_segment(0, 0.3).unwrap();
+        assert_eq!(idx, 1);
+        assert_eq!(c.anchors.len(), 3);
+        for (i, expect) in before.iter().enumerate() {
+            let u = i as f64 / 20.0;
+            let (seg, t) = if u <= 0.3 {
+                (0, u / 0.3)
+            } else {
+                (1, (u - 0.3) / 0.7)
+            };
+            let got = sample_seg(&c, seg, t);
+            assert!(
+                (got.0 - expect.0).abs() < 1e-6 && (got.1 - expect.1).abs() < 1e-6,
+                "u={u}: {got:?} != {expect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pinch_straight_segment_moves_grabbed_point() {
+        let mut c = contour(&[(0.0, 60.0), (480.0, 62.0)], false);
+        let t = 0.5;
+        let before = sample_seg(&c, 0, t);
+        let delta = (40.0, 3.0);
+        assert!(c.pinch_segment(0, t, delta));
+        let after = sample_seg(&c, 0, t);
+        assert!((after.0 - (before.0 + delta.0)).abs() < 1e-6);
+        assert!((after.1 - (before.1 + delta.1)).abs() < 1e-6);
+        assert_eq!(c.anchors[0].pos(), (0.0, 60.0));
+        assert_eq!(c.anchors[1].pos(), (480.0, 62.0));
+        assert!(c.anchors[0].out_handle.is_some());
+        assert!(c.anchors[1].in_handle.is_some());
+    }
+
+    #[test]
+    fn clear_segment_handles_only_clears_that_segment() {
+        let mut c = contour(&[(0.0, 60.0), (240.0, 62.0), (480.0, 60.0)], false);
+        c.anchors[0].out_handle = Some((80.0, 2.0));
+        c.anchors[1].in_handle = Some((-80.0, 2.0));
+        c.anchors[1].out_handle = Some((80.0, -2.0));
+        c.anchors[2].in_handle = Some((-80.0, -2.0));
+        assert!(c.clear_segment_handles(0));
+        assert!(c.anchors[0].out_handle.is_none());
+        assert!(c.anchors[1].in_handle.is_none());
+        assert!(c.anchors[1].out_handle.is_some());
+        assert!(c.anchors[2].in_handle.is_some());
+    }
+
+    #[test]
+    fn contains_point_and_translate() {
+        let mut r = region(&[(0.0, 60.0), (480.0, 60.0), (480.0, 62.0), (0.0, 62.0)]);
+        assert!(r.contains_point((240.0, 61.0), 30.0));
+        assert!(!r.contains_point((600.0, 61.0), 30.0));
+        assert!(!r.contains_point((240.0, 70.0), 30.0));
+        r.translate(100.0, 2.0);
+        assert!(r.contains_point((340.0, 63.0), 30.0));
+        assert!(!r.contains_point((240.0, 61.0), 30.0));
     }
 }
