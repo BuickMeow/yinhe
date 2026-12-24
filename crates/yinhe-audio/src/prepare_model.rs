@@ -23,7 +23,7 @@ pub(crate) fn model_duration_seconds(model: &YinModel) -> f64 {
         .fold(0.0, f64::max);
     model
         .tempo_map
-        .tick_to_seconds(model.tick_length)
+        .tick_to_seconds(model.view_tick_length())
         .max(audio_end)
 }
 

@@ -26,6 +26,32 @@ fn rescale_lane(lane: &mut AutomationLane, new_ppq: u32, old_ppq: u32, offset: u
 }
 
 impl YinModel {
+    /// 按比例缩放所有永久区域的时间锚点、时间手柄与联动时间偏移（音高不变）。
+    pub fn rescale_region_ticks(&mut self, scale: f64) {
+        if !scale.is_finite() || scale <= 0.0 || self.regions.is_empty() {
+            return;
+        }
+        for region in self.regions.values_mut() {
+            for contour in &mut region.geometry.contours {
+                for a in &mut contour.anchors {
+                    a.tick *= scale;
+                    if let Some(h) = &mut a.in_handle {
+                        h.0 *= scale;
+                    }
+                    if let Some(h) = &mut a.out_handle {
+                        h.0 *= scale;
+                    }
+                }
+            }
+            for link in &mut region.links {
+                for off in &mut link.offsets {
+                    off.0 *= scale;
+                }
+            }
+        }
+        self.bump_region_revision();
+    }
+
     /// Rescale every tick in the model from `self.meta.ppq` to `new_ppq` and
     /// add `offset` afterwards. Does **not** rebuild derived stats; callers do
     /// that once, after the whole transform (import merges before rebuilding).
@@ -110,13 +136,29 @@ impl YinModel {
             }
         }
 
+        let region_scale = new_ppq as f64 / old_ppq as f64;
+        if !self.regions.is_empty() {
+            self.rescale_region_ticks(region_scale);
+            // offset 只在导入拼接时使用：区域 tick 也要整体平移。
+            if offset != 0 {
+                let dt = offset as f64;
+                for region in self.regions.values_mut() {
+                    for contour in &mut region.geometry.contours {
+                        for a in &mut contour.anchors {
+                            a.tick += dt;
+                        }
+                    }
+                }
+            }
+            self.rebuild_region_views();
+        }
         self.meta.ppq = new_ppq;
     }
 
     /// Content end: last note end or last event tick on any conductor/track
     /// list. Used by MIDI import to append after everything the user can see.
     pub fn content_end_tick(&self) -> u32 {
-        let mut end = self.tick_length.min(u32::MAX as u64) as u32;
+        let mut end = self.view_tick_length().min(u32::MAX as u64) as u32;
         let mut bump = |t: u32| end = end.max(t);
         for ev in &self.conductor.tempo.events {
             bump(ev.tick);

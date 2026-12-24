@@ -13,7 +13,7 @@ use crate::model::YinModel;
 
 impl NoteSource for YinModel {
     fn key_notes(&self, key: u8) -> &NoteBucket {
-        self.notes[key as usize].as_ref()
+        self.view_bucket(key)
     }
 
     fn duration(&self) -> f64 {
@@ -29,22 +29,22 @@ impl NoteSource for YinModel {
     }
 
     fn tick_length(&self) -> Option<u64> {
-        Some(self.tick_length)
+        Some(self.view_tick_length())
     }
 
     /// 用该 key 的块级 `max_end_tick` 收紧左界：整块在视口左侧结束就跳过。
     /// 长音符只影响自己所在的 65536 音符块，不再拖慢其他块/其他 key。
     fn key_notes_in_range(&self, key: u8, tick_start: u32, tick_end: u32) -> NoteRangeIter<'_> {
-        self.notes[key as usize].range_including_long(tick_start, tick_end)
+        self.view_bucket(key)
+            .range_including_long(tick_start, tick_end)
     }
 
     fn display_key_count(&self) -> u16 {
         // 黑乐谱扩展音域：项目里只要有任何 key ≥ 128 的音符，AR lane
         // 就用 256 键纵向范围，否则这些音符会画到 lane 外面（压到上一条轨）。
         // O(128) 的空桶检查，每帧调用一次，不需要维护缓存。
-        if self.notes[yinhe_types::KEY_COUNT / 2..]
-            .iter()
-            .any(|bucket| !bucket.is_empty())
+        if (yinhe_types::KEY_COUNT / 2..yinhe_types::KEY_COUNT)
+            .any(|key| !self.view_bucket(key as u8).is_empty())
         {
             256
         } else {
@@ -65,6 +65,10 @@ impl NoteSource for YinModel {
     }
 
     fn key_summary(&self, key: u8, block_ticks: u32) -> Option<Arc<KeySummary>> {
+        if self.has_region_view(key) {
+            // 区域合并视图不写入 LOD 缓存；让 AR 回退原始桶遍历，避免缓存陈旧。
+            return None;
+        }
         Some(self.key_summary_for_render(key, block_ticks))
     }
 }

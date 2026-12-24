@@ -318,6 +318,7 @@ fn apply_region_delta(doc: &mut Document, before: &[MirinaeRegion], after: &[Mir
         model.regions.insert(new.id, new.clone());
     }
     model.sync_next_region_id();
+    model.bump_region_revision();
     doc.data.bump_revision();
 }
 

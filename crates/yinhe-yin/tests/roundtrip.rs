@@ -1274,6 +1274,10 @@ fn mirinae_regions_roundtrip_without_notes() {
     assert_eq!(loaded.region(RegionId(7)), Some(&region));
     assert_eq!(loaded.next_region_id, 8);
     assert_eq!(loaded.note_count, 0, "区域不物化成普通音符");
+    assert!(
+        !loaded.view_bucket(62).is_empty(),
+        "加载后应构建区域派生视图供渲染/播放/导出"
+    );
 }
 
 /// 旧 v11 文件没有区域段仍可读取，且不会再次执行 v10 自动化迁移。

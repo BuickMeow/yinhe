@@ -255,7 +255,8 @@ impl MultiProjectMidiBuilder {
         let progress_total = incoming_notes.max(1);
         let mut fed_notes = 0u64;
         let mut next_report = NOTE_PROGRESS_INTERVAL;
-        for (key, bucket) in model.notes.iter().enumerate() {
+        for key in 0..model.notes.len() {
+            let bucket = model.view_bucket(key as u8);
             for note in bucket.iter() {
                 let Some(&new_track) = track_map.get(note.track as usize) else {
                     continue;

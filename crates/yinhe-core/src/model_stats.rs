@@ -727,7 +727,11 @@ impl YinModel {
         // ── 阶段 4：更新 ppq + 重算统计（100%）──
         // tick 缩放是单调映射，桶内顺序不变；只需重算统计/tempo map，
         // 不必再跑一遍全量 is_sorted + sort。
+        model.rescale_region_ticks(scale);
         model.meta.ppq = new_ppq;
+        if !model.regions.is_empty() {
+            model.rebuild_region_views();
+        }
         if let Ok(mut p) = progress.lock() {
             p.progress = 0.99;
             p.label = "重算索引".to_string();

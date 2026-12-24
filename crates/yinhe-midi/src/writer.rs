@@ -280,7 +280,7 @@ fn prepare_export(
     // 索引阶段用 `model.note_count` 作总数为上界；收集完再以实际入轨数校正
     // （极少见：音符的 track 越界会被丢弃）。取两者较大值，保证进度不回退。
     let actual_notes: u64 = per_track_notes.iter().map(|v| v.len() as u64).sum();
-    let notes_total = u64::from(model.note_count).max(actual_notes);
+    let notes_total = model.view_note_count().max(actual_notes);
     progress(MidiExportProgress {
         stage: MidiExportStage::Indexing,
         notes_done: notes_total,
@@ -443,7 +443,7 @@ fn build_note_index(
     total_tracks: usize,
     progress: &mut impl FnMut(MidiExportProgress),
 ) -> Vec<Vec<NoteRef>> {
-    let notes_total = u64::from(model.note_count);
+    let notes_total = model.view_note_count();
     let mut per_track: Vec<Vec<NoteRef>> = (0..total_tracks)
         .map(|i| {
             Vec::with_capacity(
@@ -465,7 +465,8 @@ fn build_note_index(
         track_index: 0,
         total_tracks,
     });
-    for (key, bucket) in model.notes.iter().enumerate() {
+    for key in 0..yinhe_types::KEY_COUNT {
+        let bucket = model.view_bucket(key as u8);
         for n in bucket.iter() {
             scanned += 1;
             if let Some(notes) = per_track.get_mut(n.track as usize) {

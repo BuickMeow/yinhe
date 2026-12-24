@@ -10,7 +10,7 @@ use crate::clip::Clip;
 use crate::events::NoteEvent;
 use crate::tempo_map::{TempoMap, TempoSegment, mpq_from_bpm, recompute_tempo_start_times};
 use yinhe_types::{
-    ApGroupId, AutomationLane, AutomationTarget, KEY_COUNT, LogicalChannelId, MirinaeRegion,
+    ApGroupId, AutomationLane, AutomationTarget, KEY_COUNT, LogicalChannelId, MirinaeRegion, Note,
     NoteBucket, PcEvent, RackId, RegionId,
 };
 
@@ -950,6 +950,19 @@ pub struct YinModel {
     pub regions: BTreeMap<RegionId, MirinaeRegion>,
     /// 全局 MIRINAE 区域 id 发号器（0 保留哨兵，实际从 1 开始）。
     pub next_region_id: u32,
+    /// 区域几何/属性变更计数（派生视图失效用）。
+    pub region_revision: u64,
+    /// 区域展开后的只读渲染/播放/导出视图：仅覆盖含生成音符的 key；
+    /// 普通编辑仍只看 `notes`，不会把区域音符写回权威音符桶。
+    pub region_views: Box<[Option<Arc<NoteBucket>>; KEY_COUNT]>,
+    /// 上次构建 `region_views` 时对应的 `region_revision`。
+    pub region_views_region_revision: u64,
+    /// 上次构建时各 key 的 `note_revisions` 快照，用于发现普通音符编辑。
+    pub region_views_note_revisions: [u64; KEY_COUNT],
+    /// 所有区域生成音符的最大 end_tick（无区域时为 0）。
+    pub region_max_end_tick: u32,
+    /// 所有区域生成的音符数量（分析统计，不计入权威 `note_count`）。
+    pub region_note_count: u32,
 }
 
 impl Default for YinModel {
@@ -983,6 +996,12 @@ impl Default for YinModel {
             next_automation_id: 1,
             regions: BTreeMap::new(),
             next_region_id: 1,
+            region_revision: 0,
+            region_views: Box::new(core::array::from_fn(|_| None)),
+            region_views_region_revision: 0,
+            region_views_note_revisions: [0; KEY_COUNT],
+            region_max_end_tick: 0,
+            region_note_count: 0,
         }
     }
 }
@@ -1598,6 +1617,122 @@ impl YinModel {
     pub fn sync_next_region_id(&mut self) {
         let max = self.regions.keys().map(|id| id.0).max().unwrap_or(0);
         self.next_region_id = self.next_region_id.max(max.saturating_add(1)).max(1);
+    }
+
+    /// 标记区域集合/几何变化，使派生视图在下一次同步时整体重建。
+    pub fn bump_region_revision(&mut self) {
+        self.region_revision = self.region_revision.wrapping_add(1);
+    }
+
+    /// 供渲染/播放/导出读取的 key 桶：含区域生成结果时返回合并视图，
+    /// 否则直接借用原始音符桶。普通编辑/选择仍走 `notes`。
+    pub fn view_bucket(&self, key: u8) -> &NoteBucket {
+        self.region_views[key as usize]
+            .as_deref()
+            .unwrap_or_else(|| self.notes[key as usize].as_ref())
+    }
+
+    pub fn has_region_view(&self, key: u8) -> bool {
+        self.region_views[key as usize].is_some()
+    }
+
+    /// 视图中的音符总数（原始音符 + 区域展开结果）。
+    pub fn view_note_count(&self) -> u64 {
+        (0..KEY_COUNT)
+            .map(|k| self.view_bucket(k as u8).len() as u64)
+            .sum()
+    }
+
+    /// 含区域结果的工程有效 tick 长度。
+    pub fn view_tick_length(&self) -> u64 {
+        self.tick_length.max(u64::from(self.region_max_end_tick))
+    }
+
+    fn merge_region_key(&mut self, key: u8, generated: &mut Vec<Note>) -> u32 {
+        let max_end = generated.iter().map(|n| n.end_tick).max().unwrap_or(0);
+        if generated.is_empty() {
+            self.region_views[key as usize] = None;
+            return 0;
+        }
+        let mut notes: Vec<Note> = self.notes[key as usize].iter().copied().collect();
+        notes.append(generated);
+        notes.sort_by_key(|n| (n.start_tick, n.id, n.end_tick, n.track, n.velocity));
+        self.region_views[key as usize] = Some(Arc::new(NoteBucket::from_sorted(notes)));
+        max_end
+    }
+
+    /// 重建全部区域派生视图（区域几何/属性变化或加载后调用）。
+    pub fn rebuild_region_views(&mut self) {
+        let ppq = self.meta.ppq;
+        let mut generated: Vec<Vec<Note>> = (0..KEY_COUNT).map(|_| Vec::new()).collect();
+        for region in self.regions.values() {
+            for (key, start, end) in region.note_slots(ppq) {
+                generated[key as usize].push(Note {
+                    id: 0,
+                    start_tick: start,
+                    end_tick: end,
+                    velocity: region.velocity,
+                    track: region.track,
+                });
+            }
+        }
+        let mut max_end = 0u32;
+        let mut count = 0u32;
+        for (key, generated_key) in generated.iter_mut().enumerate() {
+            let n = generated_key.len() as u32;
+            count = count.saturating_add(n);
+            let key_max = self.merge_region_key(key as u8, generated_key);
+            max_end = max_end.max(key_max);
+        }
+        self.region_max_end_tick = max_end;
+        self.region_note_count = count;
+        self.region_views_region_revision = self.region_revision;
+        self.region_views_note_revisions = self.note_revisions;
+    }
+
+    /// 只重建单个 key 的合并视图（普通音符编辑后使用）。
+    pub fn rebuild_region_view_key(&mut self, key: u8) {
+        if self.regions.is_empty() {
+            self.region_views[key as usize] = None;
+            self.region_views_note_revisions[key as usize] = self.note_revisions[key as usize];
+            return;
+        }
+        let ppq = self.meta.ppq;
+        let mut generated = Vec::new();
+        for region in self.regions.values() {
+            for (k, start, end) in region.note_slots_in_key_range(ppq, key, key) {
+                if k == key {
+                    generated.push(Note {
+                        id: 0,
+                        start_tick: start,
+                        end_tick: end,
+                        velocity: region.velocity,
+                        track: region.track,
+                    });
+                }
+            }
+        }
+        self.merge_region_key(key, &mut generated);
+        self.region_views_note_revisions[key as usize] = self.note_revisions[key as usize];
+    }
+
+    /// 增量同步区域视图：区域几何变更则全量重建；只有普通音符被编辑时
+    /// 只重建对应 key；无变化时 O(128) 比较后直接返回。
+    pub fn sync_region_views(&mut self) {
+        if self.region_revision != self.region_views_region_revision {
+            self.rebuild_region_views();
+            return;
+        }
+        if self.regions.is_empty() {
+            return;
+        }
+        let changed: Vec<u8> = (0..KEY_COUNT)
+            .filter(|&k| self.note_revisions[k] != self.region_views_note_revisions[k])
+            .map(|k| k as u8)
+            .collect();
+        for key in changed {
+            self.rebuild_region_view_key(key);
+        }
     }
 
     /// 加载后统一为自动化事件发号（conductor tempo + 每轨每条 lane）。
@@ -3135,6 +3270,44 @@ mod tests {
         loaded.sync_next_region_id();
         assert_eq!(loaded.next_region_id, 43);
         assert_eq!(loaded.regions_in_track(0).count(), 1);
+    }
+
+    #[test]
+    fn region_views_include_generated_notes_without_touching_raw_notes() {
+        let mut m = YinModel {
+            meta: ProjectMeta {
+                ppq: 480,
+                ..Default::default()
+            },
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        let geometry = yinhe_types::Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+        let region = yinhe_types::MirinaeRegion::new(yinhe_types::RegionId(1), 0, geometry, 90);
+        m.insert_region(region);
+        m.bump_region_revision();
+        m.rebuild_region_views();
+        assert_eq!(m.note_count, 0, "区域不写回权威音符桶");
+        assert!(m.notes[62].is_empty());
+        assert_eq!(m.view_bucket(62).len(), 1);
+        assert_eq!(m.view_bucket(62).first().unwrap().velocity, 90);
+        assert_eq!(m.view_note_count(), 3, "62..=64 每行一颗");
+        assert!(m.view_tick_length() > 0);
+
+        // 原始音符编辑后按 key 增量刷新合并视图。
+        m.insert_note(
+            62,
+            Note {
+                id: 77,
+                start_tick: 240,
+                end_tick: 300,
+                velocity: 50,
+                track: 0,
+            },
+        );
+        m.sync_region_views();
+        assert_eq!(m.view_bucket(62).len(), 2);
+        assert_eq!(m.notes[62].len(), 1, "权威桶只保留手工音符");
     }
 
     #[test]

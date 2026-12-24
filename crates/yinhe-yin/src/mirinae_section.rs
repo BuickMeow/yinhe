@@ -90,6 +90,8 @@ pub(crate) fn apply_mirinae_payload(model: &mut YinModel, payload: MirinaePayloa
         model.next_region_id = model.next_region_id.max(payload.next_region_id);
     }
     model.sync_next_region_id();
+    model.bump_region_revision();
+    model.rebuild_region_views();
     changed
 }
 

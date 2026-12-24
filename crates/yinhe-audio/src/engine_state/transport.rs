@@ -228,8 +228,8 @@ impl AudioEngine {
         // 游标直接定位到模型桶里第一个 start_tick >= 当前位置的音符。
         let tick = self.playback.current_tick;
         if let Some(model) = self.playback.yin_model.clone() {
-            for key in 0..KEY_COUNT {
-                self.playback.note_cursor[key] = model.notes[key].cursor_at(tick);
+            for (key, cursor) in self.playback.note_cursor.iter_mut().enumerate() {
+                *cursor = model.view_bucket(key as u8).cursor_at(tick);
             }
         } else {
             self.playback.note_cursor = [yinhe_types::NoteCursor::default(); KEY_COUNT];

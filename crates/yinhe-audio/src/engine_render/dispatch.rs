@@ -209,7 +209,7 @@ impl AudioEngine {
                 && !self.synth.cpu_synth.has_keyswitches()
         });
         for key in 0..yinhe_types::KEY_COUNT {
-            let bucket = &model.notes[key];
+            let bucket = model.view_bucket(key as u8);
             let mut cursor = self.playback.note_cursor[key];
 
             while let Some((nc, note)) = bucket.peek(cursor) {

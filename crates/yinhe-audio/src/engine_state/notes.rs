@@ -20,7 +20,10 @@ impl AudioEngine {
         };
         let mut out = Vec::new();
         for key in 0..KEY_COUNT {
-            for n in model.notes[key].range_including_long(tick, tick.saturating_add(1)) {
+            for n in model
+                .view_bucket(key as u8)
+                .range_including_long(tick, tick.saturating_add(1))
+            {
                 if n.start_tick >= tick {
                     continue;
                 }

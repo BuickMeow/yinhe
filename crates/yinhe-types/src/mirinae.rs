@@ -71,6 +71,11 @@ impl MirinaeRegion {
     pub fn note_slots(&self, ppq: u32) -> Vec<(u8, u32, u32)> {
         self.geometry.note_slots(ppq)
     }
+
+    /// 只展开指定音高键范围的音符区间。
+    pub fn note_slots_in_key_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
+        self.geometry.note_slots_in_range(ppq, key_lo, key_hi)
+    }
 }
 
 #[cfg(test)]

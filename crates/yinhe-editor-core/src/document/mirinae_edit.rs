@@ -41,6 +41,7 @@ impl Document {
         let mut region = MirinaeRegion::new(id, track, geometry, velocity);
         region.links = links;
         model.regions.insert(id, region.clone());
+        model.bump_region_revision();
         self.data.bump_revision();
         Some((
             id,
@@ -65,6 +66,7 @@ impl Document {
         }
         let model = Arc::make_mut(&mut self.data.model);
         model.regions.insert(updated.id, updated.clone());
+        model.bump_region_revision();
         self.data.bump_revision();
         Some(UndoAction::Regions(RegionDelta {
             before: vec![before],
@@ -89,6 +91,7 @@ impl Document {
     pub fn remove_region(&mut self, id: RegionId) -> Option<UndoAction> {
         let model = Arc::make_mut(&mut self.data.model);
         let before = model.regions.remove(&id)?;
+        model.bump_region_revision();
         self.data.bump_revision();
         Some(UndoAction::Regions(RegionDelta {
             before: vec![before],

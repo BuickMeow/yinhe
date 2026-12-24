@@ -223,7 +223,7 @@ fn build_note_index(
     progress: &mut impl FnMut(FlpExportProgress),
 ) -> Result<NoteIndex, FlpError> {
     let total_tracks = model.tracks.len();
-    let notes_total = u64::from(model.note_count).max(1);
+    let notes_total = model.view_note_count().max(1);
     let mut per_track: Vec<Vec<NoteRef>> = (0..total_tracks)
         .map(|i| {
             let midi = model
@@ -247,7 +247,8 @@ fn build_note_index(
         notes_done: 0,
         notes_total: notes_total.max(1),
     });
-    for (key, bucket) in model.notes.iter().enumerate() {
+    for key in 0..model.notes.len() {
+        let bucket = model.view_bucket(key as u8);
         for note in bucket.iter() {
             scanned += 1;
             if let Some(track_notes) = per_track.get_mut(note.track as usize) {

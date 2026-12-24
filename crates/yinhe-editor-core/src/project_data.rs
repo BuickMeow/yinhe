@@ -49,8 +49,15 @@ pub struct ProjectData {
 
 impl ProjectData {
     /// Bump the revision counter to invalidate GPU layer caches.
+    /// 同时增量刷新永久区域派生视图（无区域时仅比较计数，成本可忽略）。
     pub fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        let need_sync = !self.model.regions.is_empty()
+            || self.model.region_revision != self.model.region_views_region_revision;
+        if need_sync {
+            let model = Arc::make_mut(&mut self.model);
+            model.sync_region_views();
+        }
     }
 
     /// Per-key note revision counters from the model. Consumers compare these
@@ -181,7 +188,13 @@ impl ProjectData {
     ) -> Self {
         // 旧工程的音频片段只有秒域时间：打开时按当前 tempo 补一次 beat
         // 锚点，之后改 BPM 才会跟随。无音频片段时是 O(tracks) 空扫。
-        Arc::make_mut(&mut model).sync_audio_clip_beats();
+        {
+            let m = Arc::make_mut(&mut model);
+            m.sync_audio_clip_beats();
+            if !m.regions.is_empty() {
+                m.rebuild_region_views();
+            }
+        }
         let cover = project_file.cover.clone();
         let work_time_secs = model.meta.work_time_secs;
         Self {

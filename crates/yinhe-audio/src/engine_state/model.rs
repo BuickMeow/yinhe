@@ -130,8 +130,8 @@ impl AudioEngine {
         // 块末重定位：`<= current_tick` 的音符已经派发完，用 cursor_after
         // 跳过同一 tick 上的音符，避免块边界上的音符被重复触发。
         let tick = self.playback.current_tick;
-        for key in 0..KEY_COUNT {
-            self.playback.note_cursor[key] = yin_model.notes[key].cursor_after(tick);
+        for (key, cursor) in self.playback.note_cursor.iter_mut().enumerate() {
+            *cursor = yin_model.view_bucket(key as u8).cursor_after(tick);
         }
         self.playback.yin_model = Some(yin_model);
         self.sync_track_lc_routing();

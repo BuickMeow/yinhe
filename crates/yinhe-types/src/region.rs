@@ -384,6 +384,14 @@ impl Region {
     /// 非零环绕配对成区间；同音高行多个区间对应多颗音符。水平边界段（如快速
     /// 区域的上下封口）在该行并入区间，因此拖拽起终点的音高行也会被覆盖。
     pub fn note_slots(&self, ppq: u32) -> Vec<(u8, u32, u32)> {
+        self.note_slots_in_range(ppq, 0, MAX_KEY)
+    }
+
+    /// 只扫描 `key_lo..=key_hi` 的窗口版本，供视口渲染/导出按需取键。
+    pub fn note_slots_in_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
+        if key_lo > key_hi || self.contours.iter().all(|c| c.anchors.len() < 2) {
+            return Vec::new();
+        }
         let step = (f64::from(ppq.max(1)) / 16.0).max(0.5);
         let flattened: Vec<Vec<Pt>> = self
             .contours
@@ -409,9 +417,9 @@ impl Region {
         if !k_lo.is_finite() || !k_hi.is_finite() {
             return Vec::new();
         }
-        let lo = k_lo.floor().clamp(0.0, f64::from(MAX_KEY)) as i32;
-        let hi = k_hi.ceil().clamp(0.0, f64::from(MAX_KEY)) as i32;
-        if lo > hi {
+        let lo = k_lo.floor().max(f64::from(key_lo)) as i32;
+        let hi = k_hi.ceil().min(f64::from(key_hi)) as i32;
+        if lo > hi || lo > i32::from(key_hi) || hi < i32::from(key_lo) {
             return Vec::new();
         }
 
