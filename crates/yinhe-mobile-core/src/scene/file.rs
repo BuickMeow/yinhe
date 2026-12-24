@@ -566,14 +566,19 @@ pub fn open_midi(path: String) {
                     return;
                 }
                 // 只有真正应用新文档时才更新最近列表/清旧备份；恢复副本加载
-                // 不清备份，改为明确接管归属，留到正式保存成功或用户放弃。
-                if crate::autosave::is_autosave_path(&path_for_thread) {
-                    crate::autosave::adopt_restored(doc.doc_id);
+                // 不清备份，应用后再把备份归属明确接管给恢复文档，避免在
+                // adopt 与 apply 之间被占位文档的清理条件误判为过期备份。
+                let restored_doc_id = if crate::autosave::is_autosave_path(&path_for_thread) {
+                    Some(doc.doc_id)
                 } else {
                     crate::autosave::clear();
                     push_recent(&path_for_thread);
-                }
+                    None
+                };
                 apply_document(doc, 0.0);
+                if let Some(doc_id) = restored_doc_id {
+                    crate::autosave::adopt_restored(doc_id);
+                }
                 finish_load(token, Ok(()));
             }
             Err(e) => {
