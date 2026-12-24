@@ -2,11 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:yinhe_flutter/core/automation_index.dart';
 
 void main() {
-  final points = const [
-    Offset(10, 0.5),
-    Offset(40, 0.2),
-    Offset(100, 0.9),
-  ];
+  final points = const [Offset(10, 0.5), Offset(40, 0.2), Offset(100, 0.9)];
 
   test('lowerBoundTick / pointAtTick 命中与边界', () {
     expect(lowerBoundTick(points, 0), 0);

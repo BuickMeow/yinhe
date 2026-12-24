@@ -804,6 +804,8 @@ mixin _ShellBuild on _ShellBase {
                                                           _tool == 5,
                                                       deselectTick:
                                                           _amDeselectTick,
+                                                      cancelSignal:
+                                                          _amCancelTick,
                                                       onVelocityCommit:
                                                           _commitVelocityStroke,
                                                       onVelocityNoteCommit:

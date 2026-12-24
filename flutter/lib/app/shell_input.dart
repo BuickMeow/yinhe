@@ -821,6 +821,7 @@ mixin _ShellInput on _ShellBase {
     _dropLongPressDragState();
     _clearLongPressUi();
     _clearInsertStatus();
+    _amCancelTick.value++;
   }
 
   /// 外部命令（顶栏/侧栏/切轨/切工具/撤销/新建等）打断当前触摸序列。
@@ -843,6 +844,7 @@ mixin _ShellInput on _ShellBase {
     _clearLongPressUi();
     _clearInsertStatus();
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
+    _amCancelTick.value++;
   }
 
   /// 多指手势：双指轻点撤销。
@@ -869,6 +871,7 @@ mixin _ShellInput on _ShellBase {
     _pinchRebase = false;
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
     _clearLongPressUi();
+    _amCancelTick.value++;
     action();
     _readDocState();
   }

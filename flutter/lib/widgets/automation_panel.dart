@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:ffi/ffi.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../core/automation_index.dart';
@@ -47,6 +48,7 @@ class AutomationPanel extends StatefulWidget {
     required this.textureId,
     required this.pencilActive,
     required this.deselectTick,
+    required this.cancelSignal,
     required this.onVelocityCommit,
     required this.onVelocityNoteCommit,
     required this.velocityDrawEnabled,
@@ -95,6 +97,10 @@ class AutomationPanel extends StatefulWidget {
 
   /// 顶栏取消选区信号：变化时清空锚点选择。
   final int deselectTick;
+
+  /// 外部命令打断信号（顶栏/侧栏/切轨/切工具/撤销重做等）：变化时立即中止
+  /// 正在进行的 AM 拖动/长按/框选，避免松手后把旧目标写入新目标。
+  final ValueListenable<int> cancelSignal;
 
   /// 提交一笔力度绘制点 `(tick, velocity 1..127)`。
   final void Function(List<(double, double)> points) onVelocityCommit;
@@ -245,14 +251,26 @@ class _AutomationPanelState extends State<AutomationPanel>
   @override
   void initState() {
     super.initState();
+    widget.cancelSignal.addListener(_onExternalCancel);
     _lpTicker = createTicker(_onLpTick);
     _marqueeTicker = createTicker(_onMarqueeTick);
     _publishType();
   }
 
+  void _onExternalCancel() {
+    if (!mounted) {
+      return;
+    }
+    _cancelActiveInteraction();
+  }
+
   @override
   void didUpdateWidget(covariant AutomationPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.cancelSignal, widget.cancelSignal)) {
+      oldWidget.cancelSignal.removeListener(_onExternalCancel);
+      widget.cancelSignal.addListener(_onExternalCancel);
+    }
     // 顶栏切轨/取消选区/外部重载 lane 或撤销导致数据变化时，旧目标上的
     // 拖动/直线/框选必须取消，不能在新轨道/新 lane 松手后提交。
     final externalTargetChanged =
@@ -308,8 +326,7 @@ class _AutomationPanelState extends State<AutomationPanel>
   /// 撤销/重载/文档替换后：选中锚点若已不存在则从 UI 与 Rust 选区一起移除。
   void _reconcileSelectionWithLane() {
     final laneIdx = _laneIdx;
-    final points =
-        laneIdx == null || laneIdx >= widget.lanes.length
+    final points = laneIdx == null || laneIdx >= widget.lanes.length
         ? const <Offset>[]
         : widget.lanes[laneIdx].points;
     final valid = reconcileSelectedTicks(_selectedTicks, points);
@@ -436,6 +453,7 @@ class _AutomationPanelState extends State<AutomationPanel>
 
   @override
   void dispose() {
+    widget.cancelSignal.removeListener(_onExternalCancel);
     rust.setAutomationPanel(0, 0, 0, widget.activeTrack, _laneIdx ?? -1, 0);
     rust.setAutomationSelection(const []);
     rust.pushAutomationGhost(const []);

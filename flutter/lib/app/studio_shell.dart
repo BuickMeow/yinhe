@@ -122,6 +122,9 @@ abstract class _ShellBase extends State<StudioShell>
   /// 顶栏取消选区信号：AM 面板据此清空锚点选择。
   int _amDeselectTick = 0;
 
+  /// 外部命令打断信号：AM 面板监听并中止当前拖动/长按。
+  final ValueNotifier<int> _amCancelTick = ValueNotifier(0);
+
   /// AR 中点击进入 PR 的轨道（自动化栏/聚焦用）。
   int? _activeTrack;
 
@@ -908,6 +911,7 @@ class _StudioShellState extends _ShellBase
     _moveDashed.dispose();
     _lpIndicator.dispose();
     _overlay.dispose();
+    _amCancelTick.dispose();
     _sfRevision.dispose();
     _rulerLabels.dispose();
     _gridLines.dispose();
