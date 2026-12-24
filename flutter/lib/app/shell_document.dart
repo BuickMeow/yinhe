@@ -115,6 +115,7 @@ mixin _ShellDocument on _ShellBase {
       'name': '${_exportBaseName()}.wav',
       'mime': 'audio/wav',
       'ext': 'wav',
+      'tempPath': tmp,
     });
   }
 
@@ -163,6 +164,7 @@ mixin _ShellDocument on _ShellBase {
       'name': '${_exportBaseName()}.mid',
       'mime': 'audio/midi',
       'ext': 'mid',
+      'tempPath': tmp,
     });
   }
 
@@ -218,6 +220,7 @@ mixin _ShellDocument on _ShellBase {
       'name': '${_exportBaseName()}.$ext',
       'mime': isZip ? 'application/zip' : 'application/x-7z-compressed',
       'ext': ext,
+      'tempPath': tmp,
     });
   }
 
@@ -457,7 +460,8 @@ mixin _ShellDocument on _ShellBase {
       calloc.free(p);
     }
     _ensureSurface();
-    _rememberProject(path.split('/').last);
+    // 工程身份 = 私有副本路径；平台按它查找保存目标，不再按同名文件猜。
+    _rememberProject(path);
     if (!_archivePolling) {
       unawaited(_showLoadProgress());
     }
@@ -714,10 +718,15 @@ mixin _ShellDocument on _ShellBase {
       completer = Completer<bool>();
       _saveCompleter = completer;
     }
+    final projectPath = rust.takeString(rust.currentPath());
     try {
+      // 绑定当前工程身份与本次独立暂存文件：平台不会改用刚选中但未确认的
+      // 其它文件 URI，也不会复用上一次保存的临时文件。
       await _channel.invokeMethod<void>('saveProject', {
         'name': name,
         'saveAs': saveAs,
+        'projectPath': projectPath,
+        'tempPath': tmp,
       });
     } catch (_) {
       rust.saveProjectAbort();
@@ -757,9 +766,14 @@ mixin _ShellDocument on _ShellBase {
     _startOpenPath(item.path);
   }
 
-  /// 按文件名恢复工程 SAF uri（最近列表打开 .yin 后可直接覆盖保存）。
-  void _rememberProject(String name) {
-    _channel.invokeMethod<void>('rememberProject', {'name': name});
+  /// 同步当前工程身份（私有副本路径）到平台；空串表示新建工程。
+  /// 平台按路径查保存目标，且不得把未确认的待打开文件当成当前目标。
+  @override
+  void _rememberProject(String path) {
+    _channel.invokeMethod<void>('rememberProject', {
+      'path': path,
+      'name': path.split('/').last,
+    });
   }
 
   /// 读取歌曲标题（meta.name）。

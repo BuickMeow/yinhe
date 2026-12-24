@@ -22,6 +22,7 @@ import io.flutter.view.TextureRegistry
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -90,23 +91,59 @@ class MainActivity : FlutterActivity() {
         onSize = { w, h -> nativeSetAutomationSize(w, h) },
     )
 
-    /** 当前工程的 SAF uri（“保存工程”直接覆盖；另存为/打开时更新）。 */
-    private var lastProjectUri: android.net.Uri? = null
+    /**
+     * 每次保存绑定到当前工程身份（Dart 传入的私有副本路径或空串=新工程）。
+     * 保存目标 URI 按工程身份持久化，不再维护全局“最后打开的文件”：待打开
+     * 的 B 在确认/加载前绝不改动当前工程 A 的保存目标。
+     */
+    private var newProjectUri: Uri? = null
 
-    /** 主页导出：当前等待保存的临时文件扩展名（wav/mid）。 */
+    /** 待完成的工程保存（另存为/首次保存选择位置后沿用同一身份与暂存文件）。 */
+    private var pendingSaveKey: String = ""
+    private var pendingSaveTempPath: String = ""
+    private var pendingSaveName: String = "Untitled"
+
+    /** 主页导出：当前等待保存的临时文件路径（扩展名仅用于兼容旧事件）。 */
+    private var pendingExportTempPath: String = ""
     private var pendingExportExt: String = ""
 
-    /** 持久化的工程 uri（按文件名），供最近列表打开后直接覆盖保存。 */
+    /** 持久化的保存目标（按工程身份路径索引，避免同名工程/同名标题混淆）。 */
     private val prefs by lazy { getSharedPreferences("yinhe", MODE_PRIVATE) }
 
-    private fun rememberUri(name: String, uri: android.net.Uri) {
-        lastProjectUri = uri
-        prefs.edit().putString("uri:$name", uri.toString()).apply()
+    private fun targetPrefKey(path: String): String = "target:$path"
+
+    /** 为某工程身份记住保存目标；空身份只属于当前新工程（内存保存）。 */
+    private fun rememberTarget(key: String, uri: Uri) {
+        if (key.isEmpty()) {
+            newProjectUri = uri
+        } else {
+            prefs.edit().putString(targetPrefKey(key), uri.toString()).apply()
+        }
     }
 
-    private fun restoreUri(name: String) {
-        val saved = prefs.getString("uri:$name", null) ?: return
-        lastProjectUri = runCatching { android.net.Uri.parse(saved) }.getOrNull()
+    private fun targetFor(key: String): Uri? {
+        if (key.isEmpty()) {
+            return newProjectUri
+        }
+        val saved = prefs.getString(targetPrefKey(key), null) ?: return null
+        return runCatching { Uri.parse(saved) }.getOrNull()
+    }
+
+    private fun forgetTarget(key: String) {
+        if (key.isEmpty()) {
+            newProjectUri = null
+        } else {
+            prefs.edit().remove(targetPrefKey(key)).apply()
+        }
+    }
+
+    /** Dart 切换/新建工程身份：清掉上一个新工程的保存目标，避免误覆盖。 */
+    private fun rememberProjectPath(path: String) {
+        if (path.isNotEmpty() && targetFor(path) == null) {
+            // 旧的按文件名 URI 映射不再沿用；该工程首次保存会重新选择位置。
+            Log.i(TAG, "打开工程无显式保存目标，首次保存将重新选择位置")
+        }
+        newProjectUri = null
     }
 
     /** 与 Dart 的桥（双向：Dart 请求 + 文件选择结果回传）。 */
@@ -262,10 +299,11 @@ class MainActivity : FlutterActivity() {
                     }
                     "exportTempPath" -> {
                         val ext = call.argument<String>("ext")
+                        // 每次保存/导出独立暂存，避免并发或取消后重试互相覆盖。
                         val file = if (ext.isNullOrBlank()) {
-                            File(filesDir, EXPORT_TMP)
+                            File(filesDir, "export_${System.nanoTime()}.yin")
                         } else {
-                            File(filesDir, "export_tmp.$ext")
+                            File(filesDir, "export_tmp_${System.nanoTime()}.$ext")
                         }
                         result.success(file.absolutePath)
                     }
@@ -275,22 +313,33 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "rememberProject" -> {
-                        val name = call.argument<String>("name")
-                        if (name != null) restoreUri(name)
+                        val path = call.argument<String>("path")
+                            ?: call.argument<String>("name") ?: ""
+                        rememberProjectPath(path)
                         result.success(null)
                     }
                     "saveProject" -> {
                         val saveAs = call.argument<Boolean>("saveAs") ?: false
                         val name = call.argument<String>("name") ?: "Untitled"
-                        val uri = lastProjectUri
-                        if (!saveAs && uri != null) {
-                            // 覆盖当前工程文件；失败则退回另存为。
-                            // 复制在后台：几十 MB 的工程不能阻塞主线程，先立即返回 result。
-                            copyTempToAsync(uri, "", name, "saveProject") { ok ->
+                        val projectPath = call.argument<String>("projectPath") ?: ""
+                        val tempPath = call.argument<String>("tempPath")
+                            ?: File(filesDir, EXPORT_TMP).absolutePath
+                        pendingSaveKey = projectPath
+                        pendingSaveName = name
+                        pendingSaveTempPath = tempPath
+                        val uri = if (saveAs) null else targetFor(projectPath)
+                        if (uri != null) {
+                            // 覆盖当前工程的 SAF 文件；失败会先恢复原件再退回另存为。
+                            copyTempToAsync(
+                                tempPath, uri, name, "saveProject",
+                                protectOriginal = true, requireBackup = true,
+                                mirrorTo = projectPath,
+                            ) { ok ->
                                 if (ok) {
                                     methodChannel?.invokeMethod("onProjectSaved", "ok")
                                 } else {
-                                    lastProjectUri = null
+                                    // 原目标可能已不可用：清掉映射，让用户另选位置。
+                                    forgetTarget(projectPath)
                                     openSavePicker(name)
                                 }
                             }
@@ -304,7 +353,10 @@ class MainActivity : FlutterActivity() {
                         val mime = call.argument<String>("mime")
                             ?: "application/octet-stream"
                         val ext = call.argument<String>("ext") ?: ""
+                        val tempPath = call.argument<String>("tempPath")
+                            ?: File(filesDir, if (ext.isEmpty()) EXPORT_TMP else "export_tmp.$ext").absolutePath
                         pendingExportExt = ext
+                        pendingExportTempPath = tempPath
                         openExportPicker(name, mime)
                         result.success(null)
                     }
@@ -544,19 +596,25 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * 把导出的临时文件（ext 决定文件名）复制到用户选择的 uri。
-     * 复制必须在后台：工程/导出文件可能几十 MB～GB，同步复制会让主线程 ANR。
+     * 把导出的临时文件复制到用户选择的 uri。复制必须在后台。
+     *
+     * `protectOriginal`：覆盖既有工程时先把原内容流式备份到私有目录；写入中途
+     * 失败则尝试用备份恢复原件（恢复失败保留备份），绝不能先截断原件却没有退路。
+     * `mirrorTo`：成功后把最新内容同步回工程私有副本（最近列表/再次打开用），
+     * 仅允许写应用私有目录。
      * onDone 已切回主线程，调用方可以安全地发 channel 事件/弹选择器。
      */
     private fun copyTempToAsync(
+        srcPath: String,
         uri: Uri,
-        ext: String,
         name: String,
         kind: String,
+        protectOriginal: Boolean,
+        requireBackup: Boolean = false,
+        mirrorTo: String = "",
         onDone: (Boolean) -> Unit,
     ) {
-        val fileName = if (ext.isBlank()) EXPORT_TMP else "export_tmp.$ext"
-        val src = File(filesDir, fileName)
+        val src = File(srcPath)
         if (!src.exists()) {
             Log.e(TAG, "导出临时文件不存在: ${src.absolutePath}")
             onDone(false)
@@ -565,27 +623,139 @@ class MainActivity : FlutterActivity() {
         fileIo.execute {
             val total = src.length()
             postEvent("onCopyStart", mapOf("kind" to kind, "name" to name, "total" to total))
-            val ok = runCatching {
-                // 必须显式用 "wt"：部分 SAF provider 的默认 "w" 不截断旧文件，
-                // 新工程比旧工程短时会把旧文件尾部残留成 mixer/audio 伪段。
-                val output = contentResolver.openOutputStream(uri, "wt")
-                    ?: return@runCatching false
-                output.use { dst ->
-                    src.inputStream().use { srcStream ->
-                        copyChunked(srcStream, dst, progressEmitter(kind, name, total))
-                    }
-                }
-                true
-            }.getOrElse { e ->
-                Log.e(TAG, "复制临时文件失败: $e")
+            var backup: File? = null
+            var backupReady = true
+            if (protectOriginal) {
+                val result = backupOriginal(uri, requireBackup)
+                backupReady = result.first
+                backup = result.second
+            }
+            val ok = if (!backupReady) {
+                Log.e(TAG, "无法读取原文件，取消覆盖以保护原工程: $uri")
                 false
+            } else {
+                runCatching {
+                    // 必须显式用 "wt"：部分 SAF provider 的默认 "w" 不截断旧文件，
+                    // 新工程比旧工程短时会把旧文件尾部残留成 mixer/audio 伪段。
+                    val output = contentResolver.openOutputStream(uri, "wt")
+                        ?: return@runCatching false
+                    output.use { dst ->
+                        src.inputStream().use { srcStream ->
+                            copyChunked(srcStream, dst, progressEmitter(kind, name, total))
+                        }
+                    }
+                    true
+                }.getOrElse { e ->
+                    Log.e(TAG, "复制临时文件失败: $e")
+                    false
+                }
+            }
+            if (ok) {
+                backup?.delete()
+                if (mirrorTo.isNotEmpty()) {
+                    mirrorPrivateCopy(mirrorTo, src)
+                }
+            } else if (protectOriginal) {
+                restoreOriginal(uri, backup)
             }
             mainHandler.post { onDone(ok) }
         }
     }
 
+    /** 覆盖前把目标文件备份到私有目录；返回 (是否可继续, 备份文件)。 */
+    private fun backupOriginal(uri: Uri, requireBackup: Boolean): Pair<Boolean, File?> {
+        val input = runCatching { contentResolver.openInputStream(uri) }.getOrNull()
+        if (input == null) {
+            // 覆盖既有目标时必须先能读到原件，否则不能确认原内容会被保护。
+            return if (requireBackup) Pair(false, null) else Pair(true, null)
+        }
+        val dir = File(filesDir, "save_backups")
+        if (!dir.exists() && !dir.mkdirs()) {
+            runCatching { input.close() }
+            return Pair(false, null)
+        }
+        val backup = File(dir, "backup_${System.nanoTime()}.bak")
+        return try {
+            input.use { src ->
+                backup.outputStream().use { dst -> copyChunked(src, dst) {} }
+            }
+            Pair(true, backup)
+        } catch (e: Throwable) {
+            Log.e(TAG, "备份原工程失败: $e")
+            backup.delete()
+            Pair(false, null)
+        }
+    }
+
+    /** 写入失败后恢复原件；恢复失败时保留备份供人工/后续恢复。 */
+    private fun restoreOriginal(uri: Uri, backup: File?) {
+        if (backup == null || !backup.exists()) {
+            return
+        }
+        val restored = runCatching {
+            val output = contentResolver.openOutputStream(uri, "wt") ?: return@runCatching false
+            output.use { dst ->
+                backup.inputStream().use { src -> copyChunked(src, dst) {} }
+            }
+            true
+        }.getOrElse { e ->
+            Log.e(TAG, "恢复原工程失败: $e")
+            false
+        }
+        if (restored) {
+            backup.delete()
+            Log.i(TAG, "覆盖保存失败，已恢复原工程")
+        } else {
+            Log.e(TAG, "恢复原工程失败，备份保留在 ${backup.absolutePath}")
+        }
+    }
+
+    /** 保存成功后同步更新工程私有副本（只写 filesDir 内路径）。 */
+    private fun mirrorPrivateCopy(key: String, src: File) {
+        if (key.isEmpty() || !src.isFile) {
+            return
+        }
+        val dest = File(key)
+        val root = runCatching { filesDir.canonicalPath }.getOrNull() ?: return
+        val destPath = runCatching { dest.canonicalPath }.getOrNull() ?: return
+        if (!destPath.startsWith(root + File.separator)) {
+            return
+        }
+        val srcPath = runCatching { src.canonicalPath }.getOrNull() ?: return
+        if (destPath == srcPath) {
+            return
+        }
+        val tmp = File(dest.parentFile, dest.name + ".save.tmp")
+        runCatching {
+            dest.parentFile?.mkdirs()
+            src.inputStream().use { input ->
+                tmp.outputStream().use { out -> copyChunked(input, out) {} }
+            }
+            if (dest.exists() && !dest.delete()) {
+                error("无法替换旧私有副本")
+            }
+            if (!tmp.renameTo(dest)) {
+                error("无法写入私有副本")
+            }
+        }.onFailure { e ->
+            tmp.delete()
+            Log.e(TAG, "同步工程私有副本失败($destPath): $e")
+        }
+    }
+
+    /** 外部文件导入私有目录的唯一目标：源 URI 哈希目录 + 原文件名，避免同名覆盖。 */
+    private fun importDest(uri: Uri, name: String): File {
+        val safe = name.replace(Regex("[/\\\\\\u0000]"), "_").ifEmpty { "picked.bin" }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(uri.toString().toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            .take(16)
+        return File(File(File(filesDir, "imports"), digest), safe)
+    }
+
     /**
-     * 把 SAF uri 复制进私有目录（后台）。
+     * 把 SAF uri 复制进私有目录（后台），并落到按源身份隔离的目录。
+     * 先写临时文件再原子改名：失败不会覆盖已有副本，也不会留下半截文件。
      * 主线程只负责取名字/校验；复制完再回主线程做权限记忆与事件上报。
      */
     private fun copyPickedAsync(
@@ -597,21 +767,29 @@ class MainActivity : FlutterActivity() {
         fileIo.execute {
             val total = querySize(uri)
             postEvent("onCopyStart", mapOf("kind" to kind, "name" to name, "total" to total))
-            val dest = File(filesDir, name)
+            val dest = importDest(uri, name)
+            val tmp = File(dest.parentFile, dest.name + ".tmp")
             val ok = runCatching {
+                dest.parentFile?.mkdirs()
                 val input = contentResolver.openInputStream(uri)
                     ?: return@runCatching false
                 input.use { src ->
-                    dest.outputStream().use { dst ->
+                    tmp.outputStream().use { dst ->
                         copyChunked(src, dst, progressEmitter(kind, name, total))
                     }
                 }
+                if (dest.exists() && !dest.delete()) {
+                    error("无法替换旧副本")
+                }
+                if (!tmp.renameTo(dest)) {
+                    error("无法写入副本")
+                }
                 true
             }.getOrElse { e ->
+                tmp.delete()
                 Log.e(TAG, "复制所选文件失败: $e")
                 false
             }
-            // 失败时不删 dest：与旧行为一致（旧实现截断后中途失败也留下部分文件）。
             mainHandler.post { onDone(if (ok) dest.absolutePath else null) }
         }
     }
@@ -646,6 +824,8 @@ class MainActivity : FlutterActivity() {
                         return@copyPickedAsync
                     }
                     // .yin 工程记住原 uri（含持久权限），供“保存工程”直接覆盖。
+                    // 只按这个私有副本路径登记，不改变当前工程的保存目标：
+                    // 未确认/加载失败时 A 仍然保存到 A 的原位置。
                     // 这些都在复制完成后回主线程执行。
                     if (path.lowercase().endsWith(".yin")) {
                         runCatching {
@@ -655,7 +835,7 @@ class MainActivity : FlutterActivity() {
                                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                             )
                         }
-                        rememberUri(path.substringAfterLast('/'), uri)
+                        rememberTarget(path, uri)
                     }
                     // 不在这里直接加载：Dart 先检查“未保存修改/同一文件”，
                     // 再通过 FFI 发起加载，避免覆盖当前工程时没有确认。
@@ -690,10 +870,17 @@ class MainActivity : FlutterActivity() {
                     return
                 }
                 // displayName 仍在主线程取：后台只做字节复制。
-                val name = displayName(uri) ?: "Untitled.yin"
-                copyTempToAsync(uri, "", name, "saveProject") { ok ->
+                val name = displayName(uri) ?: pendingSaveName.ifEmpty { "Untitled.yin" }
+                val key = pendingSaveKey
+                val tempPath = pendingSaveTempPath.ifEmpty {
+                    File(filesDir, EXPORT_TMP).absolutePath
+                }
+                copyTempToAsync(
+                    tempPath, uri, name, "saveProject",
+                    protectOriginal = true, mirrorTo = key,
+                ) { ok ->
                     if (ok) {
-                        rememberUri(name, uri)
+                        rememberTarget(key, uri)
                         runCatching {
                             contentResolver.takePersistableUriPermission(
                                 uri,
@@ -710,7 +897,16 @@ class MainActivity : FlutterActivity() {
             REQ_SAVE_EXPORT -> {
                 val uri = data?.data ?: return
                 val name = displayName(uri) ?: "export"
-                copyTempToAsync(uri, pendingExportExt, name, "saveExport") { ok ->
+                val tempPath = pendingExportTempPath.ifEmpty {
+                    File(
+                        filesDir,
+                        if (pendingExportExt.isEmpty()) EXPORT_TMP
+                        else "export_tmp.${pendingExportExt}",
+                    ).absolutePath
+                }
+                copyTempToAsync(
+                    tempPath, uri, name, "saveExport", protectOriginal = false,
+                ) { ok ->
                     // 导出复制失败保持旧行为：只 log（在后台已记录）。
                     if (ok) {
                         methodChannel?.invokeMethod("onExportSaved", name)

@@ -170,6 +170,7 @@ mixin _ShellCore on _ShellBase {
       return;
     }
     rust.newProject();
+    _rememberProject('');
     rust.setViewMode(kViewArrangement);
     rust.setDisplayTrack(-1);
     rust.setGrayOtherTracks(0);

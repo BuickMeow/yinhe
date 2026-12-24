@@ -579,6 +579,7 @@ abstract class _ShellBase extends State<StudioShell>
   Future<bool> _confirmReplace();
   Future<void> _restoreAutosaveIfAny();
   Future<void> _handlePickedFile(String path);
+  void _rememberProject(String path);
   void _selectEditTrack(int track);
   void _selectTool(int tool);
   void _selectQuickTool(int tool);

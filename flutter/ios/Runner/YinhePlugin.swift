@@ -82,15 +82,19 @@ final class YinhePlugin: NSObject, FlutterPlugin {
     case "saveProject":
       files.saveProject(
         name: args?["name"] as? String ?? "Untitled",
-        saveAs: args?["saveAs"] as? Bool ?? false)
+        saveAs: args?["saveAs"] as? Bool ?? false,
+        key: args?["projectPath"] as? String ?? "",
+        tempPath: args?["tempPath"] as? String ?? "")
       result(nil)
     case "saveExport":
       files.saveExport(
         name: args?["name"] as? String ?? "export",
-        ext: args?["ext"] as? String ?? "")
+        ext: args?["ext"] as? String ?? "",
+        tempPath: args?["tempPath"] as? String ?? "")
       result(nil)
     case "rememberProject":
-      files.rememberProject(name: args?["name"] as? String ?? "")
+      files.rememberProject(
+        path: args?["path"] as? String ?? args?["name"] as? String ?? "")
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
