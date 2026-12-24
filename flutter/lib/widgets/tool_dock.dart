@@ -6,8 +6,8 @@ import '../l10n/app_localizations.dart';
 
 /// 左下/右下浮动工具坞：当前工具一个按钮，点开选择。
 ///
-/// 工具坞只负责“创建/擦除”模式；选框、移动、缩放和双指导航由全局手势
-/// 层处理，因此这里不出现“选择”工具。
+/// 提供 PR 全部工具入口：选择、手形、铅笔、刷子、橡皮、直线；选择/手形
+/// 不能被省略，否则选框控制点和 AM 力度 marker 拖动将无法触达。
 class ToolDock extends StatelessWidget {
   const ToolDock({
     super.key,
@@ -22,6 +22,8 @@ class ToolDock extends StatelessWidget {
 
   String _label(AppLocalizations l, int tool) {
     return switch (tool) {
+      0 => l.toolSelect,
+      1 => l.toolHand,
       2 => l.toolPencil,
       3 => l.toolEraser,
       4 => l.toolBrush,

@@ -98,6 +98,8 @@ mixin _ShellCore on _ShellBase {
       }
     });
     _pushTool();
+    // 切到选择工具后需要一帧刷新选框控制点/AM 力度 marker 可拖状态。
+    _wake();
   }
 
   /// 量化档位同步给 Rust（只作用于当前视图：解析与写入都在 Rust）。
