@@ -18,7 +18,7 @@ const INTERVAL_SECS: u64 = 300;
 struct Session {
     last_run: Option<Instant>,
     in_flight: bool,
-    rx: Option<Receiver<Result<(), String>>>,
+    rx: Option<Receiver<Result<u64, String>>>,
 }
 
 fn session() -> &'static Mutex<Session> {
@@ -101,10 +101,47 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// 手工保存已确认且文档干净：后台自动保存空闲时立即清理备份，写盘中的
+/// 结果完成后再按文档实际状态决定（见 [`poll_result`]）。
+pub fn on_saved_clean() {
+    let in_flight = session()
+        .lock()
+        .map(|s| s.in_flight || s.rx.is_some())
+        .unwrap_or(true);
+    if !in_flight {
+        clear();
+    }
+}
+
 /// Dart 每约 1 秒调用一次：回收结果并按间隔触发。
 pub fn tick() {
     poll_result();
+    cleanup_if_document_clean();
     trigger();
+}
+
+/// 自动保存空闲且当前文档确实干净时，清理残留备份。
+///
+/// 文档被后台任务借走（`document == None`）时不能当作干净文档清理。
+fn cleanup_if_document_clean() {
+    let idle = session()
+        .lock()
+        .map(|s| !s.in_flight && s.rx.is_none())
+        .unwrap_or(false);
+    if !idle {
+        return;
+    }
+    let clean = crate::scene::scene()
+        .lock()
+        .ok()
+        .and_then(|s| s.document.as_ref().map(|d| !d.is_dirty()))
+        .unwrap_or(false);
+    if !clean {
+        return;
+    }
+    if dir().is_some_and(|d| d.exists()) {
+        clear();
+    }
 }
 
 fn poll_result() {
@@ -128,18 +165,37 @@ fn poll_result() {
         s.rx = None;
         s.in_flight = false;
     }
-    if let Err(e) = result {
-        log::warn!("[autosave] 失败: {e}");
-        return;
-    }
-    // 若期间用户已经手工保存（文档不再脏），备份没有意义，删掉。
-    let dirty = crate::scene::scene()
-        .lock()
-        .ok()
-        .and_then(|s| s.document.as_ref().map(|d| d.is_dirty()))
-        .unwrap_or(false);
-    if !dirty {
+    let finished_doc_id = match result {
+        Ok(doc_id) => doc_id,
+        Err(e) => {
+            log::warn!("[autosave] 失败: {e}");
+            return;
+        }
+    };
+    // 任务借走文档（槽位空）时不能判定干净，保留备份等后续 tick 再查。
+    // 自动保存完成后才确认：同一文档仍脏则保留（保存期间有新修改）；
+    // 已换文档或确实干净则删除过期备份。
+    let clear_backup = match crate::scene::scene().lock() {
+        Ok(s) => should_clear_backup(s.document.as_ref(), finished_doc_id),
+        Err(_) => false,
+    };
+    if clear_backup {
         clear();
+    }
+}
+
+/// 自动保存完成后的备份清理判定。
+///
+/// - 文档被后台任务借走（`None`）：无法判定，保留备份等后续 tick；
+/// - 仍是同一文档且脏：保留（保存期间有新修改）；
+/// - 同一文档已干净，或已换成另一文档：删除过期备份。
+fn should_clear_backup(
+    document: Option<&yinhe_editor_core::Document>,
+    finished_doc_id: u64,
+) -> bool {
+    match document {
+        Some(doc) => doc.doc_id != finished_doc_id || !doc.is_dirty(),
+        None => false,
     }
 }
 
@@ -204,7 +260,7 @@ fn trigger() {
         .name("yinhe-autosave".into())
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> Result<u64, String> {
                 std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {e}"))?;
                 let path_str = tmp.to_string_lossy().to_string();
                 yinhe_yin::save_yin_with_files_progress(
@@ -227,7 +283,7 @@ fn trigger() {
                 let mp = manifest_path().ok_or("无私有目录")?;
                 std::fs::write(&mp, manifest.to_string())
                     .map_err(|e| format!("写 manifest 失败: {e}"))?;
-                Ok(())
+                Ok(doc_id)
             })();
             let _ = tx.send(result);
         });
@@ -239,5 +295,41 @@ fn trigger() {
     }
     if let Ok(mut s) = session().lock() {
         s.rx = Some(rx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_clear_backup;
+    use yinhe_editor_core::Document;
+
+    /// 自动保存完成时：文档被后台任务借走（None）不能误删备份；仍脏保留，
+    /// 干净或已换文档才清理。
+    #[test]
+    fn autosave_cleanup_respects_borrowed_dirty_and_switched_documents() {
+        let mut doc = Document::empty_new_project();
+        let doc_id = doc.doc_id;
+        assert!(
+            !should_clear_backup(None, doc_id),
+            "文档被后台任务借走时不能按干净处理删备份"
+        );
+
+        doc.mark_loaded();
+        assert!(doc.is_dirty());
+        assert!(
+            !should_clear_backup(Some(&doc), doc_id),
+            "保存期间仍有修改时应保留备份"
+        );
+        assert!(
+            should_clear_backup(Some(&doc), doc_id.wrapping_add(1)),
+            "自动保存属于已替换的旧文档时应清理过期备份"
+        );
+
+        doc.mark_saved();
+        assert!(!doc.is_dirty());
+        assert!(
+            should_clear_backup(Some(&doc), doc_id),
+            "同一文档保存干净后应清理备份"
+        );
     }
 }

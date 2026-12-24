@@ -720,6 +720,7 @@ mixin _ShellDocument on _ShellBase {
         'saveAs': saveAs,
       });
     } catch (_) {
+      rust.saveProjectAbort();
       _savingTimer?.cancel();
       _savingTimer = null;
       if (mounted) {

@@ -323,6 +323,10 @@ final ActionDart markSaved = bridge.lookupFunction<ActionNative, ActionDart>(
   'yinhe_mark_saved',
 );
 
+/// 平台保存取消/失败：丢弃待确认的保存请求。
+final ActionDart saveProjectAbort = bridge
+    .lookupFunction<ActionNative, ActionDart>('yinhe_save_project_abort');
+
 typedef DocStateNative = ffi.Int32 Function(ffi.Pointer<ffi.Int32>);
 typedef DocStateDart = int Function(ffi.Pointer<ffi.Int32>);
 

@@ -337,6 +337,7 @@ mixin _ShellCore on _ShellBase {
       return;
     }
     if (call.method == 'onProjectSaveCancelled') {
+      rust.saveProjectAbort();
       _savingTimer?.cancel();
       _savingTimer = null;
       if (_saving) {
@@ -346,6 +347,7 @@ mixin _ShellCore on _ShellBase {
       return;
     }
     if (call.method == 'onProjectSaveFailed') {
+      rust.saveProjectAbort();
       _savingTimer?.cancel();
       _savingTimer = null;
       if (_saving) {
@@ -376,11 +378,21 @@ mixin _ShellCore on _ShellBase {
           _sfRevision.value++;
         }
       case 'onProjectSaved':
-        rust.markSaved();
+        // 只确认发起保存时绑定的请求；重复/过期回调或切文档后返回 0。
+        final confirmed = rust.markSaved();
         _loadSongTitle();
         _readDocState();
-        _flashSaved();
-        _finishSaveWait(true);
+        if (confirmed == 1) {
+          _flashSaved();
+          _finishSaveWait(true);
+        } else {
+          _savingTimer?.cancel();
+          _savingTimer = null;
+          if (_saving) {
+            setState(() => _saving = false);
+          }
+          _finishSaveWait(false);
+        }
       case 'onExportSaved':
         showSnack(context, '${l.exportDone}：$path');
     }

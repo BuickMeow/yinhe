@@ -166,6 +166,7 @@ pub fn open_archive_entry(index: usize) -> i32 {
                     if !load_current(token) {
                         return;
                     }
+                    crate::autosave::clear();
                     push_recent(&archive.path().display().to_string());
                     apply_document(doc, 0.0);
                     finish_load(token, Ok(()));
@@ -307,11 +308,26 @@ pub fn load_status_json() -> String {
     )
 }
 
+/// 一次保存请求：发起时绑定文档身份、历史标记与混音版本，
+/// 平台最终确认成功后才按它落定（防保存期间编辑、切文档、重复回调误标）。
+#[derive(Clone)]
+struct SaveRequest {
+    doc_id: u64,
+    marker: Option<u64>,
+    mixer_revision: u64,
+    /// 临时文件路径（平台保存成功后写入文档路径）。
+    path: String,
+}
+
 /// 保存进度：0=空闲 1=保存中 2=完成 3=失败。
 struct SaveStatus {
     state: u8,
     progress: f32,
     error: String,
+    /// 最近一次发起的保存令牌，过期线程不得覆盖本次进度/状态。
+    token: u64,
+    /// 已发起、平台尚未确认或取消的保存请求。
+    pending: Option<SaveRequest>,
 }
 
 static SAVE_STATUS: OnceLock<Mutex<SaveStatus>> = OnceLock::new();
@@ -322,6 +338,8 @@ fn save_slot() -> &'static Mutex<SaveStatus> {
             state: 0,
             progress: 0.0,
             error: String::new(),
+            token: 0,
+            pending: None,
         })
     })
 }
@@ -353,7 +371,8 @@ pub fn save_project_start(path: String) -> i32 {
     // 保存前在 UI 线程生成快照：把编辑态（静音/独奏、每通道音色库覆盖、
     // 映射）同步回持久化结构；移动端不编辑混音台，但会原样保留从桌面
     // 工程读到的 mixer 段，避免跨端另存时丢失。
-    let (model, project_file, mapping_file, mixer) = {
+    // 同时绑定文档身份与本快照对应的历史/混音版本。
+    let (model, project_file, mapping_file, mixer, doc_id, marker, mixer_revision) = {
         let Ok(mut s) = scene().lock() else {
             return 0;
         };
@@ -369,20 +388,31 @@ pub fn save_project_start(path: String) -> i32 {
             doc.data.project_file.clone(),
             doc.data.mapping_file.clone(),
             doc.mixer.clone(),
+            doc.doc_id,
+            doc.undo_marker(),
+            doc.mixer_revision,
         )
     };
 
-    {
+    let token = {
         let Ok(mut st) = save_slot().lock() else {
             return 0;
         };
         if st.state == 1 {
             return 0;
         }
+        st.token = st.token.wrapping_add(1);
         st.state = 1;
         st.progress = 0.0;
         st.error.clear();
-    }
+        st.pending = Some(SaveRequest {
+            doc_id,
+            marker,
+            mixer_revision,
+            path: path.clone(),
+        });
+        st.token
+    };
     let path_for_thread = path.clone();
     let spawn = std::thread::Builder::new()
         .name("yinhe-save-project".into())
@@ -405,6 +435,8 @@ pub fn save_project_start(path: String) -> i32 {
                     };
                     let next = start + (end - start) * p.fraction.clamp(0.0, 1.0);
                     if let Ok(mut st) = save_slot().lock()
+                        && st.token == token
+                        && st.state == 1
                         && next > st.progress
                     {
                         st.progress = next;
@@ -414,17 +446,18 @@ pub fn save_project_start(path: String) -> i32 {
             let Ok(mut st) = save_slot().lock() else {
                 return;
             };
+            // 过期线程（已被新一次保存取代）不能改写当前状态。
+            if st.token != token {
+                return;
+            }
             match result {
+                // 这里只表示临时文件已写好；文档路径和已保存标记要等
+                // 平台最终确认成功（mark_saved）。
                 Ok(()) => {
-                    if let Ok(mut s) = scene().lock()
-                        && let Some(doc) = s.document.as_mut()
-                    {
-                        doc.file_path = Some(path_for_thread.clone());
-                    }
                     st.state = 2;
                     st.progress = 1.0;
                     st.error.clear();
-                    log::info!("工程已导出: {path_for_thread}");
+                    log::info!("工程临时文件已就绪: {path_for_thread}");
                 }
                 Err(e) => {
                     st.state = 3;
@@ -434,12 +467,32 @@ pub fn save_project_start(path: String) -> i32 {
             }
         });
     if let Err(e) = spawn {
-        if let Ok(mut st) = save_slot().lock() {
+        if let Ok(mut st) = save_slot().lock()
+            && st.token == token
+        {
             st.state = 3;
             st.error = format!("保存线程创建失败: {e}");
+            st.pending = None;
         }
         return 0;
     }
+    1
+}
+
+/// 平台保存取消或失败：丢弃待确认请求，不改文档路径与已保存标记。
+/// 返回 1 表示已回到可重新保存的空闲状态。
+pub fn save_project_abort() -> i32 {
+    let Ok(mut st) = save_slot().lock() else {
+        return 0;
+    };
+    if st.state == 1 {
+        // 临时文件仍在写盘，后台线程完成后仍需平台成功回调确认。
+        return 0;
+    }
+    st.state = 0;
+    st.progress = 0.0;
+    st.error.clear();
+    st.pending = None;
     1
 }
 
@@ -495,6 +548,12 @@ pub fn open_midi(path: String) {
                 if !load_current(token) {
                     return;
                 }
+                // 只有真正应用新文档时才更新最近列表/清旧备份；恢复副本加载
+                // 不清备份，留到正式保存成功或用户明确放弃。
+                if !crate::autosave::is_autosave_path(&path_for_thread) {
+                    crate::autosave::clear();
+                    push_recent(&path_for_thread);
+                }
                 apply_document(doc, 0.0);
                 finish_load(token, Ok(()));
             }
@@ -548,20 +607,16 @@ fn load_document(path: &str, token: u64) -> Result<Document, String> {
     doc.mark_loaded();
     // 与演示文档一致的 conductor 色（保证两台机器/两种来源配色相同）。
     doc.sync_track_caches_with_conductor_color(crate::theme_colors::text_primary());
-    // 记录来源：加载完成即视为“已落盘来源”，dirty 从干净状态起步；
-    // 同时供主页重复选择同一文件时跳过解析。
+    // 记录来源路径：普通文件加载完成即视为“已落盘来源”；恢复备份不绑定
+    // 备份路径，保持“未保存”让用户重新落盘。
     if crate::autosave::is_autosave_path(path) {
-        // 恢复备份：不绑定备份文件路径，保持“未保存”让用户重新落盘。
         if let Some(name) = crate::autosave::name_for_path(path) {
             doc.file_name = name;
         }
         doc.file_path = None;
-        crate::autosave::clear();
+        doc.mark_loaded();
     } else {
         doc.file_path = Some(path.to_string());
-        // 打开别的文件：旧文档的自动保存没有意义了。
-        crate::autosave::clear();
-        push_recent(path);
     }
     Ok(doc)
 }
@@ -604,18 +659,18 @@ fn load_project_document(path: &str, token: u64) -> Result<Document, String> {
     )?;
     doc.apply_sf_overrides(&sf.overrides);
     doc.sync_sf_overrides_to_project_file();
-    // 打开既有工程视为已保存（dirty 起点干净）。
-    doc.mark_saved();
     if crate::autosave::is_autosave_path(path) {
         if let Some(name) = crate::autosave::name_for_path(path) {
             doc.file_name = name;
         }
         doc.file_path = None;
-        crate::autosave::clear();
+        // 恢复副本还没有正式落盘：显式标记为待保存；原备份留到正式保存
+        // 成功或用户明确放弃，期间再次中断仍可恢复。
+        doc.mark_loaded();
     } else {
+        // 打开既有工程视为已保存（dirty 起点干净）。
+        doc.mark_saved();
         doc.file_path = Some(path.to_string());
-        crate::autosave::clear();
-        push_recent(path);
     }
     Ok(doc)
 }
@@ -641,16 +696,43 @@ pub fn ensure_starter_document() -> i32 {
     1
 }
 
-/// 保存完成后标记工程状态（清除 dirty）。
+/// 平台最终确认保存成功：按发起保存时绑定的文档身份、历史标记与混音版本落定。
+///
+/// 返回 1 = 已确认并更新该文档；重复回调、保存期间已切文档、临时文件尚未写好
+/// 时返回 0，不修改任何文档状态。仅当落定后文档确实干净才清理自动保存备份。
 pub fn mark_saved() -> i32 {
+    let request = {
+        let Ok(mut st) = save_slot().lock() else {
+            return 0;
+        };
+        if st.state != 2 {
+            return 0;
+        }
+        let Some(req) = st.pending.take() else {
+            return 0;
+        };
+        st.state = 0;
+        st.progress = 0.0;
+        st.error.clear();
+        req
+    };
     let Ok(mut s) = scene().lock() else {
         return 0;
     };
     let Some(doc) = s.document.as_mut() else {
         return 0;
     };
-    doc.mark_saved();
-    crate::autosave::clear();
+    // 保存期间换了文档：磁盘快照虽然写完，但不能把旧保存标到当前文档上。
+    if doc.doc_id != request.doc_id {
+        return 0;
+    }
+    doc.file_path = Some(request.path);
+    doc.mark_saved_at(request.marker, request.mixer_revision);
+    let clean = !doc.is_dirty();
+    drop(s);
+    if clean {
+        crate::autosave::on_saved_clean();
+    }
     1
 }
 

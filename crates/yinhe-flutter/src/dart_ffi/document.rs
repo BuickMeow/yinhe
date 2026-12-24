@@ -157,6 +157,12 @@ pub extern "C" fn yinhe_save_project_start(path: *const std::ffi::c_char) -> i32
     scene::save_project_start(p)
 }
 
+/// 平台保存取消或失败：丢弃待确认的保存请求。成功 1。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_save_project_abort() -> i32 {
+    scene::save_project_abort()
+}
+
 /// 工程保存进度 JSON（堆分配）。
 #[unsafe(no_mangle)]
 pub extern "C" fn yinhe_save_project_status_json() -> *mut std::ffi::c_char {
