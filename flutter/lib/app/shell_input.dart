@@ -29,6 +29,9 @@ mixin _ShellInput on _ShellBase {
   bool _gestureZoomed = false;
   bool _gestureMoved = false;
 
+  /// PointerUp 已完成过一次编辑提交，紧随其后的 TapUp 不得再调用 tapTool。
+  bool _tapConsumedByEdit = false;
+
   /// 标尺拖动定位（playhead scrub）状态：手指离开标尺也不断，靠 ticker
   /// 在视口边缘继续平移并重算时间。
   bool _rulerScrubbing = false;
@@ -70,6 +73,9 @@ mixin _ShellInput on _ShellBase {
     _gestureWasEditing = false;
     _gestureZoomed = false;
     _gestureMoved = false;
+    if (emptyBefore) {
+      _tapConsumedByEdit = false;
+    }
     rust.stopFling();
     _gestureEditing =
         rust.editBegin(e.localPosition.dx, e.localPosition.dy) == 1;
@@ -103,6 +109,9 @@ mixin _ShellInput on _ShellBase {
     // ScaleEnd 的“最后一次 move”导致笔尖/音符结束位置偏几像素。
     if (_gestureEditing) {
       _finishEditGesture(e.localPosition, moved: _gestureMoved || _lpMoved);
+      // 原始指针 Up 先于 GestureDetector 的 TapUp 到达：本次点击的落音/
+      // 删除/框选已经在此终结，不能再让 tapTool 对同一序列二次编辑。
+      _tapConsumedByEdit = true;
     }
   }
 
@@ -120,6 +129,7 @@ mixin _ShellInput on _ShellBase {
     _gestureWasEditing = false;
     _gestureZoomed = false;
     _gestureMoved = false;
+    _tapConsumedByEdit = false;
     _pinchRebase = false;
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
     _clearLongPressUi();
@@ -128,6 +138,12 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleTapUp(TapUpDetails d) {
     _wake();
+    if (_tapConsumedByEdit) {
+      _tapConsumedByEdit = false;
+      _gestureWasEditing = false;
+      _clearLongPressUi();
+      return;
+    }
     // 多指轻点由 MultiFingerGestureRecognizer 处理，不能再走单指画布点击
     // （双指 Tap 会在第一根手指抬起时触发一次 onTapUp）。
     if (_maxActivePointers >= 2) {
@@ -709,6 +725,7 @@ mixin _ShellInput on _ShellBase {
     _gestureWasEditing = false;
     _gestureZoomed = false;
     _gestureMoved = false;
+    _tapConsumedByEdit = false;
     _clearLongPressUi();
     _clearInsertStatus();
   }
@@ -733,6 +750,7 @@ mixin _ShellInput on _ShellBase {
     _gestureWasEditing = false;
     _gestureZoomed = false;
     _gestureMoved = false;
+    _tapConsumedByEdit = false;
     _pinchRebase = false;
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
     _clearLongPressUi();
