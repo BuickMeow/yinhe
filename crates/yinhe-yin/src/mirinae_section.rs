@@ -67,6 +67,9 @@ pub(crate) fn apply_mirinae_payload(
     model: &mut YinModel,
     payload: MirinaePayload,
 ) -> Result<bool, String> {
+    // 先完整校验整段，再一次性安装；任何错误都不得把部分区域写进模型
+    // （否则会出现半加载且派生视图未构建的中间状态）。
+    let mut seen = std::collections::HashSet::with_capacity(payload.regions.len());
     for region in &payload.regions {
         if region.id == yinhe_types::RegionId::UNASSIGNED {
             return Err("区域段包含未分配 id 的区域".to_string());
@@ -79,14 +82,15 @@ pub(crate) fn apply_mirinae_payload(
                 yinhe_types::MIRINAE_GENERATOR_VERSION
             ));
         }
-    }
-    let mut changed = false;
-    for region in payload.regions {
-        if model.regions.contains_key(&region.id) {
+        if !seen.insert(region.id) || model.regions.contains_key(&region.id) {
             return Err(format!("区域段包含重复 id: {}", region.id.0));
         }
+    }
+    if payload.regions.is_empty() {
+        return Ok(false);
+    }
+    for region in payload.regions {
         model.regions.insert(region.id, region);
-        changed = true;
     }
     if payload.next_region_id >= 1 {
         model.next_region_id = model.next_region_id.max(payload.next_region_id);
@@ -94,7 +98,7 @@ pub(crate) fn apply_mirinae_payload(
     model.sync_next_region_id();
     model.bump_region_revision();
     model.rebuild_region_views();
-    Ok(changed)
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -131,6 +135,56 @@ mod tests {
     fn empty_regions_write_no_section() {
         let model = YinModel::default();
         assert!(encode_mirinae_section(&model, 3).unwrap().is_none());
+    }
+
+    #[test]
+    fn invalid_payload_does_not_partially_install_regions() {
+        let geometry = Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+        let first = MirinaeRegion::new(RegionId(7), 2, geometry.clone(), 100);
+        let mut duplicate = MirinaeRegion::new(RegionId(7), 2, geometry.clone(), 80);
+        duplicate.velocity = 80;
+
+        let mut model = YinModel::default();
+        let payload = MirinaePayload {
+            regions: vec![first.clone(), duplicate],
+            next_region_id: 99,
+        };
+        let err = apply_mirinae_payload(&mut model, payload).unwrap_err();
+        assert!(err.contains("重复 id"), "err={err}");
+        assert!(model.regions.is_empty(), "重复 id 不得留下部分区域");
+        assert_eq!(model.next_region_id, 1);
+        assert_eq!(model.region_revision, 0);
+        assert!(model.region_views.iter().all(Option::is_none));
+
+        // 已存在模型区域冲突：同样整段拒绝，不插入前面的新区域。
+        model.regions.insert(RegionId(5), first.clone());
+        model.sync_next_region_id();
+        let mut fresh = MirinaeRegion::new(RegionId(8), 2, geometry, 90);
+        fresh.velocity = 90;
+        let mut conflict = MirinaeRegion::new(RegionId(5), 2, fresh.geometry.clone(), 70);
+        conflict.velocity = 70;
+        let payload = MirinaePayload {
+            regions: vec![fresh.clone(), conflict],
+            next_region_id: 50,
+        };
+        let err = apply_mirinae_payload(&mut model, payload).unwrap_err();
+        assert!(err.contains("重复 id"), "err={err}");
+        assert!(!model.regions.contains_key(&RegionId(8)));
+        assert_eq!(model.regions.len(), 1);
+        assert_eq!(model.next_region_id, 6);
+
+        // 不支持的生成版本也整段拒绝。
+        let mut v2 = MirinaeRegion::new(RegionId(9), 2, fresh.geometry.clone(), 90);
+        v2.generator_version = yinhe_types::MIRINAE_GENERATOR_VERSION + 1;
+        let payload = MirinaePayload {
+            regions: vec![fresh, v2],
+            next_region_id: 10,
+        };
+        let err = apply_mirinae_payload(&mut model, payload).unwrap_err();
+        assert!(err.contains("生成版本"), "err={err}");
+        assert!(!model.regions.contains_key(&RegionId(8)));
+        assert!(!model.regions.contains_key(&RegionId(9)));
+        assert_eq!(model.regions.len(), 1);
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod humanize;
 pub mod insert_event;
 pub mod instrument_params;
 pub mod memory_breakdown;
+pub mod mirinae_recovery;
 pub mod new_track;
 pub mod overlap_remover;
 pub mod ppq_paste;

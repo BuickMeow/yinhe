@@ -70,6 +70,18 @@ impl App {
         self.execute_file_action(action, ctx);
     }
 
+    /// 按文档身份关闭工程（恢复弹窗/关闭按钮共用）：有未保存修改时走确认队列。
+    pub(crate) fn close_document_by_id(&mut self, doc_id: u64) {
+        let Some(idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
+            return;
+        };
+        if self.docs.workspace().documents[idx].is_dirty() {
+            self.jobs.pending_unsaved = Some(PendingFileAction::CloseDocument(doc_id));
+        } else {
+            self.close_document(idx);
+        }
+    }
+
     /// 打开「最近修改的文件」（transport bar 子菜单 / 标题栏 popup / macOS 菜单栏共用）。
     /// 文件已被移动/删除时从列表移除并报错。
     ///
@@ -204,6 +216,21 @@ impl App {
             }
             action_bar::FileAction::Save => {
                 if let Some(idx) = self.docs.workspace_mut().active_doc {
+                    if let Some(reason) = self
+                        .docs
+                        .workspace()
+                        .documents
+                        .get(idx)
+                        .and_then(|doc| doc.data.model.mirinae_load_error.clone())
+                    {
+                        let doc_id = self.docs.workspace().documents[idx].doc_id;
+                        self.dialogs.mirinae_recovery =
+                            Some(crate::dialogs::mirinae_recovery::MirinaeRecoveryNotice {
+                                doc_id,
+                                reason,
+                            });
+                        return;
+                    }
                     let path = self.docs.workspace_mut().documents[idx].file_path.clone();
                     if let Some(path) = path {
                         self.save_project_async(idx, path);
@@ -213,6 +240,22 @@ impl App {
                 }
             }
             action_bar::FileAction::SaveAs => {
+                if let Some(idx) = self.docs.workspace().active_doc
+                    && let Some(reason) = self
+                        .docs
+                        .workspace()
+                        .documents
+                        .get(idx)
+                        .and_then(|doc| doc.data.model.mirinae_load_error.clone())
+                {
+                    let doc_id = self.docs.workspace().documents[idx].doc_id;
+                    self.dialogs.mirinae_recovery =
+                        Some(crate::dialogs::mirinae_recovery::MirinaeRecoveryNotice {
+                            doc_id,
+                            reason,
+                        });
+                    return;
+                }
                 self.save_as_dialog();
             }
             action_bar::FileAction::CloseDocument => {

@@ -59,13 +59,27 @@ impl App {
 
     /// Spawn a background thread to save the project.
     pub(crate) fn save_project_async(&mut self, idx: usize, path: String) {
+        self.save_project_async_inner(idx, path, false);
+    }
+
+    /// 另存恢复副本：快照清除损坏标记后写新路径，原文档在保存成功前保持保护。
+    pub(crate) fn save_recovery_copy_async(&mut self, idx: usize, path: String) {
+        self.save_project_async_inner(idx, path, true);
+    }
+
+    fn save_project_async_inner(&mut self, idx: usize, path: String, recovery: bool) {
         // 同一时刻只允许一个保存任务：否则两个后台线程会同时写同一路径，
         // 且 `jobs.save_rx` 会被后来的覆盖，前一次结果丢失、脏标记错乱。
         if self.jobs.is_saving() {
             tracing::warn!("[save] 上一次保存尚未完成，忽略本次请求: {path}");
             return;
         }
-        let snap = self.take_save_snapshot(idx, true);
+        let mut snap = self.take_save_snapshot(idx, true);
+        if recovery {
+            // 损坏区域段没有可用区域数据；副本只保存其余已加载内容。
+            // 只改快照，不提前清除原文档的 mirinae_load_error 保护。
+            std::sync::Arc::make_mut(&mut snap.model).mirinae_load_error = None;
+        }
         let path_for_thread = path.clone();
         // 发起时的状态标记：保存期间的新编辑不应被误标为已保存
         let (doc_id, saved_marker, saved_mixer_revision) = self
@@ -180,6 +194,56 @@ impl App {
                 // 取消，或对话框期间目标文档已不存在：交给调用方处理。
                 if let Some(on_cancel) = on_cancel {
                     on_cancel(app);
+                }
+            },
+        );
+    }
+
+    /// 损坏区域段工程的「另存恢复副本」：默认新文件名，禁止覆盖原工程路径。
+    pub(crate) fn save_recovery_copy_dialog_for(&mut self, doc_id: u64) {
+        let Some(idx) = self.docs.workspace().index_of_doc(doc_id) else {
+            return;
+        };
+        let doc = &self.docs.workspace().documents[idx];
+        let original_path = doc.file_path.clone();
+        let stem = std::path::Path::new(&doc.file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(doc.file_name.as_str())
+            .to_string();
+        let mut default_name = t!(
+            "dialog.mirinae_recovery.copy_file_name",
+            name = stem.as_str()
+        )
+        .to_string();
+        if !default_name.ends_with(".yin") {
+            default_name.push_str(".yin");
+        }
+        let dialog =
+            crate::file_dialog::dialog(self.settings.audio_mut(), FileDialogKind::SaveProject)
+                .add_filter(t!("file_dialog.yinhe_project").as_ref(), &["yin"])
+                .set_file_name(&default_name);
+        self.begin_file_dialog(
+            move || crate::file_dialog::single(dialog.save_file()),
+            move |app, answer| {
+                let Some(path) = answer.into_single() else {
+                    return;
+                };
+                let mut path_str = path.to_string_lossy().to_string();
+                if !path_str.ends_with(".yin") {
+                    path_str.push_str(".yin");
+                }
+                if let Some(original) = original_path.as_deref()
+                    && same_file_path(&path_str, original)
+                {
+                    app.show_error(
+                        toast_text!("toast.save_failed"),
+                        toast_text!("dialog.mirinae_recovery.same_path"),
+                    );
+                    return;
+                }
+                if let Some(idx) = app.docs.workspace_mut().index_of_doc(doc_id) {
+                    app.save_recovery_copy_async(idx, path_str);
                 }
             },
         );
@@ -541,5 +605,27 @@ impl App {
             });
             self.jobs.export.running = true;
         }
+    }
+}
+
+/// 路径是否指向同一个磁盘文件（原工程已存在，优先 canonicalize）。
+fn same_file_path(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_file_path;
+
+    #[test]
+    fn same_file_path_detects_same_and_different_paths() {
+        assert!(same_file_path("/tmp/a.yin", "/tmp/a.yin"));
+        assert!(!same_file_path("/tmp/a.yin", "/tmp/b.yin"));
     }
 }

@@ -165,6 +165,33 @@ impl App {
             }
         }
 
+        // ── MIRINAE 区域段损坏恢复 ──
+        let active_doc_id = self
+            .docs
+            .workspace()
+            .active_doc
+            .and_then(|idx| self.docs.workspace().documents.get(idx))
+            .map(|doc| doc.doc_id);
+        if let Some(notice) = self.dialogs.mirinae_recovery.clone()
+            && Some(notice.doc_id) == active_doc_id
+        {
+            use crate::dialogs::mirinae_recovery::MirinaeRecoveryAction;
+            match crate::dialogs::mirinae_recovery::show_modal(&ctx, &notice) {
+                MirinaeRecoveryAction::None => {}
+                MirinaeRecoveryAction::CloseProject => {
+                    self.dialogs.mirinae_recovery = None;
+                    self.close_document_by_id(notice.doc_id);
+                }
+                MirinaeRecoveryAction::Continue => {
+                    self.dialogs.mirinae_recovery = None;
+                }
+                MirinaeRecoveryAction::SaveRecoveryCopy => {
+                    self.dialogs.mirinae_recovery = None;
+                    self.save_recovery_copy_dialog_for(notice.doc_id);
+                }
+            }
+        }
+
         // ── About window ──
         crate::dialogs::about::show_modal(&ctx, &mut self.show_about);
 

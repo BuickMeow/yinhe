@@ -150,6 +150,15 @@ impl App {
                     d
                 });
                 if let Some(doc) = result {
+                    // 区域段读取失败：普通保存已被模型保护拦截，打开后立即提示
+                    // 未恢复内容并提供关闭/继续/另存恢复副本。
+                    let mirinae_recovery =
+                        doc.data.model.mirinae_load_error.clone().map(|reason| {
+                            crate::dialogs::mirinae_recovery::MirinaeRecoveryNotice {
+                                doc_id: doc.doc_id,
+                                reason,
+                            }
+                        });
                     // 自动保存恢复：先取出条目，**push 之后**再作用到恢复文档
                     // （此前在 push 前调用，会误改当时 active 的旧文档）。
                     let restore = self.take_restore_entry(&path);
@@ -158,6 +167,9 @@ impl App {
                     let replace_untitled = self.should_replace_initial_untitled();
                     let insert_idx = self.docs.workspace_mut().documents.len();
                     self.docs.workspace_mut().documents.push(doc);
+                    if let Some(notice) = mirinae_recovery {
+                        self.dialogs.mirinae_recovery = Some(notice);
+                    }
                     yinhe_memtrace::perf_probe::mark_commit();
                     if let Some(entry) = restore {
                         self.apply_restore_to(insert_idx, &entry);
@@ -238,6 +250,12 @@ impl App {
                                 self.docs.workspace_mut().index_of_doc(doc_id)
                             {
                                 let doc = &mut self.docs.workspace_mut().documents[idx];
+                                // 保存成功且模型仍带损坏标记：本次必为恢复副本保存
+                                // （普通保存会被该标记拒绝），清除保护标记并绑定副本路径。
+                                if doc.data.model.mirinae_load_error.is_some() {
+                                    std::sync::Arc::make_mut(&mut doc.data.model)
+                                        .mirinae_load_error = None;
+                                }
                                 doc.file_path = Some(path.clone());
                                 if let Some(stem) = std::path::Path::new(&path)
                                     .file_stem()

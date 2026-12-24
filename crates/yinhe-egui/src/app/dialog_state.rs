@@ -34,6 +34,8 @@ pub(crate) struct DialogState {
     pub batch_open: bool,
     /// 跨 PPQ 粘贴待确认。
     pub pending_ppq_paste: Option<crate::dialogs::ppq_paste::PendingPpqPaste>,
+    /// 损坏的 MIRINAE 区域段恢复提示（绑定文档身份）。
+    pub mirinae_recovery: Option<crate::dialogs::mirinae_recovery::MirinaeRecoveryNotice>,
 }
 
 impl DialogState {
@@ -96,6 +98,13 @@ impl DialogState {
         }
         if self.project_settings.open && self.project_settings.doc_id() == doc_id {
             self.project_settings.cancel();
+        }
+        if self
+            .mirinae_recovery
+            .as_ref()
+            .is_some_and(|notice| notice.doc_id == doc_id)
+        {
+            self.mirinae_recovery = None;
         }
     }
 
