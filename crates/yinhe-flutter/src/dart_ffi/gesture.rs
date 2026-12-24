@@ -102,6 +102,14 @@ pub extern "C" fn yinhe_long_press_context_at(x: f32, y: f32) -> *mut std::ffi::
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn yinhe_viewport_gesture_begin() -> i32 {
+    scene::begin_viewport_gesture();
+    1
+}
+
+/// 应用一次视口手势：缩放模式的 scale 是相对 begin 基准的总倍率
+/// （见 `scene::begin_viewport_gesture`）；平移仍按增量处理。
+#[unsafe(no_mangle)]
 pub extern "C" fn yinhe_viewport_gesture(
     mode: i32,
     pan_x: f32,

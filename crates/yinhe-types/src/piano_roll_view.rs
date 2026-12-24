@@ -392,7 +392,27 @@ impl PianoRollView {
         self.write_square_scales(new_ppu, new_kh);
     }
 
-    /// 主轴上围绕 `px` 缩放（时间轴缩放）。
+    /// 主轴上绝对值缩放：目标 `new_ppu` 由手势起点的 ppu × 总倍率得出，
+    /// 不按每帧增量累乘，避免触摸采样次数影响最终缩放。
+    pub fn set_main_zoom_around(&mut self, px: f32, new_ppu: f64) {
+        let old = self.base.pixels_per_tick;
+        let new = new_ppu.clamp(PIXELS_PER_TICK_MIN, PIXELS_PER_TICK_MAX);
+        if (new - old).abs() <= f64::EPSILON {
+            return;
+        }
+        // 锚点对应的「未滚动」主轴坐标：纵向镜像后取 main_size - px。
+        let base = if self.is_vertical() {
+            f64::from(self.main_size) - f64::from(px)
+        } else {
+            f64::from(px)
+        };
+        let tick = (base + self.main_scroll_val()) / old;
+        self.base.pixels_per_tick = new;
+        *self.main_scroll() = tick * new - base;
+        self.base.dirty = true;
+    }
+
+    /// 主轴增量缩放（桌面滚轮等非捏合入口）。
     pub fn zoom_main_around(&mut self, px: f32, factor: f32) {
         let old = self.base.pixels_per_tick;
         self.base.pixels_per_tick = (self.base.pixels_per_tick * f64::from(factor))
@@ -556,6 +576,47 @@ impl PianoRollView {
         self.base.dirty = true;
     }
 
+    /// 副轴离散缩放（移动端捏合）：目标档位由手势起点高度 × 绝对总倍率决定，
+    /// 与帧采样次数无关。
+    pub fn set_cross_zoom_from_total(
+        &mut self,
+        px: f32,
+        base_height: f32,
+        total_scale: f32,
+        cross_size: f32,
+    ) {
+        if !base_height.is_finite()
+            || base_height <= 0.0
+            || !total_scale.is_finite()
+            || total_scale <= 0.0
+        {
+            return;
+        }
+        let min_h = (cross_size / self.layout.row_count().max(1) as f32).max(0.001);
+        let max_h = KEY_HEIGHT_MAX.max(min_h);
+        let Some(grid) = crate::log_zoom::LogZoomGrid::new(min_h, max_h, KEY_HEIGHT_ZOOM_RATIO)
+        else {
+            return;
+        };
+        let steps = crate::log_zoom::zoom_steps_for_total(total_scale, KEY_ZOOM_STEP_RATIO);
+        let target = grid.height(grid.index(base_height) + steps);
+        self.apply_cross_height_around(px, target, cross_size);
+    }
+
+    fn apply_cross_height_around(&mut self, px: f32, new_h: f32, cross_size: f32) -> bool {
+        let old = self.key_height;
+        if (new_h - old).abs() < 0.001 {
+            return false;
+        }
+        self.key_height = new_h;
+        let old = f64::from(old);
+        let px = f64::from(px);
+        *self.cross_scroll() = (*self.cross_scroll() + px) / old * f64::from(new_h) - px;
+        self.clamp_cross_scroll(cross_size);
+        self.base.dirty = true;
+        true
+    }
+
     /// 副轴离散缩放（移动端 PR 音高）：按档位跳变，输入先累积。
     ///
     /// `accum` 由调用方持有（移动端放在场景里），1.0 = 无累积。
@@ -582,15 +643,7 @@ impl PianoRollView {
             return;
         };
         let new_h = grid.step(old, dir as i32);
-        if (new_h - old).abs() < 0.001 {
-            return;
-        }
-        self.key_height = new_h;
-        let old = f64::from(old);
-        let px = f64::from(px);
-        *self.cross_scroll() = (*self.cross_scroll() + px) / old * f64::from(new_h) - px;
-        self.clamp_cross_scroll(cross_size);
-        self.base.dirty = true;
+        self.apply_cross_height_around(px, new_h, cross_size);
     }
 
     /// Clamp 副轴滚动到 [0, max]（128 键域）。
@@ -1471,6 +1524,22 @@ mod tests {
         let sx = v.base.scroll_x;
         v.zoom_around_x(400.0, 0.8);
         assert_eq!(v.base.scroll_x, sx, "单轴缩到下限后继续缩不能推走 scroll_x");
+    }
+
+    /// 绝对总倍率离散缩放与采样次数无关：同一总倍率拆成多帧仍到同一档位。
+    #[test]
+    fn absolute_cross_zoom_is_sample_count_independent() {
+        let mut base = PianoRollView::default();
+        base.clamp_scroll(1000.0, 800.0, 100_000.0);
+        base.key_height = 24.0;
+        let mut one = base.clone();
+        one.set_cross_zoom_from_total(300.0, 24.0, 1.21, 800.0);
+        let mut many = base.clone();
+        many.set_cross_zoom_from_total(300.0, 24.0, 1.1, 800.0);
+        many.set_cross_zoom_from_total(300.0, 24.0, 1.21, 800.0);
+        assert!((one.key_height - many.key_height).abs() < 1e-4);
+        assert!((one.base.scroll_y - many.base.scroll_y).abs() < 1e-3);
+        assert!(one.key_height > 24.0);
     }
 
     /// 切换方向后 clamp_scroll 能重新初始化（不 panic、键数正常）。

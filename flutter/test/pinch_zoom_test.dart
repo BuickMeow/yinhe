@@ -95,4 +95,24 @@ void main() {
     expect(h, 1.0);
     expect(v, 1.0);
   });
+
+  test('相同总间距变化不同采样帧数得到同一总倍率', () {
+    double run(int steps) {
+      final z = PinchZoom();
+      z.rebase(const [Offset(0, 0), Offset(200, 0)]);
+      // 起手门槛帧：半间距 100 -> 120，建立缩放基准。
+      z.update(const [Offset(0, 0), Offset(240, 0)]);
+      var h = 1.0;
+      for (var i = 1; i <= steps; i++) {
+        final span = 120.0 + 24.0 * i / steps; // 最终半间距 144
+        (h, _) = z.update([Offset(-span, 0), Offset(span, 0)]);
+      }
+      return h;
+    }
+
+    final one = run(1);
+    final many = run(16);
+    expect(one, closeTo(1.2, 1e-9));
+    expect(many, closeTo(one, 1e-9), reason: '总倍率不依赖采样次数');
+  });
 }

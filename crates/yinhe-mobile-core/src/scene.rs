@@ -318,6 +318,15 @@ impl Default for AutomationPanelState {
     }
 }
 
+/// 双指手势开始时的视口缩放基准：按绝对总倍率缩放时保持采样无关。
+#[derive(Clone, Copy, Debug)]
+pub struct ViewGestureBase {
+    pub view_mode: ViewMode,
+    pub ppu: f64,
+    pub key_height: f32,
+    pub lane_height: f32,
+}
+
 pub struct RenderScene {
     /// 当前文档模型（None = 无文档，渲染清屏）。
     pub model: Option<Arc<YinModel>>,
@@ -391,6 +400,8 @@ pub struct RenderScene {
     pub ghost_dy: f32,
     /// PR 离散音高缩放的输入累积器（1.0 = 无累积）。
     pub pr_key_zoom_accum: f32,
+    /// 双指手势起点的缩放基准（绝对倍率缩放用）；None = 下次调用时捕获。
+    pub view_gesture_base: Option<ViewGestureBase>,
     /// 选框锚点拖动时的视觉偏移（四条边，像素）：和选框预览使用同一套缓动。
     pub sel_anim: [f32; 4],
     pub sel_target: Option<[f32; 4]>,
@@ -452,6 +463,7 @@ impl Default for RenderScene {
             ghost_dx: 0.0,
             ghost_dy: 0.0,
             pr_key_zoom_accum: 1.0,
+            view_gesture_base: None,
             sel_anim: [0.0; 4],
             sel_target: None,
             sel_drag_active: false,

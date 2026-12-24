@@ -98,7 +98,12 @@ typedef ViewportGestureDart = int Function(
   double,
 );
 
+/// 记录新的视口缩放基准（双指手势开始/手指数变化时调用）。
+final ActionDart beginViewportGesture = bridge
+    .lookupFunction<ActionNative, ActionDart>('yinhe_viewport_gesture_begin');
+
 /// 应用一次视口手势：mode / panX / panY / scale / focusX / focusY。
+/// 缩放模式下 scale 是相对 beginViewportGesture 基准的总倍率。
 final ViewportGestureDart viewportGesture = bridge
     .lookupFunction<ViewportGestureNative, ViewportGestureDart>(
       'yinhe_viewport_gesture',

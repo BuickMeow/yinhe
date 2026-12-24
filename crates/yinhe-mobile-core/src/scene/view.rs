@@ -799,9 +799,29 @@ const FOLLOW_SMOOTH_TAU: f32 = 0.05;
 /// 恢复/起手时的固定吸附时长。
 const FOLLOW_ANIM: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// 记录新的双指缩放基准（手势开始/手指数变化重新取基准时调用）。
+pub fn begin_viewport_gesture() {
+    let Ok(mut s) = scene().lock() else {
+        return;
+    };
+    s.view_gesture_base = Some(capture_view_gesture_base(&s));
+}
+
+fn capture_view_gesture_base(s: &RenderScene) -> ViewGestureBase {
+    let (ppu, key_height) = (s.pr_view.base.pixels_per_tick, s.pr_view.key_height);
+    ViewGestureBase {
+        view_mode: s.view_mode,
+        ppu,
+        key_height,
+        lane_height: s.arr_view.lane_height(),
+    }
+}
+
 /// 应用一次 Flutter 视口手势：先平移，再围绕当前焦点缩放，最后统一 clamp。
 ///
-/// `pan_x/pan_y` 为逻辑像素；`scale` 为本次增量倍率（1=不缩放）。
+/// `pan_x/pan_y` 为逻辑像素；缩放类 mode 的 `scale` 是相对
+/// `begin_viewport_gesture` 基准的**绝对总倍率**（1=不缩放），
+/// 与事件采样次数无关；平移-only 调用仍忽略 `scale`。
 /// PR/AR 的轴向由 Flutter 在起手时锁定，这里不再按当前中点切换。
 pub fn viewport_gesture(
     mode: i32,
@@ -817,6 +837,14 @@ pub fn viewport_gesture(
     let (lw, lh) = crate::logical_size();
     let total = s.total_ticks;
     let num_tracks = s.num_tracks;
+    let base = match s.view_gesture_base {
+        Some(base) if base.view_mode == s.view_mode => base,
+        _ => {
+            let base = capture_view_gesture_base(&s);
+            s.view_gesture_base = Some(base);
+            base
+        }
+    };
     let do_pan = (pan_x != 0.0 || pan_y != 0.0) && pan_x.is_finite() && pan_y.is_finite();
     let do_zoom = scale.is_finite()
         && scale > 0.0
@@ -825,7 +853,6 @@ pub fn viewport_gesture(
         && focus_y.is_finite();
     match s.view_mode {
         ViewMode::Pianoroll => {
-            let mut key_accum = s.pr_key_zoom_accum;
             let view = &mut s.pr_view;
             if do_pan {
                 *view.main_scroll() -= f64::from(pan_x);
@@ -835,17 +862,20 @@ pub fn viewport_gesture(
                 match mode {
                     GESTURE_PR_TIME => {
                         let kb_w = view.keyboard_width();
-                        view.zoom_main_around(focus_x - kb_w, scale);
+                        let target_ppu = (base.ppu * f64::from(scale)).clamp(
+                            yinhe_types::PIXELS_PER_TICK_MIN,
+                            yinhe_types::PIXELS_PER_TICK_MAX,
+                        );
+                        view.set_main_zoom_around(focus_x - kb_w, target_ppu);
                     }
                     GESTURE_PR_PITCH => {
                         let cross = view.cross_axis_len(lw, lh);
-                        view.zoom_cross_discrete(focus_y, scale, cross, &mut key_accum);
+                        view.set_cross_zoom_from_total(focus_y, base.key_height, scale, cross);
                     }
                     _ => {}
                 }
             }
             view.clamp_scroll(lw, lh, total);
-            s.pr_key_zoom_accum = key_accum;
         }
         ViewMode::Arrangement => {
             let view = &mut s.arr_view;
@@ -855,8 +885,22 @@ pub fn viewport_gesture(
             }
             if do_zoom {
                 match mode {
-                    GESTURE_AR_TIME => view.base.zoom_around_x(focus_x, scale),
-                    GESTURE_AR_LANE => view.zoom_lane_height(focus_y, scale),
+                    GESTURE_AR_TIME => {
+                        let old = view.base.pixels_per_tick;
+                        let target = (base.ppu * f64::from(scale)).clamp(
+                            yinhe_types::PIXELS_PER_TICK_MIN,
+                            yinhe_types::PIXELS_PER_TICK_MAX,
+                        );
+                        if (target - old).abs() > f64::EPSILON {
+                            let tick = (f64::from(focus_x) + view.base.scroll_x) / old;
+                            view.base.pixels_per_tick = target;
+                            view.base.scroll_x = tick * target - f64::from(focus_x);
+                            view.base.dirty = true;
+                        }
+                    }
+                    GESTURE_AR_LANE => {
+                        view.set_lane_zoom_from_total(focus_y, base.lane_height, scale);
+                    }
                     _ => {}
                 }
             }

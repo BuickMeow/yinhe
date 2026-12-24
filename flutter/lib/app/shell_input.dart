@@ -64,6 +64,7 @@ mixin _ShellInput on _ShellBase {
       _gestureEditing = false;
       _gestureZoomed = false;
       _pinchRebase = true;
+      rust.beginViewportGesture();
       _clearLongPressUi();
       return;
     }
@@ -205,6 +206,9 @@ mixin _ShellInput on _ShellBase {
     final downPos = _gestureStart;
     _gestureStart = d.localFocalPoint;
     _pinchRebase = false;
+    if (d.pointerCount >= 2) {
+      rust.beginViewportGesture();
+    }
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
     _gestureEditing = false;
     // 本序列已经出现过多指：一指先抬起后，Scale 会以剩余单指重新 Start。
@@ -257,10 +261,11 @@ mixin _ShellInput on _ShellBase {
       _lastFocal = focal;
       if (_pinchRebase) {
         _pinchRebase = false;
+        rust.beginViewportGesture();
         _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
         return;
       }
-      final (hDelta, vDelta) = _pinchZoom.update(
+      final (hScale, vScale) = _pinchZoom.update(
         _pointerPositions.values.toList(growable: false),
       );
       final timeMode = _viewMode == kViewPianoroll
@@ -269,19 +274,20 @@ mixin _ShellInput on _ShellBase {
       final crossMode = _viewMode == kViewPianoroll
           ? _gesturePrPitch
           : _gestureArLane;
-      // 平移 + 左右缩放；纵向/斜向再叠加副轴缩放。
+      // 平移 + 左右缩放；纵向/斜向再叠加副轴缩放。scale 是相对手势起点的
+      // 绝对总倍率（不是逐帧增量），同一捏合幅度不依赖事件采样帧数。
       rust.viewportGesture(
         timeMode,
         pan.dx,
         pan.dy,
-        hDelta,
+        hScale,
         focal.dx,
         focal.dy,
       );
-      if ((vDelta - 1.0).abs() > 1e-6) {
-        rust.viewportGesture(crossMode, 0.0, 0.0, vDelta, focal.dx, focal.dy);
+      if ((vScale - 1.0).abs() > 1e-6) {
+        rust.viewportGesture(crossMode, 0.0, 0.0, vScale, focal.dx, focal.dy);
       }
-      if ((hDelta - 1.0).abs() > 1e-6 || (vDelta - 1.0).abs() > 1e-6) {
+      if ((hScale - 1.0).abs() > 1e-6 || (vScale - 1.0).abs() > 1e-6) {
         _gestureZoomed = true;
       }
       _pokeMiniScrollbar();

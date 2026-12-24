@@ -23,8 +23,8 @@ class PinchZoom {
 
   double _baseX = 0.0;
   double _baseY = 0.0;
-  double _lastX = 0.0;
-  double _lastY = 0.0;
+  double _zoomBaseX = 0.0;
+  double _zoomBaseY = 0.0;
   bool _zoomX = false;
   bool _zoomY = false;
 
@@ -62,13 +62,16 @@ class PinchZoom {
     final (sx, sy) = spans(points);
     _baseX = sx;
     _baseY = sy;
-    _lastX = sx;
-    _lastY = sy;
+    _zoomBaseX = sx;
+    _zoomBaseY = sy;
     _zoomX = false;
     _zoomY = false;
   }
 
-  /// 返回本帧的 `(横向倍率, 纵向倍率)`；1.0 表示该轴不平移缩放。
+  /// 返回本帧相对缩放起点的**总倍率** `(横向, 纵向)`；1.0 表示该轴未缩放。
+  ///
+  /// 总倍率始终由当前间距除以起手基准得到，不逐帧累乘，因此相同手指总位移
+  /// 无论被采样成多少帧都得到同一倍率。
   (double, double) update(List<Offset> points) {
     final (sx, sy) = spans(points);
     final adx = (sx - _baseX).abs();
@@ -80,25 +83,19 @@ class PinchZoom {
     final yOnly = yOver && xOver && adx < ady * axisDominance;
     if (!_zoomX && xOver && !yOnly) {
       _zoomX = true;
-      _lastX = sx;
+      _zoomBaseX = sx;
     }
     if (!_zoomY && yOver && !xOnly) {
       _zoomY = true;
-      _lastY = sy;
+      _zoomBaseY = sy;
     }
     var h = 1.0;
     var v = 1.0;
-    if (_zoomX) {
-      if (_lastX >= 1.0 && sx >= 1.0) {
-        h = sx / _lastX;
-      }
-      _lastX = sx;
+    if (_zoomX && _zoomBaseX >= 1.0 && sx >= 1.0) {
+      h = sx / _zoomBaseX;
     }
-    if (_zoomY) {
-      if (_lastY >= 1.0 && sy >= 1.0) {
-        v = sy / _lastY;
-      }
-      _lastY = sy;
+    if (_zoomY && _zoomBaseY >= 1.0 && sy >= 1.0) {
+      v = sy / _zoomBaseY;
     }
     return (h, v);
   }

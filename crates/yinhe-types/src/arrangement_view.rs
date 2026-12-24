@@ -140,6 +140,41 @@ impl ArrangementView {
     /// Zoom lane height around a pointer y position (vertical).
     /// 行高离散档位：输入先累积，达到 `LANE_ZOOM_STEP_RATIO` 才放大/缩小一档
     /// （已在边界则不动）。单次滚轮（factor ≈ 1.1）恰好一档。
+    /// AR 行高绝对倍率缩放：目标档位由手势起点行高 × 总倍率决定，
+    /// 与触摸采样次数无关。
+    pub fn set_lane_zoom_from_total(&mut self, pointer_y: f32, base_height: f32, total_scale: f32) {
+        if !base_height.is_finite()
+            || base_height <= 0.0
+            || !total_scale.is_finite()
+            || total_scale <= 0.0
+        {
+            return;
+        }
+        let Some(grid) = crate::log_zoom::LogZoomGrid::new(
+            LANE_HEIGHT_MIN,
+            LANE_HEIGHT_MAX,
+            LANE_HEIGHT_ZOOM_RATIO,
+        ) else {
+            return;
+        };
+        let steps = crate::log_zoom::zoom_steps_for_total(total_scale, LANE_ZOOM_STEP_RATIO);
+        let new_h = grid.height(grid.index(base_height) + steps);
+        self.apply_lane_height(pointer_y, new_h);
+    }
+
+    fn apply_lane_height(&mut self, pointer_y: f32, new_h: f32) -> bool {
+        let old = self.lane_height();
+        if (new_h - old).abs() < 0.001 {
+            return false;
+        }
+        self.base.track_panel_row_height = new_h;
+        let track_frac = (f64::from(pointer_y) + self.base.scroll_y) / f64::from(old);
+        self.base.scroll_y = track_frac * f64::from(new_h) - f64::from(pointer_y);
+        self.base.scroll_y = self.base.scroll_y.max(0.0);
+        self.base.dirty = true;
+        true
+    }
+
     pub fn zoom_lane_height(&mut self, pointer_y: f32, factor: f32) {
         if factor <= 0.0 || factor == 1.0 {
             return;
@@ -163,15 +198,7 @@ impl ArrangementView {
             return;
         };
         let new_h = grid.step(old, dir as i32);
-        if new_h == old {
-            return;
-        }
-        self.base.track_panel_row_height = new_h;
-
-        let track_frac = (f64::from(pointer_y) + self.base.scroll_y) / f64::from(old);
-        self.base.scroll_y = track_frac * f64::from(new_h) - f64::from(pointer_y);
-        self.base.scroll_y = self.base.scroll_y.max(0.0);
-        self.base.dirty = true;
+        self.apply_lane_height(pointer_y, new_h);
     }
 
     /// 时间轴 fit：全曲 tick 范围铺满视口宽度。
@@ -279,6 +306,21 @@ mod tests {
         // 若累积器残留（2.0 × 0.9 = 1.8）会被误判为放大而卡在顶部；正确应缩一档。
         v.zoom_lane_height(0.0, 0.9);
         assert!(v.lane_height() < LANE_HEIGHT_MAX);
+    }
+
+    /// 绝对总倍率行高缩放不依赖采样帧数。
+    #[test]
+    fn absolute_lane_zoom_is_sample_count_independent() {
+        let mut base = ArrangementView::default();
+        base.base.scroll_y = 200.0;
+        let mut one = base.clone();
+        one.set_lane_zoom_from_total(100.0, 40.0, 1.21);
+        let mut many = base.clone();
+        many.set_lane_zoom_from_total(100.0, 40.0, 1.1);
+        many.set_lane_zoom_from_total(100.0, 40.0, 1.21);
+        assert!((one.lane_height() - many.lane_height()).abs() < 1e-4);
+        assert!((one.base.scroll_y - many.base.scroll_y).abs() < 1e-3);
+        assert!(one.lane_height() > 40.0);
     }
 
     /// 等差档位恰好覆盖到最大档：16 + k·8 = 120。
