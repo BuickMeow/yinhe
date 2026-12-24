@@ -393,6 +393,13 @@ impl Document {
             if Some(new_track) == conductor {
                 return;
             }
+            // 目标轨必须存在且能承载音符（Folder/Audio/Master 都不能写入）。
+            let Some(target_track) = model.tracks.get(new_track as usize) else {
+                return;
+            };
+            if !target_track.can_hold(yinhe_core::TrackContent::Notes) {
+                return;
+            }
             // 「允许新重叠音符」关闭：粘贴副本与已有音符重叠 → 跳过该副本。
             // 检查在批量插入前进行，批次内部互不影响（含剪贴板源音符）。
             if !allow_overlap
@@ -974,5 +981,103 @@ mod tests {
             "应回退到原轨 track 1"
         );
         assert!(res.is_some(), "仍应产生粘贴结果");
+    }
+    /// 回归：跨轨粘贴偏移越界或落到不可承载音符的轨时跳过，不写出幽灵轨道。
+    #[test]
+    fn paste_skips_missing_or_incapable_target_tracks() {
+        use yinhe_core::TrackKind;
+
+        fn doc_with_tracks(n: usize) -> Document {
+            let mut model = YinModel {
+                conductor: Arc::new(ConductorData::default()),
+                tracks: (0..n)
+                    .map(|i| Arc::new(TrackData::new(i as u8, i as u8)))
+                    .collect(),
+                ..Default::default()
+            };
+            model.rebuild();
+            let mut doc = Document {
+                data: crate::project_data::ProjectData::new(
+                    Arc::new(model),
+                    Default::default(),
+                    Default::default(),
+                ),
+                edit: crate::edit_state::EditState {
+                    track_visible: vec![true; n],
+                    track_pianoroll_visible: vec![true; n],
+                    ..Default::default()
+                },
+                history: crate::history::UndoStack::new(),
+                file_name: "test".into(),
+                file_path: None,
+                mixer: Default::default(),
+                mixer_dirty: false,
+                mixer_revision: 0,
+                doc_id: 0,
+                density: Default::default(),
+                density_pr: Default::default(),
+            };
+            for i in 0..n {
+                if i >= 15 {
+                    doc.add_note(
+                        i as u16,
+                        NoteEvent {
+                            id: 0,
+                            key: 60,
+                            start_tick: 100,
+                            end_tick: 200,
+                            velocity: 100,
+                        },
+                    );
+                }
+            }
+            doc
+        }
+
+        let src = doc_with_tracks(17);
+        let mut selection = yinhe_core::Selection::default();
+        selection.add_rect_track(100, 201, 60, 60, 15, 16);
+        let clipboard = clipboard_with(&src, selection);
+
+        // track_selected={16}，源最早轨 15：偏移 +1，track15→16 有效，track16→17 越界。
+        let mut dst = doc_with_tracks(17);
+        dst.data.rebuild_model_dirty();
+        let before = dst.data.model.note_count;
+        let tracks = [16u16].into_iter().collect();
+        let (action, _) = dst
+            .paste_notes(&clipboard, 400.0, &tracks, PasteMode::AtCursor)
+            .expect("至少有效目标轨应粘贴");
+        let after = match action {
+            UndoAction::Notes(delta) => delta.after,
+            other => panic!("expected Notes, got {other:?}"),
+        };
+        assert_eq!(after.len(), 1, "越界目标轨的音符必须跳过");
+        assert_eq!(after[0].0.track, 16);
+        assert_eq!(dst.data.model.note_count, before + 1);
+        assert!(
+            dst.data.model.notes[60]
+                .iter()
+                .all(|n| (n.track as usize) < dst.data.model.tracks.len()),
+            "不得写出不存在的轨道"
+        );
+
+        // 目标轨存在但不能承载音符（Folder）时跳过而不是硬写。
+        let mut dst2 = doc_with_tracks(17);
+        let model = Arc::make_mut(&mut dst2.data.model);
+        Arc::make_mut(&mut model.tracks[1]).kind = TrackKind::Folder;
+        dst2.data.rebuild_model_dirty();
+        let tracks_step = [1u16].into_iter().collect();
+        let clip_one = {
+            let mut one = yinhe_core::Selection::default();
+            one.add_rect_track(100, 201, 60, 60, 15, 15);
+            clipboard_with(&src, one)
+        };
+        // 源轨 15 → 目标 min=1 → 偏移 -14 → 落到 track1（Folder）。
+        assert!(
+            dst2.paste_notes(&clip_one, 400.0, &tracks_step, PasteMode::AtCursor)
+                .is_none(),
+            "Folder 轨不可承载音符"
+        );
+        assert!(dst2.data.model.notes[60].iter().all(|n| n.track != 1));
     }
 }
