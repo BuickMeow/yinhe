@@ -105,6 +105,93 @@ impl Document {
         ))
     }
 
+    /// 修改指定 lane 上已有事件的值，允许双向增减并保留原 id/shape。
+    ///
+    /// 事件列表编辑已有锚点使用；与 [`Self::upsert_automation_event`] 的
+    /// “同 tick 取最大值且重建默认形状”插入语义区分。tick 不存在返回 None。
+    pub fn set_automation_event_value(
+        &mut self,
+        track_idx: usize,
+        target: yinhe_types::AutomationTarget,
+        tick: u32,
+        value: f32,
+    ) -> Option<UndoAction> {
+        let is_tempo = matches!(target, yinhe_types::AutomationTarget::Tempo);
+        let result_track = if is_tempo { 0 } else { track_idx };
+        let model = Arc::make_mut(&mut self.data.model);
+        let (lane, lane_idx) = model.automation_lane_mut(track_idx, &target)?;
+        let idx = lane.events.iter().position(|e| e.tick == tick)?;
+        let before = lane.events[idx];
+        if before.value == value {
+            return None;
+        }
+        lane.events[idx].value = value;
+        let after = vec![lane.events[idx]];
+        model.commit_automation(&target);
+        self.data.bump_revision();
+        Some(UndoAction::Automation(AutomationDelta {
+            track_idx: result_track,
+            lane_idx,
+            target,
+            before: vec![before],
+            after,
+        }))
+    }
+
+    /// 粘贴事件用：已有同 tick 锚点时覆盖其值并保留原 id/shape；
+    /// 不存在时才按 `shape_for_insert` 新建（同 tick 始终唯一）。
+    pub fn put_automation_event_value(
+        &mut self,
+        track_idx: usize,
+        target: yinhe_types::AutomationTarget,
+        tick: u32,
+        value: f32,
+        shape_for_insert: yinhe_types::SegmentShape,
+    ) -> Option<UndoAction> {
+        let is_tempo = matches!(target, yinhe_types::AutomationTarget::Tempo);
+        let result_track = if is_tempo { 0 } else { track_idx };
+        let model = Arc::make_mut(&mut self.data.model);
+        let existing = model
+            .automation_lane_mut(track_idx, &target)
+            .and_then(|(lane, _)| lane.events.iter().position(|e| e.tick == tick));
+        if let Some(idx) = existing {
+            let (lane, lane_idx) = model.automation_lane_mut(track_idx, &target)?;
+            let before = lane.events[idx];
+            if before.value == value {
+                return None;
+            }
+            lane.events[idx].value = value;
+            let after = vec![lane.events[idx]];
+            model.commit_automation(&target);
+            self.data.bump_revision();
+            return Some(UndoAction::Automation(AutomationDelta {
+                track_idx: result_track,
+                lane_idx,
+                target,
+                before: vec![before],
+                after,
+            }));
+        }
+        let id = model.alloc_automation_id();
+        let (lane, lane_idx) = model.ensure_automation_lane_mut(track_idx, target.clone())?;
+        let event = AutomationEvent {
+            id,
+            tick,
+            value,
+            shape: shape_for_insert,
+        };
+        lane.insert_sorted(event);
+        model.commit_automation(&target);
+        self.data.bump_revision();
+        Some(UndoAction::Automation(AutomationDelta {
+            track_idx: result_track,
+            lane_idx,
+            target,
+            before: Vec::new(),
+            after: vec![event],
+        }))
+    }
+
     /// 批量写入自动化事件（同 tick 保留最大值），一次 undo。
     ///
     /// 用于 AM 直线工具这类"一次操作插入一串锚点"的场景：所有事件合并成
@@ -1347,6 +1434,64 @@ mod tests {
         assert_eq!(lane.events.len(), 2, "undo 只恢复原有两个锚点");
         assert!((lane.events[0].value - 64.0 / 127.0).abs() < 1e-6);
         assert!((lane.events[1].value - 96.0 / 127.0).abs() < 1e-6);
+    }
+
+    /// 事件列表改已有锚点：允许降低/升高，保留原 id 与 shape。
+    #[test]
+    fn set_automation_event_value_allows_decrease_and_keeps_shape() {
+        let mut doc = make_doc_with_anchor();
+        let target = AutomationTarget::CC { controller: 7 };
+        let before_id = doc.data.model.tracks[0].automation_lanes[0].events[0].id;
+        let before = doc.capture_snapshot();
+        let action = doc
+            .set_automation_event_value(0, target.clone(), 100, 40.0 / 127.0)
+            .expect("降低已有锚点值应成功");
+        doc.push_undo(action, "test", before);
+        let event = doc.data.model.tracks[0].automation_lanes[0].events[0];
+        assert!((event.value - 40.0 / 127.0).abs() < 1e-6);
+        assert_eq!(event.id, before_id, "改值保留稳定的锚点 id");
+        assert!(matches!(event.shape, SegmentShape::Step), "改值不重置形状");
+        assert!(
+            doc.set_automation_event_value(0, target.clone(), 100, 40.0 / 127.0)
+                .is_none(),
+            "值未变化不产生 undo"
+        );
+        assert!(
+            doc.set_automation_event_value(0, target, 999, 0.5)
+                .is_none(),
+            "不存在的 tick 不新建锚点"
+        );
+        assert!(doc.undo());
+        let event = doc.data.model.tracks[0].automation_lanes[0].events[0];
+        assert!((event.value - 64.0 / 127.0).abs() < 1e-6);
+    }
+
+    /// 粘贴覆盖同 tick 值时保留旧形状；新 tick 才按插入形状新建。
+    #[test]
+    fn put_automation_event_value_keeps_existing_shape_and_inserts_new() {
+        let mut doc = make_doc_with_anchor();
+        let target = AutomationTarget::CC { controller: 7 };
+        doc.put_automation_event_value(
+            0,
+            target.clone(),
+            100,
+            10.0 / 127.0,
+            SegmentShape::linear_curve(),
+        )
+        .expect("覆盖已有 tick");
+        let events = &doc.data.model.tracks[0].automation_lanes[0].events;
+        assert_eq!(events.len(), 2);
+        assert!((events[0].value - 10.0 / 127.0).abs() < 1e-6);
+        assert!(
+            matches!(events[0].shape, SegmentShape::Step),
+            "覆盖保留旧形状"
+        );
+        doc.put_automation_event_value(0, target, 300, 0.5, SegmentShape::linear_curve())
+            .expect("新 tick 插入");
+        let events = &doc.data.model.tracks[0].automation_lanes[0].events;
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2].tick, 300);
+        assert!(matches!(events[2].shape, SegmentShape::Curve { .. }));
     }
 
     #[test]

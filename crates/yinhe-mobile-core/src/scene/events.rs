@@ -806,26 +806,17 @@ fn event_update_doc(
             let kind = event_field(v, "kind").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
             let target = insert_target(kind, num)?;
             let normalized = target.from_display_value(value as f32);
-            let event = yinhe_types::automation::AutomationEvent {
-                id: 0,
-                tick,
-                value: normalized.clamp(0.0, 1.0),
-                shape: target.default_shape(),
-            };
-            let (_, _, a) = doc.upsert_automation_event(track, target, event)?;
+            let a =
+                doc.set_automation_event_value(track, target, tick, normalized.clamp(0.0, 1.0))?;
             actions.push(a);
         }
         "tempo" => {
-            let event = yinhe_types::automation::AutomationEvent {
-                id: 0,
-                tick,
-                value: (value as f32).clamp(0.0, 60_000_000.0),
-                shape: yinhe_types::AutomationTarget::Tempo.default_shape(),
-            };
-            let (_, _, a) = doc.upsert_automation_event(
+            let value = (value as f32).clamp(0.0, 60_000_000.0);
+            let a = doc.set_automation_event_value(
                 0,
                 yinhe_types::automation::AutomationTarget::Tempo,
-                event,
+                tick,
+                value,
             )?;
             actions.push(a);
         }
@@ -859,8 +850,6 @@ pub fn event_set_text(json: &str, text: String) -> i32 {
 
 /// 把 `source` 行复制到 `target` 行的时间位置 / 音轨（粘贴）。
 pub fn event_paste(source: &str, target: &str) -> i32 {
-    use yinhe_types::automation::AutomationEvent;
-
     let (Ok(src), Ok(dst)) = (
         serde_json::from_str::<serde_json::Value>(source),
         serde_json::from_str::<serde_json::Value>(target),
@@ -925,15 +914,9 @@ pub fn event_paste(source: &str, target: &str) -> i32 {
             } else {
                 target_ev.from_display_value(display).clamp(0.0, 1.0)
             };
-            let event = AutomationEvent {
-                id: 0,
-                tick: target_tick,
-                value,
-                shape: target_ev.default_shape(),
-            };
+            let shape = target_ev.default_shape();
             let track_idx = if kind == 0 { 0 } else { target_track };
-            doc.upsert_automation_event(track_idx, target_ev, event)
-                .map(|(_, _, a)| a)
+            doc.put_automation_event_value(track_idx, target_ev, target_tick, value, shape)
         }
         "marker" => {
             let text = event_field(&src, "text")
@@ -1029,6 +1012,66 @@ mod tests {
         assert_eq!(by_id(first).end_tick, 240);
         assert_eq!(by_id(second).velocity, 110);
         assert_eq!(by_id(second).end_tick, 110);
+    }
+
+    #[test]
+    fn event_update_changes_automation_both_ways_and_keeps_shape() {
+        use yinhe_types::automation::{AutomationEvent, AutomationTarget, SegmentShape};
+
+        let target = AutomationTarget::CC { controller: 7 };
+        let mut doc = yinhe_editor_core::Document::empty();
+        doc.add_automation_event(
+            1,
+            target.clone(),
+            AutomationEvent {
+                id: 0,
+                tick: 100,
+                value: 100.0 / 127.0,
+                shape: SegmentShape::Step,
+            },
+        )
+        .expect("添加 CC7");
+        let row = serde_json::json!({
+            "k": "cc", "t": 100, "tr": 1, "kind": 2, "num": 7
+        });
+        event_update_doc(&mut doc, &row, "cc", 100, 1, 40.0, 0.0).expect("低值应能覆盖已有锚点");
+        let lane = &doc.data.model.tracks[1].automation_lanes[0];
+        let event = lane.events.iter().find(|e| e.tick == 100).copied().unwrap();
+        assert!((event.value - 40.0 / 127.0).abs() < 1e-6);
+        assert!(matches!(event.shape, SegmentShape::Step), "形状保持 Step");
+        event_update_doc(&mut doc, &row, "cc", 100, 1, 120.0, 0.0).expect("高值应能覆盖已有锚点");
+        let event = &doc.data.model.tracks[1].automation_lanes[0].events[0];
+        assert!((event.value - 120.0 / 127.0).abs() < 1e-6);
+        assert!(
+            matches!(event.shape, SegmentShape::Step),
+            "升/降都不重置形状"
+        );
+
+        doc.add_automation_event(
+            0,
+            AutomationTarget::Tempo,
+            AutomationEvent {
+                id: 0,
+                tick: 480,
+                value: 140.0,
+                shape: SegmentShape::Step,
+            },
+        )
+        .expect("添加 Tempo");
+        let row = serde_json::json!({"k": "tempo", "t": 480, "tr": 0});
+        event_update_doc(&mut doc, &row, "tempo", 480, 0, 90.0, 0.0).expect("Tempo 应允许降速");
+        let tempo = doc
+            .data
+            .model
+            .conductor
+            .tempo
+            .events
+            .iter()
+            .find(|e| e.tick == 480)
+            .copied()
+            .unwrap();
+        assert!((tempo.value - 90.0).abs() < 1e-6);
+        assert!(matches!(tempo.shape, SegmentShape::Step));
     }
 
     #[test]
