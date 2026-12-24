@@ -181,6 +181,29 @@ pub extern "C" fn yinhe_mark_saved(request_id: u64) -> i32 {
     scene::mark_saved_for(request_id)
 }
 
+/// 平台确认保存成功并同步新工程身份路径（另存为/首次保存后返回私有副本路径）。
+/// 0=拒绝，1=已确认且当前干净，2=已确认但文档仍脏。
+#[unsafe(no_mangle)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn yinhe_mark_saved_with_path(
+    request_id: u64,
+    path: *const std::ffi::c_char,
+) -> i32 {
+    if request_id == 0 {
+        return 0;
+    }
+    let new_path = if path.is_null() {
+        None
+    } else {
+        Some(
+            unsafe { CStr::from_ptr(path) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    scene::mark_saved_for_path(request_id, new_path)
+}
+
 /// 工程状态写入 `out`：`[can_undo, can_redo, dirty]`。成功 1。
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // dart:ffi 入口，指针有效性由调用方保证
 #[unsafe(no_mangle)]

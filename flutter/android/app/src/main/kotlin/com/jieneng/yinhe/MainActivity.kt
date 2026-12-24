@@ -145,8 +145,20 @@ class MainActivity : FlutterActivity() {
         return runCatching { Uri.parse(saved) }.getOrNull()
     }
 
-    private fun sendProjectSaveEvent(method: String, requestId: Long, value: String) {
-        methodChannel?.invokeMethod(method, mapOf("requestId" to requestId, "value" to value))
+    private fun sendProjectSaveEvent(
+        method: String,
+        requestId: Long,
+        value: String,
+        newPath: String? = null,
+    ) {
+        val payload = mutableMapOf<String, Any>(
+            "requestId" to requestId,
+            "value" to value,
+        )
+        if (!newPath.isNullOrEmpty()) {
+            payload["newPath"] = newPath
+        }
+        methodChannel?.invokeMethod(method, payload)
     }
 
     private fun forgetTarget(key: String) {
@@ -368,7 +380,12 @@ class MainActivity : FlutterActivity() {
                                 mirrorTo = mirrorTo,
                             ) { ok ->
                                 if (ok) {
-                                    sendProjectSaveEvent("onProjectSaved", requestId, "ok")
+                                    sendProjectSaveEvent(
+                                        "onProjectSaved",
+                                        requestId,
+                                        "ok",
+                                        projectPath.ifEmpty { null },
+                                    )
                                 } else {
                                     // 原目标可能已不可用：清掉映射，让用户另选位置。
                                     forgetTarget(projectPath)
@@ -644,6 +661,7 @@ class MainActivity : FlutterActivity() {
         protectOriginal: Boolean,
         requireBackup: Boolean = false,
         mirrorTo: String = "",
+        stageTo: String = "",
         onDone: (Boolean) -> Unit,
     ) {
         val src = File(srcPath)
@@ -682,15 +700,23 @@ class MainActivity : FlutterActivity() {
                     false
                 }
             }
+            var stageReady = true
             if (ok) {
                 backup?.delete()
-                if (mirrorTo.isNotEmpty()) {
+                if (stageTo.isNotEmpty()) {
+                    // 另存为/首次保存：建立新身份的私有副本；失败时不确认成功，
+                    // 避免把未落盘的路径身份交给文档。
+                    stageReady = mirrorPrivateCopy(stageTo, src)
+                    if (!stageReady) {
+                        Log.e(TAG, "建立新工程身份副本失败: $stageTo")
+                    }
+                } else if (mirrorTo.isNotEmpty()) {
                     mirrorPrivateCopy(mirrorTo, src)
                 }
             } else if (protectOriginal) {
                 restoreOriginal(uri, backup)
             }
-            mainHandler.post { onDone(ok) }
+            mainHandler.post { onDone(ok && stageReady) }
         }
     }
 
@@ -742,24 +768,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** 保存成功后同步更新工程私有副本（只写 filesDir 内 .yin 路径）。 */
-    private fun mirrorPrivateCopy(key: String, src: File) {
+    /** 保存成功后同步更新工程私有副本（只写 filesDir 内 .yin 路径）。返回是否成功。 */
+    private fun mirrorPrivateCopy(key: String, src: File): Boolean {
         // 只回写 .yin 工程副本：.mid 等导入源即使保存在同路径也不能写入 YIN 数据。
         if (key.isEmpty() || !key.lowercase().endsWith(".yin") || !src.isFile) {
-            return
+            return false
         }
         val dest = File(key)
-        val root = runCatching { filesDir.canonicalPath }.getOrNull() ?: return
-        val destPath = runCatching { dest.canonicalPath }.getOrNull() ?: return
+        val root = runCatching { filesDir.canonicalPath }.getOrNull() ?: return false
+        val destPath = runCatching { dest.canonicalPath }.getOrNull() ?: return false
         if (!destPath.startsWith(root + File.separator)) {
-            return
+            return false
         }
-        val srcPath = runCatching { src.canonicalPath }.getOrNull() ?: return
+        val srcPath = runCatching { src.canonicalPath }.getOrNull() ?: return false
         if (destPath == srcPath) {
-            return
+            return true
         }
         val tmp = File(dest.parentFile, dest.name + ".save.tmp")
-        runCatching {
+        return runCatching {
             dest.parentFile?.mkdirs()
             src.inputStream().use { input ->
                 tmp.outputStream().use { out -> copyChunked(input, out) {} }
@@ -770,15 +796,22 @@ class MainActivity : FlutterActivity() {
             if (!tmp.renameTo(dest)) {
                 error("无法写入私有副本")
             }
-        }.onFailure { e ->
+            true
+        }.getOrElse { e ->
             tmp.delete()
             Log.e(TAG, "同步工程私有副本失败($destPath): $e")
+            false
         }
     }
 
     /** 外部文件导入私有目录的唯一目标：源 URI 哈希目录 + 原文件名，避免同名覆盖。 */
     private fun importDest(uri: Uri, name: String): File {
-        val safe = name.replace(Regex("[/\\\\\\u0000]"), "_").ifEmpty { "picked.bin" }
+        val cleaned = name.replace(Regex("[/\\\\\\u0000]"), "_").trim()
+        val safe = if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            "picked.bin"
+        } else {
+            cleaned
+        }
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(uri.toString().toByteArray())
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
@@ -908,18 +941,26 @@ class MainActivity : FlutterActivity() {
                 }
                 // displayName 仍在主线程取：后台只做字节复制。
                 val name = displayName(uri) ?: pendingSaveName.ifEmpty { "Untitled.yin" }
+                val identityName =
+                    if (name.lowercase().endsWith(".yin")) name else "$name.yin"
                 val key = pendingSaveKey
                 val tempPath = pendingSaveTempPath.ifEmpty {
                     File(filesDir, EXPORT_TMP).absolutePath
                 }
-                // 选择器保存可能是另存为/首次保存：不把结果回写到原工程私有副本；
-                // 仅尝试保护用户选中的既有目标。
+                // 选择器保存可能是另存为/首次保存：不把结果回写到原工程路径；
+                // 为新目标建立独立私有副本作为新工程身份，旧路径映射保持不变。
+                val newPath = importDest(uri, identityName).absolutePath
                 copyTempToAsync(
                     tempPath, uri, name, "saveProject",
                     protectOriginal = true, requireBackup = false,
+                    stageTo = newPath,
                 ) { ok ->
                     if (ok) {
-                        rememberTarget(key, uri)
+                        rememberTarget(newPath, uri)
+                        rememberSource(newPath, uri)
+                        if (key.isEmpty()) {
+                            newProjectUri = null
+                        }
                         runCatching {
                             contentResolver.takePersistableUriPermission(
                                 uri,
@@ -927,7 +968,7 @@ class MainActivity : FlutterActivity() {
                                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                             )
                         }
-                        sendProjectSaveEvent("onProjectSaved", requestId, "ok")
+                        sendProjectSaveEvent("onProjectSaved", requestId, "ok", newPath)
                     } else {
                         sendProjectSaveEvent("onProjectSaveFailed", requestId, "copy failed")
                     }

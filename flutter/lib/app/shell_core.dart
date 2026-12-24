@@ -375,6 +375,7 @@ mixin _ShellCore on _ShellBase {
     final incomingId = args is Map
         ? ((args['requestId'] as num?)?.toInt() ?? 0)
         : 0;
+    final newPath = args is Map ? (args['newPath'] as String? ?? '') : '';
     final currentId = rust.saveProjectRequestId();
     // 旧请求（A）迟到：当前正在保存新请求（B），完全忽略，不结束 B 的等待。
     if (incomingId != 0 && currentId != 0 && incomingId != currentId) {
@@ -389,7 +390,17 @@ mixin _ShellCore on _ShellBase {
     _endCopyProgress();
     switch (call.method) {
       case 'onProjectSaved':
-        final confirmed = rust.markSaved(requestId);
+        int confirmed;
+        if (newPath.isNotEmpty) {
+          final p = newPath.toNativeUtf8();
+          try {
+            confirmed = rust.markSavedWithPath(requestId, p);
+          } finally {
+            calloc.free(p);
+          }
+        } else {
+          confirmed = rust.markSaved(requestId);
+        }
         if (confirmed == 0) {
           _loadSongTitle();
           _readDocState();
@@ -400,6 +411,12 @@ mixin _ShellCore on _ShellBase {
           }
           _finishSaveWait(false);
           return;
+        }
+        if (newPath.isNotEmpty) {
+          // 另存为/首次保存后工程身份切到新位置的私有副本：平台后续按该身份
+          // 查保存目标与最近列表；旧工程路径的映射保留给重新打开旧文件。
+          _rememberProject(newPath);
+          _refreshDocumentMeta();
         }
         _loadSongTitle();
         _readDocState();

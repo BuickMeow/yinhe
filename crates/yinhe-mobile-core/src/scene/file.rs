@@ -749,6 +749,15 @@ pub fn mark_saved() -> i32 {
 /// 1 = 已确认且当前文档干净；2 = 快照已确认，但保存后又有修改导致仍脏
 ///（不能据此放行替换/关闭当前文档）。仅当落定后确实干净才清理自动保存备份。
 pub fn mark_saved_for(request_id: u64) -> i32 {
+    mark_saved_for_path(request_id, None)
+}
+
+/// 同 [`mark_saved_for`]，并在平台完成另存为/切换工程身份时同步新的私有
+/// 工程路径：更新文档文件名、`source_path`（当前工程身份）和最近列表。
+///
+/// 普通覆盖保存也传当前身份路径，使 `doc.file_path` 指向稳定的私有副本而不是
+/// 每次变化的临时文件；另存为传新身份路径，旧工程路径的映射/最近项保持不变。
+pub fn mark_saved_for_path(request_id: u64, new_source_path: Option<String>) -> i32 {
     if request_id == 0 {
         return 0;
     }
@@ -771,17 +780,40 @@ pub fn mark_saved_for(request_id: u64) -> i32 {
     let Ok(mut s) = scene().lock() else {
         return 0;
     };
-    let Some(doc) = s.document.as_mut() else {
-        return 0;
+    let (clean, new_identity) = {
+        let Some(doc) = s.document.as_mut() else {
+            return 0;
+        };
+        // 保存期间换了文档：磁盘快照虽然写完，但不能把旧保存标到当前文档上。
+        if doc.doc_id != request.doc_id {
+            return 0;
+        }
+        let mut identity = None;
+        match new_source_path.filter(|p| !p.is_empty()) {
+            Some(path) => {
+                if let Some(name) = std::path::Path::new(&path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    doc.file_name = name.to_string();
+                }
+                doc.file_path = Some(path.clone());
+                identity = Some(path);
+            }
+            None => {
+                doc.file_path = Some(request.path);
+            }
+        }
+        doc.mark_saved_at(request.marker, request.mixer_revision);
+        (!doc.is_dirty(), identity)
     };
-    // 保存期间换了文档：磁盘快照虽然写完，但不能把旧保存标到当前文档上。
-    if doc.doc_id != request.doc_id {
-        return 0;
+    if let Some(path) = new_identity.as_deref() {
+        s.source_path = Some(path.to_string());
     }
-    doc.file_path = Some(request.path);
-    doc.mark_saved_at(request.marker, request.mixer_revision);
-    let clean = !doc.is_dirty();
     drop(s);
+    if let Some(path) = new_identity {
+        push_recent(&path);
+    }
     if clean {
         crate::autosave::on_saved_clean(request.doc_id);
         1

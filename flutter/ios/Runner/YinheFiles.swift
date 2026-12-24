@@ -52,8 +52,14 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
   private func bookmarkKey(_ key: String) -> String { bookmarkKeyPrefix + key }
   private func sourceKey(_ key: String) -> String { sourceKeyPrefix + key }
 
-  private func sendProjectSaveEvent(_ method: String, requestId: UInt64, value: String) {
-    send(method, ["requestId": requestId, "value": value])
+  private func sendProjectSaveEvent(
+    _ method: String, requestId: UInt64, value: String, newPath: String? = nil
+  ) {
+    var payload: [String: Any] = ["requestId": requestId, "value": value]
+    if let newPath, !newPath.isEmpty {
+      payload["newPath"] = newPath
+    }
+    send(method, payload)
   }
 
   /// 大文件复制分块大小（1MB）与进度上报节流间隔（~100ms）。
@@ -96,7 +102,9 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
       ) { result in
         switch result {
         case .success:
-          self.sendProjectSaveEvent("onProjectSaved", requestId: requestId, value: "ok")
+          self.sendProjectSaveEvent(
+            "onProjectSaved", requestId: requestId, value: "ok",
+            newPath: key.isEmpty ? nil : key)
         case .failure(let error):
           NSLog("[yinhe] 覆盖保存失败：\(error)")
           self.removeBookmark(forKey: key)
@@ -240,7 +248,7 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
     // 所以不能像以前那样用完就 defer stop。
     let scoped = url.startAccessingSecurityScopedResource()
     let kind = soundfont ? "soundfont" : "open"
-    let safeName = name.isEmpty ? "picked.bin" : name
+    let safeName = safeFileName(name, fallback: "picked.bin")
 
     // 已在应用 Documents 内（Files App 中手动导入的副本）：直接使用，不再复制。
     let docsPrefix = documents.standardizedFileURL.path + "/"
@@ -291,21 +299,72 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
     url: URL, name: String, projectKey: String?, temp: URL?, requestId: UInt64
   ) {
     let scoped = url.startAccessingSecurityScopedResource()
-    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    if let key = projectKey {
-      // 目标已存在时系统会提示替换；按工程身份记住新位置。
-      if let data = try? url.bookmarkData(
-        options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-      {
-        saveBookmark(data, forKey: key)
-      }
-      // 选择器保存可能是另存为/首次保存：不把结果回写到原工程私有副本，
-      // 避免同容器打开 A.yin 另存 B.yin 时改写 A，或把 YIN 写进 .mid 副本。
-      _ = temp
-      sendProjectSaveEvent("onProjectSaved", requestId: requestId, value: "ok")
-    } else {
+    guard let oldKey = projectKey else {
+      if scoped { url.stopAccessingSecurityScopedResource() }
       _ = name
       send("onExportSaved", url.lastPathComponent)
+      return
+    }
+    // 书签必须在 security scope 内创建；随后停止 scope，后台只操作私有目录。
+    let bookmark = try? url.bookmarkData(
+      options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+    let sourcePath = url.standardizedFileURL.path
+    let docsPrefix = documents.standardizedFileURL.path + "/"
+    let newPath: String
+    let needCopy: Bool
+    if sourcePath.hasPrefix(docsPrefix) {
+      // 目标已经在应用 Documents 内：它本身就是可再次打开的工程身份。
+      newPath = sourcePath
+      needCopy = false
+    } else {
+      // 外部位置：按目标 URL 建立独立的私有身份副本，不触碰旧工程路径。
+      let digest = pathDigestHex(url.absoluteString)
+      var fileName = safeFileName(url.lastPathComponent, fallback: "Untitled.yin")
+      if !fileName.lowercased().hasSuffix(".yin") {
+        fileName += ".yin"
+      }
+      let dest = documents
+        .appendingPathComponent("imports", isDirectory: true)
+        .appendingPathComponent(String(digest), isDirectory: true)
+        .appendingPathComponent(fileName)
+      newPath = dest.path
+      needCopy = true
+    }
+    if scoped { url.stopAccessingSecurityScopedResource() }
+
+    let finishSuccess = {
+      if let bookmark {
+        self.saveBookmark(bookmark, forKey: newPath)
+      }
+      UserDefaults.standard.set(sourcePath, forKey: self.sourceKey(newPath))
+      if oldKey.isEmpty {
+        self.newProjectBookmark = nil
+      }
+      // 旧工程路径（A）的 bookmark/source 保持原样，另存为不会把它改指 B。
+      self.sendProjectSaveEvent(
+        "onProjectSaved", requestId: requestId, value: "ok", newPath: newPath)
+    }
+    guard needCopy else {
+      finishSuccess()
+      return
+    }
+    guard let temp else {
+      sendProjectSaveEvent("onProjectSaveFailed", requestId: requestId, value: "temp missing")
+      return
+    }
+    let destURL = URL(fileURLWithPath: newPath)
+    DispatchQueue.global(qos: .userInitiated).async {
+      do {
+        try self.stageProjectCopy(from: temp, to: destURL)
+      } catch {
+        NSLog("[yinhe] 建立新工程身份副本失败：\(error)")
+        DispatchQueue.main.async {
+          self.sendProjectSaveEvent(
+            "onProjectSaveFailed", requestId: requestId, value: "stage failed")
+        }
+        return
+      }
+      DispatchQueue.main.async { finishSuccess() }
     }
   }
 
@@ -503,6 +562,40 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
     }
   }
 
+  /// 另存为/首次保存：把临时文件原子落到新私有工程身份路径。
+  private func stageProjectCopy(from src: URL, to dst: URL) throws {
+    let fm = FileManager.default
+    try fm.createDirectory(
+      at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let tmp = dst.deletingLastPathComponent()
+      .appendingPathComponent(dst.lastPathComponent + ".save.tmp")
+    if fm.fileExists(atPath: tmp.path) {
+      try fm.removeItem(at: tmp)
+    }
+    do {
+      try copyFileTruncated(from: src, to: tmp)
+      if fm.fileExists(atPath: dst.path) {
+        _ = try fm.replaceItemAt(dst, withItemAt: tmp)
+      } else {
+        try fm.moveItem(at: tmp, to: dst)
+      }
+    } catch {
+      try? fm.removeItem(at: tmp)
+      throw error
+    }
+  }
+
+  private func safeFileName(_ name: String, fallback: String) -> String {
+    let cleaned = name
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: "\0", with: "_")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+      return fallback
+    }
+    return cleaned
+  }
+
   /// 保存成功后同步工程私有副本（仅应用 Documents 内 .yin 路径），供最近列表再次打开。
   private func mirrorPrivateCopy(key: String, temp: URL) {
     guard !key.isEmpty, key.lowercased().hasSuffix(".yin") else { return }
@@ -510,17 +603,9 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
     guard dest.standardizedFileURL.path != temp.standardizedFileURL.path else { return }
     guard dest.standardizedFileURL.path.hasPrefix(documents.standardizedFileURL.path + "/")
     else { return }
-    let tmp = dest.deletingLastPathComponent()
-      .appendingPathComponent(dest.lastPathComponent + ".save.tmp")
     do {
-      try copyFileTruncated(from: temp, to: tmp)
-      let fm = FileManager.default
-      if fm.fileExists(atPath: dest.path) {
-        try fm.removeItem(at: dest)
-      }
-      try fm.moveItem(at: tmp, to: dest)
+      try stageProjectCopy(from: temp, to: dest)
     } catch {
-      try? FileManager.default.removeItem(at: tmp)
       NSLog("[yinhe] 同步工程私有副本失败(\(dest.path))：\(error)")
     }
   }

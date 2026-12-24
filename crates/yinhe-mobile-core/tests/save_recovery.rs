@@ -363,3 +363,69 @@ fn startup_placeholder_cannot_delete_pending_autosave_backup() {
     assert!(!backup.exists(), "正式保存成功后清理已接管备份");
     assert_eq!(autosave::pending_json(), "{}");
 }
+
+/// 收尾回归：另存为切换当前工程身份与最近列表，但旧路径仍指向旧工程内容。
+#[test]
+fn save_as_switches_identity_and_keeps_old_path_addressable() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("save-as-identity");
+    scene::set_files_dir(dir.path().to_string_lossy().into_owned());
+    yinhe_mobile_core::autosave::clear();
+    assert_eq!(scene::new_project(), 1);
+    assert_eq!(scene::set_track_name(1, "A".into()), 1);
+
+    // 第一次保存 A，建立其稳定私有身份与最近项。
+    let out_a = dir.path().join("out_a.yin");
+    let token = start_save_ready(&out_a.to_string_lossy());
+    let path_a = dir.path().join("imports_a/A.yin");
+    std::fs::create_dir_all(path_a.parent().expect("parent")).expect("mkdir a");
+    std::fs::copy(&out_a, &path_a).expect("copy a");
+    let path_a_str = path_a.to_string_lossy().into_owned();
+    assert_eq!(
+        scene::mark_saved_for_path(token, Some(path_a_str.clone())),
+        1
+    );
+    assert_eq!(scene::current_path(), path_a_str);
+    assert!(
+        yinhe_mobile_core::scene::recent_json().contains(&path_a_str),
+        "保存后应进入最近列表"
+    );
+
+    // 另存为 B：当前身份切到 B，最近列表保留 A 且新增 B。
+    assert_eq!(scene::set_track_name(1, "B".into()), 1);
+    let out_b = dir.path().join("out_b.yin");
+    let token = start_save_ready(&out_b.to_string_lossy());
+    let path_b = dir.path().join("imports_b/B.yin");
+    std::fs::create_dir_all(path_b.parent().expect("parent")).expect("mkdir b");
+    std::fs::copy(&out_b, &path_b).expect("copy b");
+    let path_b_str = path_b.to_string_lossy().into_owned();
+    assert_eq!(
+        scene::mark_saved_for_path(token, Some(path_b_str.clone())),
+        1
+    );
+    assert_eq!(scene::current_path(), path_b_str, "另存为后身份切到 B");
+    let recent = yinhe_mobile_core::scene::recent_json();
+    assert!(recent.contains(&path_a_str), "旧工程 A 最近项应保留");
+    assert!(recent.contains(&path_b_str), "新工程 B 应进入最近列表");
+
+    // 重新打开 A：身份回到 A 且内容仍是原 A，而不是 B。
+    scene::open_midi(path_a_str.clone());
+    wait_load_done();
+    assert_eq!(scene::current_path(), path_a_str);
+    assert_eq!(track_name(1), "A");
+    assert_eq!(scene::doc_state()[2], 0, "打开既有工程应为已保存状态");
+
+    // 修改并保存 A（平台把保存目标指回 A）：身份保持 A，B 文件不受影响。
+    assert_eq!(scene::set_track_name(1, "A2".into()), 1);
+    let out_a2 = dir.path().join("out_a2.yin");
+    let token = start_save_ready(&out_a2.to_string_lossy());
+    assert_eq!(
+        scene::mark_saved_for_path(token, Some(path_a_str.clone())),
+        1
+    );
+    assert_eq!(scene::current_path(), path_a_str);
+    let loaded_a = yinhe_yin::load_yin(&path_a).expect("读回 A");
+    assert_eq!(loaded_a.tracks[1].name, "A");
+    let loaded_b = yinhe_yin::load_yin(&path_b).expect("读回 B");
+    assert_eq!(loaded_b.tracks[1].name, "B", "保存 A 不得改写 B");
+}

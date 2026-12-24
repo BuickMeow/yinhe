@@ -333,6 +333,15 @@ typedef U64ActionDart = int Function(int);
 final U64ActionDart markSaved = bridge
     .lookupFunction<U64ActionNative, U64ActionDart>('yinhe_mark_saved');
 
+typedef U64PathActionNative = ffi.Int32 Function(ffi.Uint64, ffi.Pointer<Utf8>);
+typedef U64PathActionDart = int Function(int, ffi.Pointer<Utf8>);
+
+/// 平台确认保存成功并同步新工程身份路径（另存为/首次保存）。
+final U64PathActionDart markSavedWithPath = bridge
+    .lookupFunction<U64PathActionNative, U64PathActionDart>(
+      'yinhe_mark_saved_with_path',
+    );
+
 /// 平台保存取消/失败：只取消指定请求 id。
 final U64ActionDart saveProjectAbort = bridge
     .lookupFunction<U64ActionNative, U64ActionDart>('yinhe_save_project_abort');
