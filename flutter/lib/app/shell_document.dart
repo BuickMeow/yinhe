@@ -660,7 +660,7 @@ mixin _ShellDocument on _ShellBase {
       showSnack(context, l.openFirst);
       return false;
     }
-    if (_saveCompleter != null) {
+    if (_saveCompleter != null || _saving) {
       return false;
     }
     _savingTimer?.cancel();
@@ -706,7 +706,14 @@ mixin _ShellDocument on _ShellBase {
       setState(() => _saving = false);
       return false;
     }
-    // Rust 写临时文件完成；接下来交给 SAF 选择位置并复制。
+    // Rust 临时文件写完；取本次请求 id，贯穿平台成功/失败/取消回调。
+    final requestId = rust.saveProjectRequestId();
+    if (requestId == 0) {
+      setState(() => _saving = false);
+      showSnack(context, l.saveFailed);
+      return false;
+    }
+    // 接下来交给 SAF 选择位置并复制。
     _savingTimer = Timer(const Duration(seconds: 20), () {
       _savingTimer = null;
       if (mounted) {
@@ -720,16 +727,16 @@ mixin _ShellDocument on _ShellBase {
     }
     final projectPath = rust.takeString(rust.currentPath());
     try {
-      // 绑定当前工程身份与本次独立暂存文件：平台不会改用刚选中但未确认的
-      // 其它文件 URI，也不会复用上一次保存的临时文件。
+      // 绑定当前工程身份、本次请求与独立暂存文件：平台回调以 requestId 对账。
       await _channel.invokeMethod<void>('saveProject', {
         'name': name,
         'saveAs': saveAs,
         'projectPath': projectPath,
         'tempPath': tmp,
+        'requestId': requestId,
       });
     } catch (_) {
-      rust.saveProjectAbort();
+      rust.saveProjectAbort(requestId);
       _savingTimer?.cancel();
       _savingTimer = null;
       if (mounted) {

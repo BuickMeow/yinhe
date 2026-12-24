@@ -462,6 +462,8 @@ pub fn save_project_start(path: String) -> i32 {
                 Err(e) => {
                     st.state = 3;
                     st.error = e.to_string();
+                    // 临时写盘失败不会进入平台确认阶段，清掉待确认请求。
+                    st.pending = None;
                     log::error!("工程导出失败: {e}");
                 }
             }
@@ -479,12 +481,27 @@ pub fn save_project_start(path: String) -> i32 {
     1
 }
 
-/// 平台保存取消或失败：丢弃待确认请求，不改文档路径与已保存标记。
-/// 返回 1 表示已回到可重新保存的空闲状态。
+/// 平台保存取消或失败（兼容旧调用：取消当前待确认请求）。
 pub fn save_project_abort() -> i32 {
+    let token = save_request_token();
+    if token == 0 {
+        return 0;
+    }
+    save_project_abort_for(token)
+}
+
+/// 平台保存取消或失败：仅当请求 id 匹配当前保存时才丢弃待确认请求，
+/// 不改文档路径与已保存标记。旧请求的迟到取消不能清掉新请求。
+pub fn save_project_abort_for(request_id: u64) -> i32 {
+    if request_id == 0 {
+        return 0;
+    }
     let Ok(mut st) = save_slot().lock() else {
         return 0;
     };
+    if st.token != request_id {
+        return 0;
+    }
     if st.state == 1 {
         // 临时文件仍在写盘，后台线程完成后仍需平台成功回调确认。
         return 0;
@@ -549,8 +566,10 @@ pub fn open_midi(path: String) {
                     return;
                 }
                 // 只有真正应用新文档时才更新最近列表/清旧备份；恢复副本加载
-                // 不清备份，留到正式保存成功或用户明确放弃。
-                if !crate::autosave::is_autosave_path(&path_for_thread) {
+                // 不清备份，改为明确接管归属，留到正式保存成功或用户放弃。
+                if crate::autosave::is_autosave_path(&path_for_thread) {
+                    crate::autosave::adopt_restored(doc.doc_id);
+                } else {
                     crate::autosave::clear();
                     push_recent(&path_for_thread);
                 }
@@ -696,16 +715,44 @@ pub fn ensure_starter_document() -> i32 {
     1
 }
 
-/// 平台最终确认保存成功：按发起保存时绑定的文档身份、历史标记与混音版本落定。
+/// 当前待确认保存请求 id（空/写盘失败/已确认/已取消返回 0）。
 ///
-/// 返回 1 = 已确认并更新该文档；重复回调、保存期间已切文档、临时文件尚未写好
-/// 时返回 0，不修改任何文档状态。仅当落定后文档确实干净才清理自动保存备份。
+/// Dart 在发起保存后取它，并贯穿平台 `saveProject` 的成功/失败/取消回调，
+/// 避免旧请求的迟到回调确认或取消新的保存。
+pub fn save_request_token() -> u64 {
+    save_slot()
+        .lock()
+        .ok()
+        .filter(|st| st.pending.is_some() && matches!(st.state, 1 | 2))
+        .map(|st| st.token)
+        .unwrap_or(0)
+}
+
+/// 平台最终确认保存成功（兼容旧调用：确认当前待确认请求）。
 pub fn mark_saved() -> i32 {
+    let token = save_request_token();
+    if token == 0 {
+        return 0;
+    }
+    mark_saved_for(token)
+}
+
+/// 平台最终确认指定保存请求成功：按发起保存时绑定的文档身份、历史标记与
+/// 混音版本落定。
+///
+/// 返回值：0 = 拒绝（请求不存在/已过期/临时文件未就绪/文档已切换）；
+/// 1 = 已确认且当前文档干净；2 = 快照已确认，但保存后又有修改导致仍脏
+///（不能据此放行替换/关闭当前文档）。仅当落定后确实干净才清理自动保存备份。
+pub fn mark_saved_for(request_id: u64) -> i32 {
+    if request_id == 0 {
+        return 0;
+    }
     let request = {
         let Ok(mut st) = save_slot().lock() else {
             return 0;
         };
-        if st.state != 2 {
+        // 过期回调不能消费当前请求（B）的 pending。
+        if st.token != request_id || st.state != 2 {
             return 0;
         }
         let Some(req) = st.pending.take() else {
@@ -731,9 +778,11 @@ pub fn mark_saved() -> i32 {
     let clean = !doc.is_dirty();
     drop(s);
     if clean {
-        crate::autosave::on_saved_clean();
+        crate::autosave::on_saved_clean(request.doc_id);
+        1
+    } else {
+        2
     }
-    1
 }
 
 /// 工程状态：`[can_undo, can_redo, dirty]`。

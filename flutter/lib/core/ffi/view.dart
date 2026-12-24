@@ -318,14 +318,24 @@ final SaveProjectDart saveProjectStart = bridge
 final CStrDart saveProjectStatusJson = bridge
     .lookupFunction<CStrNative, CStrDart>('yinhe_save_project_status_json');
 
-/// 保存完成后标记工程状态（清除 dirty）。
-final ActionDart markSaved = bridge.lookupFunction<ActionNative, ActionDart>(
-  'yinhe_mark_saved',
+typedef U64Native = ffi.Uint64 Function();
+typedef U64Dart = int Function();
+
+/// 当前待确认保存请求 id（0 = 无）。
+final U64Dart saveProjectRequestId = bridge.lookupFunction<U64Native, U64Dart>(
+  'yinhe_save_project_request_id',
 );
 
-/// 平台保存取消/失败：丢弃待确认的保存请求。
-final ActionDart saveProjectAbort = bridge
-    .lookupFunction<ActionNative, ActionDart>('yinhe_save_project_abort');
+typedef U64ActionNative = ffi.Int32 Function(ffi.Uint64);
+typedef U64ActionDart = int Function(int);
+
+/// 平台确认保存成功：0=拒绝，1=已确认且当前干净，2=快照已确认但文档仍脏。
+final U64ActionDart markSaved = bridge
+    .lookupFunction<U64ActionNative, U64ActionDart>('yinhe_mark_saved');
+
+/// 平台保存取消/失败：只取消指定请求 id。
+final U64ActionDart saveProjectAbort = bridge
+    .lookupFunction<U64ActionNative, U64ActionDart>('yinhe_save_project_abort');
 
 typedef DocStateNative = ffi.Int32 Function(ffi.Pointer<ffi.Int32>);
 typedef DocStateDart = int Function(ffi.Pointer<ffi.Int32>);

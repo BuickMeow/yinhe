@@ -327,6 +327,13 @@ mixin _ShellCore on _ShellBase {
       return;
     }
     // 以下都是复制/保存的终止事件：先收起复制进度框。
+    // 保存成功/失败/取消全部携带请求 id：旧请求的迟到事件不能确认或取消新保存。
+    if (call.method == 'onProjectSaved' ||
+        call.method == 'onProjectSaveCancelled' ||
+        call.method == 'onProjectSaveFailed') {
+      await _handleProjectSaveEvent(call);
+      return;
+    }
     _endCopyProgress();
     if (call.method == 'onFileRejected' ||
         call.method == 'onSoundfontRejected') {
@@ -335,27 +342,6 @@ mixin _ShellCore on _ShellBase {
         context,
         name.isEmpty ? l.loadFailed : '${l.loadFailed}: $name',
       );
-      return;
-    }
-    if (call.method == 'onProjectSaveCancelled') {
-      rust.saveProjectAbort();
-      _savingTimer?.cancel();
-      _savingTimer = null;
-      if (_saving) {
-        setState(() => _saving = false);
-      }
-      _finishSaveWait(false);
-      return;
-    }
-    if (call.method == 'onProjectSaveFailed') {
-      rust.saveProjectAbort();
-      _savingTimer?.cancel();
-      _savingTimer = null;
-      if (_saving) {
-        setState(() => _saving = false);
-      }
-      _finishSaveWait(false);
-      showSnack(context, l.saveFailed);
       return;
     }
     final path = call.arguments as String?;
@@ -378,24 +364,66 @@ mixin _ShellCore on _ShellBase {
           }
           _sfRevision.value++;
         }
+      case 'onExportSaved':
+        showSnack(context, '${l.exportDone}：$path');
+    }
+  }
+
+  /// 平台保存结果：成功/失败/取消都必须携带/匹配同一次请求 id。
+  Future<void> _handleProjectSaveEvent(MethodCall call) async {
+    final args = call.arguments;
+    final incomingId = args is Map
+        ? ((args['requestId'] as num?)?.toInt() ?? 0)
+        : 0;
+    final currentId = rust.saveProjectRequestId();
+    // 旧请求（A）迟到：当前正在保存新请求（B），完全忽略，不结束 B 的等待。
+    if (incomingId != 0 && currentId != 0 && incomingId != currentId) {
+      return;
+    }
+    // 无当前待确认请求：重复/已确认后的迟到事件忽略。
+    if (incomingId != 0 && currentId == 0) {
+      return;
+    }
+    // OHOS 等旧平台只回字符串：退回当前请求 id。
+    final requestId = incomingId != 0 ? incomingId : currentId;
+    _endCopyProgress();
+    switch (call.method) {
       case 'onProjectSaved':
-        // 只确认发起保存时绑定的请求；重复/过期回调或切文档后返回 0。
-        final confirmed = rust.markSaved();
-        _loadSongTitle();
-        _readDocState();
-        if (confirmed == 1) {
-          _flashSaved();
-          _finishSaveWait(true);
-        } else {
+        final confirmed = rust.markSaved(requestId);
+        if (confirmed == 0) {
+          _loadSongTitle();
+          _readDocState();
           _savingTimer?.cancel();
           _savingTimer = null;
           if (_saving) {
             setState(() => _saving = false);
           }
           _finishSaveWait(false);
+          return;
         }
-      case 'onExportSaved':
-        showSnack(context, '${l.exportDone}：$path');
+        _loadSongTitle();
+        _readDocState();
+        _flashSaved();
+        // 只有“快照确认且当前文档仍干净”才允许保存并继续替换文档；
+        // confirmed==2 表示保存期间又有修改，必须保留确认。
+        _finishSaveWait(confirmed == 1);
+      case 'onProjectSaveCancelled':
+        rust.saveProjectAbort(requestId);
+        _savingTimer?.cancel();
+        _savingTimer = null;
+        if (_saving) {
+          setState(() => _saving = false);
+        }
+        _finishSaveWait(false);
+      case 'onProjectSaveFailed':
+        rust.saveProjectAbort(requestId);
+        _savingTimer?.cancel();
+        _savingTimer = null;
+        if (_saving) {
+          setState(() => _saving = false);
+        }
+        _finishSaveWait(false);
+        showSnack(context, l.saveFailed);
     }
   }
 

@@ -84,7 +84,8 @@ final class YinhePlugin: NSObject, FlutterPlugin {
         name: args?["name"] as? String ?? "Untitled",
         saveAs: args?["saveAs"] as? Bool ?? false,
         key: args?["projectPath"] as? String ?? "",
-        tempPath: args?["tempPath"] as? String ?? "")
+        tempPath: args?["tempPath"] as? String ?? "",
+        requestId: (args?["requestId"] as? NSNumber)?.uint64Value ?? 0)
       result(nil)
     case "saveExport":
       files.saveExport(

@@ -89,6 +89,15 @@ fn track_name(index: usize) -> String {
         .unwrap_or_default()
 }
 
+/// 发起保存并等到临时文件写好，返回绑定本次请求的 token。
+fn start_save_ready(path: &str) -> u64 {
+    assert_eq!(scene::save_project_start(path.to_string()), 1);
+    wait_save_state(2);
+    let token = scene::save_request_token();
+    assert_ne!(token, 0, "临时文件就绪后应有待确认请求 token");
+    token
+}
+
 #[test]
 fn save_confirm_keeps_edits_made_during_save_and_ignores_duplicates() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -99,14 +108,17 @@ fn save_confirm_keeps_edits_made_during_save_and_ignores_duplicates() {
 
     let out = dir.path().join("out.yin");
     let out_str = out.to_string_lossy().into_owned();
-    assert_eq!(scene::save_project_start(out_str.clone()), 1);
-    wait_save_state(2);
+    let token = start_save_ready(&out_str);
     // 临时文件写好但平台尚未确认：文档仍脏，路径未确认。
     assert_eq!(scene::doc_state()[2], 1, "平台确认前不能变干净");
 
     // 保存期间的新修改。
     assert_eq!(scene::set_track_name(1, "after".into()), 1);
-    assert_eq!(scene::mark_saved(), 1, "平台成功回调应确认绑定请求");
+    assert_eq!(
+        scene::mark_saved_for(token),
+        2,
+        "快照确认成功，但当前文档仍有保存期间的新修改"
+    );
     assert_eq!(
         scene::doc_state()[2],
         1,
@@ -117,9 +129,8 @@ fn save_confirm_keeps_edits_made_during_save_and_ignores_duplicates() {
     assert_eq!(track_name(1), "after", "内存保持新修改");
 
     // 重新保存最新版本，确认后应变干净。
-    assert_eq!(scene::save_project_start(out_str.clone()), 1);
-    wait_save_state(2);
-    assert_eq!(scene::mark_saved(), 1);
+    let token2 = start_save_ready(&out_str);
+    assert_eq!(scene::mark_saved_for(token2), 1);
     assert_eq!(scene::doc_state()[2], 0, "保存最新版本后应为干净");
     let loaded = yinhe_yin::load_yin(&out).expect("读回临时文件");
     assert_eq!(loaded.tracks[1].name, "after");
@@ -127,7 +138,7 @@ fn save_confirm_keeps_edits_made_during_save_and_ignores_duplicates() {
     // 重复回调不能确认之后的新编辑。
     assert_eq!(scene::set_track_name(1, "third".into()), 1);
     assert_eq!(scene::doc_state()[2], 1);
-    assert_eq!(scene::mark_saved(), 0, "重复回调应被拒绝");
+    assert_eq!(scene::mark_saved_for(token2), 0, "重复回调应被拒绝");
     assert_eq!(scene::doc_state()[2], 1, "新编辑保持未保存");
 }
 
@@ -141,15 +152,15 @@ fn save_confirm_rejects_switched_document_and_same_depth_branch() {
     assert_eq!(scene::new_project(), 1);
     assert_eq!(scene::set_track_name(1, "a".into()), 1);
     let out = dir.path().join("a.yin");
-    assert_eq!(
-        scene::save_project_start(out.to_string_lossy().into_owned()),
-        1
-    );
-    wait_save_state(2);
+    let token = start_save_ready(&out.to_string_lossy());
     assert_eq!(scene::new_project(), 1);
     assert_eq!(scene::set_track_name(1, "other".into()), 1);
     assert_eq!(scene::doc_state()[2], 1);
-    assert_eq!(scene::mark_saved(), 0, "切文档后的迟到回调应被拒绝");
+    assert_eq!(
+        scene::mark_saved_for(token),
+        0,
+        "切文档后的迟到回调应被拒绝"
+    );
     assert_eq!(scene::doc_state()[2], 1, "新文档不能被旧保存标干净");
 
     // 2) 撤销后同深度新分支：状态 id 不同，不能用旧 marker 标干净。
@@ -157,23 +168,73 @@ fn save_confirm_rejects_switched_document_and_same_depth_branch() {
     assert_eq!(scene::set_track_name(1, "b".into()), 1);
     assert_eq!(scene::set_track_name(1, "c".into()), 1);
     let out2 = dir.path().join("b.yin");
-    assert_eq!(
-        scene::save_project_start(out2.to_string_lossy().into_owned()),
-        1
-    );
-    wait_save_state(2);
+    let token = start_save_ready(&out2.to_string_lossy());
     {
         let mut s = scene::scene().lock().expect("scene");
         let doc = s.document.as_mut().expect("文档");
         assert!(doc.undo(), "撤销最近的改名");
     }
     assert_eq!(scene::set_track_name(1, "branch".into()), 1);
-    assert_eq!(scene::mark_saved(), 1, "同一文档的确认仍应返回成功");
+    assert_eq!(
+        scene::mark_saved_for(token),
+        2,
+        "同一文档的快照已确认，但当前分支仍脏"
+    );
     assert_eq!(
         scene::doc_state()[2],
         1,
         "撤销后的新分支不能被旧保存标记为已保存"
     );
+}
+
+#[test]
+fn stale_save_callback_cannot_confirm_or_cancel_newer_request() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("stale-token");
+    scene::set_files_dir(dir.path().to_string_lossy().into_owned());
+    assert_eq!(scene::new_project(), 1);
+    assert_eq!(scene::set_track_name(1, "v1".into()), 1);
+    let out_a = dir.path().join("a.yin");
+    let token_a = start_save_ready(&out_a.to_string_lossy());
+
+    // 保存 A 尚未确认时继续编辑并保存 B（覆盖同一待确认槽）。
+    assert_eq!(scene::set_track_name(1, "v2".into()), 1);
+    let out_b = dir.path().join("b.yin");
+    let token_b = start_save_ready(&out_b.to_string_lossy());
+    assert_ne!(token_a, token_b);
+
+    assert_eq!(
+        scene::mark_saved_for(token_a),
+        0,
+        "A 的迟到成功回调不能确认 B"
+    );
+    assert_eq!(scene::doc_state()[2], 1, "B 尚未确认，文档必须仍脏");
+    assert_eq!(
+        scene::save_request_token(),
+        token_b,
+        "旧回调不得消费 B 的待确认请求"
+    );
+    assert_eq!(scene::mark_saved_for(token_b), 1, "B 自己的回调正常确认");
+    assert_eq!(scene::doc_state()[2], 0);
+    let loaded = yinhe_yin::load_yin(&out_b).expect("读回 B 临时文件");
+    assert_eq!(loaded.tracks[1].name, "v2");
+
+    // 旧请求的取消/失败也不能取消新请求。
+    assert_eq!(scene::new_project(), 1);
+    assert_eq!(scene::set_track_name(1, "c".into()), 1);
+    let out_c = dir.path().join("c.yin");
+    let token_c = start_save_ready(&out_c.to_string_lossy());
+    assert_eq!(scene::set_track_name(1, "d".into()), 1);
+    let out_d = dir.path().join("d.yin");
+    let token_d = start_save_ready(&out_d.to_string_lossy());
+    assert_eq!(
+        scene::save_project_abort_for(token_c),
+        0,
+        "旧请求的取消不能清掉新请求"
+    );
+    assert_eq!(scene::save_request_token(), token_d);
+    assert_eq!(scene::mark_saved_for(token_d), 1);
+    assert_eq!(scene::doc_state()[2], 0);
 }
 
 #[test]
@@ -186,12 +247,8 @@ fn autosave_recovery_stays_dirty_and_keeps_backup_until_saved() {
     assert_eq!(scene::new_project(), 1);
     assert_eq!(scene::set_track_name(1, "before".into()), 1);
     let produced = dir.path().join("produced.yin");
-    assert_eq!(
-        scene::save_project_start(produced.to_string_lossy().into_owned()),
-        1
-    );
-    wait_save_state(2);
-    assert_eq!(scene::mark_saved(), 1);
+    let token = start_save_ready(&produced.to_string_lossy());
+    assert_eq!(scene::mark_saved_for(token), 1);
     assert_eq!(scene::doc_state()[2], 0);
 
     // 模拟崩溃后残留的自动保存副本 + manifest。
@@ -226,18 +283,83 @@ fn autosave_recovery_stays_dirty_and_keeps_backup_until_saved() {
     // 模拟另存取消：文档仍脏、备份保留、旧回调失效。
     let out = dir.path().join("resaved.yin");
     let out_str = out.to_string_lossy().into_owned();
-    assert_eq!(scene::save_project_start(out_str.clone()), 1);
-    wait_save_state(2);
-    assert_eq!(scene::save_project_abort(), 1);
-    assert_eq!(scene::mark_saved(), 0, "取消后的迟到回调应被拒绝");
+    let token = start_save_ready(&out_str);
+    assert_eq!(scene::save_project_abort_for(token), 1);
+    assert_eq!(scene::mark_saved_for(token), 0, "取消后的迟到回调应被拒绝");
     assert_eq!(scene::doc_state()[2], 1, "取消另存后仍待保存");
     assert!(backup.exists(), "取消另存后备份仍可恢复");
 
     // 正式保存成功后才清理恢复副本。
-    assert_eq!(scene::save_project_start(out_str), 1);
-    wait_save_state(2);
-    assert_eq!(scene::mark_saved(), 1);
+    let token = start_save_ready(&out_str);
+    assert_eq!(scene::mark_saved_for(token), 1);
     assert_eq!(scene::doc_state()[2], 0, "正式保存成功后应为干净");
     assert!(!backup.exists(), "正式保存成功后清理备份");
     assert_eq!(yinhe_mobile_core::autosave::pending_json(), "{}");
+}
+
+/// P0-1 回归：启动占位文档即使干净且 doc_id 与旧文件碰撞，也不能删掉
+/// 本次会话尚未接管的待恢复备份；恢复接管后正式保存才允许清理。
+#[test]
+fn startup_placeholder_cannot_delete_pending_autosave_backup() {
+    use yinhe_mobile_core::autosave;
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("placeholder");
+    scene::set_files_dir(dir.path().to_string_lossy().into_owned());
+    autosave::clear();
+
+    // 制作一个有效的待恢复工程文件。
+    assert_eq!(scene::new_project(), 1);
+    assert_eq!(scene::set_track_name(1, "awaiting".into()), 1);
+    let produced = dir.path().join("produced.yin");
+    let token = start_save_ready(&produced.to_string_lossy());
+    assert_eq!(scene::mark_saved_for(token), 1);
+
+    let auto_dir = dir.path().join("autosave");
+    std::fs::create_dir_all(&auto_dir).expect("autosave dir");
+    let backup = auto_dir.join("doc_1.yin");
+    std::fs::copy(&produced, &backup).expect("复制备份");
+
+    // 模拟启动：清空场景后创建干净的空白占位文档（不经过用户放弃）。
+    {
+        let mut s = scene::scene().lock().expect("scene");
+        s.document = None;
+    }
+    assert_eq!(scene::ensure_starter_document(), 1);
+    let placeholder_id = {
+        let s = scene::scene().lock().expect("scene");
+        s.document.as_ref().expect("占位文档").doc_id
+    };
+    assert_eq!(scene::doc_state()[2], 0, "占位文档是干净的");
+    // 故意让 manifest 的 doc_id 与占位文档相同（跨进程 id 碰撞场景）。
+    let manifest = serde_json::json!({
+        "doc_id": placeholder_id,
+        "file": backup.to_string_lossy(),
+        "original": null,
+        "name": "awaiting.yin",
+        "saved_at": 1,
+    });
+    std::fs::write(auto_dir.join("manifest.json"), manifest.to_string()).expect("写 manifest");
+
+    // 多次 tick：占位文档干净，但备份尚未归属它，绝不能清理。
+    for _ in 0..5 {
+        autosave::tick();
+    }
+    assert!(backup.exists(), "启动占位文档不能删除待恢复备份");
+    assert!(auto_dir.join("manifest.json").exists());
+    assert_ne!(autosave::pending_json(), "{}");
+
+    // 恢复加载明确接管备份后，恢复文档为脏，tick 仍保留备份。
+    scene::open_midi(backup.to_string_lossy().into_owned());
+    wait_load_done();
+    assert_eq!(scene::doc_state()[2], 1);
+    autosave::tick();
+    assert!(backup.exists(), "恢复文档仍脏时保留备份");
+
+    // 正式保存成功后，归属当前文档的备份才被清理。
+    let final_out = dir.path().join("final.yin");
+    let token = start_save_ready(&final_out.to_string_lossy());
+    assert_eq!(scene::mark_saved_for(token), 1);
+    assert_eq!(scene::doc_state()[2], 0);
+    assert!(!backup.exists(), "正式保存成功后清理已接管备份");
+    assert_eq!(autosave::pending_json(), "{}");
 }

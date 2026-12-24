@@ -25,7 +25,7 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
   private enum Action {
     case openProject
     case openSoundfont
-    case saveProject(name: String, key: String, temp: URL)
+    case saveProject(name: String, key: String, temp: URL, requestId: UInt64)
     case saveExport(name: String)
 
     /// 大文件复制事件里的 `kind`。
@@ -46,8 +46,15 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
   private var newProjectBookmark: Data?
   /// 写入位置书签：按工程身份（Dart 传入的私有副本路径）索引，避免同名混淆。
   private let bookmarkKeyPrefix = "yinhe.projectBookmark."
+  /// 私有副本最初对应的原写入位置（只覆盖回该位置时才回写副本）。
+  private let sourceKeyPrefix = "yinhe.projectSource."
 
   private func bookmarkKey(_ key: String) -> String { bookmarkKeyPrefix + key }
+  private func sourceKey(_ key: String) -> String { sourceKeyPrefix + key }
+
+  private func sendProjectSaveEvent(_ method: String, requestId: UInt64, value: String) {
+    send(method, ["requestId": requestId, "value": value])
+  }
 
   /// 大文件复制分块大小（1MB）与进度上报节流间隔（~100ms）。
   private static let copyChunkSize = 1 << 20
@@ -73,7 +80,7 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
     presentOpen(allowed: exts)
   }
 
-  func saveProject(name: String, saveAs: Bool, key: String, tempPath: String) {
+  func saveProject(name: String, saveAs: Bool, key: String, tempPath: String, requestId: UInt64) {
     let temp: URL
     if tempPath.isEmpty {
       temp = tempURL(ext: "")
@@ -89,20 +96,20 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
       ) { result in
         switch result {
         case .success:
-          self.send("onProjectSaved", "ok")
+          self.sendProjectSaveEvent("onProjectSaved", requestId: requestId, value: "ok")
         case .failure(let error):
           NSLog("[yinhe] 覆盖保存失败：\(error)")
           self.removeBookmark(forKey: key)
           self.presentExport(
             file: temp, fileName: fileName,
-            action: .saveProject(name: name, key: key, temp: temp))
+            action: .saveProject(name: name, key: key, temp: temp, requestId: requestId))
         }
       }
       return
     }
     presentExport(
       file: temp, fileName: ensureExt(name, "yin"),
-      action: .saveProject(name: name, key: key, temp: temp))
+      action: .saveProject(name: name, key: key, temp: temp, requestId: requestId))
   }
 
   func saveExport(name: String, ext: String, tempPath: String) {
@@ -143,8 +150,8 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
   private func presentExport(file: URL, fileName: String, action: Action) {
     guard FileManager.default.fileExists(atPath: file.path) else {
       NSLog("[yinhe] 待保存的临时文件不存在：\(file.path)")
-      if case .saveProject = action {
-        send("onProjectSaveFailed", "temp missing")
+      if case .saveProject(_, _, _, let requestId) = action {
+        sendProjectSaveEvent("onProjectSaveFailed", requestId: requestId, value: "temp missing")
       }
       return
     }
@@ -204,18 +211,19 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
       handleOpen(url: url, soundfont: false)
     case .openSoundfont:
       handleOpen(url: url, soundfont: true)
-    case .saveProject(let name, let key, let temp):
-      handleSavePicked(url: url, name: name, projectKey: key, temp: temp)
+    case .saveProject(let name, let key, let temp, let requestId):
+      handleSavePicked(
+        url: url, name: name, projectKey: key, temp: temp, requestId: requestId)
     case .saveExport:
-      handleSavePicked(url: url, name: url.lastPathComponent, projectKey: nil, temp: nil)
+      handleSavePicked(url: url, name: url.lastPathComponent, projectKey: nil, temp: nil, requestId: 0)
     }
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     guard let action else { return }
     self.action = nil
-    if case .saveProject = action {
-      send("onProjectSaveCancelled", "cancel")
+    if case .saveProject(_, _, _, let requestId) = action {
+      sendProjectSaveEvent("onProjectSaveCancelled", requestId: requestId, value: "cancel")
     }
   }
 
@@ -264,12 +272,14 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
   private func finishOpen(
     url: URL, dest: URL, ext: String, name: String, soundfont: Bool, scoped: Bool
   ) {
-    // .yin 工程按私有副本路径记住原位置（bookmark），「保存」时直接覆盖原文件。
+    // .yin 工程按私有副本路径记住原位置（bookmark）及最初来源路径，
+    // 「保存」时直接覆盖原文件；只有覆盖回该原文件才刷新私有副本。
     if ext == "yin",
       let data = try? url.bookmarkData(
         options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
     {
       saveBookmark(data, forKey: dest.path)
+      UserDefaults.standard.set(url.standardizedFileURL.path, forKey: sourceKey(dest.path))
     }
     if scoped { url.stopAccessingSecurityScopedResource() }
     send(soundfont ? "onSoundFontPicked" : "onFilePicked", dest.path)
@@ -278,7 +288,7 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
   // MARK: - 保存
 
   private func handleSavePicked(
-    url: URL, name: String, projectKey: String?, temp: URL?
+    url: URL, name: String, projectKey: String?, temp: URL?, requestId: UInt64
   ) {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -289,16 +299,10 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
       {
         saveBookmark(data, forKey: key)
       }
-      if let temp, !key.isEmpty,
-        URL(fileURLWithPath: key).standardizedFileURL.path != url.standardizedFileURL.path
-      {
-        DispatchQueue.global(qos: .userInitiated).async {
-          self.mirrorPrivateCopy(key: key, temp: temp)
-          DispatchQueue.main.async { self.send("onProjectSaved", "ok") }
-        }
-      } else {
-        send("onProjectSaved", "ok")
-      }
+      // 选择器保存可能是另存为/首次保存：不把结果回写到原工程私有副本，
+      // 避免同容器打开 A.yin 另存 B.yin 时改写 A，或把 YIN 写进 .mid 副本。
+      _ = temp
+      sendProjectSaveEvent("onProjectSaved", requestId: requestId, value: "ok")
     } else {
       _ = name
       send("onExportSaved", url.lastPathComponent)
@@ -438,7 +442,12 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
       }
       try? FileManager.default.removeItem(at: backup)
       let keyURL = mirrorPath.isEmpty ? nil : URL(fileURLWithPath: mirrorPath)
+      // 只在覆盖回私有副本最初对应的原文件、且源确实是 .yin 工程时刷新副本。
+      // 另存为到新文件后 bookmarks 指向新位置，target 不再是原来源，不能回写旧副本。
       if let keyURL,
+        mirrorPath.lowercased().hasSuffix(".yin"),
+        UserDefaults.standard.string(forKey: self.sourceKey(mirrorPath))
+          == target.standardizedFileURL.path,
         keyURL.standardizedFileURL.path != target.standardizedFileURL.path
       {
         self.mirrorPrivateCopy(key: mirrorPath, temp: src)
@@ -494,9 +503,9 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
     }
   }
 
-  /// 保存成功后同步工程私有副本（仅应用 Documents 内路径），供最近列表再次打开。
+  /// 保存成功后同步工程私有副本（仅应用 Documents 内 .yin 路径），供最近列表再次打开。
   private func mirrorPrivateCopy(key: String, temp: URL) {
-    guard !key.isEmpty else { return }
+    guard !key.isEmpty, key.lowercased().hasSuffix(".yin") else { return }
     let dest = URL(fileURLWithPath: key)
     guard dest.standardizedFileURL.path != temp.standardizedFileURL.path else { return }
     guard dest.standardizedFileURL.path.hasPrefix(documents.standardizedFileURL.path + "/")

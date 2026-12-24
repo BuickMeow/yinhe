@@ -157,10 +157,16 @@ pub extern "C" fn yinhe_save_project_start(path: *const std::ffi::c_char) -> i32
     scene::save_project_start(p)
 }
 
-/// 平台保存取消或失败：丢弃待确认的保存请求。成功 1。
+/// 当前待确认保存请求 id（0 = 无待确认请求）。
 #[unsafe(no_mangle)]
-pub extern "C" fn yinhe_save_project_abort() -> i32 {
-    scene::save_project_abort()
+pub extern "C" fn yinhe_save_project_request_id() -> u64 {
+    scene::save_request_token()
+}
+
+/// 平台保存取消或失败：只取消指定请求 id。成功 1。
+#[unsafe(no_mangle)]
+pub extern "C" fn yinhe_save_project_abort(request_id: u64) -> i32 {
+    scene::save_project_abort_for(request_id)
 }
 
 /// 工程保存进度 JSON（堆分配）。
@@ -169,10 +175,10 @@ pub extern "C" fn yinhe_save_project_status_json() -> *mut std::ffi::c_char {
     to_c_string(scene::save_status_json())
 }
 
-/// 保存完成后标记工程状态（清除 dirty）。成功 1。
+/// 平台确认保存成功：0=拒绝，1=已确认且当前干净，2=已确认但文档仍脏。
 #[unsafe(no_mangle)]
-pub extern "C" fn yinhe_mark_saved() -> i32 {
-    scene::mark_saved()
+pub extern "C" fn yinhe_mark_saved(request_id: u64) -> i32 {
+    scene::mark_saved_for(request_id)
 }
 
 /// 工程状态写入 `out`：`[can_undo, can_redo, dirty]`。成功 1。

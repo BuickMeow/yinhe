@@ -19,6 +19,12 @@ struct Session {
     last_run: Option<Instant>,
     in_flight: bool,
     rx: Option<Receiver<Result<u64, String>>>,
+    /// 当前 manifest 备份在**本次会话**中明确归属的文档。
+    ///
+    /// 启动时磁盘上的待恢复备份不属于任何在线文档（None）；只有本次会话
+    /// 自动保存完成，或恢复加载明确接管该备份后，才允许因“文档已干净/
+    /// 已替换”自动清理。`doc_id` 跨进程会从 1 重新分配，不能仅凭 id 判归属。
+    owned_doc_id: Option<u64>,
 }
 
 fn session() -> &'static Mutex<Session> {
@@ -29,6 +35,7 @@ fn session() -> &'static Mutex<Session> {
             last_run: Some(Instant::now()),
             in_flight: false,
             rx: None,
+            owned_doc_id: None,
         })
     })
 }
@@ -48,6 +55,9 @@ pub fn is_autosave_path(path: &str) -> bool {
 
 /// 删除全部自动保存文件与 manifest。
 pub fn clear() {
+    if let Ok(mut s) = session().lock() {
+        s.owned_doc_id = None;
+    }
     let Some(dir) = dir() else {
         return;
     };
@@ -101,15 +111,29 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// 手工保存已确认且文档干净：后台自动保存空闲时立即清理备份，写盘中的
-/// 结果完成后再按文档实际状态决定（见 [`poll_result`]）。
-pub fn on_saved_clean() {
-    let in_flight = session()
-        .lock()
-        .map(|s| s.in_flight || s.rx.is_some())
-        .unwrap_or(true);
-    if !in_flight {
+/// 手工保存已确认且文档干净：确认备份归属当前文档后，自动保存空闲时立即
+/// 清理；写盘中的结果完成后再按文档实际状态决定（见 [`poll_result`]）。
+pub fn on_saved_clean(doc_id: u64) {
+    let should_clear = {
+        let Ok(s) = session().lock() else {
+            return;
+        };
+        // 备份可能属于其他/上一条待恢复工程：没有明确归属当前文档时不能清。
+        if s.owned_doc_id != Some(doc_id) {
+            return;
+        }
+        !s.in_flight && s.rx.is_none()
+    };
+    if should_clear {
         clear();
+    }
+}
+
+/// 恢复加载成功：本次会话正式接管磁盘上的待恢复备份，归当前文档所有；
+/// 之后只有正式保存干净或用户明确放弃才能清理。
+pub fn adopt_restored(doc_id: u64) {
+    if let Ok(mut s) = session().lock() {
+        s.owned_doc_id = Some(doc_id);
     }
 }
 
@@ -120,26 +144,38 @@ pub fn tick() {
     trigger();
 }
 
-/// 自动保存空闲且当前文档确实干净时，清理残留备份。
+/// 自动保存空闲且备份归属明确、当前文档不再需要备份时，清理残留备份。
 ///
-/// 文档被后台任务借走（`document == None`）时不能当作干净文档清理。
+/// - 启动占位/空白文档（备份从未在本会话归属它，或备份属于上一条待恢复
+///   工程）：绝不清理；
+/// - 文档被后台任务借走（`document == None`）：不能当作干净文档清理；
+/// - 归属当前文档且当前干净，或归属文档已被另一文档替换：可清理。
 fn cleanup_if_document_clean() {
-    let idle = session()
+    let (idle, owned) = session()
         .lock()
-        .map(|s| !s.in_flight && s.rx.is_none())
-        .unwrap_or(false);
+        .map(|s| (!s.in_flight && s.rx.is_none(), s.owned_doc_id))
+        .unwrap_or((false, None));
     if !idle {
         return;
     }
-    let clean = crate::scene::scene()
+    let Some(owned_id) = owned else {
+        return;
+    };
+    let should_clear = crate::scene::scene()
         .lock()
         .ok()
-        .and_then(|s| s.document.as_ref().map(|d| !d.is_dirty()))
+        .and_then(|s| {
+            s.document.as_ref().map(|d| {
+                if d.doc_id == owned_id {
+                    !d.is_dirty()
+                } else {
+                    // 本次会话写入的旧备份属于已替换文档，当前工程不再需要它。
+                    true
+                }
+            })
+        })
         .unwrap_or(false);
-    if !clean {
-        return;
-    }
-    if dir().is_some_and(|d| d.exists()) {
+    if should_clear && dir().is_some_and(|d| d.exists()) {
         clear();
     }
 }
@@ -172,6 +208,10 @@ fn poll_result() {
             return;
         }
     };
+    if let Ok(mut s) = session().lock() {
+        // 本次会话刚写出的 manifest 现在明确归属该文档。
+        s.owned_doc_id = Some(finished_doc_id);
+    }
     // 任务借走文档（槽位空）时不能判定干净，保留备份等后续 tick 再查。
     // 自动保存完成后才确认：同一文档仍脏则保留（保存期间有新修改）；
     // 已换文档或确实干净则删除过期备份。

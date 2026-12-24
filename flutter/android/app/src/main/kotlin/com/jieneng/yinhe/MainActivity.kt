@@ -102,6 +102,7 @@ class MainActivity : FlutterActivity() {
     private var pendingSaveKey: String = ""
     private var pendingSaveTempPath: String = ""
     private var pendingSaveName: String = "Untitled"
+    private var pendingSaveRequestId: Long = 0L
 
     /** 主页导出：当前等待保存的临时文件路径（扩展名仅用于兼容旧事件）。 */
     private var pendingExportTempPath: String = ""
@@ -112,6 +113,8 @@ class MainActivity : FlutterActivity() {
 
     private fun targetPrefKey(path: String): String = "target:$path"
 
+    private fun sourcePrefKey(path: String): String = "source:$path"
+
     /** 为某工程身份记住保存目标；空身份只属于当前新工程（内存保存）。 */
     private fun rememberTarget(key: String, uri: Uri) {
         if (key.isEmpty()) {
@@ -121,12 +124,29 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** 记录私有副本最初对应的原文件 URI；只有覆盖回原文件时才允许回写副本。 */
+    private fun rememberSource(key: String, uri: Uri) {
+        if (key.isNotEmpty()) {
+            prefs.edit().putString(sourcePrefKey(key), uri.toString()).apply()
+        }
+    }
+
     private fun targetFor(key: String): Uri? {
         if (key.isEmpty()) {
             return newProjectUri
         }
         val saved = prefs.getString(targetPrefKey(key), null) ?: return null
         return runCatching { Uri.parse(saved) }.getOrNull()
+    }
+
+    private fun sourceFor(key: String): Uri? {
+        if (key.isEmpty()) return null
+        val saved = prefs.getString(sourcePrefKey(key), null) ?: return null
+        return runCatching { Uri.parse(saved) }.getOrNull()
+    }
+
+    private fun sendProjectSaveEvent(method: String, requestId: Long, value: String) {
+        methodChannel?.invokeMethod(method, mapOf("requestId" to requestId, "value" to value))
     }
 
     private fun forgetTarget(key: String) {
@@ -324,19 +344,31 @@ class MainActivity : FlutterActivity() {
                         val projectPath = call.argument<String>("projectPath") ?: ""
                         val tempPath = call.argument<String>("tempPath")
                             ?: File(filesDir, EXPORT_TMP).absolutePath
+                        val requestId =
+                            (call.argument<Number>("requestId"))?.toLong() ?: 0L
                         pendingSaveKey = projectPath
                         pendingSaveName = name
                         pendingSaveTempPath = tempPath
+                        pendingSaveRequestId = requestId
                         val uri = if (saveAs) null else targetFor(projectPath)
                         if (uri != null) {
+                            // 只有覆盖回“该私有副本最初对应的原文件”才允许回写副本；
+                            // 另存为到新位置后不能污染原工程/原 MIDI 私有副本。
+                            val mirrorTo = if (projectPath.lowercase().endsWith(".yin")
+                                && sourceFor(projectPath)?.toString() == uri.toString()
+                            ) {
+                                projectPath
+                            } else {
+                                ""
+                            }
                             // 覆盖当前工程的 SAF 文件；失败会先恢复原件再退回另存为。
                             copyTempToAsync(
                                 tempPath, uri, name, "saveProject",
                                 protectOriginal = true, requireBackup = true,
-                                mirrorTo = projectPath,
+                                mirrorTo = mirrorTo,
                             ) { ok ->
                                 if (ok) {
-                                    methodChannel?.invokeMethod("onProjectSaved", "ok")
+                                    sendProjectSaveEvent("onProjectSaved", requestId, "ok")
                                 } else {
                                     // 原目标可能已不可用：清掉映射，让用户另选位置。
                                     forgetTarget(projectPath)
@@ -710,9 +742,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** 保存成功后同步更新工程私有副本（只写 filesDir 内路径）。 */
+    /** 保存成功后同步更新工程私有副本（只写 filesDir 内 .yin 路径）。 */
     private fun mirrorPrivateCopy(key: String, src: File) {
-        if (key.isEmpty() || !src.isFile) {
+        // 只回写 .yin 工程副本：.mid 等导入源即使保存在同路径也不能写入 YIN 数据。
+        if (key.isEmpty() || !key.lowercase().endsWith(".yin") || !src.isFile) {
             return
         }
         val dest = File(key)
@@ -799,7 +832,9 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) {
             if (requestCode == REQ_SAVE_FILE) {
-                methodChannel?.invokeMethod("onProjectSaveCancelled", "cancel")
+                sendProjectSaveEvent(
+                    "onProjectSaveCancelled", pendingSaveRequestId, "cancel",
+                )
             }
             return
         }
@@ -836,6 +871,7 @@ class MainActivity : FlutterActivity() {
                             )
                         }
                         rememberTarget(path, uri)
+                        rememberSource(path, uri)
                     }
                     // 不在这里直接加载：Dart 先检查“未保存修改/同一文件”，
                     // 再通过 FFI 发起加载，避免覆盖当前工程时没有确认。
@@ -864,9 +900,10 @@ class MainActivity : FlutterActivity() {
             }
             REQ_SAVE_FILE -> {
                 val uri = data?.data
+                val requestId = pendingSaveRequestId
                 if (uri == null) {
                     // 旧实现是 copyExportTo(null) 返回 false，语义保持一致。
-                    methodChannel?.invokeMethod("onProjectSaveFailed", "copy failed")
+                    sendProjectSaveEvent("onProjectSaveFailed", requestId, "copy failed")
                     return
                 }
                 // displayName 仍在主线程取：后台只做字节复制。
@@ -875,9 +912,11 @@ class MainActivity : FlutterActivity() {
                 val tempPath = pendingSaveTempPath.ifEmpty {
                     File(filesDir, EXPORT_TMP).absolutePath
                 }
+                // 选择器保存可能是另存为/首次保存：不把结果回写到原工程私有副本；
+                // 仅尝试保护用户选中的既有目标。
                 copyTempToAsync(
                     tempPath, uri, name, "saveProject",
-                    protectOriginal = true, mirrorTo = key,
+                    protectOriginal = true, requireBackup = false,
                 ) { ok ->
                     if (ok) {
                         rememberTarget(key, uri)
@@ -888,9 +927,9 @@ class MainActivity : FlutterActivity() {
                                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                             )
                         }
-                        methodChannel?.invokeMethod("onProjectSaved", "ok")
+                        sendProjectSaveEvent("onProjectSaved", requestId, "ok")
                     } else {
-                        methodChannel?.invokeMethod("onProjectSaveFailed", "copy failed")
+                        sendProjectSaveEvent("onProjectSaveFailed", requestId, "copy failed")
                     }
                 }
             }
