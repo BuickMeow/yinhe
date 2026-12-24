@@ -568,8 +568,15 @@ class _AutomationPanelState extends State<AutomationPanel>
 
   bool _selectionMenuBusy = false;
 
+  /// 异步菜单/弹窗打开期间若目标或选区被外部改动，epoch 递增使其结果作废。
+  int _interactionEpoch = 0;
+
+  bool _isInteractionCurrent(int epoch) =>
+      mounted && epoch == _interactionEpoch;
+
   /// 选框菜单：只做针对整段选区的操作（复制 / 删除 / 批量处理）。
   Future<void> _showMarqueeMenu(Offset global) async {
+    final epoch = _interactionEpoch;
     final action = await showFloatingActionMenu(
       context,
       globalPosition: global,
@@ -595,7 +602,7 @@ class _AutomationPanelState extends State<AutomationPanel>
         ),
       ],
     );
-    if (!mounted || action == null) {
+    if (!mounted || !_isInteractionCurrent(epoch) || action == null) {
       return;
     }
     switch (action) {
@@ -616,6 +623,7 @@ class _AutomationPanelState extends State<AutomationPanel>
     required int tick,
     int? modifyTick,
   }) async {
+    final epoch = _interactionEpoch;
     final canPaste = rust.automationClipboardEmpty() == 0;
     final action = await showFloatingActionMenu(
       context,
@@ -653,7 +661,7 @@ class _AutomationPanelState extends State<AutomationPanel>
         ),
       ],
     );
-    if (!mounted || action == null) {
+    if (!mounted || !_isInteractionCurrent(epoch) || action == null) {
       return;
     }
     switch (action) {
@@ -676,6 +684,7 @@ class _AutomationPanelState extends State<AutomationPanel>
 
   /// 没有按到锚点/选框：只给粘贴、插入。
   Future<void> _showAutomationEmptyMenu(int tick, Offset global) async {
+    final epoch = _interactionEpoch;
     final canPaste = rust.automationClipboardEmpty() == 0;
     final action = await showFloatingActionMenu(
       context,
@@ -694,7 +703,7 @@ class _AutomationPanelState extends State<AutomationPanel>
         ),
       ],
     );
-    if (!mounted || action == null) {
+    if (!mounted || !_isInteractionCurrent(epoch) || action == null) {
       return;
     }
     switch (action) {
@@ -706,6 +715,7 @@ class _AutomationPanelState extends State<AutomationPanel>
   }
 
   Future<void> _confirmDeleteSelection() async {
+    final epoch = _interactionEpoch;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -722,7 +732,7 @@ class _AutomationPanelState extends State<AutomationPanel>
         ],
       ),
     );
-    if (ok == true && mounted) {
+    if (ok == true && _isInteractionCurrent(epoch)) {
       await _runSelectionAction(11);
     }
   }
@@ -737,6 +747,7 @@ class _AutomationPanelState extends State<AutomationPanel>
 
   /// 打开锚点插值选择器：先向 Rust 取当前 lane 的形状状态。
   Future<void> _showShapeSheet() async {
+    final epoch = _interactionEpoch;
     final ptr = rust.automationShapeJson();
     if (ptr == ffi.nullptr) {
       return;
@@ -769,7 +780,7 @@ class _AutomationPanelState extends State<AutomationPanel>
       builder: (_) =>
           _ShapePickerDialog(current: current, count: count, items: items),
     );
-    if (picked == null || !mounted) {
+    if (picked == null || !_isInteractionCurrent(epoch)) {
       return;
     }
     if (rust.automationApplyShape(picked) <= 0) {
@@ -777,6 +788,9 @@ class _AutomationPanelState extends State<AutomationPanel>
     }
     // 整条 lane 的插值改写可能很重：走后台文档任务。
     await widget.onDocJob?.call();
+    if (!_isInteractionCurrent(epoch)) {
+      return;
+    }
     setState(() {});
     widget.onReload();
   }
@@ -808,22 +822,32 @@ class _AutomationPanelState extends State<AutomationPanel>
       return;
     }
     _selectionMenuBusy = true;
+    final epoch = _interactionEpoch;
     try {
       if (id == 24) {
         final spec = await showBatchEditDialog(context, automation: true);
-        if (!mounted || spec == null) {
+        if (spec == null || !_isInteractionCurrent(epoch)) {
           return;
         }
         if (rust.automationBatchEdit(spec.value, spec.tick) == 1) {
           await widget.onDocJob?.call();
+          if (!_isInteractionCurrent(epoch)) {
+            return;
+          }
           setState(() {});
           widget.onReload();
         }
         return;
       }
+      if (!_isInteractionCurrent(epoch)) {
+        return;
+      }
       if (rust.selectionAction(1, id) == 1) {
         // 锚点批量操作在后台任务里跑；结束后再清选择/重载 lane。
         await widget.onDocJob?.call();
+        if (!_isInteractionCurrent(epoch)) {
+          return;
+        }
         if (id == 11) {
           _clearSelection();
         }
@@ -1354,15 +1378,13 @@ class _AutomationPanelState extends State<AutomationPanel>
 
   /// 修改单个锚点：tick + value 弹窗。
   Future<void> _editAnchorAt(int tick) async {
+    final epoch = _interactionEpoch;
     final laneIdx = _laneIdx;
     if (laneIdx == null || laneIdx >= widget.lanes.length) {
       return;
     }
     final lane = widget.lanes[laneIdx];
-    final point = lane.points.firstWhere(
-      (p) => p.dx.round() == tick,
-      orElse: () => Offset(tick.toDouble(), 0),
-    );
+    final point = pointAtTick(lane.points, tick) ?? Offset(tick.toDouble(), 0);
     final isTempo = lane.kind == 0;
     final max = lane.max > 0 ? lane.max : 1.0;
     final result = await showAutomationAnchorDialog(
@@ -1373,7 +1395,7 @@ class _AutomationPanelState extends State<AutomationPanel>
       max: max,
       isTempo: isTempo,
     );
-    if (result == null || !mounted) {
+    if (result == null || !_isInteractionCurrent(epoch)) {
       return;
     }
     final (newTick, rawValue) = result;
@@ -1765,6 +1787,7 @@ class _AutomationPanelState extends State<AutomationPanel>
   }
 
   void _handlePanCancel({bool notify = true}) {
+    _interactionEpoch++;
     _endLpWatch();
     _hintStart = null;
     _hintPos.value = null;
@@ -1813,6 +1836,7 @@ class _AutomationPanelState extends State<AutomationPanel>
   }
 
   void _handleLongPressCancel() {
+    _interactionEpoch++;
     _endLpWatch();
     _hintStart = null;
     _hintPos.value = null;
