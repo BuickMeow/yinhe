@@ -21,9 +21,6 @@ class TopBar extends StatelessWidget {
     required this.editStatus,
     required this.quantizeLabel,
     required this.ppq,
-    required this.mainTool,
-    required this.quickTool,
-    required this.quickSlotActive,
     required this.tracks,
     required this.activeTrack,
     required this.showAllTracks,
@@ -41,8 +38,6 @@ class TopBar extends StatelessWidget {
     required this.automationOpen,
     required this.automationType,
     required this.onToggleAutomation,
-    required this.onTool,
-    required this.onQuickTool,
     required this.onUndo,
     required this.onRedo,
     required this.onSelectTrack,
@@ -78,14 +73,6 @@ class TopBar extends StatelessWidget {
   final String quantizeLabel;
   final double ppq;
 
-  /// 主工具按钮自己记住的工具。
-  final int mainTool;
-
-  /// 快捷工具组自己记住的工具；不随主工具 popup 改变。
-  final int quickTool;
-
-  /// 最近一次操作的是否为快捷槽；决定哪个按钮高亮。
-  final bool quickSlotActive;
   final List<TrackRow> tracks;
 
   /// 当前编辑音轨（PR 顶部显示它；-1 = 无）。
@@ -113,8 +100,6 @@ class TopBar extends StatelessWidget {
   /// 当前要编辑的自动化类型标签（Velocity/Tempo/CC/RPN/Pitch Bend）。
   final ValueListenable<String> automationType;
   final VoidCallback onToggleAutomation;
-  final ValueChanged<int> onTool;
-  final ValueChanged<int> onQuickTool;
   final VoidCallback onUndo;
   final VoidCallback onRedo;
   final ValueChanged<int> onSelectTrack;

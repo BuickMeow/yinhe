@@ -459,9 +459,6 @@ mixin _ShellDocument on _ShellBase {
       _showAllTracks = true;
       _grayOtherTracks = false;
       _toolAr = 0;
-      _mainToolAr = 0;
-      _quickToolAr = quickToolsAr.last;
-      _quickSlotActiveAr = false;
       _amDeselectTick++;
     });
     _pushTool();

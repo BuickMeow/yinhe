@@ -81,20 +81,6 @@ mixin _ShellCore on _ShellBase {
   @override
   int get _tool => _viewMode == kViewPianoroll ? _toolPr : _toolAr;
 
-  /// 主工具按钮当前记住的工具。
-  @override
-  int get _mainTool => _viewMode == kViewPianoroll ? _mainToolPr : _mainToolAr;
-
-  /// 快捷工具组当前记住的工具（与主工具按钮解耦）。
-  @override
-  int get _quickTool =>
-      _viewMode == kViewPianoroll ? _quickToolPr : _quickToolAr;
-
-  /// 最近一次操作的是否为快捷槽位；决定哪个按钮高亮。
-  @override
-  bool get _quickSlotActive =>
-      _viewMode == kViewPianoroll ? _quickSlotActivePr : _quickSlotActiveAr;
-
   /// 把当前视图的工具同步给 Rust。
   @override
   void _pushTool() {
@@ -106,32 +92,9 @@ mixin _ShellCore on _ShellBase {
     _cancelActiveGesture();
     setState(() {
       if (_viewMode == kViewPianoroll) {
-        _mainToolPr = tool;
         _toolPr = tool;
-        _quickSlotActivePr = false;
       } else {
-        _mainToolAr = tool;
         _toolAr = tool;
-        _quickSlotActiveAr = false;
-      }
-    });
-    _pushTool();
-  }
-
-  /// 快捷工具组只更新自己的槽位，同时把该工具设为当前工具；
-  /// 主工具 popup 改工具时不会回写快捷槽位，两个按钮因此互相独立。
-  @override
-  void _selectQuickTool(int tool) {
-    _cancelActiveGesture();
-    setState(() {
-      if (_viewMode == kViewPianoroll) {
-        _quickToolPr = tool;
-        _toolPr = tool;
-        _quickSlotActivePr = true;
-      } else {
-        _quickToolAr = tool;
-        _toolAr = tool;
-        _quickSlotActiveAr = true;
       }
     });
     _pushTool();
@@ -188,9 +151,6 @@ mixin _ShellCore on _ShellBase {
       _showAllTracks = true;
       _grayOtherTracks = false;
       _toolAr = 0;
-      _mainToolAr = 0;
-      _quickToolAr = quickToolsAr.last;
-      _quickSlotActiveAr = false;
       _songTitle = '';
       _playing = false;
       _amDeselectTick++;

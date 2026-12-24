@@ -215,20 +215,6 @@ abstract class _ShellBase extends State<StudioShell>
   int _toolPr = 2;
   int _toolAr = 0;
 
-  /// 两个工具按钮各自记住的槽位工具。点击某个槽位会把它设为当前工具，
-  /// 但不会改写另一个槽位，因此两个工具按钮互相独立。
-  int _mainToolPr = 2;
-  int _mainToolAr = 0;
-
-  /// 初始备用工具：PR 铅笔、AR 手型；主槽位都是选框。
-  int _quickToolPr = defaultQuickToolPr;
-  int _quickToolAr = quickToolsAr.last;
-
-  /// 当前高亮的是快捷槽还是主槽。仅最近一次操作的槽位高亮；
-  /// 即使两个槽位工具相同，也只有一个按钮是强调色。
-  bool _quickSlotActivePr = false;
-  bool _quickSlotActiveAr = false;
-
   /// PR/AR 各自的量化档位（'关闭'/'自动'/'1/4'/'1 tick'…）。
   ///
   /// 默认 AR = 1/1、PR = 1/16；切换视图/加载文档后各自恢复。
@@ -641,10 +627,6 @@ abstract class _ShellBase extends State<StudioShell>
   void _rememberProject(String path);
   void _selectEditTrack(int track);
   void _selectTool(int tool);
-  void _selectQuickTool(int tool);
-  int get _mainTool;
-  int get _quickTool;
-  bool get _quickSlotActive;
   void _setAutoCollapsed(bool collapsed);
   void _resizeAutoPanel(double dy);
   void _toggleAutoPanelFullscreen();
