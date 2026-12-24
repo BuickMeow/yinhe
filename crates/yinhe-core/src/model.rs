@@ -899,6 +899,13 @@ pub struct YinModel {
     /// construction via `..Default::default()`.
     pub dirty_keys: [bool; KEY_COUNT],
 
+    /// `dirty_stats_keys[k]` 表示桶 k 的轨道统计（`bucket_track_stats[k]`）需要
+    /// 在 `rebuild_dirty()` 中重扫整桶重建。`mark_dirty()` 同时置位；局部编辑
+    /// 已用增量统计维护时调用 [`YinModel::mark_dirty_track_stats_current`]
+    /// 只标 `dirty_keys` 并推进 revision，此处保持 false，避免局部编辑重扫整桶。
+    /// 总是与 `dirty_keys` 同批清除。
+    pub dirty_stats_keys: [bool; KEY_COUNT],
+
     /// Per-key note revision counter. Bumped every time `mark_dirty(k)` is
     /// called, **not** cleared by `rebuild_dirty()`. Consumers (e.g. GPU cull
     /// buffer upload) compare these to detect which keys need incremental
@@ -958,6 +965,7 @@ impl Default for YinModel {
             track_note_count: Vec::new(),
             track_audible_count: Vec::new(),
             dirty_keys: [false; KEY_COUNT],
+            dirty_stats_keys: [false; KEY_COUNT],
             note_revisions: [0; KEY_COUNT],
             lod: crate::lod::LodCache::default(),
             bucket_note_count: [0; KEY_COUNT],

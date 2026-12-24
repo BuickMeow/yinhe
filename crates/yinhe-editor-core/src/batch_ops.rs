@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use yinhe_core::{Selection, YinModel};
+use yinhe_core::{Selection, TrackStatsDelta, YinModel};
 use yinhe_types::{MAX_KEY, Note, NoteBucket};
 
 use crate::audio_settings::OverlapBlockedBehavior;
@@ -45,17 +45,21 @@ pub fn remove_selected(model: &mut YinModel, selection: &Selection) -> Vec<(Note
                 continue;
             }
             let k = key as usize;
-            let bucket = Arc::make_mut(&mut model.notes[k]);
-            // Fast path: 矩形态 + 全轨 + 无属性边界 → contiguous span drain.
-            let out = if !explicit && track_lo == 0 && track_hi == u16::MAX && !has_bounds {
-                bucket.drain_range(tick_start, tick_end)
-            } else {
-                bucket
-                    .drain_range_filtered(tick_start, tick_end, |n| selection.accepts_note(n, key))
+            let out = {
+                let bucket = Arc::make_mut(&mut model.notes[k]);
+                // Fast path: 矩形态 + 全轨 + 无属性边界 → contiguous span drain.
+                if !explicit && track_lo == 0 && track_hi == u16::MAX && !has_bounds {
+                    bucket.drain_range(tick_start, tick_end)
+                } else {
+                    bucket.drain_range_filtered(tick_start, tick_end, |n| {
+                        selection.accepts_note(n, key)
+                    })
+                }
             };
             if !out.is_empty() {
+                model.apply_removed_notes_stats(key, &out);
                 removed.extend(out.into_iter().map(|n| (n, key)));
-                model.mark_dirty(key);
+                model.mark_dirty_track_stats_current(key);
             }
         }
     }
@@ -72,8 +76,9 @@ pub fn remove_selected(model: &mut YinModel, selection: &Selection) -> Vec<(Note
 pub fn insert_batch(model: &mut YinModel, notes_by_key: HashMap<u8, Vec<Note>>) {
     for (key, notes) in notes_by_key {
         let k = key as usize;
+        model.apply_inserted_notes_stats(key, &notes);
         Arc::make_mut(&mut model.notes[k]).insert_batch_sorted(notes);
-        model.mark_dirty(key);
+        model.mark_dirty_track_stats_current(key);
     }
 }
 
@@ -136,13 +141,14 @@ pub(crate) fn bind_undo_members(
     selection.set_members_bitset(builder.build());
 }
 
-/// 原地更新选中音符：逐桶 `update_matching`（按块预检、只深拷贝命中块）+
-/// 命中桶 `sort`（`is_sorted` 早退，未破坏排序键时零重排）+ `mark_dirty`。
+/// 原地更新选中音符：逐桶按合并后的 tick 区间只扫命中块/命中段
+/// （[`NoteBucket::update_matching_ranges`]：只深拷贝命中块，局部有序校验，
+/// 失序才全量重排）+ 增量轨道统计 + `mark_dirty_track_stats_current`。
 ///
 /// 统一生成端（note_edit/arrange_move）与 undo 回放端（history/apply）的 7 处
-/// 手写骨架，谓词与原实现逐字一致（矩形空间判定 ∩ [`Selection::accepts_note`]），
-/// 避免两端漂移。调用方随后调用 `rebuild_dirty()` 重建统计
-/// （多次操作可合并为一次）。
+/// 手写骨架，谓词与原实现逐字一致（tick 区间预筛 ∩ [`Selection::accepts_note`]），
+/// 避免两端漂移。调用方随后调用 `rebuild_dirty()` 完成计数/tick 长度收尾
+/// （轨道统计已增量更新，无需重扫整桶；多次操作可合并为一次）。
 ///
 /// 返回是否有音符被修改。
 pub fn update_selected_in_place(
@@ -152,25 +158,45 @@ pub fn update_selected_in_place(
 ) -> bool {
     let mut any = false;
     // 每 key 合并扫描区间：重叠选框下同一音符只更新一次（否则会被移动两次）。
-    // track/成员/筛选判定由 `accepts_note` 完成（矩形判定含 track）。
+    // track/成员/筛选判定由 `accepts_note` 完成（矩形判定含 track）；
+    // 区间起点过滤由 `update_matching_ranges` 在块/段定位阶段完成。
     for (k, ranges) in selection.merged_tick_ranges_by_key().iter().enumerate() {
         if ranges.is_empty() {
             continue;
         }
         let key = k as u8;
-        let bucket = Arc::make_mut(&mut model.notes[k]);
-        let touched = bucket.update_matching(
-            |n| {
-                ranges
-                    .iter()
-                    .any(|&(lo, hi)| n.start_tick >= lo && n.start_tick < hi)
-                    && selection.accepts_note(n, key)
-            },
-            |n| f(n, key),
-        );
+        let stats_current = !model.dirty_stats_keys[k];
+        let mut dec = TrackStatsDelta::default();
+        let mut inc = TrackStatsDelta::default();
+        let touched = {
+            let bucket = Arc::make_mut(&mut model.notes[k]);
+            bucket.update_matching_ranges(
+                ranges,
+                |n| selection.accepts_note(n, key),
+                |n| {
+                    let old_track = n.track;
+                    let old_audible = n.velocity > 1;
+                    f(n, key);
+                    if !stats_current {
+                        return;
+                    }
+                    let new_track = n.track;
+                    let new_audible = n.velocity > 1;
+                    if old_track != new_track {
+                        dec.add(old_track, -1, -(old_audible as i64));
+                        inc.add(new_track, 1, new_audible as i64);
+                    } else if old_audible != new_audible {
+                        dec.add(old_track, 0, new_audible as i64 - old_audible as i64);
+                    }
+                },
+            )
+        };
         if touched {
-            bucket.sort();
-            model.mark_dirty(key);
+            if stats_current {
+                dec.apply(model, key);
+                inc.apply(model, key);
+            }
+            model.mark_dirty_track_stats_current(key);
             any = true;
         }
     }
@@ -960,5 +986,109 @@ mod tests {
             empty.before.is_empty(),
             "全 KeepOriginal 拦下时 before 为空（调用方据此跳过 undo）"
         );
+    }
+
+    /// 局部原地更新/删除/插入：增量轨道统计跳过整桶重扫，结果与全量 rebuild 一致。
+    #[test]
+    fn local_batch_stats_match_full_rebuild_without_rescan() {
+        fn model_with_two_tracks() -> YinModel {
+            let mut m = YinModel {
+                tracks: vec![
+                    Arc::new(TrackData::new(0, 0)),
+                    Arc::new(TrackData::new(0, 1)),
+                ],
+                ..Default::default()
+            };
+            m.load_track_notes(vec![
+                vec![
+                    NoteEvent {
+                        id: 0,
+                        start_tick: 100,
+                        end_tick: 200,
+                        key: 60,
+                        velocity: 100,
+                    },
+                    NoteEvent {
+                        id: 0,
+                        start_tick: 300,
+                        end_tick: 400,
+                        key: 60,
+                        velocity: 0,
+                    },
+                ],
+                vec![NoteEvent {
+                    id: 0,
+                    start_tick: 500,
+                    end_tick: 700,
+                    key: 64,
+                    velocity: 80,
+                }],
+            ]);
+            m.rebuild();
+            m
+        }
+
+        let mut m = model_with_two_tracks();
+        let mut sel = Selection::default();
+        sel.add_rect_track(0, 450, 60, 60, 0, 1);
+        let touched = update_selected_in_place(&mut m, &sel, |n, _| {
+            n.track = 1 - n.track;
+            n.velocity = if n.velocity > 1 { 0 } else { 100 };
+            n.start_tick += 50;
+            n.end_tick += 50;
+        });
+        assert!(touched);
+        assert!(m.dirty_keys[60]);
+        assert!(
+            !m.dirty_stats_keys[60],
+            "局部原地更新已增量维护轨道统计，rebuild_dirty 不应重扫整桶"
+        );
+        assert!(m.notes[60].is_sorted());
+
+        let mut reference = m.clone();
+        reference.rebuild();
+        m.rebuild_dirty();
+        assert!(!m.dirty_keys[60] && !m.dirty_stats_keys[60]);
+        assert_eq!(m.note_count, reference.note_count);
+        assert_eq!(m.track_note_count, reference.track_note_count);
+        assert_eq!(m.track_audible_count, reference.track_audible_count);
+        assert_eq!(m.bucket_track_stats, reference.bucket_track_stats);
+        assert_eq!(m.bucket_note_count, reference.bucket_note_count);
+        assert_eq!(m.tick_length, reference.tick_length);
+
+        // 局部删除 + 批量插入：统计/计数增量更新后仍与全量重建一致。
+        let removed = remove_selected(&mut m, &sel);
+        assert_eq!(removed.len(), 2);
+        assert!(m.dirty_keys[60]);
+        assert!(
+            !m.dirty_stats_keys[60],
+            "remove_selected 不应置统计重扫标记"
+        );
+
+        let mut by_key: HashMap<u8, Vec<Note>> = HashMap::new();
+        by_key.insert(60, vec![note(999_001, 1000, 1200)]);
+        by_key.insert(
+            64,
+            vec![Note {
+                id: 999_002,
+                start_tick: 800,
+                end_tick: 900,
+                velocity: 0,
+                track: 0,
+            }],
+        );
+        insert_batch(&mut m, by_key);
+        assert!(!m.dirty_stats_keys[60] && !m.dirty_stats_keys[64]);
+
+        let mut reference = m.clone();
+        reference.rebuild();
+        m.rebuild_dirty();
+        assert!(!m.dirty_keys[60] && !m.dirty_keys[64]);
+        assert_eq!(m.note_count, reference.note_count);
+        assert_eq!(m.track_note_count, reference.track_note_count);
+        assert_eq!(m.track_audible_count, reference.track_audible_count);
+        assert_eq!(m.bucket_track_stats, reference.bucket_track_stats);
+        assert_eq!(m.bucket_note_count, reference.bucket_note_count);
+        assert_eq!(m.tick_length, reference.tick_length);
     }
 }

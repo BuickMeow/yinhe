@@ -36,7 +36,7 @@ pub use model::{
     SongInfo, TrackAudioTarget, TrackCapabilities, TrackContent, TrackData, TrackInfo, TrackKind,
     YinModel, clip_fade_gain, effective_fades, resolve_capable_track, resolve_track_content,
 };
-pub use model_stats::{NoteLoader, RescaleProgress};
+pub use model_stats::{NoteLoader, RescaleProgress, TrackStatsDelta};
 pub use model_transform::remove_notes_by_id_range;
 pub use note_hit::best_note_hit;
 pub use overlap_remover::{

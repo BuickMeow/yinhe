@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use yinhe_core::TrackStatsDelta;
+
 use crate::batch_ops;
 use crate::document::Document;
 use crate::history::{NoteDelta, UndoAction};
@@ -56,76 +58,90 @@ impl Document {
         let mut after: Vec<(yinhe_types::Note, u8)> = Vec::new();
         let mut uniform_delta: Option<i64> = None; // 全部变化项相同 delta 时 Some（gate 加减）
         let mut any = false;
+        let ranges_by_key = selection.merged_tick_ranges_by_key();
 
-        for key in 0..yinhe_types::KEY_COUNT {
-            let k = key as u8;
-            // 只有被任一选区矩形覆盖的 key 才可能命中。跳过空 key，
-            // 否则 `Arc::make_mut` 会把整个桶深拷贝一遍（全选时 ≈100MB 白拷）。
-            if !selection
-                .rects
-                .iter()
-                .any(|&(_, _, kl, kh, _, _)| k >= kl && k <= kh)
-            {
+        for (k, ranges) in ranges_by_key.iter().enumerate() {
+            if ranges.is_empty() {
                 continue;
             }
-            let bucket = Arc::make_mut(&mut model.notes[key]);
-            let touched = bucket.update_matching(
-                |n| selection.accepts_in_rects(n, k),
-                |n| {
-                    let new = match field {
-                        NoteField::Velocity => {
-                            let v = apply_ops_round(ops, n.velocity as f64)
-                                .clamp(f64::from(velocity_min), 127.0)
-                                as u8;
-                            yinhe_types::Note { velocity: v, ..*n }
+            let key = k as u8;
+            let stats_current = !model.dirty_stats_keys[k];
+            let mut stats_delta = TrackStatsDelta::default();
+            let touched = {
+                let bucket = Arc::make_mut(&mut model.notes[k]);
+                bucket.update_matching_ranges(
+                    ranges,
+                    |n| selection.accepts_in_rects(n, key),
+                    |n| {
+                        let old_audible = n.velocity > 1;
+                        let new = match field {
+                            NoteField::Velocity => {
+                                let v = apply_ops_round(ops, n.velocity as f64)
+                                    .clamp(f64::from(velocity_min), 127.0)
+                                    as u8;
+                                yinhe_types::Note { velocity: v, ..*n }
+                            }
+                            NoteField::Gate => {
+                                let gate = (n.end_tick - n.start_tick) as f64;
+                                let new_gate =
+                                    apply_ops_round(ops, gate).clamp(1.0, u32::MAX as f64) as u32;
+                                yinhe_types::Note {
+                                    end_tick: n.start_tick + new_gate,
+                                    ..*n
+                                }
+                            }
+                            _ => unreachable!(),
+                        };
+                        let changed = match field {
+                            NoteField::Velocity => new.velocity != n.velocity,
+                            NoteField::Gate => new.end_tick != n.end_tick,
+                            _ => unreachable!(),
+                        };
+                        if !changed {
+                            return;
                         }
-                        NoteField::Gate => {
-                            let gate = (n.end_tick - n.start_tick) as f64;
-                            let new_gate =
-                                apply_ops_round(ops, gate).clamp(1.0, u32::MAX as f64) as u32;
-                            yinhe_types::Note {
-                                end_tick: n.start_tick + new_gate,
-                                ..*n
+                        if field == NoteField::Gate {
+                            let d = new.end_tick as i64 - n.end_tick as i64;
+                            match uniform_delta {
+                                None => uniform_delta = Some(d),
+                                Some(u) if u != d => uniform_delta = None,
+                                _ => {}
                             }
                         }
-                        _ => unreachable!(),
-                    };
-                    let changed = match field {
-                        NoteField::Velocity => new.velocity != n.velocity,
-                        NoteField::Gate => new.end_tick != n.end_tick,
-                        _ => unreachable!(),
-                    };
-                    if !changed {
-                        return;
-                    }
-                    if field == NoteField::Gate {
-                        let d = new.end_tick as i64 - n.end_tick as i64;
-                        match uniform_delta {
-                            None => uniform_delta = Some(d),
-                            Some(u) if u != d => uniform_delta = None,
-                            _ => {}
+                        match field {
+                            // 记录"最近修改"：新音符默认值跟随最近一次修改（同轨取时间最晚）。
+                            NoteField::Velocity => {
+                                self.edit
+                                    .remember_velocity(n.track, n.start_tick, new.velocity);
+                            }
+                            NoteField::Gate => {
+                                let gate = new.end_tick - new.start_tick;
+                                self.edit.remember_gate(n.track, n.start_tick, gate);
+                            }
+                            _ => unreachable!(),
                         }
-                    }
-                    match field {
-                        // 记录"最近修改"：新音符默认值跟随最近一次修改（同轨取时间最晚）。
-                        NoteField::Velocity => {
-                            self.edit
-                                .remember_velocity(n.track, n.start_tick, new.velocity);
+                        before.push((*n, key));
+                        after.push((new, key));
+                        *n = new;
+                        any = true;
+                        if stats_current {
+                            let new_audible = new.velocity > 1;
+                            if old_audible != new_audible {
+                                stats_delta.add(
+                                    new.track,
+                                    0,
+                                    new_audible as i64 - old_audible as i64,
+                                );
+                            }
                         }
-                        NoteField::Gate => {
-                            let gate = new.end_tick - new.start_tick;
-                            self.edit.remember_gate(n.track, n.start_tick, gate);
-                        }
-                        _ => unreachable!(),
-                    }
-                    before.push((*n, k));
-                    after.push((new, k));
-                    *n = new;
-                    any = true;
-                },
-            );
+                    },
+                )
+            };
             if touched {
-                model.mark_dirty(k);
+                if stats_current {
+                    stats_delta.apply(model, key);
+                }
+                model.mark_dirty_track_stats_current(key);
             }
         }
         if !any {

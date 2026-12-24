@@ -205,3 +205,35 @@ fn adjust_selected_velocity_adds_relatively_and_clamps_to_one() {
         "下拉不得把力度拖成 0"
     );
 }
+
+#[test]
+fn apply_note_field_edit_velocity_updates_audible_stats_and_undo() {
+    let mut doc = make_doc_with_note();
+    std::sync::Arc::make_mut(&mut doc.data.model).rebuild_stats_only();
+    assert_eq!(doc.data.model.track_audible_count[0], 1);
+    let snap = doc.capture_snapshot();
+    let ops = crate::num_expr::parse_num_expr("1").unwrap();
+    let action = doc
+        .apply_note_field_edit(NoteField::Velocity, &ops)
+        .expect("应产生 undo");
+    assert_eq!(doc.data.model.notes[60][0].velocity, 1);
+    assert_eq!(
+        doc.data.model.track_audible_count[0], 0,
+        "力度改为 1 后应变为不可听"
+    );
+    assert_eq!(doc.data.model.bucket_track_stats[60].get(&0), Some(&(1, 0)));
+    assert!(
+        !doc.data.model.dirty_stats_keys[60],
+        "局部字段编辑不应要求重扫整桶统计"
+    );
+
+    doc.push_undo(action, "velocity", snap);
+    assert!(doc.undo());
+    assert_eq!(doc.data.model.notes[60][0].velocity, 100);
+    assert_eq!(doc.data.model.track_audible_count[0], 1);
+    assert_eq!(doc.data.model.bucket_track_stats[60].get(&0), Some(&(1, 1)));
+    assert!(doc.redo());
+    assert_eq!(doc.data.model.notes[60][0].velocity, 1);
+    assert_eq!(doc.data.model.track_audible_count[0], 0);
+    assert_eq!(doc.data.model.bucket_track_stats[60].get(&0), Some(&(1, 0)));
+}

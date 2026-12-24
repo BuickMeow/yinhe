@@ -89,45 +89,14 @@ impl YinModel {
             let k = key as usize;
             self.note_count = self.note_count.saturating_sub(1);
             self.bucket_note_count[k] = self.bucket_note_count[k].saturating_sub(1);
-            let remove_entry = if let Some(e) = self.bucket_track_stats[k].get_mut(&n.track) {
-                e.0 = e.0.saturating_sub(1);
-                if n.velocity > 1 {
-                    e.1 = e.1.saturating_sub(1);
-                }
-                e.0 == 0
-            } else {
-                false
-            };
-            if remove_entry {
-                self.bucket_track_stats[k].remove(&n.track);
-            }
-            if let Some(t) = self.track_note_count.get_mut(n.track as usize) {
-                *t = t.saturating_sub(1);
-            }
-            if n.velocity > 1
-                && let Some(a) = self.track_audible_count.get_mut(n.track as usize)
-            {
-                *a = a.saturating_sub(1);
-            }
+            self.apply_track_stat_delta(key, n.track, -1, if n.velocity > 1 { -1 } else { 0 });
         }
 
         if let Some((key, n)) = after {
             let k = key as usize;
             self.note_count = self.note_count.saturating_add(1);
             self.bucket_note_count[k] = self.bucket_note_count[k].saturating_add(1);
-            let e = self.bucket_track_stats[k].entry(n.track).or_insert((0, 0));
-            e.0 = e.0.saturating_add(1);
-            if n.velocity > 1 {
-                e.1 = e.1.saturating_add(1);
-            }
-            if let Some(t) = self.track_note_count.get_mut(n.track as usize) {
-                *t = t.saturating_add(1);
-            }
-            if n.velocity > 1
-                && let Some(a) = self.track_audible_count.get_mut(n.track as usize)
-            {
-                *a = a.saturating_add(1);
-            }
+            self.apply_track_stat_delta(key, n.track, 1, if n.velocity > 1 { 1 } else { 0 });
         }
 
         // tick_length 只可能因「移除了当前最大值」或「新增了更大的 end」变化。
@@ -146,10 +115,124 @@ impl YinModel {
         }
     }
 
+    /// 应用单个 `(key, track)` 的桶内轨道统计增量并同步全局轨道计数。
+    ///
+    /// 只维护 `bucket_track_stats` / `track_note_count` / `track_audible_count`，
+    /// 不改音符计数与 `tick_length`。
+    fn apply_track_stat_delta(
+        &mut self,
+        key: u8,
+        track: u16,
+        total_delta: i64,
+        audible_delta: i64,
+    ) {
+        if total_delta == 0 && audible_delta == 0 {
+            return;
+        }
+        let k = key as usize;
+        let (old_total, old_audible) = self.bucket_track_stats[k]
+            .get(&track)
+            .copied()
+            .unwrap_or((0, 0));
+        let new_total = apply_count_delta(old_total, total_delta);
+        let new_audible = apply_count_delta(old_audible, audible_delta);
+        if new_total == 0 {
+            self.bucket_track_stats[k].remove(&track);
+        } else {
+            self.bucket_track_stats[k].insert(track, (new_total, new_audible));
+        }
+        if let Some(count) = self.track_note_count.get_mut(track as usize) {
+            *count = apply_count_delta(*count, total_delta);
+        }
+        if audible_delta != 0
+            && let Some(count) = self.track_audible_count.get_mut(track as usize)
+        {
+            *count = apply_count_delta(*count, audible_delta);
+        }
+    }
+
+    /// 批量新增音符后的增量统计更新（`insert_batch_sorted` 等路径）。
+    ///
+    /// 更新 `note_count` / `bucket_note_count` / 轨道统计与 `tick_length`
+    ///（仅在新增音符延长全曲时重建 tempo_map）。调用方随后仍需
+    /// [`mark_dirty_track_stats_current`](Self::mark_dirty_track_stats_current)
+    /// 或 `mark_dirty` 完成 dirty/revision 簿记。
+    /// 若该桶已有待重建统计（`dirty_stats_keys[key]`），跳过本次增量，
+    /// 由后续 `rebuild_dirty()` 统一重扫。
+    pub fn apply_inserted_notes_stats(&mut self, key: u8, notes: &[Note]) {
+        if notes.is_empty() || self.dirty_stats_keys[key as usize] {
+            // 桶统计已有待重建标记时交给 rebuild_dirty 全量重扫，避免在旧缓存上叠加。
+            return;
+        }
+        let count = notes.len().min(u32::MAX as usize) as u32;
+        self.note_count = self.note_count.saturating_add(count);
+        self.bucket_note_count[key as usize] =
+            self.bucket_note_count[key as usize].saturating_add(count);
+        let mut deltas = TrackStatsDelta::default();
+        let mut max_end = 0u64;
+        for n in notes {
+            deltas.add(n.track, 1, i64::from(n.velocity > 1));
+            max_end = max_end.max(u64::from(n.end_tick));
+        }
+        deltas.apply(self, key);
+        if max_end > self.tick_length {
+            self.tick_length = max_end;
+            self.tempo_map = Arc::new(self.build_tempo_map());
+        }
+    }
+
+    /// 批量移除音符后的增量统计更新（`drain_range` 等路径）。
+    ///
+    /// 更新 `note_count` / `bucket_note_count` / 轨道统计；若移除的音符
+    /// 触及当前 `tick_length`，重算全曲最大 end 并在需要时重建 tempo_map。
+    /// 若该桶已有待重建统计（`dirty_stats_keys[key]`），跳过本次增量，
+    /// 由后续 `rebuild_dirty()` 统一重扫。
+    pub fn apply_removed_notes_stats(&mut self, key: u8, notes: &[Note]) {
+        if notes.is_empty() || self.dirty_stats_keys[key as usize] {
+            // 桶统计已有待重建标记时交给 rebuild_dirty 全量重扫，避免在旧缓存上叠加。
+            return;
+        }
+        let count = notes.len().min(u32::MAX as usize) as u32;
+        self.note_count = self.note_count.saturating_sub(count);
+        self.bucket_note_count[key as usize] =
+            self.bucket_note_count[key as usize].saturating_sub(count);
+        let prev_tick_length = self.tick_length;
+        let mut removed_max = false;
+        let mut deltas = TrackStatsDelta::default();
+        for n in notes {
+            deltas.add(n.track, -1, -i64::from(n.velocity > 1));
+            if u64::from(n.end_tick) >= prev_tick_length {
+                removed_max = true;
+            }
+        }
+        deltas.apply(self, key);
+        if removed_max {
+            self.tick_length = self
+                .notes
+                .iter()
+                .map(|b| b.max_end_tick() as u64)
+                .max()
+                .unwrap_or(0);
+            if self.tick_length != prev_tick_length {
+                self.tempo_map = Arc::new(self.build_tempo_map());
+            }
+        }
+    }
+
     /// Mark a bucket as dirty (modified and needs sorting).
     /// Call this before or after modifying `self.notes[key]`.
     /// Also bumps `note_revisions[key]` for incremental GPU upload tracking.
     pub fn mark_dirty(&mut self, key: u8) {
+        self.dirty_keys[key as usize] = true;
+        self.dirty_stats_keys[key as usize] = true;
+        self.note_revisions[key as usize] = self.note_revisions[key as usize].wrapping_add(1);
+    }
+
+    /// 标记桶已变更并推进 GPU revision，但调用方已增量维护轨道统计，
+    /// `rebuild_dirty()` 不需要重扫整桶重建 `bucket_track_stats`。
+    ///
+    /// 保留 `dirty_stats_keys` 原值：若该桶此前已有待重建统计，仍会重扫修正。
+    pub fn mark_dirty_track_stats_current(&mut self, key: u8) {
         self.dirty_keys[key as usize] = true;
         self.note_revisions[key as usize] = self.note_revisions[key as usize].wrapping_add(1);
     }
@@ -342,7 +425,10 @@ impl YinModel {
     /// 100% 后继续静默重扫。
     pub fn rebuild_dirty_with_progress(&mut self, mut on_notes: impl FnMut(u64, u64)) {
         let dirty_indices: Vec<usize> = (0..KEY_COUNT).filter(|&k| self.dirty_keys[k]).collect();
+        let stats_dirty = self.dirty_stats_keys;
         if dirty_indices.is_empty() {
+            // `dirty_stats_keys` 应与 `dirty_keys` 同批（防御手工改 dirty_keys）。
+            self.dirty_stats_keys = [false; KEY_COUNT];
             return;
         }
         let dirty_total: u64 = dirty_indices
@@ -353,6 +439,7 @@ impl YinModel {
 
         let prev_tick_length = self.tick_length;
         self.dirty_keys = [false; KEY_COUNT];
+        self.dirty_stats_keys = [false; KEY_COUNT];
         let mut delta_note_count: i64 = 0;
         for &k in &dirty_indices {
             let old = self.bucket_note_count[k] as i64;
@@ -372,40 +459,42 @@ impl YinModel {
             .unwrap_or(0);
 
         // 3. Incremental track stats: subtract old per-track contributions
-        //    for each dirty bucket, recompute the bucket's stats, and add
-        //    the new contributions back. O(dirty bucket size) per edit
-        //    instead of O(total notes).
+        //    for each dirty bucket, recompute the bucket's stats, and add the
+        //    new contributions back. O(dirty bucket size) per edit instead
+        //    of O(total notes). 已由局部写路径增量维护统计的桶跳过重扫。
         for &k in &dirty_indices {
-            // Subtract old contributions from per-track totals.
-            for (&track, &(total, audible)) in &self.bucket_track_stats[k] {
-                if let Some(t) = self.track_note_count.get_mut(track as usize) {
-                    *t = t.saturating_sub(total);
+            if stats_dirty[k] {
+                // Subtract old contributions from per-track totals.
+                for (&track, &(total, audible)) in &self.bucket_track_stats[k] {
+                    if let Some(t) = self.track_note_count.get_mut(track as usize) {
+                        *t = t.saturating_sub(total);
+                    }
+                    if let Some(a) = self.track_audible_count.get_mut(track as usize) {
+                        *a = a.saturating_sub(audible);
+                    }
                 }
-                if let Some(a) = self.track_audible_count.get_mut(track as usize) {
-                    *a = a.saturating_sub(audible);
-                }
-            }
 
-            // Recompute this bucket's per-track stats from current notes.
-            let mut new_stats: HashMap<u16, (u32, u32)> = HashMap::new();
-            for n in self.notes[k].iter() {
-                let e = new_stats.entry(n.track).or_insert((0, 0));
-                e.0 += 1;
-                if n.velocity > 1 {
-                    e.1 += 1;
+                // Recompute this bucket's per-track stats from current notes.
+                let mut new_stats: HashMap<u16, (u32, u32)> = HashMap::new();
+                for n in self.notes[k].iter() {
+                    let e = new_stats.entry(n.track).or_insert((0, 0));
+                    e.0 += 1;
+                    if n.velocity > 1 {
+                        e.1 += 1;
+                    }
                 }
-            }
 
-            // Add new contributions back to per-track totals.
-            for (&track, &(total, audible)) in &new_stats {
-                if let Some(t) = self.track_note_count.get_mut(track as usize) {
-                    *t += total;
+                // Add new contributions back to per-track totals.
+                for (&track, &(total, audible)) in &new_stats {
+                    if let Some(t) = self.track_note_count.get_mut(track as usize) {
+                        *t += total;
+                    }
+                    if let Some(a) = self.track_audible_count.get_mut(track as usize) {
+                        *a += audible;
+                    }
                 }
-                if let Some(a) = self.track_audible_count.get_mut(track as usize) {
-                    *a += audible;
-                }
+                self.bucket_track_stats[k] = new_stats;
             }
-            self.bucket_track_stats[k] = new_stats;
             dirty_done += self.notes[k].len() as u64;
             on_notes(dirty_done, dirty_total);
         }
@@ -670,6 +759,59 @@ pub struct RescaleProgress {
 /// `load_track_notes` 的底层状态；`.yin` 流式加载直接使用：
 /// `feed` 逐音符喂入（乱序 OK），`finish` 时统一排序分块。
 /// 传入 `per_key_count` 可精确预分配各 key 桶容量（避免 Vec 动态翻倍）。
+/// 桶内轨道统计增量累加器：按 `(track, 总音符增量, 可听音符增量)` 累计，
+/// 连续同轨在局部变量合并，最后一次性应用，避免每个音符都查 HashMap。
+#[derive(Default)]
+pub struct TrackStatsDelta {
+    last: Option<(u16, i64, i64)>,
+    by_track: HashMap<u16, (i64, i64)>,
+}
+
+impl TrackStatsDelta {
+    /// 累加一个轨道增量（相邻同轨在局部合并）。
+    pub fn add(&mut self, track: u16, total_delta: i64, audible_delta: i64) {
+        if total_delta == 0 && audible_delta == 0 {
+            return;
+        }
+        if let Some(last) = self.last.as_mut()
+            && last.0 == track
+        {
+            last.1 += total_delta;
+            last.2 += audible_delta;
+            return;
+        }
+        self.flush_last();
+        self.last = Some((track, total_delta, audible_delta));
+    }
+
+    fn flush_last(&mut self) {
+        let Some((track, total_delta, audible_delta)) = self.last.take() else {
+            return;
+        };
+        if total_delta == 0 && audible_delta == 0 {
+            return;
+        }
+        let entry = self.by_track.entry(track).or_insert((0, 0));
+        entry.0 += total_delta;
+        entry.1 += audible_delta;
+        if entry.0 == 0 && entry.1 == 0 {
+            self.by_track.remove(&track);
+        }
+    }
+
+    /// 把累计增量应用到模型的 `key` 桶与全局轨道统计。
+    pub fn apply(mut self, model: &mut YinModel, key: u8) {
+        self.flush_last();
+        for (track, (total_delta, audible_delta)) in self.by_track {
+            model.apply_track_stat_delta(key, track, total_delta, audible_delta);
+        }
+    }
+}
+
+fn apply_count_delta(value: u32, delta: i64) -> u32 {
+    (i64::from(value) + delta).clamp(0, i64::from(u32::MAX)) as u32
+}
+
 pub struct NoteLoader {
     key_notes: [Vec<Note>; KEY_COUNT],
     note_count: u32,

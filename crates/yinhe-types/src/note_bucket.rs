@@ -549,38 +549,50 @@ impl NoteBucket {
     }
 
     /// 删除 `start_tick ∈ [lo, hi)` 的连续段（全 track 框选快路径），
-    /// 返回被删音符。跨块逐段 `drain`（memmove），空块移除。
+    /// 返回被删音符。跨块逐段 `drain`（memmove），空块移除；
+    /// 元数据只重算实际改动的块，不扫整个桶。
     pub fn drain_range(&mut self, lo: u32, hi: u32) -> Vec<Note> {
         let mut out = Vec::new();
         if self.chunks.is_empty() || lo >= hi {
             return out;
         }
-        let lo_chunk = self.chunk_index_for(lo);
-        let hi_chunk = self.chunk_index_for(hi.saturating_sub(1));
+        let lo_chunk = self.first_chunk_with_last_start_at_least_from(0, lo);
+        let end = self.starts.partition_point(|&s| s < hi);
+        if lo_chunk >= end {
+            return out;
+        }
+        let hi_chunk = end - 1;
         for i in (lo_chunk..=hi_chunk).rev() {
+            let (a, b) = {
+                let chunk = &self.chunks[i];
+                (
+                    chunk.partition_point(|n| n.start_tick < lo),
+                    chunk.partition_point(|n| n.start_tick < hi),
+                )
+            };
+            if a >= b {
+                continue;
+            }
             let (removed, empty) = {
                 let chunk = Arc::make_mut(&mut self.chunks[i]);
-                let a = chunk.partition_point(|n| n.start_tick < lo);
-                let b = chunk.partition_point(|n| n.start_tick < hi);
-                let removed: Vec<Note> = if a < b {
-                    chunk.drain(a..b).collect()
-                } else {
-                    Vec::new()
-                };
+                let removed: Vec<Note> = chunk.drain(a..b).collect();
                 (removed, chunk.is_empty())
             };
             out.extend(removed);
             if empty {
                 self.chunks.remove(i);
+                self.starts.remove(i);
+                self.max_ends.remove(i);
+            } else {
+                self.refresh_chunk_meta(i);
             }
         }
-        self.rebuild_starts();
-        self.rebuild_max_ends();
         out
     }
 
     /// 删除 `start_tick ∈ [lo, hi)` 内满足 `pred` 的音符（track 过滤慢路径），
-    /// 返回被删音符。每块只扫命中段（drain + 三明治合并），不扫段外。
+    /// 返回被删音符。每块只扫命中段（drain + 三明治合并），不扫段外；
+    /// 元数据只重算实际改动的块。
     pub fn drain_range_filtered(
         &mut self,
         lo: u32,
@@ -591,53 +603,57 @@ impl NoteBucket {
         if self.chunks.is_empty() || lo >= hi {
             return out;
         }
-        let lo_chunk = self.chunk_index_for(lo);
-        let hi_chunk = self.chunk_index_for(hi.saturating_sub(1));
+        let lo_chunk = self.first_chunk_with_last_start_at_least_from(0, lo);
+        let end = self.starts.partition_point(|&s| s < hi);
+        if lo_chunk >= end {
+            return out;
+        }
+        let hi_chunk = end - 1;
         let mut empty_blocks = Vec::new();
-        for (i, chunk_slot) in self
-            .chunks
-            .iter_mut()
-            .enumerate()
-            .take(hi_chunk + 1)
-            .skip(lo_chunk)
-        {
-            let (removed, empty) = {
-                let chunk = Arc::make_mut(chunk_slot);
-                let a = chunk.partition_point(|n| n.start_tick < lo);
-                let b = chunk.partition_point(|n| n.start_tick < hi);
-                let mut removed = Vec::new();
-                if a < b {
-                    let segment: Vec<Note> = chunk.drain(a..b).collect();
-                    let mut keep = Vec::with_capacity(segment.len());
-                    for n in segment {
-                        if pred(&n) {
-                            removed.push(n);
-                        } else {
-                            keep.push(n);
-                        }
-                    }
-                    if !keep.is_empty() {
-                        // keep 有序，且首 >= chunk[a-1]、尾 <= 原 chunk[b]（现 chunk[a]），
-                        // 三明治合并保持有序。
-                        let mut merged = Vec::with_capacity(chunk.len() + keep.len());
-                        merged.extend_from_slice(&chunk[..a]);
-                        merged.extend_from_slice(&keep);
-                        merged.extend_from_slice(&chunk[a..]);
-                        *chunk = merged;
+        for i in lo_chunk..=hi_chunk {
+            let (a, b) = {
+                let chunk = &self.chunks[i];
+                (
+                    chunk.partition_point(|n| n.start_tick < lo),
+                    chunk.partition_point(|n| n.start_tick < hi),
+                )
+            };
+            if a >= b {
+                continue;
+            }
+            let empty = {
+                let chunk = Arc::make_mut(&mut self.chunks[i]);
+                let segment: Vec<Note> = chunk.drain(a..b).collect();
+                let mut keep = Vec::with_capacity(segment.len());
+                for n in segment {
+                    if pred(&n) {
+                        out.push(n);
+                    } else {
+                        keep.push(n);
                     }
                 }
-                (removed, chunk.is_empty())
+                if !keep.is_empty() {
+                    // keep 有序，且首 >= chunk[a-1]、尾 <= 原 chunk[b]（现 chunk[a]），
+                    // 三明治合并保持有序。
+                    let mut merged = Vec::with_capacity(chunk.len() + keep.len());
+                    merged.extend_from_slice(&chunk[..a]);
+                    merged.extend_from_slice(&keep);
+                    merged.extend_from_slice(&chunk[a..]);
+                    *chunk = merged;
+                }
+                chunk.is_empty()
             };
-            out.extend(removed);
             if empty {
                 empty_blocks.push(i);
+            } else {
+                self.refresh_chunk_meta(i);
             }
         }
         for &i in empty_blocks.iter().rev() {
             self.chunks.remove(i);
+            self.starts.remove(i);
+            self.max_ends.remove(i);
         }
-        self.rebuild_starts();
-        self.rebuild_max_ends();
         out
     }
 
@@ -735,6 +751,162 @@ impl NoteBucket {
         Some(updated)
     }
 
+    /// 与 `ranges` 起点范围相交的块内按 `pred` 原地修改音符，并保持
+    /// 块有序、`starts` / `max_ends` 元数据精确。
+    ///
+    /// - `ranges` 可无序/重叠：先归并（空区间忽略），同一音符只命中一次；
+    /// - 只访问与区间相交的块及块内 `[lo, hi)` 段，未命中块不逐音符检查；
+    /// - 仅当 `pred` 命中时才深拷贝该块（未命中块保持 `Arc` 共享）；
+    /// - 修改后只校验被修改块内部与相邻块边界，有序则无需全桶 `sort()`
+    ///   扫描；失序才回退 `sort()` 全量重排。
+    ///
+    /// 返回是否有音符命中 `pred`（命中即调用 `f`）。
+    pub fn update_matching_ranges(
+        &mut self,
+        ranges: &[(u32, u32)],
+        mut pred: impl FnMut(&Note) -> bool,
+        mut f: impl FnMut(&mut Note),
+    ) -> bool {
+        if self.chunks.is_empty() || ranges.is_empty() {
+            return false;
+        }
+        // 归并区间：重叠/重复框选不得重复调用 f（例如移动类回调不可叠加）。
+        let mut merged: Vec<(u32, u32)> =
+            ranges.iter().copied().filter(|&(lo, hi)| lo < hi).collect();
+        if merged.is_empty() {
+            return false;
+        }
+        merged.sort_unstable();
+        let mut write = 0usize;
+        for read in 0..merged.len() {
+            let (lo, hi) = merged[read];
+            if write > 0 {
+                let last = &mut merged[write - 1];
+                if lo <= last.1 {
+                    last.1 = last.1.max(hi);
+                    continue;
+                }
+            }
+            merged[write] = (lo, hi);
+            write += 1;
+        }
+        merged.truncate(write);
+
+        let mut any = false;
+        let mut touched_chunks: Vec<usize> = Vec::new();
+        let mut ri = 0usize;
+        let mut ci = self.first_chunk_with_last_start_at_least_from(0, merged[0].0);
+        while ci < self.chunks.len() && ri < merged.len() {
+            let Some(first_note) = self.chunks[ci].first() else {
+                ci += 1;
+                continue;
+            };
+            let first_start = first_note.start_tick;
+            while ri < merged.len() && merged[ri].1 <= first_start {
+                ri += 1;
+            }
+            if ri >= merged.len() {
+                break;
+            }
+            let last_start = self.chunks[ci].last().map_or(first_start, |n| n.start_tick);
+            if merged[ri].0 > last_start {
+                // 当前区间起点在本块末音符之后：跳到可能包含该起点的下一块。
+                ci = self.first_chunk_with_last_start_at_least_from(ci + 1, merged[ri].0);
+                continue;
+            }
+
+            // 先按修改前顺序算完本块全部命中段：`f` 可能改 `start_tick`，
+            // 修改后再二分定位会失序/重复命中。
+            let mut segments: Vec<(usize, usize)> = Vec::new();
+            {
+                let chunk = &self.chunks[ci];
+                let mut rj = ri;
+                while rj < merged.len() && merged[rj].0 <= last_start {
+                    let (lo, hi) = merged[rj];
+                    let a = chunk.partition_point(|n| n.start_tick < lo);
+                    let b = chunk.partition_point(|n| n.start_tick < hi);
+                    if a < b {
+                        segments.push((a, b));
+                    }
+                    rj += 1;
+                }
+            }
+            if !segments.is_empty() {
+                let has_hit = {
+                    let chunk = &self.chunks[ci];
+                    segments
+                        .iter()
+                        .any(|&(a, b)| chunk[a..b].iter().any(&mut pred))
+                };
+                if has_hit {
+                    let old_max = self.max_ends[ci];
+                    let mut new_max = old_max;
+                    let mut recompute_max = false;
+                    {
+                        let chunk = Arc::make_mut(&mut self.chunks[ci]);
+                        for &(a, b) in &segments {
+                            for n in &mut chunk[a..b] {
+                                if !pred(n) {
+                                    continue;
+                                }
+                                let old_end = n.end_tick;
+                                f(n);
+                                any = true;
+                                new_max = new_max.max(n.end_tick);
+                                // 曾为块最大 end 的音符变小才需要重扫整块。
+                                if old_end == old_max && n.end_tick < old_max {
+                                    recompute_max = true;
+                                }
+                            }
+                        }
+                    }
+                    self.starts[ci] = self.chunks[ci][0].start_tick;
+                    self.max_ends[ci] = if recompute_max {
+                        self.chunks[ci]
+                            .iter()
+                            .map(|n| n.end_tick)
+                            .max()
+                            .unwrap_or(0)
+                    } else {
+                        new_max
+                    };
+                    touched_chunks.push(ci);
+                }
+            }
+
+            // 终点不超过本块末起点的区间已完成；跨块区间保留到下一块。
+            while ri < merged.len() && merged[ri].1 <= last_start {
+                ri += 1;
+            }
+            ci += 1;
+        }
+
+        if touched_chunks.is_empty() {
+            return false;
+        }
+        // 只校验被修改块内部与相邻边界，避免每次局部编辑都做 O(N) is_sorted。
+        let order_broken = touched_chunks.iter().any(|&ci| {
+            let chunk = &self.chunks[ci];
+            let inner_sorted = chunk.windows(2).all(|w| w[0].start_tick <= w[1].start_tick);
+            let left_ok = ci == 0
+                || self.chunks[ci - 1]
+                    .last()
+                    .zip(chunk.first())
+                    .is_none_or(|(l, r)| l.start_tick <= r.start_tick);
+            let right_ok = self
+                .chunks
+                .get(ci + 1)
+                .and_then(|next| next.first())
+                .zip(chunk.last())
+                .is_none_or(|(r, l)| l.start_tick <= r.start_tick);
+            !(inner_sorted && left_ok && right_ok)
+        });
+        if order_broken {
+            self.sort();
+        }
+        any
+    }
+
     /// 对匹配 `pred` 的音符原地应用 `f`，**只深拷贝含匹配音符的块**。
     /// 返回是否有改动。修改可能破坏排序，调用方负责随后 [`sort`](Self::sort)。
     ///
@@ -761,6 +933,7 @@ impl NoteBucket {
             touched_chunks.push(idx);
         }
         for idx in touched_chunks {
+            self.starts[idx] = self.chunks[idx][0].start_tick;
             self.max_ends[idx] = self.chunks[idx]
                 .iter()
                 .map(|n| n.end_tick)
@@ -787,6 +960,15 @@ impl NoteBucket {
         self.starts
             .partition_point(|&s| s <= tick)
             .saturating_sub(1)
+    }
+
+    /// 从 `from` 起，第一个末音符起点 `>= tick` 的块下标（越界返回块数）。
+    ///
+    /// 用块末起点而非块首起点定位，避免同起点音符被块切分到多块时漏掉
+    /// 前面的块（`starts` 只会返回最后一个同首起点块）。
+    fn first_chunk_with_last_start_at_least_from(&self, from: usize, tick: u32) -> usize {
+        let suffix = &self.chunks[from..];
+        from + suffix.partition_point(|c| c.last().is_none_or(|n| n.start_tick < tick))
     }
 
     /// 从当前块重算 `starts`（O(块数)）。块首元素可能变化的写路径后调用。
@@ -1370,6 +1552,236 @@ mod tests {
             assert_eq!(b.len(), b.iter().count());
             let max_end = b.iter().map(|n| n.end_tick).max().unwrap_or(0);
             assert_eq!(b.max_end_tick(), max_end, "max_end 必须精确");
+        }
+    }
+
+    /// 未命中块不送入谓词、不深拷贝；区间左闭右开，边界音符不误伤。
+    #[test]
+    fn update_matching_ranges_skips_unhit_chunks_and_respects_bounds() {
+        let total = BUCKET_CHUNK_CAP * 2 + 5;
+        let notes: Vec<Note> = (0..total).map(|i| note(i as u32, 4 * i as u32)).collect();
+        let mut b = NoteBucket::from_sorted(notes);
+        assert!(b.chunks.len() >= 3);
+        let snapshot = b.clone();
+        let lo = 4 * BUCKET_CHUNK_CAP as u32 + 8;
+        let hi = lo + 12; // 命中 3 个音符（lo 含，hi 不含）
+
+        let mut updated = Vec::new();
+        let touched = b.update_matching_ranges(
+            &[(lo, hi)],
+            |n| {
+                assert!(
+                    (lo..hi).contains(&n.start_tick),
+                    "范围外音符不应进入谓词: {}",
+                    n.start_tick
+                );
+                true
+            },
+            |n| {
+                updated.push(n.id);
+                n.velocity = 42;
+            },
+        );
+        assert!(touched);
+        assert_eq!(updated.len(), 3, "只应更新区间内 3 个音符");
+        assert_eq!(b.iter().filter(|n| n.velocity == 42).count(), 3);
+        assert!(
+            Arc::ptr_eq(&b.chunks[0], &snapshot.chunks[0])
+                && Arc::ptr_eq(&b.chunks[2], &snapshot.chunks[2]),
+            "未命中块必须保持共享"
+        );
+        assert!(
+            !Arc::ptr_eq(&b.chunks[1], &snapshot.chunks[1]),
+            "命中块应写时复制"
+        );
+        assert!(b.is_sorted());
+        assert_eq!(
+            b.starts,
+            b.chunks.iter().map(|c| c[0].start_tick).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            b.max_ends,
+            b.chunks
+                .iter()
+                .map(|c| c.iter().map(|n| n.end_tick).max().unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// 无序/重叠/重复区间先归并，同一音符只应用一次 f。
+    #[test]
+    fn update_matching_ranges_merges_overlap_and_ignores_empty() {
+        let mut b = NoteBucket::from_sorted((0..40u32).map(|i| note(i, i * 10)).collect());
+        let mut calls = Vec::new();
+        let mut applied = Vec::new();
+        let touched = b.update_matching_ranges(
+            &[
+                (200, 400),
+                (50, 120),
+                (0, 0),
+                (300, 500),
+                (100, 150),
+                (500, 500),
+            ],
+            |n| {
+                calls.push(n.id);
+                true
+            },
+            |n| {
+                applied.push(n.id);
+                n.velocity += 1;
+            },
+        );
+        assert!(touched);
+        let expected: Vec<u32> = (5..15).chain(20..40).collect();
+        assert_eq!(applied, expected, "每音符只应用一次，按序覆盖区间并集");
+        assert!(
+            calls
+                .iter()
+                .all(|id| (5..15).contains(id) || (20..40).contains(id)),
+            "区间外音符不应进入谓词: {calls:?}"
+        );
+        assert!(b.iter().filter(|n| n.velocity == 101).count() == 30);
+        assert!(b.iter().all(|n| n.velocity == 100 || n.velocity == 101));
+    }
+
+    /// 跨块移动破坏顺序时回退 sort 并重建精确元数据；保持有序时刷新 starts。
+    #[test]
+    fn update_matching_ranges_reorders_across_chunks_and_refreshes_meta() {
+        let total = BUCKET_CHUNK_CAP * 2 + 17;
+        let mut b =
+            NoteBucket::from_sorted((0..total).map(|i| note(i as u32, i as u32 * 2)).collect());
+        let touched = b.update_matching_ranges(&[(0, 20)], |_| true, |n| n.start_tick += 1_000_000);
+        assert!(touched);
+        assert!(b.is_sorted(), "跨块移动后必须保持有序");
+        assert_eq!(b.len(), total);
+        assert_eq!(b.iter().filter(|n| n.start_tick >= 1_000_000).count(), 10);
+        assert_eq!(
+            b.starts,
+            b.chunks.iter().map(|c| c[0].start_tick).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            b.max_ends,
+            b.chunks
+                .iter()
+                .map(|c| c.iter().map(|n| n.end_tick).max().unwrap())
+                .collect::<Vec<_>>()
+        );
+        assert!(b.chunks.iter().all(|c| c.len() <= BUCKET_CHUNK_CAP));
+
+        // 有序局部更新：首元素起点改变但未失序，starts[0] 必须同步刷新。
+        let cap = BUCKET_CHUNK_CAP as u32;
+        let mut c = NoteBucket::from_sorted((0..cap + 5).map(|i| note(i, i * 2)).collect());
+        let touched = c.update_matching_ranges(
+            &[(0, 4)],
+            |_| true,
+            |n| {
+                n.start_tick += 1;
+                n.end_tick = 2_000_000 + n.start_tick;
+            },
+        );
+        assert!(touched);
+        assert!(c.is_sorted());
+        assert_eq!(c.starts[0], 1, "块首起点变化必须刷新 starts");
+        assert_eq!(c.max_end_tick(), 2_000_003);
+        assert_eq!(
+            c.max_ends,
+            c.chunks
+                .iter()
+                .map(|ch| ch.iter().map(|n| n.end_tick).max().unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// 长音符所在块按 max_end 语义保持精确；未命中块共享且不被改写。
+    #[test]
+    fn update_matching_ranges_keeps_max_ends_exact_with_long_notes() {
+        let cap = BUCKET_CHUNK_CAP as u32;
+        let total = BUCKET_CHUNK_CAP + 3;
+        let mut notes: Vec<Note> = (0..total).map(|i| note(i as u32, i as u32 * 2)).collect();
+        notes[0].end_tick = 5_000_000;
+        let mut b = NoteBucket::from_sorted(notes);
+        assert_eq!(b.chunks.len(), 2);
+        let snapshot = b.clone();
+
+        // 只改第二块音符：长音符所在第一块保持共享与 max_end。
+        let touched = b.update_matching_ranges(
+            &[(cap * 2, cap * 2 + 6)],
+            |_| true,
+            |n| n.end_tick = 4_000_000,
+        );
+        assert!(touched);
+        assert!(
+            Arc::ptr_eq(&b.chunks[0], &snapshot.chunks[0]),
+            "未命中长音符块不得被改写"
+        );
+        assert_eq!(b.max_ends[0], 5_000_000);
+        assert_eq!(b.max_ends[1], 4_000_000);
+        assert_eq!(b.max_end_tick(), 5_000_000);
+
+        // 选中长音符本身并缩短 → 触发块内重扫，块 max_end 精确收缩。
+        let touched = b.update_matching_ranges(&[(0, 1)], |n| n.id == 0, |n| n.end_tick = 7);
+        assert!(touched);
+        let expected_chunk0 = b.chunks[0].iter().map(|n| n.end_tick).max().unwrap();
+        assert_eq!(b.max_ends[0], expected_chunk0);
+        assert_eq!(b.max_end_tick(), 4_000_000);
+
+        // 再次延长长音符 → 增长直接反映到元数据。
+        let touched = b.update_matching_ranges(&[(0, 1)], |_| true, |n| n.end_tick = 9_000_000);
+        assert!(touched);
+        assert_eq!(b.max_ends[0], 9_000_000);
+        assert_eq!(b.max_end_tick(), 9_000_000);
+    }
+
+    /// 同起点音符被切到相邻两块时，范围更新两块都命中且元数据正确。
+    #[test]
+    fn update_matching_ranges_handles_equal_start_split_chunks() {
+        let total = BUCKET_CHUNK_CAP + 3;
+        let mut b = NoteBucket::from_sorted((0..total).map(|i| note(i as u32, 0)).collect());
+        assert_eq!(b.chunks.len(), 2);
+        let touched = b.update_matching_ranges(&[(0, 1)], |_| true, |n| n.velocity = 77);
+        assert!(touched);
+        assert_eq!(b.iter().filter(|n| n.velocity == 77).count(), total);
+        assert_eq!(b.starts, vec![0, 0]);
+        assert!(b.is_sorted());
+    }
+
+    /// 局部 drain 只重算命中块的元数据；未命中块保持共享。
+    #[test]
+    fn drain_range_recomputes_only_touched_chunk_meta() {
+        let cap = BUCKET_CHUNK_CAP;
+        for filtered in [false, true] {
+            let mut notes: Vec<Note> = (0..cap * 2).map(|i| note(i as u32, i as u32)).collect();
+            notes[cap + 10].end_tick = 9_000_000;
+            let mut b = NoteBucket::from_sorted(notes);
+            let snapshot = b.clone();
+            let removed = if filtered {
+                b.drain_range_filtered(5, 15, |n| n.id % 2 == 1)
+            } else {
+                b.drain_range(5, 15)
+            };
+            assert_eq!(
+                removed.len(),
+                if filtered { 5 } else { 10 },
+                "filtered={filtered}"
+            );
+            assert!(
+                Arc::ptr_eq(&b.chunks[1], &snapshot.chunks[1]),
+                "未命中块必须保持共享 (filtered={filtered})"
+            );
+            assert_eq!(
+                b.starts,
+                b.chunks.iter().map(|c| c[0].start_tick).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                b.max_ends,
+                b.chunks
+                    .iter()
+                    .map(|c| c.iter().map(|n| n.end_tick).max().unwrap())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(b.max_end_tick(), 9_000_000);
+            assert!(b.is_sorted());
         }
     }
 }
