@@ -14,6 +14,7 @@ mod field_edit;
 mod humanize_cleanup;
 mod move_resize;
 mod overlap_remover;
+mod random_diff;
 mod scale_mode;
 mod tools;
 mod transform;
