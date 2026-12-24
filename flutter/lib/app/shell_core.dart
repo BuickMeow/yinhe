@@ -326,16 +326,29 @@ mixin _ShellCore on _ShellBase {
     // 大文件复制进度（Android/iOS/OHOS 统一协议）。
     if (call.method == 'onCopyStart') {
       final args = (call.arguments as Map?) ?? const {};
+      final kind = args['kind'] as String? ?? 'open';
       _beginCopyProgress(
-        kind: args['kind'] as String? ?? 'open',
+        kind: kind,
         total: (args['total'] as num?)?.toInt() ?? -1,
       );
+      if (kind == 'saveProject' && _saving) {
+        final id = rust.saveProjectRequestId();
+        if (id != 0) {
+          _armSaveTimeout(id);
+        }
+      }
       return;
     }
     if (call.method == 'onCopyProgress') {
       final args = (call.arguments as Map?) ?? const {};
       _copyDone = (args['done'] as num?)?.toInt() ?? 0;
       _copyTotal = (args['total'] as num?)?.toInt() ?? _copyTotal;
+      if ((args['kind'] as String?) == 'saveProject' && _saving) {
+        final id = rust.saveProjectRequestId();
+        if (id != 0) {
+          _armSaveTimeout(id);
+        }
+      }
       return;
     }
     // 以下都是复制/保存的终止事件：先收起复制进度框。
@@ -394,16 +407,12 @@ mixin _ShellCore on _ShellBase {
         : 0;
     final newPath = args is Map ? (args['newPath'] as String? ?? '') : '';
     final currentId = rust.saveProjectRequestId();
-    // 旧请求（A）迟到：当前正在保存新请求（B），完全忽略，不结束 B 的等待。
-    if (incomingId != 0 && currentId != 0 && incomingId != currentId) {
+    // 成功/失败/取消都必须携带匹配当前待确认请求的 requestId；
+    // 旧请求迟到、无当前请求、或缺失 id 的字符串回调一律忽略。
+    if (incomingId == 0 || currentId == 0 || incomingId != currentId) {
       return;
     }
-    // 无当前待确认请求：重复/已确认后的迟到事件忽略。
-    if (incomingId != 0 && currentId == 0) {
-      return;
-    }
-    // OHOS 等旧平台只回字符串：退回当前请求 id。
-    final requestId = incomingId != 0 ? incomingId : currentId;
+    final requestId = incomingId;
     _endCopyProgress();
     switch (call.method) {
       case 'onProjectSaved':

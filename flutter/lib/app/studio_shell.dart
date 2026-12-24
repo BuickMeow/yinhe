@@ -536,6 +536,26 @@ abstract class _ShellBase extends State<StudioShell>
     }
   }
 
+  /// 平台保存等待超时：只对当前待确认请求生效，超时即取消并释放保存状态。
+  void _armSaveTimeout(int requestId) {
+    _savingTimer?.cancel();
+    _savingTimer = Timer(const Duration(seconds: 20), () {
+      _savingTimer = null;
+      if (!mounted) {
+        return;
+      }
+      if (rust.saveProjectRequestId() != requestId) {
+        return;
+      }
+      rust.saveProjectAbort(requestId);
+      if (_saving) {
+        setState(() => _saving = false);
+      }
+      _finishSaveWait(false);
+      showSnack(context, l.saveFailed);
+    });
+  }
+
   /// 完成/取消正在等待的保存（“保存并继续”流程）。
   void _finishSaveWait(bool ok) {
     final c = _saveCompleter;
@@ -1030,12 +1050,18 @@ class _StudioShellState extends _ShellBase
       _startWorkTimer();
       // 恢复前台/旋转分屏后 surface 可能重建，空闲时也要唤醒重画一帧。
       _wake();
-      // 从 SAF 选择器返回：保存流程要么已完成（onProjectSaved 会给对勾），
-      // 要么被取消 —— 这里清掉"保存中"圆环，避免一直转。
+      // 从 SAF 选择器返回：保存请求仍在等待时不要提前清 _saving（否则可重入
+      // 保存），重新计时等待平台回调；只有请求已不存在才清掉残留圆环。
       if (_saving) {
-        _savingTimer?.cancel();
-        _savingTimer = null;
-        setState(() => _saving = false);
+        final pendingId = rust.saveProjectRequestId();
+        if (pendingId != 0) {
+          _armSaveTimeout(pendingId);
+        } else {
+          _savingTimer?.cancel();
+          _savingTimer = null;
+          setState(() => _saving = false);
+          _finishSaveWait(false);
+        }
       }
     } else {
       // 切后台/被系统中断：进行中的编辑手势必须取消，不能提交半个手势
@@ -1057,8 +1083,13 @@ class _StudioShellState extends _ShellBase
           setState(() => _playing = false);
         }
       }
-      // 切后台时暂停工作时间计时。
+      // 切后台时暂停工作时间计时；保存选择器/复制可能暂停，暂停计时器，
+      // 回前台后按仍待确认的请求重新计时。
       _stopWorkTimer();
+      if (_saving) {
+        _savingTimer?.cancel();
+        _savingTimer = null;
+      }
       // 切后台/失去焦点时触点 up 可能收不到：清空，避免残留成“幽灵手指”。
       _resetInteraction();
     }

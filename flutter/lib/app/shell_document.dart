@@ -758,13 +758,8 @@ mixin _ShellDocument on _ShellBase {
       showSnack(context, l.saveFailed);
       return false;
     }
-    // 接下来交给 SAF 选择位置并复制。
-    _savingTimer = Timer(const Duration(seconds: 20), () {
-      _savingTimer = null;
-      if (mounted) {
-        setState(() => _saving = false);
-      }
-    });
+    // 接下来交给 SAF 选择位置并复制；超时只对当前请求生效并释放等待。
+    _armSaveTimeout(requestId);
     Completer<bool>? completer;
     if (waitForCompletion) {
       completer = Completer<bool>();
