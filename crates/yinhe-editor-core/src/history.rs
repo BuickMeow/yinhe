@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use yinhe_core::Selection;
-use yinhe_types::{AutomationEvent, Note};
+use yinhe_types::{AutomationEvent, MirinaeRegion, Note};
 
 pub mod apply;
 pub mod commit;
@@ -94,6 +94,16 @@ pub enum EventListItem {
     Lyrics(yinhe_types::LyricsEvent),
     Chord(yinhe_types::ChordEvent),
     ProgramChange(yinhe_types::PcEvent),
+}
+
+/// MIRINAE 区域对象集合的增量快照。
+///
+/// 只包含本次受影响区域：`before` 有而 `after` 没有 = 删除；
+/// `after` 有而 `before` 没有 = 新增；同 id 同时存在 = 更新。
+#[derive(Clone, Debug)]
+pub struct RegionDelta {
+    pub before: Vec<MirinaeRegion>,
+    pub after: Vec<MirinaeRegion>,
 }
 
 /// 事件列表整体替换的 before/after 快照。
@@ -303,6 +313,8 @@ pub enum UndoAction {
         before: Vec<crate::document::TrackOverride>,
         after: Vec<crate::document::TrackOverride>,
     },
+    /// 永久 MIRINAE 区域对象的新增/更新/删除（每个完整手势一条）。
+    Regions(RegionDelta),
     /// Multiple actions applied atomically (undo/redo as a single step).
     Composite(Vec<UndoAction>),
 }
@@ -599,6 +611,10 @@ impl UndoAction {
             } => {
                 std::mem::swap(&mut before, &mut after);
                 UndoAction::TrackMute { before, after }
+            }
+            UndoAction::Regions(mut delta) => {
+                std::mem::swap(&mut delta.before, &mut delta.after);
+                UndoAction::Regions(delta)
             }
             UndoAction::Composite(actions) => {
                 // Reverse order so that reversed().redo() undoes in reverse order,

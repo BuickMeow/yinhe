@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use yinhe_core::Selection;
-use yinhe_types::{AutomationEvent, MAX_KEY, Note};
+use yinhe_types::{AutomationEvent, MAX_KEY, MirinaeRegion, Note};
 
 use crate::document::{Document, track_color};
 
@@ -286,6 +286,9 @@ impl UndoAction {
                 // 仅替换轨道头静音位覆盖；音频 skip mask 由 UI 层在 undo/redo 后同步。
                 doc.edit.track_overrides = after.clone();
             }
+            UndoAction::Regions(delta) => {
+                apply_region_delta(doc, &delta.before, &delta.after);
+            }
             UndoAction::Composite(actions) => {
                 for action in actions {
                     action.redo(doc);
@@ -298,6 +301,25 @@ impl UndoAction {
 // ---------------------------------------------------------------------------
 // Apply helpers
 // ---------------------------------------------------------------------------
+
+/// 按 id 应用区域集合 before/after：`before` 中不在 `after` 的 id 删除，
+/// `after` 中每个区域插入/覆盖。撤销时 swap before/after 复用同一逻辑。
+fn apply_region_delta(doc: &mut Document, before: &[MirinaeRegion], after: &[MirinaeRegion]) {
+    if before.is_empty() && after.is_empty() {
+        return;
+    }
+    let model = Arc::make_mut(&mut doc.data.model);
+    for old in before {
+        if !after.iter().any(|new| new.id == old.id) {
+            model.regions.remove(&old.id);
+        }
+    }
+    for new in after {
+        model.regions.insert(new.id, new.clone());
+    }
+    model.sync_next_region_id();
+    doc.data.bump_revision();
+}
 
 /// Remove `remove` notes and insert `insert` notes into the model.
 ///

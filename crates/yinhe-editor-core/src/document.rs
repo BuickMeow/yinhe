@@ -31,6 +31,7 @@ pub(crate) mod event_edit;
 pub mod event_list_edit;
 pub mod freeze_edit;
 pub mod midi_import;
+pub mod mirinae_edit;
 pub mod note_edit;
 pub mod note_pencil;
 pub mod rack_edit;

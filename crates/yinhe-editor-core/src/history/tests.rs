@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use yinhe_core::{ConductorData, NoteEvent, TrackData, YinModel};
-use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShape, TimeSigEvent};
+use yinhe_types::{
+    AutomationEvent, AutomationLane, AutomationTarget, Region, SegmentShape, TimeSigEvent,
+};
 
 use crate::document::note_edit::FlipAxis;
 use crate::document::{Document, track_color};
@@ -917,6 +919,64 @@ fn flip_vertical_roundtrips_operationally() {
     assert_eq!(doc.data.model.notes[60].get(0).unwrap().start_tick, 100);
     assert!(doc.redo());
     assert_eq!(doc.data.model.notes[64].get(0).unwrap().start_tick, 100);
+}
+
+#[test]
+fn region_create_update_delete_undo_redo_roundtrips() {
+    let mut doc = make_doc("a");
+    let geometry = Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+    let (id, create) = doc
+        .create_region(0, geometry.clone(), Vec::new(), 88)
+        .expect("创建区域");
+    let label = "region-create";
+    doc.push_undo(create, label, doc.capture_snapshot());
+    assert_eq!(doc.region(id).unwrap().velocity, 88);
+    assert!(doc.undo());
+    assert!(doc.region(id).is_none(), "撤销创建应移除区域");
+    assert!(doc.redo());
+    assert_eq!(doc.region(id).unwrap().id, id, "重做恢复原 RegionId");
+
+    let mut moved = geometry.clone();
+    moved.translate(240.0, 0.0);
+    let update = doc
+        .update_region_geometry(id, moved.clone(), Vec::new())
+        .expect("更新几何");
+    doc.push_undo(update, "region-update", doc.capture_snapshot());
+    assert_eq!(doc.region(id).unwrap().geometry, moved);
+    assert!(doc.undo());
+    assert_eq!(
+        doc.region(id).unwrap().geometry,
+        geometry,
+        "撤销更新恢复旧几何"
+    );
+    assert!(doc.redo());
+    assert_eq!(doc.region(id).unwrap().geometry, moved);
+
+    let remove = doc.remove_region(id).expect("删除区域");
+    doc.push_undo(remove, "region-delete", doc.capture_snapshot());
+    assert!(doc.region(id).is_none());
+    assert!(doc.undo());
+    assert_eq!(
+        doc.region(id).unwrap().geometry,
+        moved,
+        "撤销删除恢复区域与几何"
+    );
+    assert_eq!(doc.region(id).unwrap().velocity, 88);
+    assert!(doc.redo());
+    assert!(doc.region(id).is_none());
+}
+
+#[test]
+fn region_create_marks_document_dirty_and_undo_is_clean() {
+    let mut doc = make_doc("a");
+    doc.mark_saved();
+    assert!(!doc.is_dirty());
+    let geometry = Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+    let (_id, action) = doc.create_region(0, geometry, Vec::new(), 100).unwrap();
+    doc.push_undo(action, "region", doc.capture_snapshot());
+    assert!(doc.is_dirty());
+    assert!(doc.undo());
+    assert!(!doc.is_dirty(), "撤销回到保存点应干净");
 }
 
 fn push_rename(doc: &mut Document, old: &str, new: &str) {

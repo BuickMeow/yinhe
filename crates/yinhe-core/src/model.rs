@@ -1593,10 +1593,11 @@ impl YinModel {
             .filter(move |region| region.track == track)
     }
 
-    /// 加载后按现有区域最大 id 推进发号器，保持会话内身份稳定。
+    /// 加载/撤销后按现有区域最大 id 推进发号器；只前进不回退，
+    /// 避免撤销删除后重用已经分配过的 id。
     pub fn sync_next_region_id(&mut self) {
         let max = self.regions.keys().map(|id| id.0).max().unwrap_or(0);
-        self.next_region_id = max.saturating_add(1).max(1);
+        self.next_region_id = self.next_region_id.max(max.saturating_add(1)).max(1);
     }
 
     /// 加载后统一为自动化事件发号（conductor tempo + 每轨每条 lane）。
