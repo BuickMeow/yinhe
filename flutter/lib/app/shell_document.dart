@@ -236,23 +236,30 @@ mixin _ShellDocument on _ShellBase {
       case 1:
         if (!_archiveBusy) {
           _archiveBusy = true;
+          _archiveBusyDialogOpen = true;
+          final token = ++_archiveBusyToken;
           showDialog<void>(
             context: context,
             barrierDismissible: false,
             builder: (_) => const Center(child: CircularProgressIndicator()),
-          ).whenComplete(() => _archiveBusy = false);
+          ).whenComplete(() {
+            if (_archiveBusyToken == token) {
+              _archiveBusyDialogOpen = false;
+              _archiveBusy = false;
+            }
+          });
         }
       case 2:
-        _archiveBusy = false;
         _archivePolling = false;
         _closeArchiveBusy();
         _showArchiveEntries();
       case 3:
-        _archiveBusy = false;
+        // 密码态先停止轮询：由 _askArchivePassword 单例流程接管，
+        // 取消后不自动重弹，用户重新打开压缩包即可重试。
+        _archivePolling = false;
         _closeArchiveBusy();
-        _askArchivePassword();
+        unawaited(_askArchivePassword());
       case 4:
-        _archiveBusy = false;
         _archivePolling = false;
         _closeArchiveBusy();
         final err = _readArchiveError();
@@ -263,8 +270,10 @@ mixin _ShellDocument on _ShellBase {
   }
 
   void _closeArchiveBusy() {
-    if (_archiveBusy && mounted) {
+    if (_archiveBusyDialogOpen && mounted) {
+      _archiveBusyDialogOpen = false;
       _archiveBusy = false;
+      _archiveBusyToken++;
       Navigator.of(context, rootNavigator: true).pop();
     }
   }
@@ -333,19 +342,32 @@ mixin _ShellDocument on _ShellBase {
   }
 
   Future<void> _askArchivePassword() async {
+    if (_archivePasswordAsking || !mounted) {
+      return;
+    }
+    _archivePasswordAsking = true;
     final json = _readArchiveJson();
     final path = json['path'] as String? ?? '';
-    final password = await showArchivePasswordDialog(context, path);
+    String? password;
+    try {
+      password = await showArchivePasswordDialog(context, path);
+    } finally {
+      _archivePasswordAsking = false;
+    }
     if (password == null || !mounted) {
       return;
     }
     final p = path.toNativeUtf8();
     final w = password.toNativeUtf8();
+    var started = 0;
     try {
-      rust.archiveOpenPassword(p, w);
+      started = rust.archiveOpenPassword(p, w);
     } finally {
       calloc.free(p);
       calloc.free(w);
+    }
+    if (!mounted || started != 1) {
+      return;
     }
     _archivePolling = true;
   }

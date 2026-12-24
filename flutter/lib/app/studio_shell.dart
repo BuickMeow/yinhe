@@ -390,6 +390,14 @@ abstract class _ShellBase extends State<StudioShell>
   bool _archivePolling = false;
   bool _archiveBusy = false;
 
+  /// 压缩包转圈路由是否仍在栈顶（与 loading 状态分开，避免先清标志导致
+  /// _closeArchiveBusy 永远不 pop）。
+  bool _archiveBusyDialogOpen = false;
+
+  /// 密码框单例门闩：取消后停在可重试状态，不再被 200ms 轮询反复弹出。
+  bool _archivePasswordAsking = false;
+  int _archiveBusyToken = 0;
+
   /// 加载进度框是否已等到 Flutter 首次刷新/首帧渲染；未完成时先不关闭，
   /// 避免“进度条消失后画布还空白、轨道/自动化逐个出现”。
   bool _loadUiSettled = true;
