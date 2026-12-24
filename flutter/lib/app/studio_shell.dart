@@ -119,6 +119,11 @@ abstract class _ShellBase extends State<StudioShell>
   /// 本次系统文件选择器是否用于「设置封面」。
   bool _pickingCover = false;
 
+  void _clearPickerIntent() {
+    _pickingForImport = false;
+    _pickingCover = false;
+  }
+
   /// 顶栏取消选区信号：AM 面板据此清空锚点选择。
   int _amDeselectTick = 0;
 

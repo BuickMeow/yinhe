@@ -864,10 +864,12 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) {
-            if (requestCode == REQ_SAVE_FILE) {
-                sendProjectSaveEvent(
+            when (requestCode) {
+                REQ_SAVE_FILE -> sendProjectSaveEvent(
                     "onProjectSaveCancelled", pendingSaveRequestId, "cancel",
                 )
+                REQ_OPEN_FILE, REQ_OPEN_SF ->
+                    methodChannel?.invokeMethod("onFilePickCancelled", null)
             }
             return
         }

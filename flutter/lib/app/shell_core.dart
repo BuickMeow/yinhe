@@ -347,8 +347,13 @@ mixin _ShellCore on _ShellBase {
       return;
     }
     _endCopyProgress();
+    if (call.method == 'onFilePickCancelled') {
+      _clearPickerIntent();
+      return;
+    }
     if (call.method == 'onFileRejected' ||
         call.method == 'onSoundfontRejected') {
+      _clearPickerIntent();
       final name = call.arguments as String? ?? '';
       showSnack(
         context,
@@ -597,12 +602,15 @@ mixin _ShellCore on _ShellBase {
 
   @override
   Future<void> _pickMidi() async {
-    _pickingForImport = false;
-    _pickingCover = false;
+    _clearPickerIntent();
     // 扩展名策略在 Dart（`core/platform_files.dart`），壳只按它做校验。
-    await _channel.invokeMethod<void>('openFilePicker', {
-      'exts': projectExtensions,
-    });
+    try {
+      await _channel.invokeMethod<void>('openFilePicker', {
+        'exts': projectExtensions,
+      });
+    } catch (_) {
+      _clearPickerIntent();
+    }
   }
 
   @override
@@ -612,9 +620,13 @@ mixin _ShellCore on _ShellBase {
     if (_viewMode != kViewArrangement) {
       _setView(kViewArrangement);
     }
-    await _channel.invokeMethod<void>('openFilePicker', {
-      'exts': midiExtensions,
-    });
+    try {
+      await _channel.invokeMethod<void>('openFilePicker', {
+        'exts': midiExtensions,
+      });
+    } catch (_) {
+      _clearPickerIntent();
+    }
   }
 
   @override

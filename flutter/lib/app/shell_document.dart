@@ -475,6 +475,7 @@ mixin _ShellDocument on _ShellBase {
   /// 真正开始替换文档（调用方已完成未保存确认）。
   void _startOpenPath(String path, {String? displayName}) {
     _cancelActiveGesture();
+    _clearPickerIntent();
     final archive = _isArchivePath(path);
     if (archive) {
       // 压缩包只建立归档会话，选中条目并成功开始加载前不碰当前文档、
@@ -575,9 +576,13 @@ mixin _ShellDocument on _ShellBase {
     if (action == CoverAction.pick) {
       _pickingForImport = false;
       _pickingCover = true;
-      await _channel.invokeMethod<void>('openFilePicker', {
-        'exts': imageExtensions,
-      });
+      try {
+        await _channel.invokeMethod<void>('openFilePicker', {
+          'exts': imageExtensions,
+        });
+      } catch (_) {
+        _clearPickerIntent();
+      }
       return;
     }
     if (action == CoverAction.clear) {
@@ -601,6 +606,8 @@ mixin _ShellDocument on _ShellBase {
     if (!mounted || path == null) {
       return;
     }
+    // 音乐库直接产出路径，不是系统选择器回调，不能被残留的导入/封面意图截获。
+    _clearPickerIntent();
     await _handlePickedFile(path);
   }
 
@@ -796,6 +803,7 @@ mixin _ShellDocument on _ShellBase {
 
   Future<void> _openRecentAsync(RecentItem item) async {
     _cancelActiveGesture();
+    _clearPickerIntent();
     final current = rust.takeString(rust.currentPath());
     if (current.isNotEmpty && current == item.path) {
       _returnToWorkspace();

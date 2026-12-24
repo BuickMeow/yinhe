@@ -206,6 +206,7 @@ export class YinheSurfacePlugin implements MethodCallHandler {
     try {
       const uri = await this.selectFile(exts);
       if (uri === null) {
+        this.channel.invokeMethod('onFilePickCancelled', null, null);
         result.success(null);
         return;
       }
@@ -232,6 +233,7 @@ export class YinheSurfacePlugin implements MethodCallHandler {
     try {
       const uri = await this.selectFile(exts);
       if (uri === null) {
+        this.channel.invokeMethod('onFilePickCancelled', null, null);
         result.success(null);
         return;
       }

@@ -230,8 +230,13 @@ final class YinheFileBridge: NSObject, UIDocumentPickerDelegate {
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     guard let action else { return }
     self.action = nil
-    if case .saveProject(_, _, _, let requestId) = action {
+    switch action {
+    case .openProject, .openSoundfont:
+      send("onFilePickCancelled", nil)
+    case .saveProject(_, _, _, let requestId):
       sendProjectSaveEvent("onProjectSaveCancelled", requestId: requestId, value: "cancel")
+    case .saveExport:
+      break
     }
   }
 

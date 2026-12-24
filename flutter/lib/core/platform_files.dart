@@ -4,6 +4,7 @@
 /// 方法约定（`yinhe/surface` 通道）：
 /// - `openFilePicker` / `openSoundFontPicker` 带 `exts`（小写、不含点）：
 ///   壳按它校验用户选择的文件，不匹配回 `onFileRejected(name)`；
+///   用户取消回 `onFilePickCancelled`；
 ///   匹配则复制进沙箱后回 `onFilePicked(path)` / `onSoundFontPicked(path)`。
 /// - `saveProject` / `saveExport` 由壳选位置并写回，回 `onProjectSaved` /
 ///   `onExportSaved` / `onProjectSaveCancelled` / `onProjectSaveFailed`。
