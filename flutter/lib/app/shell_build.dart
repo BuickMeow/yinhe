@@ -49,10 +49,12 @@ mixin _ShellBuild on _ShellBase {
       }
       final canvas = _pendingCanvasSize;
       _pendingCanvasSize = null;
+      var surfaceChanged = false;
       if (canvas != null) {
         final pixel = Size(canvas.w.toDouble(), canvas.h.toDouble());
         if (_reportedPixelSize != pixel) {
           _reportedPixelSize = pixel;
+          surfaceChanged = true;
           _channel.invokeMethod<void>('setSize', {
             'w': canvas.w,
             'h': canvas.h,
@@ -67,11 +69,17 @@ mixin _ShellBuild on _ShellBase {
         final pixel = Size(am.w.toDouble(), am.h.toDouble());
         if (_reportedAmSize != pixel) {
           _reportedAmSize = pixel;
+          surfaceChanged = true;
           _channel.invokeMethod<void>('setAutomationSize', {
             'w': am.w,
             'h': am.h,
           });
         }
+      }
+      // 尺寸变化（旋转/分屏/键盘等）只重配了 surface；空闲时 ticker 已停，
+      // 必须主动唤醒重画一帧，否则可能保留旧尺寸帧或空白。
+      if (surfaceChanged) {
+        _wake();
       }
     });
   }

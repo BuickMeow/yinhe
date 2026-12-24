@@ -956,6 +956,8 @@ class _StudioShellState extends _ShellBase
       rust.recoverAudio();
       _syncWorkSeconds();
       _startWorkTimer();
+      // 恢复前台/旋转分屏后 surface 可能重建，空闲时也要唤醒重画一帧。
+      _wake();
       // 从 SAF 选择器返回：保存流程要么已完成（onProjectSaved 会给对勾），
       // 要么被取消 —— 这里清掉"保存中"圆环，避免一直转。
       if (_saving) {
