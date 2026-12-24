@@ -939,11 +939,13 @@ pub fn set_display_track(track: i32) -> i32 {
     } else {
         Some(track as usize)
     };
-    // 切换显示轨后旧选区可能落在看不见的轨上（移动/删除会改到隐藏音符）；
-    // 这里直接清空，让用户在新视图里重新框选。
+    // 收窄到具体轨后旧选区可能落在看不见的轨上（移动/删除会改到隐藏音符），
+    // 因此清空让用户重新框选；切回全轨时所有轨重新可见，保留原选区。
     if s.display_track != next {
         s.display_track = next;
-        if let Some(doc) = s.document.as_mut() {
+        if next.is_some()
+            && let Some(doc) = s.document.as_mut()
+        {
             doc.edit.selected.clear();
             doc.edit.sel_rect.clear();
             doc.edit.arr_sel_rect.clear();
