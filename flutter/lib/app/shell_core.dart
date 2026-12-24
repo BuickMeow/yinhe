@@ -524,10 +524,10 @@ mixin _ShellCore on _ShellBase {
     if (!mounted) {
       return false;
     }
-    final state = _docJobState();
-    if (state == 0 || state == 2) {
+    final initial = _docJobStatus();
+    if (initial.state == 0 || initial.state == 2) {
       _refreshDocumentMeta();
-      return true;
+      return initial.state == 0 ? true : initial.applied;
     }
     final done = await showTaskProgressDialog(
       context,
@@ -542,16 +542,21 @@ mixin _ShellCore on _ShellBase {
     }
     if (done == true) {
       _refreshDocumentMeta();
+      return _docJobStatus().applied;
     }
-    return done == true;
+    return false;
   }
 
-  int _docJobState() {
+  ({int state, bool applied}) _docJobStatus() {
     try {
       final raw = rust.takeString(rust.docJobStatusJson());
-      return (jsonDecode(raw)['state'] as num?)?.toInt() ?? 0;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return (
+        state: (map['state'] as num?)?.toInt() ?? 0,
+        applied: map['applied'] as bool? ?? true,
+      );
     } catch (_) {
-      return 0;
+      return (state: 0, applied: true);
     }
   }
 

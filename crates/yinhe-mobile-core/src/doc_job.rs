@@ -26,6 +26,8 @@ pub enum Reload {
 
 struct Shared {
     state: AtomicU32,
+    /// 闭包返回值：是否真正修改了文档（false = 未应用/无变化）。
+    applied: AtomicBool,
     progress: Arc<Mutex<RescaleProgress>>,
     cancel: Arc<AtomicBool>,
     error: Mutex<String>,
@@ -86,11 +88,14 @@ where
     let Some(doc) = scene.document.take() else {
         return 0;
     };
+    // 记录文档身份：任务期间若打开/新建替换了文档，旧文档和旧结果不得覆盖新文档。
+    let epoch = scene.model_epoch;
     drop(scene);
     log::info!("文档任务开始: {label}");
 
     let shared = Arc::new(Shared {
         state: AtomicU32::new(1),
+        applied: AtomicBool::new(false),
         progress: Arc::new(Mutex::new(RescaleProgress::default())),
         cancel: Arc::new(AtomicBool::new(false)),
         error: Mutex::new(String::new()),
@@ -112,29 +117,42 @@ where
                 return;
             };
             let outcome = catch_unwind(AssertUnwindSafe(|| run(&mut doc, &handle)));
-            let panicked = match outcome {
-                Ok(_) => false,
+            let (applied, panicked) = match outcome {
+                Ok(applied) => (applied, false),
                 Err(_) => {
                     if let Ok(mut err) = shared.error.lock() {
                         *err = "内部错误".into();
                     }
-                    true
+                    (false, true)
                 }
             };
             let model = doc.data.model.clone();
-            if let Ok(mut scene) = crate::scene::scene().lock() {
-                scene.document = Some(doc);
-                crate::scene::refresh_snapshot(&mut scene);
+            let restored = if let Ok(mut scene) = crate::scene::scene().lock() {
+                // 任务期间文档被打开/新建替换：丢弃旧文档和旧任务结果。
+                if scene.model_epoch == epoch && scene.document.is_none() {
+                    scene.document = Some(doc);
+                    crate::scene::refresh_snapshot(&mut scene);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if restored {
+                match reload {
+                    Reload::Notes => crate::audio::reload_notes(model),
+                    Reload::Model => crate::audio::on_model_loaded(model),
+                }
+            } else if !panicked && let Ok(mut err) = shared.error.lock() {
+                *err = "文档已替换".into();
             }
-            match reload {
-                Reload::Notes => crate::audio::reload_notes(model),
-                Reload::Model => crate::audio::on_model_loaded(model),
-            }
+            shared.applied.store(applied && restored, Ordering::Relaxed);
             // 文档已放回、音频已重载，Dart 关掉进度框后立即能读到新状态。
             shared
                 .state
-                .store(if panicked { 3 } else { 2 }, Ordering::Relaxed);
-            if let Some(after) = after {
+                .store(if panicked || !restored { 3 } else { 2 }, Ordering::Relaxed);
+            if restored && let Some(after) = after {
                 after();
             }
         });
@@ -157,12 +175,15 @@ where
 /// Dart 轮询用状态 JSON。`state`: 0=无任务 1=运行中 2=完成 3=失败。
 pub fn status_json() -> String {
     let Ok(guard) = slot().lock() else {
-        return "{\"state\":0,\"progress\":0,\"status\":\"\",\"error\":\"\"}".into();
+        return "{\"state\":0,\"applied\":false,\"progress\":0,\"status\":\"\",\"error\":\"\"}"
+            .into();
     };
     let Some(shared) = guard.as_ref() else {
-        return "{\"state\":0,\"progress\":0,\"status\":\"\",\"error\":\"\"}".into();
+        return "{\"state\":0,\"applied\":false,\"progress\":0,\"status\":\"\",\"error\":\"\"}"
+            .into();
     };
     let state = shared.state.load(Ordering::Relaxed);
+    let applied = shared.applied.load(Ordering::Relaxed);
     let (progress, status) = shared
         .progress
         .lock()
@@ -170,7 +191,7 @@ pub fn status_json() -> String {
         .unwrap_or((0.0, String::new()));
     let error = shared.error.lock().map(|e| e.clone()).unwrap_or_default();
     format!(
-        "{{\"state\":{state},\"progress\":{progress:.3},\"status\":\"{}\",\"error\":\"{}\"}}",
+        "{{\"state\":{state},\"applied\":{applied},\"progress\":{progress:.3},\"status\":\"{}\",\"error\":\"{}\"}}",
         crate::scene::json_escape(&status),
         crate::scene::json_escape(&error),
     )
