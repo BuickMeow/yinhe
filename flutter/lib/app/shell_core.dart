@@ -196,6 +196,9 @@ mixin _ShellCore on _ShellBase {
       _amDeselectTick++;
     });
     _pushTool();
+    // 新工程同步完成：立刻刷新轨道/事件行/循环/曲名/默认值，
+    // 不能等 200ms generation 轮询，否则这段时间仍显示旧工程且会发旧行索引。
+    _refreshDocumentMeta();
     _updateTimecode();
     _ensureSurface();
   }
