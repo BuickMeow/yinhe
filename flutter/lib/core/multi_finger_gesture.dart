@@ -45,7 +45,11 @@ class MultiFingerGestureRecognizer extends OneSequenceGestureRecognizer {
     _starts[event.pointer] = event.localPosition;
     _last[event.pointer] = event.localPosition;
     _downAt ??= event.timeStamp;
-    _maxPointers = math.max(_maxPointers, _starts.length);
+    // 只在尚未接受时记录同时在屏的峰值手指数；双指 tap 已接受后
+    // 换指补进来的新指针不能把这次动作升级成三指重做。
+    if (!_accepted && !_invalid) {
+      _maxPointers = math.max(_maxPointers, _starts.length);
+    }
     if (!_invalid && !_accepted && _starts.length >= 3) {
       // 三指一落就抢 arena：Tap / LongPress / Scale 全部出局。
       _accepted = true;
@@ -75,22 +79,16 @@ class MultiFingerGestureRecognizer extends OneSequenceGestureRecognizer {
       if (!_starts.containsKey(event.pointer)) {
         return;
       }
+      _starts.remove(event.pointer);
       _last.remove(event.pointer);
-      // 双指轻点：必须在第一根手指 up、arena sweep 之前 accept，
-      // 否则 TapRecognizer 会先触发一次普通点击。
-      if (!_accepted &&
-          !_invalid &&
-          _starts.length == 2 &&
-          _last.length == 1 &&
-          _isTap(event.timeStamp)) {
-        _accepted = true;
-        resolve(GestureDisposition.accepted);
-      }
-      if (!_accepted) {
-        // 第一根手指抬起时已不是轻点（双指平移/缩放/长按）：本序列作废。
+      // 双指轻点先让 arena 正常结束，最后在末指抬起时再判定撤销/重做；
+      // 普通单指 TapUp 由壳层按 _maxActivePointers 抑制。这样若余指随后
+      // 越过 slop，Scale 仍能接管拖动，而提前 accept 会把 Scale 永久拒绝。
+      if (!_accepted && !_invalid && !_isTap(event.timeStamp)) {
+        // 第一根手指抬起时已不是轻点（双指长按）：本序列作废。
         _invalid = true;
       }
-      if (_accepted && !_invalid && !_fired && _last.isEmpty) {
+      if (!_invalid && _starts.isEmpty && !_fired) {
         if (_isTap(event.timeStamp)) {
           _fired = true;
           if (_maxPointers == 2) {
@@ -113,6 +111,7 @@ class MultiFingerGestureRecognizer extends OneSequenceGestureRecognizer {
 
     if (event is PointerCancelEvent) {
       _invalid = true;
+      _starts.remove(event.pointer);
       _last.remove(event.pointer);
       stopTrackingPointer(event.pointer);
     }
