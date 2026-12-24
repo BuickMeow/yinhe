@@ -662,28 +662,13 @@ pub fn commit_erase(
     }
     let view_mode = s.view_mode;
     let num_tracks = s.num_tracks;
-    let q = quantize_of(s);
-    let ppq = s.ppq;
-    let interval = q.tick_interval(ppq).max(1);
     let write = write_track(s);
     if view_mode == ViewMode::Pianoroll && write.is_none() {
         return None;
     }
-    let geom_pr = PrGeom::new(&s.pr_view);
-    let geom_ar = ArGeom::new(&s.arr_view);
-    let snap = scene::SnapCtx::new(s);
     match view_mode {
         ViewMode::Pianoroll => {
-            let ta = snap.round(q, geom_pr.x_to_tick(d.x0.min(x))) as u32;
-            let mut tb = snap.round(q, geom_pr.x_to_tick(d.x0.max(x))) as u32;
-            if tb <= ta {
-                tb = snap
-                    .min_selection_end(f64::from(ta), f64::from(interval))
-                    .round() as u32;
-            }
-            let ka = geom_pr.y_to_key(d.y0.max(y));
-            let kb = geom_pr.y_to_key(d.y0.min(y));
-            let (klo, khi) = (ka.min(kb), ka.max(kb));
+            let (ta, tb, klo, khi) = erase_bounds_pr(s, d, x, y);
             let w = write?;
             let (tr_lo, tr_hi) = (w as u16, w as u16);
             let doc = s.document.as_mut()?;
@@ -700,16 +685,8 @@ pub fn commit_erase(
             None
         }
         ViewMode::Arrangement => {
-            let ta = snap.round(q, geom_ar.x_to_tick(d.x0.min(x))) as u32;
-            let mut tb = snap.round(q, geom_ar.x_to_tick(d.x0.max(x))) as u32;
-            if tb <= ta {
-                tb = snap
-                    .min_selection_end(f64::from(ta), f64::from(interval))
-                    .round() as u32;
-            }
-            let ra = geom_ar.y_to_row(d.y0.min(y));
-            let rb = geom_ar.y_to_row(d.y0.max(y));
-            let (tr_lo, tr_hi) = (ra.min(rb), ra.max(rb).min(num_tracks.saturating_sub(1)));
+            let (ta, tb, rlo, rhi) = erase_bounds_ar(s, d, x, y);
+            let (tr_lo, tr_hi) = (rlo.min(rhi), rhi.max(rlo).min(num_tracks.saturating_sub(1)));
             let doc = s.document.as_mut()?;
             {
                 let Document { edit, .. } = doc;

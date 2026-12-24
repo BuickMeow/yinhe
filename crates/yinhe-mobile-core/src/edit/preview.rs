@@ -157,8 +157,6 @@ pub fn move_box_delta(s: &RenderScene, d: &DragState, x: f32, y: f32) -> Option<
 
 /// 橡皮框命中预览：不隐藏原音符，只把将被删除的音符用选中态叠加。
 pub fn build_erase_preview(s: &mut RenderScene, d: &DragState, x: f32, y: f32) {
-    let q = quantize_of(s);
-    let snap = scene::SnapCtx::new(s);
     let Some(doc) = s.document.as_ref() else {
         s.preview.clear();
         return;
@@ -172,17 +170,7 @@ pub fn build_erase_preview(s: &mut RenderScene, d: &DragState, x: f32, y: f32) {
     let mut ghost: Vec<(u32, u32, u8, u16)> = Vec::new();
     match s.view_mode {
         ViewMode::Pianoroll => {
-            let geom = PrGeom::new(&s.pr_view);
-            let ta = snap.round(q, geom.x_to_tick(d.x0.min(x))) as u32;
-            let mut tb = snap.round(q, geom.x_to_tick(d.x0.max(x))) as u32;
-            if tb <= ta {
-                tb = snap
-                    .min_selection_end(f64::from(ta), f64::from(q.tick_interval(s.ppq).max(1)))
-                    .round() as u32;
-            }
-            let ka = geom.y_to_key(d.y0.max(y));
-            let kb = geom.y_to_key(d.y0.min(y));
-            let (klo, khi) = (ka.min(kb), ka.max(kb));
+            let (ta, tb, klo, khi) = erase_bounds_pr(s, d, x, y);
             for key in klo..=khi {
                 for n in doc.data.model.key_notes_in_range(key, ta, tb) {
                     if n.start_tick < ta || n.start_tick >= tb {
@@ -198,18 +186,9 @@ pub fn build_erase_preview(s: &mut RenderScene, d: &DragState, x: f32, y: f32) {
             }
         }
         ViewMode::Arrangement => {
-            let geom = ArGeom::new(&s.arr_view);
-            let ta = snap.round(q, geom.x_to_tick(d.x0.min(x))) as u32;
-            let mut tb = snap.round(q, geom.x_to_tick(d.x0.max(x))) as u32;
-            if tb <= ta {
-                tb = snap
-                    .min_selection_end(f64::from(ta), f64::from(q.tick_interval(s.ppq).max(1)))
-                    .round() as u32;
-            }
-            let ra = geom.y_to_row(d.y0.min(y));
-            let rb = geom.y_to_row(d.y0.max(y));
+            let (ta, tb, rlo, rhi) = erase_bounds_ar(s, d, x, y);
             let max_row = s.num_tracks.saturating_sub(1);
-            let (rlo, rhi) = (ra.min(rb).min(max_row), ra.max(rb).min(max_row));
+            let (rlo, rhi) = (rlo.min(rhi).min(max_row), rlo.max(rhi).min(max_row));
             for key in 0..=yinhe_types::MAX_KEY {
                 for n in doc.data.model.key_notes_in_range(key, ta, tb) {
                     if n.start_tick < ta || n.start_tick >= tb {

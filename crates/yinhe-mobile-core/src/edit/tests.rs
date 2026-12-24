@@ -241,6 +241,59 @@ fn duplicate_position_notes_lookup_and_select_by_id() {
     assert_eq!(selected.explicit_member_count(), Some(1));
 }
 
+/// 橡皮自动滚动后仍从按下时内容锚点算起，不能用旧屏幕 x0 重算起点。
+#[test]
+fn eraser_commit_uses_content_anchor_after_auto_scroll() {
+    use yinhe_core::NoteEvent;
+    use yinhe_editor_core::quantize::QuantizePreset;
+
+    let mut doc = yinhe_editor_core::Document::empty();
+    doc.edit.quantize_pianoroll = QuantizePreset::Absolute(1);
+    doc.add_note(
+        1,
+        NoteEvent {
+            id: 0,
+            key: 60,
+            start_tick: 500,
+            end_tick: 550,
+            velocity: 100,
+        },
+    )
+    .expect("track 1 音符");
+    let mut s = RenderScene {
+        num_tracks: doc.data.model.tracks.len(),
+        document: Some(doc),
+        view_mode: ViewMode::Pianoroll,
+        active_track: Some(1),
+        display_track: Some(1),
+        ..Default::default()
+    };
+    s.pr_view.base.pixels_per_tick = 1.0;
+    s.pr_view.base.scroll_x = 500.0;
+    let geom = PrGeom::new(&s.pr_view);
+    let x = geom.tick_to_x(600.0);
+    let y = geom.key_to_y(60) + geom.kh * 0.5;
+    // 指下时 scroll_x=0 的屏幕位置（tick 100）；滚动后同一屏幕 x 已对应 tick 600。
+    let down_x = geom.kbw + 100.0;
+    let d = DragState {
+        kind: kind::ERASE,
+        x0: down_x,
+        y0: y,
+        px: x,
+        py: y,
+        dragged: true,
+        anchor_tick: 100.0,
+        anchor_key: 60,
+        ..Default::default()
+    };
+    commit_erase(&mut s, &d, x, y, true).expect("应擦到锚点后的音符");
+    let notes = s.document.as_ref().unwrap();
+    assert_eq!(
+        notes.data.model.note_count, 0,
+        "内容锚点 100..600 内的音符应被擦除"
+    );
+}
+
 /// 指针按下后未产生真实拖动更新时，边缘自动滚动不得启动；拖动后才滚。
 #[test]
 fn edge_auto_scroll_waits_for_real_drag_update() {

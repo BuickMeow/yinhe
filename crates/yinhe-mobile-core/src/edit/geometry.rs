@@ -147,6 +147,43 @@ pub fn quantize_of(s: &RenderScene) -> QuantizePreset {
     )
 }
 
+/// 橡皮矩形的内容坐标范围（PR）：起点固定在按下时的内容锚点，终点跟随
+/// 当前指针换算到当前滚动视口。预览与提交共用，滚动后不会把起点也平移。
+pub fn erase_bounds_pr(s: &RenderScene, d: &DragState, x: f32, y: f32) -> (u32, u32, u8, u8) {
+    let q = quantize_of(s);
+    let snap = scene::SnapCtx::new(s);
+    let geom = PrGeom::new(&s.pr_view);
+    let interval = f64::from(q.tick_interval(s.ppq).max(1));
+    let cur = snap.round(q, geom.x_to_tick(x)).max(0.0);
+    let ta = d.anchor_tick.min(cur).max(0.0);
+    let mut tb = d.anchor_tick.max(cur).max(0.0);
+    if tb <= ta {
+        tb = snap.min_selection_end(ta, interval);
+    }
+    let (ka, kb) = (d.anchor_key, geom.y_to_key(y));
+    let ta_u = ta as u32;
+    let tb_u = (tb as u32).max(ta_u.saturating_add(1));
+    (ta_u, tb_u, ka.min(kb), ka.max(kb))
+}
+
+/// 橡皮矩形的内容坐标范围（AR）：与 PR 同样固定内容锚点。
+pub fn erase_bounds_ar(s: &RenderScene, d: &DragState, x: f32, y: f32) -> (u32, u32, usize, usize) {
+    let q = quantize_of(s);
+    let snap = scene::SnapCtx::new(s);
+    let geom = ArGeom::new(&s.arr_view);
+    let interval = f64::from(q.tick_interval(s.ppq).max(1));
+    let cur = snap.round(q, geom.x_to_tick(x)).max(0.0);
+    let ta = d.anchor_tick.min(cur).max(0.0);
+    let mut tb = d.anchor_tick.max(cur).max(0.0);
+    if tb <= ta {
+        tb = snap.min_selection_end(ta, interval);
+    }
+    let ta_u = ta as u32;
+    let tb_u = (tb as u32).max(ta_u.saturating_add(1));
+    let r_cur = geom.y_to_row(y);
+    (ta_u, tb_u, d.anchor_row.min(r_cur), d.anchor_row.max(r_cur))
+}
+
 pub fn bump(s: &mut RenderScene) {
     s.overlay_rev = s.overlay_rev.wrapping_add(1);
 }
