@@ -282,18 +282,6 @@ impl App {
         });
     }
 
-    /// 区域工具确认：按扫描线区间生成音符，然后清空区域（一个 undo entry）。
-    pub(crate) fn line_tool_confirm(&mut self) {
-        self.with_undo(t!("undo.add_note").as_ref(), |doc| {
-            doc.generate_region_notes()
-        });
-        if let Some(idx) = self.docs.workspace_mut().active_doc {
-            let doc = &mut self.docs.workspace_mut().documents[idx];
-            doc.edit.region = None;
-            doc.edit.pianoroll_view.base.dirty = true;
-        }
-    }
-
     /// 剪刀确认：按锚点线切割，然后清空线（一个 undo entry）。
     pub(crate) fn scissors_confirm(&mut self) {
         self.with_undo(t!("undo.scissors_split").as_ref(), |doc| {

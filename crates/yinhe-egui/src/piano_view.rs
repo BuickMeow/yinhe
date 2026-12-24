@@ -103,6 +103,8 @@ pub fn show(
     tempo_lane: &AutomationLane,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     region: &mut Option<yinhe_editor_core::region::Region>,
+    region_links: &mut Vec<yinhe_types::EdgeLink>,
+    region_id: &mut Option<yinhe_types::RegionId>,
     scissors_line: &mut Option<yinhe_editor_core::edit_state::AnchorLine>,
     track_selected: &std::collections::HashSet<u16>,
     conductor_idx: Option<u16>,
@@ -314,6 +316,7 @@ pub fn show(
         quick_erase_event,
         erase_preview,
         brush_event,
+        region_event,
     } = interaction::dispatch(
         ui,
         view,
@@ -332,6 +335,9 @@ pub fn show(
         total_ticks,
         sel_rect,
         region,
+        region_links,
+        region_id,
+        midi_arc.map(|m| m.as_ref()),
         scissors_line,
         track_selected,
         write_track,
@@ -754,6 +760,7 @@ pub fn show(
         .or(pencil_event)
         .or(eraser_event)
         .or(brush_event)
+        .or(region_event)
 }
 
 /// 指针在内容区时返回副轴相对像素（横 = y、纵 = x）；画布外返回 None（锚定视口中心）。

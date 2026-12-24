@@ -7,6 +7,8 @@ use crate::playback::PlaybackState;
 use crate::project_data::ProjectData;
 use crate::quantize::QuantizePreset;
 use crate::region::Region;
+use yinhe_types::EdgeLink;
+use yinhe_types::RegionId;
 
 pub mod sel_rect;
 pub mod selection_ops;
@@ -129,8 +131,12 @@ pub struct EditState {
     pub track_cache: TrackCache,
     pub editing_track: Option<u16>,
     pub sel_rect: SelRectState,
-    /// MIRINAE 区域工具待确认的区域（✓ 生成音符后清空）。
+    /// MIRINAE 当前激活区域的工作副本（未提交/拖动预览也在此）。
     pub region: Option<Region>,
+    /// 当前激活区域的联动约束工作副本（与永久对象同步，拖动中为预览值）。
+    pub region_links: Vec<EdgeLink>,
+    /// 当前激活的永久 RegionId；None 表示新草稿/未提交路径。
+    pub region_id: Option<RegionId>,
     /// 剪刀工具待确认的锚点线（✓ 切割后清空）。
     pub scissors_line: Option<AnchorLine>,
     pub arr_sel_rect: Vec<(f64, f64, usize, usize)>,
@@ -209,6 +215,8 @@ impl Default for EditState {
             editing_track: None,
             sel_rect: SelRectState::default(),
             region: None,
+            region_links: Vec::new(),
+            region_id: None,
             scissors_line: None,
             arr_sel_rect: Vec::new(),
             chan_ar_sel: Vec::new(),

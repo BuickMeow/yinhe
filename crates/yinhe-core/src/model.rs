@@ -3311,6 +3311,39 @@ mod tests {
     }
 
     #[test]
+    fn rescale_ppq_scales_region_geometry_and_links() {
+        let mut m = YinModel {
+            meta: ProjectMeta {
+                ppq: 480,
+                ..Default::default()
+            },
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        let geometry = yinhe_types::Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+        let link = geometry
+            .primary_contour()
+            .and_then(yinhe_types::region_edit::quick_link)
+            .unwrap();
+        let mut region =
+            yinhe_types::MirinaeRegion::new(yinhe_types::RegionId(1), 0, geometry, 100);
+        region.links.push(link);
+        m.insert_region(region);
+        m.bump_region_revision();
+        m.rebuild_region_views();
+        let before = m.view_bucket(62).len();
+        assert!(before > 0);
+
+        m.rescale_ppq(960);
+        let r = m.region(yinhe_types::RegionId(1)).unwrap();
+        let anchors = &r.geometry.primary_contour().unwrap().anchors;
+        assert_eq!(anchors[1].tick, 960.0);
+        // 主/跟随段控制点偏移时间分量也按比例缩放。
+        assert_eq!(r.links[0].offsets[0].0, 240.0);
+        assert!(!m.view_bucket(62).is_empty(), "缩放后区域视图应重建");
+    }
+
+    #[test]
     fn region_id_allocator_does_not_wrap_when_exhausted() {
         let mut m = YinModel {
             next_region_id: u32::MAX,

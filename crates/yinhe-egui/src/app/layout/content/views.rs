@@ -662,6 +662,8 @@ impl App {
                     &doc.data.model.conductor.tempo,
                     &mut doc.edit.sel_rect,
                     &mut doc.edit.region,
+                    &mut doc.edit.region_links,
+                    &mut doc.edit.region_id,
                     &mut doc.edit.scissors_line,
                     &doc.edit.track_selected,
                     doc.edit.track_cache.conductor_idx,
@@ -816,6 +818,47 @@ impl App {
                 }
                 PianoViewEvent::AddNotes { track, notes } => {
                     self.add_notes_with_undo(track, notes);
+                }
+                PianoViewEvent::RegionCreate {
+                    track,
+                    geometry,
+                    links,
+                } => {
+                    let _ = self.with_undo_result(t!("undo.region_create").as_ref(), |doc| {
+                        let velocity = doc.edit.default_velocity(track);
+                        let (id, action) =
+                            doc.create_region(track, geometry.clone(), links.clone(), velocity)?;
+                        // 事件处理完后工作副本就是已提交对象。
+                        doc.edit.region_id = Some(id);
+                        doc.edit.region = Some(geometry);
+                        doc.edit.region_links = links;
+                        Some((action, id))
+                    });
+                }
+                PianoViewEvent::RegionUpdate {
+                    id,
+                    geometry,
+                    links,
+                } => {
+                    let _ = self.with_undo_result(t!("undo.region_edit").as_ref(), |doc| {
+                        let action =
+                            doc.update_region_geometry(id, geometry.clone(), links.clone())?;
+                        doc.edit.region_id = Some(id);
+                        doc.edit.region = Some(geometry);
+                        doc.edit.region_links = links;
+                        Some((action, ()))
+                    });
+                }
+                PianoViewEvent::RegionDelete { id } => {
+                    let _ = self.with_undo_result(t!("undo.region_delete").as_ref(), |doc| {
+                        let action = doc.remove_region(id)?;
+                        if doc.edit.region_id == Some(id) {
+                            doc.edit.region_id = None;
+                            doc.edit.region = None;
+                            doc.edit.region_links.clear();
+                        }
+                        Some((action, ()))
+                    });
                 }
                 PianoViewEvent::EventRowsEdit(edit) => {
                     if let Some(idx) = self.docs.workspace_mut().active_doc

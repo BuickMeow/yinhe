@@ -19,9 +19,7 @@ fn action_hint(action: SelectionAction) -> String {
         SelectionAction::FillGaps => t!("hint.pr.sel_fill_gaps"),
         SelectionAction::MergeNotes => t!("hint.pr.sel_merge_notes"),
         SelectionAction::GridConfirm => t!("hint.pr.sel_grid_split"),
-        SelectionAction::LineConfirm | SelectionAction::ScissorsConfirm => {
-            t!("hint.pr.sel_confirm")
-        }
+        SelectionAction::ScissorsConfirm => t!("hint.pr.sel_confirm"),
     }
     .to_string()
 }
@@ -37,8 +35,6 @@ pub enum SelectionAction {
     FlipVertical,
     /// 网格切割：按当前量化切分框内音符（transport bar 按钮）。
     GridConfirm,
-    /// 直线工具：确认按锚点线生成音符。
-    LineConfirm,
     /// 剪刀工具：确认按锚点线切割音符。
     ScissorsConfirm,
     /// 变速：选中音符长度 ×2。
@@ -407,7 +403,6 @@ mod tests {
             SelectionAction::FillGaps,
             SelectionAction::MergeNotes,
             SelectionAction::GridConfirm,
-            SelectionAction::LineConfirm,
             SelectionAction::ScissorsConfirm,
         ];
         for action in actions {

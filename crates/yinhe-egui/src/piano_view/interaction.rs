@@ -28,6 +28,7 @@ pub(crate) struct InteractionOutput {
     /// 右键擦除拖拽中的深色预览：`(start_tick, end_tick, key, track)`。
     pub(crate) erase_preview: Vec<(u32, u32, u8, u16)>,
     pub(crate) brush_event: Option<PianoViewEvent>,
+    pub(crate) region_event: Option<PianoViewEvent>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -49,6 +50,9 @@ pub(crate) fn dispatch(
     total_ticks: f64,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     region: &mut Option<yinhe_editor_core::region::Region>,
+    region_links: &mut Vec<yinhe_types::EdgeLink>,
+    active_region_id: &mut Option<yinhe_types::RegionId>,
+    model: Option<&yinhe_core::YinModel>,
     scissors_line: &mut Option<yinhe_editor_core::edit_state::AnchorLine>,
     track_selected: &HashSet<u16>,
     write_track: Option<u16>,
@@ -101,6 +105,7 @@ pub(crate) fn dispatch(
     let mut pencil_event: Option<PianoViewEvent> = None;
     let mut eraser_event: Option<PianoViewEvent> = None;
     let mut brush_event: Option<PianoViewEvent> = None;
+    let mut region_event: Option<PianoViewEvent> = None;
     if effective_tool.is_selection_tool() {
         let vertical = effective_tool == Tool::SelectVertical;
         let drag_mode =
@@ -229,11 +234,15 @@ pub(crate) fn dispatch(
             music_rect,
             view,
             region,
+            region_links,
+            active_region_id,
+            model,
             quantize,
             ppq,
             bar_line_data,
             total_ticks,
             write_track,
+            &mut region_event,
         );
     } else if effective_tool == Tool::Brush {
         let (ghosts, event) = super::brush::brush_frame(
@@ -285,6 +294,7 @@ pub(crate) fn dispatch(
         quick_erase_event,
         erase_preview,
         brush_event,
+        region_event,
     }
 }
 
@@ -464,6 +474,8 @@ mod tests {
         let mut cursor_tick = None;
         let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
         let mut region = None;
+        let mut region_links = Vec::new();
+        let mut active_region_id = None;
         let mut scissors_line = None;
         let mut auto_edit_events = Vec::new();
         let mut info_content = None;
@@ -518,6 +530,9 @@ mod tests {
                 10000.0,
                 &mut sel_rect,
                 &mut region,
+                &mut region_links,
+                &mut active_region_id,
+                None,
                 &mut scissors_line,
                 &selected_tracks,
                 write_track,

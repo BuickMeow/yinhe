@@ -1906,14 +1906,45 @@ fn scissors_click_clears_line() {
     assert!(line.is_none(), "剪刀单击空白应清空线");
 }
 
-/// 跑一帧区域工具，返回该帧的预览 ghost 音符。
+/// 只关心 ghost 的旧测试入口；事件/永久对象测试用 `run_pen_frame_event`。
 fn run_pen_frame(
     ctx: &egui::Context,
     raw: egui::RawInput,
     view: &mut yinhe_types::PianoRollView,
     region: &mut Option<yinhe_editor_core::region::Region>,
+    region_links: &mut Vec<yinhe_editor_core::region_edit::EdgeLink>,
+    active_region_id: &mut Option<yinhe_types::RegionId>,
+    model: Option<&yinhe_core::YinModel>,
 ) -> Vec<(u32, u32, u8, u16, u8)> {
+    run_pen_frame_event(
+        ctx,
+        raw,
+        view,
+        region,
+        region_links,
+        active_region_id,
+        model,
+    )
+    .0
+}
+
+type PenFrameResult = (
+    Vec<(u32, u32, u8, u16, u8)>,
+    Option<crate::piano_view::PianoViewEvent>,
+);
+
+/// 跑一帧区域工具，返回（预览 ghost，向 App 提交的区域事件）。
+fn run_pen_frame_event(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    view: &mut yinhe_types::PianoRollView,
+    region: &mut Option<yinhe_editor_core::region::Region>,
+    region_links: &mut Vec<yinhe_editor_core::region_edit::EdgeLink>,
+    active_region_id: &mut Option<yinhe_types::RegionId>,
+    model: Option<&yinhe_core::YinModel>,
+) -> PenFrameResult {
     let mut ghosts = Vec::new();
+    let mut event = None;
     ctx.run_ui(raw, |ui| {
         ghosts = crate::piano_view::region_tool::frame(
             ui,
@@ -1921,16 +1952,20 @@ fn run_pen_frame(
             content(),
             view,
             region,
+            region_links,
+            active_region_id,
+            model,
             QuantizePreset::Fraction(1, 16),
             480,
             None,
             10000.0,
             Some(0),
+            &mut event,
         );
     })
     .textures_delta
     .clear();
-    ghosts
+    (ghosts, event)
 }
 
 /// 连点两下：产生两个角点，坐标按量化/行吸附。
@@ -1940,6 +1975,9 @@ fn pen_click_creates_two_corner_anchors() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     // key 68 行中心 y=595；key 72 行中心 y=555；tick 吸附 1/16@480 = 120。
     run_pen_frame(
@@ -1947,24 +1985,36 @@ fn pen_click_creates_two_corner_anchors() {
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
 
     let region = region.expect("应有区域");
@@ -1986,6 +2036,9 @@ fn pen_drag_creates_smooth_anchor_with_handles() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     // 先单击空白进入绘制状态。
     run_pen_frame(
@@ -1993,12 +2046,18 @@ fn pen_drag_creates_smooth_anchor_with_handles() {
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     // 绘制中按下并拖拽新锚点 → 拖出对称手柄。
     run_pen_frame(
@@ -2006,18 +2065,27 @@ fn pen_drag_creates_smooth_anchor_with_handles() {
         press_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         drag_event(egui::pos2(600.0, 245.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(600.0, 245.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
 
     let region = region.expect("应有区域");
@@ -2034,24 +2102,36 @@ fn pen_quick_drag_creates_closed_region() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         drag_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
 
     let region = region.expect("拖拽应生成区域");
@@ -2065,6 +2145,186 @@ fn pen_quick_drag_creates_closed_region() {
     assert_eq!(c.anchors[3].pos(), (360.0, 98.0));
 }
 
+/// 快速拖拽松手自动提交 RegionCreate 事件（不再需要对号）。
+#[test]
+fn pen_quick_drag_emits_region_create_event() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(480.0, 255.0)),
+    ] {
+        let (_, event) = run_pen_frame_event(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            None,
+        );
+        if let Some(crate::piano_view::PianoViewEvent::RegionCreate {
+            track,
+            geometry,
+            links: event_links,
+        }) = event
+        {
+            assert_eq!(track, 0);
+            assert_eq!(geometry, region.clone().unwrap());
+            assert_eq!(event_links.len(), 1);
+            assert_eq!(event_links, links);
+        }
+    }
+    // 松手帧应已发出事件：用一次单独调用确认事件存在。
+    let mut region2 = None;
+    let mut links2 = Vec::new();
+    let mut active2 = None;
+    let mut got_create = false;
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(480.0, 255.0)),
+    ] {
+        let (_, event) = run_pen_frame_event(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region2,
+            &mut links2,
+            &mut active2,
+            None,
+        );
+        got_create |= matches!(
+            event,
+            Some(crate::piano_view::PianoViewEvent::RegionCreate { .. })
+        );
+    }
+    assert!(got_create, "松手应发出自动创建事件");
+}
+
+/// 激活永久区域后拖动主线，松手发出 RegionUpdate（带 RegionId 与联动）。
+#[test]
+fn pen_active_region_drag_emits_region_update() {
+    use yinhe_core::YinModel;
+    use yinhe_types::region_edit::quick_link;
+    use yinhe_types::{MirinaeRegion, RegionId};
+
+    let geometry = yinhe_editor_core::region::Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+    let links: Vec<_> = geometry
+        .primary_contour()
+        .and_then(quick_link)
+        .into_iter()
+        .collect();
+    let mut model = YinModel::default();
+    model.meta.ppq = 480;
+    model.regions.insert(
+        RegionId(1),
+        MirinaeRegion::new(RegionId(1), 0, geometry.clone(), 100),
+    );
+    let model = Some(&model);
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = Some(geometry.clone());
+    let mut region_links = links.clone();
+    let mut active_id = Some(RegionId(1));
+
+    // 主线位于 (0,60)->(480,64)，屏幕坐标对应按键/像素网格。
+    let start = egui::pos2(240.0, 275.0);
+    let drag = egui::pos2(240.0, 300.0);
+    for raw in [press_event(start), drag_event(drag), release_event(drag)] {
+        let (_, event) = run_pen_frame_event(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_id,
+            model,
+        );
+        if let Some(crate::piano_view::PianoViewEvent::RegionUpdate {
+            id,
+            geometry: updated,
+            links: updated_links,
+        }) = event
+        {
+            assert_eq!(id, RegionId(1));
+            assert_eq!(updated, region.clone().unwrap());
+            assert_eq!(updated_links, region_links);
+        }
+    }
+    assert_ne!(region.as_ref().unwrap(), &geometry, "拖动应改变工作副本");
+}
+
+/// 点击永久区域内部可重新激活；连续拖空白会提交新区域。
+#[test]
+fn pen_click_activates_permanent_region_and_blank_drag_creates_next() {
+    use yinhe_core::YinModel;
+    use yinhe_types::{MirinaeRegion, RegionId};
+
+    let geometry =
+        yinhe_editor_core::region::Region::swept_line((0.0, 100.0), (480.0, 104.0), 120.0);
+    let mut model_owned = YinModel::default();
+    model_owned.meta.ppq = 480;
+    model_owned.regions.insert(
+        RegionId(1),
+        MirinaeRegion::new(RegionId(1), 0, geometry.clone(), 100),
+    );
+    let model = Some(&model_owned);
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+
+    // 点内部（像素换算：x≈tick, y=(127-key)*10+5；取 key102 / tick300）。
+    let inside = egui::pos2(300.0, 255.0);
+    for raw in [press_event(inside), release_event(inside)] {
+        let (_, _) = run_pen_frame_event(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            model,
+        );
+    }
+    assert_eq!(active_id, Some(RegionId(1)));
+    assert_eq!(region.as_ref(), Some(&geometry));
+
+    // 在空白处继续拖一条新线：发出新的 RegionCreate，旧区域不被覆盖。
+    let mut got = false;
+    for raw in [
+        press_event(egui::pos2(600.0, 400.0)),
+        drag_event(egui::pos2(800.0, 350.0)),
+        release_event(egui::pos2(800.0, 350.0)),
+    ] {
+        let (_, event) = run_pen_frame_event(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            model,
+        );
+        got |= matches!(
+            event,
+            Some(crate::piano_view::PianoViewEvent::RegionCreate { .. })
+        );
+    }
+    assert!(got, "连续绘制应发出新的 RegionCreate");
+    assert_eq!(model_owned.regions.len(), 1, "旧区域仍在工程模型");
+}
+
 /// 单击锚点只选择；Delete 才删除选中锚点。
 #[test]
 fn pen_click_anchor_selects_then_delete_removes() {
@@ -2072,10 +2332,29 @@ fn pen_click_anchor_selects_then_delete_removes() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     for pos in [egui::pos2(240.0, 295.0), egui::pos2(480.0, 255.0)] {
-        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
-        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            press_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
+        run_pen_frame(
+            &ctx,
+            release_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
 
@@ -2085,12 +2364,18 @@ fn pen_click_anchor_selects_then_delete_removes() {
         press_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     assert_eq!(
         region.as_ref().unwrap().contours[0].anchors.len(),
@@ -2098,7 +2383,15 @@ fn pen_click_anchor_selects_then_delete_removes() {
         "单击锚点不得删除"
     );
 
-    run_pen_frame(&ctx, delete_key_event(), &mut view, &mut region);
+    run_pen_frame(
+        &ctx,
+        delete_key_event(),
+        &mut view,
+        &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
+    );
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 1);
     assert_eq!(
         region.as_ref().unwrap().contours[0].anchors[0].pos(),
@@ -2113,6 +2406,9 @@ fn pen_click_never_creates_handles_without_drag() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     // 第一个角点。
     run_pen_frame(
@@ -2120,12 +2416,18 @@ fn pen_click_never_creates_handles_without_drag() {
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     // 第二点故意点在非网格位置 (490, 255)：锚点吸附到 (480,102)，但未拖动。
     run_pen_frame(
@@ -2133,13 +2435,27 @@ fn pen_click_never_creates_handles_without_drag() {
         press_event(egui::pos2(490.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
-    run_pen_frame(&ctx, egui::RawInput::default(), &mut view, &mut region);
+    run_pen_frame(
+        &ctx,
+        egui::RawInput::default(),
+        &mut view,
+        &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
+    );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(490.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
 
     let c = &region.as_ref().unwrap().contours[0];
@@ -2160,12 +2476,23 @@ fn pen_dragging_main_bends_linked_follower() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
     for raw in [
         press_event(egui::pos2(240.0, 295.0)),
         drag_event(egui::pos2(480.0, 255.0)),
         release_event(egui::pos2(480.0, 255.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     // 主线中点 (360,275) 向下拖。
     run_pen_frame(
@@ -2173,18 +2500,27 @@ fn pen_dragging_main_bends_linked_follower() {
         press_event(egui::pos2(360.0, 275.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         drag_event(egui::pos2(360.0, 300.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(360.0, 300.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     let c = &region.as_ref().unwrap().contours[0];
     assert_eq!(c.anchors.len(), 4, "捏线不应插入锚点");
@@ -2205,12 +2541,23 @@ fn pen_drag_follower_keeps_main_unchanged() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
     for raw in [
         press_event(egui::pos2(240.0, 295.0)),
         drag_event(egui::pos2(480.0, 255.0)),
         release_event(egui::pos2(480.0, 255.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     // 跟随边中点 (480,275)：按下拖动，激活并独立塑形。
     for raw in [
@@ -2218,7 +2565,15 @@ fn pen_drag_follower_keeps_main_unchanged() {
         drag_event(egui::pos2(480.0, 300.0)),
         release_event(egui::pos2(480.0, 300.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     let c = &region.as_ref().unwrap().contours[0];
     assert_eq!(c.anchors.len(), 4);
@@ -2238,12 +2593,23 @@ fn pen_alt_click_segment_straightens_it() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
     for raw in [
         press_event(egui::pos2(240.0, 295.0)),
         drag_event(egui::pos2(480.0, 255.0)),
         release_event(egui::pos2(480.0, 255.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     // 先捏弯主线。
     for raw in [
@@ -2251,7 +2617,15 @@ fn pen_alt_click_segment_straightens_it() {
         drag_event(egui::pos2(360.0, 300.0)),
         release_event(egui::pos2(360.0, 300.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     assert!(
         region.as_ref().unwrap().contours[0].anchors[0]
@@ -2269,8 +2643,19 @@ fn pen_alt_click_segment_straightens_it() {
         press_event_with_modifiers(p, alt),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
-    run_pen_frame(&ctx, release_event(p), &mut view, &mut region);
+    run_pen_frame(
+        &ctx,
+        release_event(p),
+        &mut view,
+        &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
+    );
     let c = &region.as_ref().unwrap().contours[0];
     assert!(c.anchors[0].out_handle.is_none());
     assert!(c.anchors[1].in_handle.is_none());
@@ -2283,12 +2668,23 @@ fn pen_double_click_segment_inserts_anchor_and_splits_link() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
     for raw in [
         press_event(egui::pos2(240.0, 295.0)),
         drag_event(egui::pos2(480.0, 255.0)),
         release_event(egui::pos2(480.0, 255.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 4);
     let mid = egui::pos2(360.0, 275.0);
@@ -2303,7 +2699,15 @@ fn pen_double_click_segment_inserts_anchor_and_splits_link() {
     .enumerate()
     {
         raw.time = Some(1.0 + i as f64 * 0.05);
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 6);
 }
@@ -2315,12 +2719,23 @@ fn pen_click_inside_keeps_draft_and_drag_moves_region() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
     for raw in [
         press_event(egui::pos2(240.0, 295.0)),
         drag_event(egui::pos2(480.0, 255.0)),
         release_event(egui::pos2(480.0, 255.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     let before: Vec<_> = region.as_ref().unwrap().contours[0]
         .anchors
@@ -2332,7 +2747,15 @@ fn pen_click_inside_keeps_draft_and_drag_moves_region() {
         press_event(egui::pos2(100.0, 100.0)),
         release_event(egui::pos2(100.0, 100.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     let after_blank: Vec<_> = region.as_ref().unwrap().contours[0]
         .anchors
@@ -2345,7 +2768,15 @@ fn pen_click_inside_keeps_draft_and_drag_moves_region() {
         press_event(egui::pos2(420.0, 275.0)),
         release_event(egui::pos2(420.0, 275.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     let after_click: Vec<_> = region.as_ref().unwrap().contours[0]
         .anchors
@@ -2360,7 +2791,15 @@ fn pen_click_inside_keeps_draft_and_drag_moves_region() {
         drag_event(egui::pos2(520.0, 275.0)),
         release_event(egui::pos2(520.0, 275.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     let moved: Vec<_> = region.as_ref().unwrap().contours[0]
         .anchors
@@ -2380,13 +2819,32 @@ fn pen_click_first_anchor_closes_path() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
     for pos in [
         egui::pos2(240.0, 295.0),
         egui::pos2(480.0, 255.0),
         egui::pos2(360.0, 175.0),
     ] {
-        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
-        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            press_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
+        run_pen_frame(
+            &ctx,
+            release_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 3);
 
@@ -2395,12 +2853,18 @@ fn pen_click_first_anchor_closes_path() {
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     assert!(
         region.as_ref().unwrap().contours[0].closed,
@@ -2416,24 +2880,36 @@ fn pen_preview_ghosts_match_generated_slots() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         drag_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     let ghosts = run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
 
     assert!(!ghosts.is_empty(), "快速拖拽区域应产生预览 ghost");
@@ -2455,10 +2931,29 @@ fn pen_double_click_segment_inserts_anchor() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     for pos in [egui::pos2(240.0, 295.0), egui::pos2(480.0, 255.0)] {
-        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
-        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            press_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
+        run_pen_frame(
+            &ctx,
+            release_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     // 点击首锚点闭合轮廓后再编辑。
     run_pen_frame(
@@ -2466,12 +2961,18 @@ fn pen_double_click_segment_inserts_anchor() {
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
         &mut region,
+        &mut region_links,
+        &mut active_region_id,
+        model,
     );
     assert!(region.as_ref().unwrap().contours[0].closed);
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
@@ -2488,7 +2989,15 @@ fn pen_double_click_segment_inserts_anchor() {
     .enumerate()
     {
         raw.time = Some(1.0 + i as f64 * 0.05);
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 3);
 }
@@ -2500,20 +3009,55 @@ fn pen_click_segment_only_activates_edge() {
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
+    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
+    let mut active_region_id = None;
+    let model = None;
 
     for pos in [egui::pos2(240.0, 295.0), egui::pos2(480.0, 255.0)] {
-        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
-        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            press_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
+        run_pen_frame(
+            &ctx,
+            release_event(pos),
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     for raw in [
         press_event(egui::pos2(240.0, 295.0)),
         release_event(egui::pos2(240.0, 295.0)),
     ] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     let mid = egui::pos2(360.0, 275.0);
     for raw in [press_event(mid), release_event(mid)] {
-        run_pen_frame(&ctx, raw, &mut view, &mut region);
+        run_pen_frame(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_region_id,
+            model,
+        );
     }
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
 }

@@ -383,7 +383,6 @@ impl App {
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridConfirm => self.grid_split_selection(),
-            A::LineConfirm => self.line_tool_confirm(),
             A::ScissorsConfirm => self.scissors_confirm(),
         }
     }

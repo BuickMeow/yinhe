@@ -540,20 +540,14 @@ pub(crate) fn draw_overlays(
         }
     }
 
-    // ── 浮动工具条：直线/剪刀用锚点线 bbox 定位；选择动作已回到 transport bar ──
-    let line_buttons = [(ICON_CHECK, SelectionAction::LineConfirm)];
+    // ── 浮动工具条：剪刀用锚点线 bbox 定位；MIRINAE 手势松手自动提交，不再弹对号 ──
     let scissors_buttons = [(ICON_CHECK, SelectionAction::ScissorsConfirm)];
     let bar_spec: Option<(&[BarButton], Option<egui::Rect>)> = match effective_tool {
         crate::widgets::tools_panel::Tool::Select
         | crate::widgets::tools_panel::Tool::SelectVertical
         | crate::widgets::tools_panel::Tool::Transform
+        | crate::widgets::tools_panel::Tool::Line
         | crate::widgets::tools_panel::Tool::Riff => None,
-        crate::widgets::tools_panel::Tool::Line => region.map(|r| {
-            (
-                &line_buttons[..],
-                Some(super::region_tool::pixel_bbox(view, r)),
-            )
-        }),
         crate::widgets::tools_panel::Tool::Scissors => scissors_line.map(|l| {
             (
                 &scissors_buttons[..],

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use yinhe_types::{AutomationLane, AutomationPanelView, VelocityEdit};
+use yinhe_types::{AutomationLane, AutomationPanelView, EdgeLink, RegionId, VelocityEdit};
 
 use crate::widgets::selection_actions::SelectionAction;
 use crate::widgets::tools_panel::Tool;
@@ -86,6 +86,22 @@ pub enum PianoViewEvent {
         clip_id: u32,
         start_tick: u32,
         end_tick: u32,
+    },
+    /// MIRINAE 新增永久区域（快速拖拽或闭合逐点路径后提交）。
+    RegionCreate {
+        track: u16,
+        geometry: yinhe_types::Region,
+        links: Vec<EdgeLink>,
+    },
+    /// MIRINAE 修改已有永久区域（一次完整手势一条工程历史）。
+    RegionUpdate {
+        id: RegionId,
+        geometry: yinhe_types::Region,
+        links: Vec<EdgeLink>,
+    },
+    /// MIRINAE 删除永久区域（清空锚点等结构操作）。
+    RegionDelete {
+        id: RegionId,
     },
 }
 
