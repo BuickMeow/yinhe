@@ -116,6 +116,7 @@ pub fn update(x: f32, y: f32) -> i32 {
     }
     d.px = x;
     d.py = y;
+    d.dragged = true;
     // 已选框长按未完成就移动：取消待定，交给 Flutter 平移。
     if d.kind == kind::PENDING {
         let moved = ((x - d.x0).powi(2) + (y - d.y0).powi(2)).sqrt();
@@ -177,10 +178,19 @@ pub fn tick_scroll() -> i32 {
         return 0;
     };
     let (lw, lh) = crate::logical_size();
-    let (px, py) = (d.px, d.py);
     if lw < 1.0 || lh < 1.0 {
         return 0;
     }
+    tick_scroll_inner(&mut d, &mut s, lw, lh)
+}
+
+pub(super) fn tick_scroll_inner(d: &mut DragState, s: &mut RenderScene, lw: f32, lh: f32) -> i32 {
+    // 只有真实拖动后（Flutter 发出过 editUpdate）才允许自动滚动；
+    // 手指静止在边缘时不能把滚动位移翻译成铅笔/直线长度。
+    if !d.dragged {
+        return 0;
+    }
+    let (px, py) = (d.px, d.py);
     // 边缘自动滚动触发区（逻辑像素）。手机上 28px 太窄，手指容易落在
     // 触发区外导致“拖到边了但画面不动”；放宽到 48px。
     const ZONE: f32 = 48.0;
@@ -250,7 +260,7 @@ pub fn tick_scroll() -> i32 {
     if !moved {
         return 0;
     }
-    refresh_preview(&mut d, &mut s);
+    refresh_preview(d, s);
     1
 }
 

@@ -241,6 +241,40 @@ fn duplicate_position_notes_lookup_and_select_by_id() {
     assert_eq!(selected.explicit_member_count(), Some(1));
 }
 
+/// 指针按下后未产生真实拖动更新时，边缘自动滚动不得启动；拖动后才滚。
+#[test]
+fn edge_auto_scroll_waits_for_real_drag_update() {
+    let mut s = RenderScene {
+        num_tracks: 1,
+        total_ticks: 100_000.0,
+        view_mode: ViewMode::Pianoroll,
+        ..Default::default()
+    };
+    s.pr_view.base.pixels_per_tick = 1.0;
+    s.pr_view.base.scroll_x = 100.0;
+    let mut d = DragState {
+        kind: kind::PENCIL,
+        px: 490.0,
+        py: 100.0,
+        dragged: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::lifecycle::tick_scroll_inner(&mut d, &mut s, 500.0, 300.0),
+        0,
+        "静止按住不得自动滚动"
+    );
+    assert_eq!(s.pr_view.base.scroll_x, 100.0, "视口不动");
+
+    d.dragged = true;
+    assert_eq!(
+        super::lifecycle::tick_scroll_inner(&mut d, &mut s, 500.0, 300.0),
+        1,
+        "真实拖动后在边缘才自动滚动"
+    );
+    assert!(s.pr_view.base.scroll_x > 100.0);
+}
+
 /// Conductor（Master）轨使用橡皮时没有写入目标，不能退化为擦全轨。
 #[test]
 fn pr_eraser_on_conductor_does_not_delete_other_tracks() {
