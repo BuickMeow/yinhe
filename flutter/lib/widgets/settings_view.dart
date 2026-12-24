@@ -220,6 +220,8 @@ class _SettingsViewState extends State<SettingsView> {
         _autoSave = json['auto_save'] as bool? ?? _autoSave;
         _exportAudioMetadata =
             json['export_audio_metadata'] as bool? ?? _exportAudioMetadata;
+        _pauseOnHome = json['pause_on_home'] as bool? ?? _pauseOnHome;
+        _pauseOnExit = json['pause_on_exit'] as bool? ?? _pauseOnExit;
       });
     } catch (_) {
       // 回退默认值。
