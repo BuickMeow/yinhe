@@ -455,20 +455,35 @@ abstract class _ShellBase extends State<StudioShell>
     }
   }
 
-  /// 标尺标签：只在视图（模式/缩放/横向滚动/键盘宽）变化时重算，
+  /// 标尺标签：视图参数、拍号/PPQ、文档代次或画布宽度变化时重算。
   /// 播放时标尺本身不动，不重复请求。
   void _maybeRefreshRuler(List<double> snap) {
-    if (snap.length < 6) {
+    if (snap.length < 9) {
       return;
     }
-    final key = <double>[snap[0], snap[1], snap[2], snap[5]];
+    final key = <double>[
+      snap[0], // mode
+      snap[1], // ppu
+      snap[2], // scrollX
+      snap[5], // leftPanelW / keyboard width
+      snap[8], // ppq
+      _canvasAreaW,
+      _docGeneration.toDouble(),
+      _projectSigNum.toDouble(),
+      _projectSigDen.toDouble(),
+    ];
     final last = _lastRulerKey;
-    if (last != null &&
-        last[0] == key[0] &&
-        last[1] == key[1] &&
-        last[2] == key[2] &&
-        last[3] == key[3]) {
-      return;
+    if (last != null && last.length == key.length) {
+      var same = true;
+      for (var i = 0; i < key.length; i++) {
+        if (last[i] != key[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        return;
+      }
     }
     _lastRulerKey = key;
     final ptr = rust.rulerLabelsJson();
