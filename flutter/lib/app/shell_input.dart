@@ -231,6 +231,11 @@ mixin _ShellInput on _ShellBase {
       }
       _gestureEditing = editing;
       _gestureWasEditing = _gestureEditing;
+      if (!editing) {
+        // 铅笔空白/无命中工具按下时 editBegin 建了临时预览，但此手势实际
+        // 转为平移；必须取消 Rust 预览/试听，避免残留 ghost 与旧命中状态。
+        rust.editCancel();
+      }
     }
   }
 
@@ -411,6 +416,11 @@ mixin _ShellInput on _ShellBase {
       return;
     }
     // PR/AR 内容：长按后拖动 = 新建选框；不拖 = 松开时弹浮动菜单。
+    // 按下时 editBegin 可能已建立铅笔/直线预览；长按空白菜单前必须取消，
+    // 否则 PointerUp 会先提交旧预览并清掉长按状态，菜单无法弹出。
+    rust.editCancel();
+    _gestureEditing = false;
+    _gestureWasEditing = false;
     _lpGlobalPos = d.globalPosition;
     _lpMarqueeArmed = true;
     _markLongPressRecognized();
