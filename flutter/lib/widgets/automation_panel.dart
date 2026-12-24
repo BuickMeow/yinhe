@@ -814,16 +814,20 @@ class _AutomationPanelState extends State<AutomationPanel>
   double _velocityY(double vel01) {
     const baseRadius = 6.0;
     const pad = baseRadius * 1.25;
-    final usable =
-        (widget.canvasHeight - pad * 2.0).clamp(0.0, double.infinity);
+    final usable = (widget.canvasHeight - pad * 2.0).clamp(
+      0.0,
+      double.infinity,
+    );
     return pad + (1.0 - vel01.clamp(0.0, 1.0)) * usable;
   }
 
   double _velocityAt(double y) {
     const baseRadius = 6.0;
     const pad = baseRadius * 1.25;
-    final usable =
-        (widget.canvasHeight - pad * 2.0).clamp(0.0, double.infinity);
+    final usable = (widget.canvasHeight - pad * 2.0).clamp(
+      0.0,
+      double.infinity,
+    );
     if (usable <= 0) {
       return 1.0;
     }
@@ -951,8 +955,8 @@ class _AutomationPanelState extends State<AutomationPanel>
   /// `(tick, len, velocity01, track, noteId, key)`。
   ///
   /// 圆点先查 Rust 原始音符分桶（不受 LOD 摘要是否保留该音影响），未命中
-  /// 再回退到摘要/可见条目的 gate 横线；命中原始音符时带 noteId，
-  /// 松手按身份精确提交。
+  /// 再回退到摘要/可见条目的 gate 横线；摘要横线也必须回查原始音符 id，
+  /// 解析不到身份就不进入编辑，松手按 id 精确提交。
   (double, double, double, int, int?, int?)? _hitVelocityMarker(Offset p) {
     if (_laneIdx != null || widget.isConductor) {
       return null;
@@ -1004,8 +1008,28 @@ class _AutomationPanelState extends State<AutomationPanel>
       final lineHit = dy.abs() <= slop && p.dx >= cx && p.dx <= cx + gate;
       if (d2 <= circleHit || lineHit) {
         if (d2 < bestDist) {
+          // 摘要横线只提供位置；编辑必须落到真实音符身份，不能退回按 tick
+          // 整笔重算（那样同起点其它 key/重音会被一起改）。
+          final resolved = rust.hitVelocityNote(
+            widget.activeTrack,
+            tick,
+            1.0 + 126.0 * vel01,
+            ppu,
+            widget.canvasHeight,
+            slopPx,
+          );
+          if (resolved == null) {
+            continue;
+          }
           bestDist = d2;
-          best = (tick, len, vel01, track, null, null);
+          best = (
+            resolved.tick,
+            resolved.len,
+            ((resolved.velocity - 1.0) / 126.0).clamp(0.0, 1.0),
+            resolved.track,
+            resolved.id,
+            resolved.key,
+          );
         }
       }
     }
@@ -1075,8 +1099,6 @@ class _AutomationPanelState extends State<AutomationPanel>
     widget.status.value = null;
     if (noteId != null && key != null) {
       widget.onVelocityNoteCommit(noteId, key, tick, track, velocity);
-    } else {
-      widget.onVelocityCommit([(tick, velocity)]);
     }
     setState(() {});
   }
