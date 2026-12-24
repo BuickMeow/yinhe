@@ -18,7 +18,6 @@ Future<void> showRecentFilesDialog(
   required List<RecentItem> recent,
   required ValueChanged<RecentItem> onOpen,
   VoidCallback? onChanged,
-  ValueChanged<String>? onCurrentRenamed,
 }) {
   return showDialog<void>(
     context: context,
@@ -26,7 +25,6 @@ Future<void> showRecentFilesDialog(
       recent: recent,
       onOpen: onOpen,
       onChanged: onChanged,
-      onCurrentRenamed: onCurrentRenamed,
     ),
   );
 }
@@ -36,13 +34,11 @@ class _RecentFilesDialog extends StatefulWidget {
     required this.recent,
     required this.onOpen,
     this.onChanged,
-    this.onCurrentRenamed,
   });
 
   final List<RecentItem> recent;
   final ValueChanged<RecentItem> onOpen;
   final VoidCallback? onChanged;
-  final ValueChanged<String>? onCurrentRenamed;
 
   @override
   State<_RecentFilesDialog> createState() => _RecentFilesDialogState();
@@ -74,6 +70,10 @@ class _RecentFilesDialogState extends State<_RecentFilesDialog> {
 
   Future<void> _showMenu(RecentItem item) async {
     final zh = L10n.isZh;
+    // 当前打开工程禁止重命名：Rust source_path、平台保存目标/书签与最近列表
+    // 按路径索引，直接改文件名会让后续保存回写旧路径/分叉旧内容。
+    final current = rust.takeString(rust.currentPath());
+    final isCurrent = current.isNotEmpty && current == item.path;
     final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: YinheTheme.bg,
@@ -82,15 +82,16 @@ class _RecentFilesDialogState extends State<_RecentFilesDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              dense: true,
-              leading: Icon(Icons.edit, size: 20, color: YinheTheme.text),
-              title: Text(
-                zh ? '重命名' : 'Rename',
-                style: TextStyle(color: YinheTheme.text, fontSize: 14),
+            if (!isCurrent)
+              ListTile(
+                dense: true,
+                leading: Icon(Icons.edit, size: 20, color: YinheTheme.text),
+                title: Text(
+                  zh ? '重命名' : 'Rename',
+                  style: TextStyle(color: YinheTheme.text, fontSize: 14),
+                ),
+                onTap: () => Navigator.of(ctx).pop('rename'),
               ),
-              onTap: () => Navigator.of(ctx).pop('rename'),
-            ),
             ListTile(
               dense: true,
               leading: Icon(
@@ -133,18 +134,10 @@ class _RecentFilesDialogState extends State<_RecentFilesDialog> {
     if (!mounted || name == null || name.trim().isEmpty) {
       return;
     }
-    final current = rust.takeString(rust.currentPath());
     final p = item.path.toNativeUtf8();
     final n = name.trim().toNativeUtf8();
     try {
       if (rust.recentRename(p, n) == 1) {
-        var shown = name.trim();
-        if (item.name.endsWith('.yin') && !shown.endsWith('.yin')) {
-          shown = '$shown.yin';
-        }
-        if (current == item.path) {
-          widget.onCurrentRenamed?.call(shown);
-        }
         _reload();
         widget.onChanged?.call();
       }

@@ -235,13 +235,33 @@ pub fn recent_remove(path: &str) -> i32 {
     }
 }
 
-/// 重命名最近工程文件并同步列表 / 当前文档路径。成功 1。
+/// 最近文件列表里的路径是否就是当前打开的工程身份。
+///
+/// 当前工程的文件名/来源与三端保存目标/书签都按该路径索引；重命名磁盘文件
+/// 会让 Rust source_path、平台保存目标和最近列表分叉，因此禁止直接改当前项。
+fn is_current_project_path(s: &RenderScene, path: &str) -> bool {
+    s.source_path.as_deref() == Some(path)
+        || s.document
+            .as_ref()
+            .is_some_and(|doc| doc.file_path.as_deref() == Some(path))
+}
+
+/// 重命名最近工程文件并同步列表。成功 1。
 ///
 /// 只允许改文件名，不允许带路径分隔符；`.yin` 后缀缺省时自动补齐。
+/// 当前打开的工程禁止重命名，避免保存目标与平台书签不同步。
 pub fn recent_rename(path: &str, new_name: &str) -> i32 {
     let name = new_name.trim();
     if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         return 0;
+    }
+    {
+        let Ok(s) = scene().lock() else {
+            return 0;
+        };
+        if is_current_project_path(&s, path) {
+            return 0;
+        }
     }
     let old = std::path::Path::new(path);
     if !old.exists() {
@@ -289,15 +309,6 @@ pub fn recent_rename(path: &str, new_name: &str) -> i32 {
         list.truncate(10);
     }
     save_recent();
-
-    // 改的是当前打开的工程：同步标题与后续保存路径。
-    if let Ok(mut s) = scene().lock()
-        && let Some(doc) = s.document.as_mut()
-        && doc.file_path.as_deref() == Some(path)
-    {
-        doc.file_path = Some(new_path_str);
-        doc.file_name = file_name;
-    }
     1
 }
 
@@ -307,4 +318,25 @@ pub fn model_arc() -> Option<Arc<YinModel>> {
         .lock()
         .ok()
         .and_then(|s| s.document.as_ref().map(|d| Arc::clone(&d.data.model)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_project_path_is_guarded_from_rename() {
+        let mut s = RenderScene {
+            source_path: Some("/tmp/current.yin".into()),
+            ..Default::default()
+        };
+        assert!(is_current_project_path(&s, "/tmp/current.yin"));
+        assert!(!is_current_project_path(&s, "/tmp/other.yin"));
+
+        s.source_path = None;
+        let mut doc = yinhe_editor_core::Document::empty();
+        doc.file_path = Some("/tmp/current.yin".into());
+        s.document = Some(doc);
+        assert!(is_current_project_path(&s, "/tmp/current.yin"));
+    }
 }

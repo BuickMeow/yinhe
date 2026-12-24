@@ -140,7 +140,6 @@ mixin _ShellBuild on _ShellBase {
         recent: _recent,
         onOpen: _openRecent,
         onChanged: _refreshDocumentMeta,
-        onCurrentRenamed: (name) => setState(() => _fileName = name),
       ),
     );
   }
