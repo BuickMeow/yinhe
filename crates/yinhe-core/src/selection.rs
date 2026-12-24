@@ -386,6 +386,25 @@ impl Selection {
         self.materialized_rects = self.rects.len();
     }
 
+    /// 操作式撤销回放专用：锁定精确成员位图并清空动态属性筛选/键限制。
+    ///
+    /// 操作可能改变音符属性（例如拉伸后 gate 不再满足原 gate 筛选）或音高，
+    /// 历史回放不能再叠加用户当时的动态筛选，否则会找不到刚操作过的成员；
+    /// 只按成员 id 与调用方维护的几何搜索范围命中。
+    pub fn set_history_members(&mut self, bits: NoteBitset) {
+        self.members = Some(bits);
+        self.clear_dynamic_filters();
+        self.materialized_rects = self.rects.len();
+    }
+
+    /// 清空动态属性筛选与键限制，不清成员位图。
+    ///
+    /// 供操作式撤销在复用现有成员位图时同步去掉当时的动态筛选。
+    pub fn clear_dynamic_filters(&mut self) {
+        self.filter = SelectionFilter::default();
+        self.key_filter = None;
+    }
+
     /// 丢弃显式成员集，退回矩形态。供"纯几何查询"使用（目标位置重叠
     /// 检测等内部场景），不是用户可见的选择操作。
     pub fn drop_members(&mut self) {
@@ -867,6 +886,25 @@ mod tests {
         let moved_n1 = note_id(1, 300, 400, 100, 0);
         assert!(sel.accepts_note(&moved_n1, 60), "移动后的成员仍被选中");
         assert!(!sel.accepts_note(&n2, 60), "落点处的路人音符不得被选中");
+    }
+
+    /// 操作式历史身份：锁定成员并清空动态 gate 筛选/键限制，属性变化后仍命中。
+    #[test]
+    fn history_members_ignore_dynamic_filters() {
+        let mut sel = Selection::default();
+        sel.add_rect(100, 201, 60, 60);
+        sel.filter.gate = Some((100, 100));
+        sel.set_editable_keys(Some(yinhe_types::KeySet::EMPTY));
+        let mut builder = yinhe_types::NoteBitsetBuilder::new();
+        builder.insert(1);
+        sel.set_history_members(builder.build());
+
+        let resized = note_id(1, 100, 220, 100, 0); // gate 120 != 旧筛选 100
+        assert!(
+            sel.accepts_note(&resized, 60),
+            "历史回放不能重新叠加用户当时的动态筛选/键限制"
+        );
+        assert!(sel.has_explicit_members());
     }
 
     /// 物化只采样矩形内按起点判定的音符：长音符起点在范围外不入选，

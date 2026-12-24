@@ -135,8 +135,7 @@ impl Document {
                 && (*k as i16 + semitones as i16) <= yinhe_types::MAX_KEY as i16
         });
         if clamp_free && !has_dest_overlap {
-            let mut undo_selection = selection_before;
-            batch_ops::bind_undo_members(&mut undo_selection, before.iter().map(|(n, _)| n.id));
+            let undo_selection = batch_ops::make_undo_selection(&selection_before, &before);
             Some(UndoAction::MoveNotes {
                 selection: undo_selection,
                 delta_ticks: 0,
@@ -329,8 +328,28 @@ impl Document {
                 .iter()
                 .all(|(n, _)| (n.end_tick as u64) <= t1 && (n.start_tick as u64) >= t0);
         if flip_safe && !has_dest_overlap {
-            let mut undo_selection = self.edit.selected.clone();
-            batch_ops::bind_undo_members(&mut undo_selection, originals.iter().map(|(n, _)| n.id));
+            let mut undo_selection =
+                batch_ops::make_undo_selection(&self.edit.selected, &originals);
+            // 翻转后的起点/键可能落到原多选框之间的空隙或其它键：补充一个
+            // 覆盖翻转前后全部成员实际位置的包围矩形，历史回放不依赖原拓扑。
+            let mut bbox: Option<(u32, u32, u8, u8, u16, u16)> = None;
+            for (n, k) in originals.iter().chain(after.iter()) {
+                let end_excl = n.start_tick.saturating_add(1);
+                bbox = Some(match bbox {
+                    None => (n.start_tick, end_excl, *k, *k, n.track, n.track),
+                    Some((ts, te, kl_, kh_, tl_, th_)) => (
+                        ts.min(n.start_tick),
+                        te.max(end_excl),
+                        kl_.min(*k),
+                        kh_.max(*k),
+                        tl_.min(n.track),
+                        th_.max(n.track),
+                    ),
+                });
+            }
+            if let Some(rect) = bbox {
+                undo_selection.rects.push(rect);
+            }
             Some(UndoAction::FlipNotes {
                 selection: undo_selection,
                 bounds: (t0, t1, kl, kh),

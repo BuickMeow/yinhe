@@ -543,19 +543,14 @@ impl UndoAction {
                 side,
                 delta_ticks,
             } => {
-                // 逆操作：rects 平移到操作后位置（复刻生成端的单边跟随），delta 取反。
-                match side {
-                    crate::edit_state::ResizeSide::Left => {
-                        for r in &mut selection.rects {
-                            let new_ts = (r.0 as i64 + delta_ticks).max(0) as u32;
-                            if new_ts < r.1 {
-                                r.0 = new_ts;
-                            }
-                        }
-                    }
-                    crate::edit_state::ResizeSide::Right => {
-                        for r in &mut selection.rects {
-                            r.1 = (r.1 as i64 + delta_ticks).max(r.0 as i64 + 1) as u32;
+                // 逆操作：delta 取反。左拉伸会移动音符起点，搜索范围左缘跟进；
+                // 右拉伸只改 end_tick、不改起点，扫描范围保持原矩形即可（不能
+                // 随 delta 再平移，否则缩小后右缘会越过成员起点导致撤销找不到）。
+                if side == crate::edit_state::ResizeSide::Left {
+                    for r in &mut selection.rects {
+                        let new_ts = (r.0 as i64 + delta_ticks).max(0) as u32;
+                        if new_ts < r.1 {
+                            r.0 = new_ts;
                         }
                     }
                 }

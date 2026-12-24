@@ -438,7 +438,7 @@ fn move_selected_notes_replace_target_overwrites() {
     assert_eq!(doc.data.model.notes[60].len(), 1);
 }
 
-/// 筛选后移动只搬匹配音符；action 携带筛选边界，undo 精确恢复。
+/// 筛选后移动只搬匹配音符；undo 按精确成员回放且不重套旧筛选。
 #[test]
 fn move_with_velocity_filter_moves_subset_and_undo_restores() {
     let mut doc = make_doc_with_note(); // k60 [100,200) v100（已选中）
@@ -461,9 +461,15 @@ fn move_with_velocity_filter_moves_subset_and_undo_restores() {
     match &action {
         UndoAction::MoveNotes { selection, .. } => {
             assert_eq!(
-                selection.filter.velocity,
-                Some((90, 127)),
-                "操作式 undo 应携带筛选边界"
+                selection.filter,
+                Default::default(),
+                "操作式 undo 不能重新应用用户当时的动态筛选"
+            );
+            assert!(selection.has_explicit_members());
+            assert_eq!(
+                selection.explicit_member_count(),
+                Some(1),
+                "历史身份只包含实际被移动的 k60"
             );
         }
         other => panic!("应走操作式 MoveNotes，实际 {other:?}"),
@@ -611,6 +617,50 @@ fn undo_rect_resize_keeps_neighbor() {
     assert_eq!(ends(&doc), vec![100, 120], "撤销只缩短 A，B 仍为 120");
     assert!(doc.redo());
     assert_eq!(ends(&doc), vec![110, 120]);
+}
+
+/// 回归：旧动态 gate 筛选不能阻止拉伸撤销找到刚改过长度的成员。
+#[test]
+fn undo_resize_ignores_original_gate_filter() {
+    let mut doc = make_doc_with_note(); // [100,200) gate=100
+    doc.edit.selected.filter.gate = Some((100, 100));
+    let snap = doc.capture_snapshot();
+    let action = doc
+        .resize_selected_notes(ResizeSide::Right, 20)
+        .expect("应产生 undo");
+    doc.push_undo(action, "resize", snap);
+    assert_eq!(doc.data.model.notes[60][0].end_tick, 220);
+    assert_eq!(doc.data.model.notes[60][0].end_tick - 100, 120);
+
+    assert!(doc.undo(), "撤销应找到 gate 已变成 120 的成员");
+    assert_eq!(doc.data.model.notes[60][0].end_tick, 200, "应恢复 gate=100");
+    assert!(doc.redo());
+    assert_eq!(doc.data.model.notes[60][0].end_tick, 220);
+}
+
+/// 回归：右拉伸缩短时选框右缘越过成员起点，撤销/重做不得漏算或累加缩短。
+#[test]
+fn undo_resize_right_shrink_keeps_search_range_over_member_start() {
+    let mut doc = make_doc_with_note(); // 音符起点 100
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(0, 101, 60, 60, 0, 0);
+    let snap = doc.capture_snapshot();
+    let action = doc
+        .resize_selected_notes(ResizeSide::Right, -20)
+        .expect("应产生 undo");
+    doc.push_undo(action, "resize", snap);
+    let len = |doc: &Document| doc.data.model.notes[60][0].end_tick - 100;
+    assert_eq!(len(&doc), 80);
+    assert!(
+        doc.edit.selected.rects[0].1 >= 101,
+        "当前选区右缘必须仍越过成员起点，实际 {}",
+        doc.edit.selected.rects[0].1
+    );
+
+    assert!(doc.undo());
+    assert_eq!(len(&doc), 100, "撤销应恢复原长度");
+    assert!(doc.redo());
+    assert_eq!(len(&doc), 80, "重做不得再次缩短");
 }
 
 /// 共用拉伸/平移规则：左缘收缩受 min_gate 约束，右缘扩展不越过 u32。

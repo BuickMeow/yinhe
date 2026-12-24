@@ -121,9 +121,14 @@ impl Document {
             if fast {
                 let model = Arc::make_mut(&mut self.data.model);
                 let needs_materialize = !selection_before.has_explicit_members();
+                // 有动态筛选时成员里可能含被过滤掉的音符，历史必须锁定本次
+                // 实际命中的子集；无筛选时可直接复用现有成员位图。
+                let collect_actual = needs_materialize
+                    || selection_before.has_filter()
+                    || selection_before.has_key_restriction();
                 let mut moved_ids = yinhe_types::NoteBitsetBuilder::new();
                 crate::batch_ops::update_selected_in_place(model, &selection_before, |n, _k| {
-                    if needs_materialize {
+                    if collect_actual {
                         moved_ids.insert(n.id);
                     }
                     let length = n.end_tick - n.start_tick;
@@ -136,7 +141,11 @@ impl Document {
                 if needs_materialize {
                     let bits = moved_ids.build();
                     self.edit.selected.set_members_bitset(bits.clone());
-                    undo_selection.set_members_bitset(bits);
+                    undo_selection.set_history_members(bits);
+                } else if collect_actual {
+                    undo_selection.set_history_members(moved_ids.build());
+                } else {
+                    undo_selection.clear_dynamic_filters();
                 }
                 self.data.bump_revision();
                 return Some(UndoAction::MoveNotes {
@@ -208,8 +217,7 @@ impl Document {
             || !tally.deleted_before.is_empty()
             || !tally.replaced_before.is_empty();
         if clamp_free && !has_blocked_handling && !has_dest_overlap {
-            let mut undo_selection = selection_before;
-            batch_ops::bind_undo_members(&mut undo_selection, originals.iter().map(|(n, _)| n.id));
+            let undo_selection = batch_ops::make_undo_selection(&selection_before, &originals);
             Some(match pitch {
                 PitchShift::Semitones(d) => UndoAction::MoveNotes {
                     selection: undo_selection,
@@ -323,11 +331,16 @@ impl Document {
             let model = Arc::make_mut(&mut self.data.model);
             // 矩形态：收集实际被拉伸的音符 id，提交后物化为精确成员集。
             let needs_materialize = !selection_before.has_explicit_members();
+            let collect_actual = needs_materialize
+                || selection_before.has_filter()
+                || selection_before.has_key_restriction();
             let mut resized_ids = yinhe_types::NoteBitsetBuilder::new();
+            let mut max_start = 0u32;
             crate::batch_ops::update_selected_in_place(model, &selection_before, |n, _k| {
-                if needs_materialize {
+                if collect_actual {
                     resized_ids.insert(n.id);
                 }
+                max_start = max_start.max(n.start_tick);
                 let old_start = n.start_tick;
                 let (new_start, new_end) =
                     resize_note_bounds(side, n.start_tick, n.end_tick, dt, min_gate_limit);
@@ -339,7 +352,9 @@ impl Document {
                 let gate = n.end_tick - n.start_tick;
                 self.edit.remember_gate(n.track, old_start, gate);
             });
-            // 选区单边跟随（与副本路径一致）
+            // 选区单边跟随（与副本路径一致）。
+            // 右缘缩短后选框右边界仍必须越过所有选中音符起点，否则后续操作
+            // 与历史回放的 tick 搜索范围会漏掉已选成员。
             match side {
                 ResizeSide::Left => {
                     for r in &mut self.edit.selected.rects {
@@ -350,8 +365,10 @@ impl Document {
                     }
                 }
                 ResizeSide::Right => {
+                    let min_right = max_start.saturating_add(1);
                     for r in &mut self.edit.selected.rects {
-                        r.1 = (r.1 as i64 + dt).max(r.0 as i64 + 1) as u32;
+                        let new_te = (r.1 as i64 + dt).max(r.0 as i64 + 1) as u32;
+                        r.1 = new_te.max(min_right);
                     }
                 }
             }
@@ -359,7 +376,11 @@ impl Document {
             if needs_materialize {
                 let bits = resized_ids.build();
                 self.edit.selected.set_members_bitset(bits.clone());
-                undo_selection.set_members_bitset(bits);
+                undo_selection.set_history_members(bits);
+            } else if collect_actual {
+                undo_selection.set_history_members(resized_ids.build());
+            } else {
+                undo_selection.clear_dynamic_filters();
             }
             model.rebuild_dirty();
             self.data.bump_revision();
@@ -376,6 +397,12 @@ impl Document {
         let model = Arc::make_mut(&mut self.data.model);
         let originals = batch_ops::remove_selected(model, &self.edit.selected);
         let allow_overlap = self.edit.allow_overlapping_notes;
+        // 选框右缘仍不能缩到选中音符起点之前（见快速路径注释）。
+        let max_start = originals
+            .iter()
+            .map(|(n, _)| n.start_tick)
+            .max()
+            .unwrap_or(0);
 
         let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
             std::collections::HashMap::new();
@@ -437,9 +464,10 @@ impl Document {
                 }
             }
             ResizeSide::Right => {
+                let min_right = max_start.saturating_add(1);
                 for r in &mut self.edit.selected.rects {
                     let new_te = (r.1 as i64 + dt).max(r.0 as i64 + 1) as u32;
-                    r.1 = new_te;
+                    r.1 = new_te.max(min_right);
                 }
             }
         }

@@ -94,9 +94,11 @@ impl Document {
         if fast_ok {
             // 原地改：track 只是 Note 字段，不换桶；start 变化后重排桶。
             let needs_materialize = !selection.has_explicit_members();
+            let collect_actual =
+                needs_materialize || selection.has_filter() || selection.has_key_restriction();
             let mut moved_ids = yinhe_types::NoteBitsetBuilder::new();
             batch_ops::update_selected_in_place(model, &selection, |n, _k| {
-                if needs_materialize {
+                if collect_actual {
                     moved_ids.insert(n.id);
                 }
                 let length = n.end_tick - n.start_tick;
@@ -112,8 +114,10 @@ impl Document {
             });
             if hit_any {
                 let mut undo_selection = selection.clone();
-                if needs_materialize {
-                    undo_selection.set_members_bitset(moved_ids.build());
+                if collect_actual {
+                    undo_selection.set_history_members(moved_ids.build());
+                } else {
+                    undo_selection.clear_dynamic_filters();
                 }
                 sub_actions.push(UndoAction::ArrangeMoveNotes {
                     selection: undo_selection,

@@ -122,23 +122,16 @@ pub fn for_each_selected(model: &YinModel, selection: &Selection, mut f: impl Fn
     }
 }
 
-/// 给操作式 undo 的选区锁定本次实际操作的音符身份。
-///
-/// 矩形态选区只记录几何范围；平移后反向重放时，同一矩形可能覆盖原本
-/// 未被选中的旁观音符。保留矩形几何不变，把实际参与操作的音符 id
-/// 写入成员位图；选区已有成员位图时保持不变。
-pub(crate) fn bind_undo_members(
-    selection: &mut Selection,
-    note_ids: impl IntoIterator<Item = u32>,
-) {
-    if selection.has_explicit_members() {
-        return;
-    }
+/// 为操作式 undo 构造回放选区：成员锁定为本次实际操作的音符 id，
+/// 并清空用户当时的动态筛选/键限制；矩形几何保留为搜索范围。
+pub(crate) fn make_undo_selection(selection_before: &Selection, notes: &[(Note, u8)]) -> Selection {
     let mut builder = yinhe_types::NoteBitsetBuilder::new();
-    for id in note_ids {
-        builder.insert(id);
+    for (note, _) in notes {
+        builder.insert(note.id);
     }
-    selection.set_members_bitset(builder.build());
+    let mut undo = selection_before.clone();
+    undo.set_history_members(builder.build());
+    undo
 }
 
 /// 原地更新选中音符：逐桶按合并后的 tick 区间只扫命中块/命中段
