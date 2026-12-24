@@ -409,6 +409,7 @@ pub(crate) fn draw_overlays(
         crate::widgets::tools_panel::Tool::Line => {
             if let Some(region) = region {
                 super::region_tool::paint(
+                    ui,
                     painter,
                     content_rect,
                     view,

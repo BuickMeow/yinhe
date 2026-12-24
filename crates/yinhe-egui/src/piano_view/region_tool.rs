@@ -1,20 +1,26 @@
 //! MIRINAE 区域工具：闭合轮廓的绘制与编辑。
 //!
-//! 唯一数据是 [`Region`]（一个或多个闭合轮廓），不再区分基准线/附属线。
+//! 几何数据只有 [`Region`]；联动关系、选中锚点、激活边等放在临时编辑状态中，
+//! 不进入工程格式。
 //!
 //! 交互：
-//! - 未在绘制时拖拽空白：按当前量化/gate 快速扫出一条带状区域，松手后成为普通区域。
-//! - 未在绘制时点击空白：新建轮廓并把该点作为首个锚点，之后点击继续加角点。
-//! - 绘制中点击并拖拽空白：追加平滑点，拖出对称手柄。
-//! - 拖拽锚点：移动锚点；拖拽手柄：调整曲线（Alt 只动一侧）。
-//! - 单击锚点（非首个）：删除；绘制中单击首个锚点：闭合轮廓。
-//! - Alt + 单击锚点：角点 / 平滑点互转；单击线段：插入锚点。
-//! - Enter：结束绘制并闭合；Esc：丢弃当前区域/拖动。
+//! - 空白拖拽：按当前量化/gate 快速扫出区域，并建立主线/跟随边联动。
+//! - 单击空白：新建轮廓首个锚点；绘制中继续单击加角点。
+//! - 绘制中按下并明确拖动：追加平滑点。
+//! - 单击锚点只选择，拖动锚点移动；Delete 删除选中锚点。
+//! - 双击轮廓插入锚点并保持原曲线；拖动轮廓直接捏弯。
+//! - Alt + 单击锚点切换平滑/角点；Alt + 单击线段转为直线段。
+//! - 拖动区域内部移动整个区域；单击内部不会覆盖草稿。
+//! - 悬停/单击其他边可激活编辑；未激活锚点、手柄默认隐藏。
 
 use eframe::egui;
 
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::region::{Anchor, Contour, Pt, Region};
+use yinhe_editor_core::region_edit::{
+    self, AnchorRole, EdgeLink, EdgeRole, apply_main_to_followers, insert_anchor_linked,
+    quick_link, sync_link_offsets,
+};
 use yinhe_types::{PianoRollView, TimeSigEvent};
 
 use super::drag;
@@ -23,7 +29,7 @@ use super::drag;
 const HIT_PX: f32 = 7.0;
 /// 绘制中首锚点的闭合命中半径（px，更大以提升可发现性）。
 const CLOSE_HIT_PX: f32 = 11.0;
-/// 单击判定：释放时鼠标位移小于此值视为单击（而非拖拽）。
+/// 单击判定：位移小于此值视为单击/未拖动。
 const CLICK_PX: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,18 +38,41 @@ pub(crate) enum HandleSide {
     Out,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum RegionDrag {
-    /// 拖动锚点（记录起始鼠标，用于区分单击删除）。
     Anchor {
         index: usize,
         start_mouse: (f32, f32),
+        origin: Region,
+        links: Vec<EdgeLink>,
     },
-    /// 拖动某锚点的方向手柄。
-    Handle { index: usize, side: HandleSide },
-    /// 绘制中追加的锚点（尚未确定是否拖出手柄）。
-    NewAnchor { index: usize },
-    /// 未在绘制时按下的空白：移动超过阈值后变成快速区域，否则松手视为单击起点。
+    Handle {
+        index: usize,
+        side: HandleSide,
+        start_mouse: (f32, f32),
+        press_free: Pt,
+        origin: Region,
+        links: Vec<EdgeLink>,
+    },
+    NewAnchor {
+        index: usize,
+        start_mouse: (f32, f32),
+        press_free: Pt,
+    },
+    Segment {
+        seg: usize,
+        t: f64,
+        start_mouse: (f32, f32),
+        press_free: Pt,
+        origin: Region,
+        links: Vec<EdgeLink>,
+    },
+    MoveRegion {
+        start_mouse: (f32, f32),
+        press_free: Pt,
+        origin: Region,
+        links: Vec<EdgeLink>,
+    },
     Quick {
         start: Pt,
         start_mouse: (f32, f32),
@@ -51,27 +80,49 @@ enum RegionDrag {
     },
 }
 
-#[derive(Clone, Copy, Default, Debug)]
+impl RegionDrag {
+    fn origin(&self) -> Option<(&Region, &Vec<EdgeLink>)> {
+        match self {
+            Self::Anchor { origin, links, .. }
+            | Self::Handle { origin, links, .. }
+            | Self::Segment { origin, links, .. }
+            | Self::MoveRegion { origin, links, .. } => Some((origin, links)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoverKind {
+    Anchor(usize),
+    Handle(usize, HandleSide),
+    Edge(usize),
+    Interior,
+    Blank,
+}
+
+#[derive(Clone, Debug, Default)]
 struct RegionMemory {
     drag: Option<RegionDrag>,
     drawing: bool,
+    selected_anchor: Option<usize>,
+    active_edge: Option<usize>,
+    hover: Option<HoverKind>,
+    links: Vec<EdgeLink>,
 }
 
 enum RegionHit {
     Handle(usize, HandleSide),
     Anchor(usize),
-    /// 命中线段：`(段索引, 线上精确逻辑坐标)`，用于插入锚点。
-    Segment(usize, Pt),
+    Segment(usize, f64),
 }
 
 // ── 坐标转换（content-local） ──
 
-/// 单个 key 行的副轴中心像素（折叠时按 row_units 压缩）。
 fn row_center_px(view: &PianoRollView, key: u8) -> f32 {
     view.key_to_cross_px(key) + view.key_height * 0.5
 }
 
-/// key（f64）→ 副轴像素（行中心之间线性插值）。
 fn key_px(view: &PianoRollView, key: f64) -> f32 {
     let key = key.clamp(0.0, 127.0);
     let k0 = key.floor() as u8;
@@ -82,7 +133,6 @@ fn key_px(view: &PianoRollView, key: f64) -> f32 {
     c0 + (c1 - c0) * f
 }
 
-/// `(tick, key)` → content-local 像素。
 pub(crate) fn point_px(view: &PianoRollView, tick: f64, key: f64) -> egui::Pos2 {
     let main_px = drag::tick_to_main_px_dir(view, tick);
     let cross_px = key_px(view, key);
@@ -101,11 +151,9 @@ fn local_of(content_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {
     egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y)
 }
 
-/// 副轴像素 → key（f64，连续，行中心之间线性插值）。
 fn key_at_px(view: &PianoRollView, cross_px: f32) -> f64 {
     let key = view.cross_px_to_key(cross_px);
     let center = row_center_px(view, key);
-    // 指针在行中心哪一侧，就向相邻键插值；折叠时相邻行高不同也能正确落位。
     let neighbor = if view.is_vertical() {
         if cross_px >= center {
             (key + 1).min(127)
@@ -127,7 +175,6 @@ fn key_at_px(view: &PianoRollView, cross_px: f32) -> f64 {
     (f64::from(key) + (f64::from(neighbor) - f64::from(key)) * f64::from(f)).clamp(0.0, 127.0)
 }
 
-/// 吸附后的 `(tick, key)`（锚点用：tick 走量化，key 取整数行）。
 fn snapped_point(
     view: &PianoRollView,
     content_rect: egui::Rect,
@@ -143,70 +190,11 @@ fn snapped_point(
     (tick, view.cross_px_to_key(cross_px) as f64)
 }
 
-/// 自由的 `(tick, key)`（手柄用：不吸附）。
 fn free_point(view: &PianoRollView, content_rect: egui::Rect, pos: egui::Pos2) -> Pt {
     let local = local_of(content_rect, pos);
     let (main_px, cross_px) = drag::main_cross_x_y(view, (local.x, local.y));
     let tick = drag::main_px_to_tick_dir(view, main_px).max(0.0);
     (tick, key_at_px(view, cross_px))
-}
-
-/// 点到线段的距离。
-fn dist_seg(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
-    let ab = b - a;
-    let len2 = ab.length_sq();
-    if len2 <= f32::EPSILON {
-        return p.distance(a);
-    }
-    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
-}
-
-/// 命中检测：手柄 > 锚点 > 线段。
-fn hit_test(view: &PianoRollView, contour: &Contour, local: egui::Pos2) -> Option<RegionHit> {
-    for (i, a) in contour.anchors.iter().enumerate() {
-        for (side, h) in [
-            (HandleSide::Out, a.out_handle),
-            (HandleSide::In, a.in_handle),
-        ] {
-            if let Some(h) = h {
-                let p = point_px(view, a.tick + h.0, a.key + h.1);
-                if local.distance(p) <= HIT_PX {
-                    return Some(RegionHit::Handle(i, side));
-                }
-            }
-        }
-    }
-    for (i, a) in contour.anchors.iter().enumerate() {
-        if local.distance(point_px(view, a.tick, a.key)) <= HIT_PX {
-            return Some(RegionHit::Anchor(i));
-        }
-    }
-    // 线段：逐段采样折线，找最近点。
-    let mut best: Option<(f32, usize, Pt)> = None;
-    for i in 0..contour.segment_count() {
-        let Some((p0, c0, c1, p1)) = contour.segment(i) else {
-            continue;
-        };
-        let n = 24;
-        let mut prev = point_px(view, p0.0, p0.1);
-        for j in 1..=n {
-            let t = j as f64 / n as f64;
-            let q = sample_cubic(p0, c0, c1, p1, t);
-            let cur = point_px(view, q.0, q.1);
-            let d = dist_seg(local, prev, cur);
-            if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
-                best = Some((d, i, q));
-            }
-            prev = cur;
-        }
-    }
-    if let Some((d, seg, point)) = best
-        && d <= HIT_PX
-    {
-        return Some(RegionHit::Segment(seg, point));
-    }
-    None
 }
 
 fn sample_cubic(p0: Pt, c0: Pt, c1: Pt, p1: Pt, t: f64) -> Pt {
@@ -218,7 +206,147 @@ fn sample_cubic(p0: Pt, c0: Pt, c1: Pt, p1: Pt, t: f64) -> Pt {
     )
 }
 
-/// 角点 ↔ 平滑点互转（平滑点取相邻锚点连线的 1/3 作为手柄）。
+fn edge_count(contour: &Contour, drawing: bool) -> usize {
+    let n = contour.anchors.len();
+    if n < 2 {
+        0
+    } else if drawing && !contour.closed {
+        n - 1
+    } else {
+        n
+    }
+}
+
+fn seg_controls(contour: &Contour, seg: usize) -> Option<(Pt, Pt, Pt, Pt)> {
+    contour.closed_segment(seg)
+}
+
+/// 最近曲线点：返回 `(像素距离, 参数 t, 逻辑点)`。
+fn closest_on_segment(
+    view: &PianoRollView,
+    seg_controls: (Pt, Pt, Pt, Pt),
+    local: egui::Pos2,
+) -> (f32, f64, Pt) {
+    let (p0, c0, c1, p1) = seg_controls;
+    let n = 32usize;
+    let mut best_i = 0usize;
+    let mut best_d = f32::INFINITY;
+    for i in 0..=n {
+        let t = i as f64 / n as f64;
+        let q = sample_cubic(p0, c0, c1, p1, t);
+        let d = local.distance(point_px(view, q.0, q.1));
+        if d < best_d {
+            best_d = d;
+            best_i = i;
+        }
+    }
+    let mut lo = ((best_i as f64 - 1.0) / n as f64).max(0.0);
+    let mut hi = ((best_i as f64 + 1.0) / n as f64).min(1.0);
+    for _ in 0..12 {
+        let m1 = lo + (hi - lo) / 3.0;
+        let m2 = hi - (hi - lo) / 3.0;
+        let q1 = sample_cubic(p0, c0, c1, p1, m1);
+        let q2 = sample_cubic(p0, c0, c1, p1, m2);
+        let d1 = local.distance(point_px(view, q1.0, q1.1));
+        let d2 = local.distance(point_px(view, q2.0, q2.1));
+        if d1 < d2 {
+            hi = m2;
+        } else {
+            lo = m1;
+        }
+    }
+    let t = (lo + hi) * 0.5;
+    let q = sample_cubic(p0, c0, c1, p1, t);
+    (local.distance(point_px(view, q.0, q.1)), t, q)
+}
+
+fn moved_enough(start_mouse: (f32, f32), pos: egui::Pos2) -> bool {
+    ((pos.x - start_mouse.0).powi(2) + (pos.y - start_mouse.1).powi(2)).sqrt() > CLICK_PX
+}
+
+fn visible_anchor_indices(mem: &RegionMemory, contour: &Contour) -> Vec<usize> {
+    let n = contour.anchors.len();
+    if mem.drawing {
+        return (0..n).collect();
+    }
+    let mut out = Vec::new();
+    if let Some(seg) = mem.active_edge
+        && let Some((a, b)) = contour.edge_anchors(seg)
+    {
+        out.push(a);
+        if b != a {
+            out.push(b);
+        }
+    }
+    if let Some(i) = mem.selected_anchor
+        && i < n
+        && !out.contains(&i)
+    {
+        out.push(i);
+    }
+    if out.is_empty() {
+        out.extend(0..n);
+    }
+    out
+}
+
+/// 命中检测：可见锚点 > 选中锚点的手柄 > 线段。未选中的手柄不参与命中。
+fn hit_test(
+    view: &PianoRollView,
+    contour: &Contour,
+    mem: &RegionMemory,
+    local: egui::Pos2,
+) -> Option<RegionHit> {
+    let mut best_anchor: Option<(f32, usize)> = None;
+    for i in visible_anchor_indices(mem, contour) {
+        let Some(a) = contour.anchors.get(i) else {
+            continue;
+        };
+        let d = local.distance(point_px(view, a.tick, a.key));
+        if d <= HIT_PX && best_anchor.is_none_or(|(bd, _)| d < bd) {
+            best_anchor = Some((d, i));
+        }
+    }
+    if let Some((_, index)) = best_anchor {
+        return Some(RegionHit::Anchor(index));
+    }
+    if let Some(index) = mem.selected_anchor
+        && let Some(a) = contour.anchors.get(index)
+    {
+        let mut best_handle: Option<(f32, HandleSide)> = None;
+        for (side, h) in [
+            (HandleSide::Out, a.out_handle),
+            (HandleSide::In, a.in_handle),
+        ] {
+            if let Some(h) = h {
+                let d = local.distance(point_px(view, a.tick + h.0, a.key + h.1));
+                if d <= HIT_PX && best_handle.is_none_or(|(bd, _)| d < bd) {
+                    best_handle = Some((d, side));
+                }
+            }
+        }
+        if let Some((_, side)) = best_handle {
+            return Some(RegionHit::Handle(index, side));
+        }
+    }
+    let mut best_seg: Option<(f32, usize, Pt, f64)> = None;
+    for seg in 0..edge_count(contour, mem.drawing) {
+        let Some(ctrl) = seg_controls(contour, seg) else {
+            continue;
+        };
+        let (d, t, q) = closest_on_segment(view, ctrl, local);
+        if best_seg.is_none_or(|(bd, _, _, _)| d < bd) {
+            best_seg = Some((d, seg, q, t));
+        }
+    }
+    if let Some((d, seg, _, t)) = best_seg
+        && d <= HIT_PX
+    {
+        return Some(RegionHit::Segment(seg, t));
+    }
+    None
+}
+
 fn convert_anchor(anchors: &mut [Anchor], i: usize, closed: bool) {
     if anchors[i].is_smooth() {
         anchors[i].in_handle = None;
@@ -245,7 +373,67 @@ fn convert_anchor(anchors: &mut [Anchor], i: usize, closed: bool) {
     anchors[i].out_handle = Some(((next.0 - cur.0) / 3.0, (next.1 - cur.1) / 3.0));
 }
 
-/// 区域的像素包围盒（含锚点/手柄），用于浮动条定位（content-local）。
+fn reconcile_anchor_edit(contour: &mut Contour, links: &mut [EdgeLink], anchor: usize) {
+    if links.is_empty() {
+        return;
+    }
+    match region_edit::anchor_role(contour, links, anchor) {
+        AnchorRole::Main => apply_main_to_followers(contour, links),
+        AnchorRole::Follower => sync_link_offsets(contour, links),
+        AnchorRole::None => {}
+    }
+}
+
+fn reconcile_segment_edit(contour: &mut Contour, links: &mut [EdgeLink], seg: usize) {
+    if links.is_empty() {
+        return;
+    }
+    match region_edit::edge_role(links, seg) {
+        EdgeRole::Main => apply_main_to_followers(contour, links),
+        EdgeRole::Follower => sync_link_offsets(contour, links),
+        EdgeRole::None => {}
+    }
+}
+
+fn reconcile_handle_edit(
+    contour: &mut Contour,
+    links: &mut [EdgeLink],
+    index: usize,
+    side: HandleSide,
+    mirrored: bool,
+) {
+    if links.is_empty() {
+        return;
+    }
+    let n = contour.anchors.len();
+    if n < 2 {
+        return;
+    }
+    let seg = match side {
+        HandleSide::Out => index,
+        HandleSide::In => (index + n - 1) % n,
+    };
+    let other_seg = match side {
+        HandleSide::Out => (index + n - 1) % n,
+        HandleSide::In => index,
+    };
+    let mut main = false;
+    let mut follower = false;
+    for s in [Some(seg), mirrored.then_some(other_seg)] {
+        let Some(s) = s else { continue };
+        match region_edit::edge_role(links, s) {
+            EdgeRole::Main => main = true,
+            EdgeRole::Follower => follower = true,
+            EdgeRole::None => {}
+        }
+    }
+    if follower {
+        sync_link_offsets(contour, links);
+    } else if main {
+        apply_main_to_followers(contour, links);
+    }
+}
+
 pub(crate) fn pixel_bbox(view: &PianoRollView, region: &Region) -> egui::Rect {
     let mut rect: Option<egui::Rect> = None;
     let mut extend = |p: egui::Pos2| {
@@ -266,15 +454,18 @@ pub(crate) fn pixel_bbox(view: &PianoRollView, region: &Region) -> egui::Rect {
     rect.unwrap_or(egui::Rect::NOTHING)
 }
 
-/// 当前是否处于连续绘制状态（供渲染层画橡皮筋）。
-pub(crate) fn is_drawing(ui: &egui::Ui) -> bool {
-    let mem_id = ui.scope_id().with("region_tool");
-    ui.data_mut(|d| d.get_persisted::<RegionMemory>(mem_id))
-        .map(|m| m.drawing)
-        .unwrap_or(false)
+fn mem_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("region_tool")
 }
 
-/// 快速拖拽默认厚度（tick）：优先当前量化间隔；Off/未解析时回退 1/16 音符。
+fn load_mem(ui: &egui::Ui) -> RegionMemory {
+    ui.data_mut(|d| d.get_persisted(mem_id(ui)).unwrap_or_default())
+}
+
+pub(crate) fn is_drawing(ui: &egui::Ui) -> bool {
+    load_mem(ui).drawing
+}
+
 fn quick_gate_ticks(quantize: QuantizePreset, ppq: u32) -> f64 {
     let interval = quantize.tick_interval(ppq);
     let gate = if interval > 0 {
@@ -299,6 +490,38 @@ fn clear_if_empty(region: &mut Option<Region>) {
     }
 }
 
+fn validate_mem(mem: &mut RegionMemory, region: &Option<Region>) {
+    let Some(contour) = primary_contour(region) else {
+        mem.drawing = false;
+        if !matches!(mem.drag, Some(RegionDrag::Quick { .. })) {
+            mem.drag = None;
+        }
+        mem.selected_anchor = None;
+        mem.active_edge = None;
+        mem.hover = None;
+        mem.links.clear();
+        return;
+    };
+    let n = contour.anchors.len();
+    if mem.selected_anchor.is_some_and(|i| i >= n) {
+        mem.selected_anchor = None;
+    }
+    if mem.active_edge.is_some_and(|e| n < 2 || e >= n) {
+        mem.active_edge = None;
+    }
+    if mem
+        .links
+        .iter()
+        .any(|l| l.main_seg >= n || l.follower_seg >= n)
+    {
+        mem.links.clear();
+    }
+}
+
+fn region_step(ppq: u32) -> f64 {
+    (f64::from(ppq.max(1)) / 16.0).max(0.5)
+}
+
 /// 每帧交互：编辑 `region`（None 表示无区域）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn frame(
@@ -313,8 +536,9 @@ pub(crate) fn frame(
     total_ticks: f64,
     write_track: Option<u16>,
 ) -> Vec<(u32, u32, u8, u16, u8)> {
-    let mem_id = ui.scope_id().with("region_tool");
-    let mut mem: RegionMemory = ui.data_mut(|d| d.get_persisted(mem_id)).unwrap_or_default();
+    let id = mem_id(ui);
+    let mut mem: RegionMemory = ui.data_mut(|d| d.get_persisted(id)).unwrap_or_default();
+    validate_mem(&mut mem, region);
 
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
         return Vec::new();
@@ -326,33 +550,106 @@ pub(crate) fn frame(
         mem.drag = None;
     }
 
-    // 结束绘制并闭合轮廓。
-    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+    // Enter：结束绘制并闭合轮廓。
+    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && mem.drawing {
         mem.drawing = false;
         if let Some(c) = primary_contour_mut(region)
             && c.anchors.len() >= 2
         {
             c.closed = true;
+            mem.active_edge = Some(0);
+            mem.selected_anchor = None;
         }
     }
-    // Esc 取消绘制手势：丢弃尚未确认的区域与拖动状态。
+
+    // Esc：拖动中恢复拖动前状态；否则丢弃草稿。
     if crate::app::escape::cancel_gesture_if_requested(
         ui.ctx(),
         mem.drawing || mem.drag.is_some() || region.is_some(),
     ) {
-        mem.drawing = false;
-        mem.drag = None;
-        *region = None;
-        ui.data_mut(|d| d.insert_persisted(mem_id, mem));
-        return Vec::new();
+        if let Some((origin, links)) = mem.drag.as_ref().and_then(RegionDrag::origin) {
+            *region = Some(origin.clone());
+            mem.links = links.clone();
+            mem.drag = None;
+            mem.hover = None;
+            ui.data_mut(|d| d.insert_persisted(id, mem.clone()));
+        } else {
+            mem.drawing = false;
+            mem.drag = None;
+            mem.selected_anchor = None;
+            mem.active_edge = None;
+            mem.hover = None;
+            mem.links.clear();
+            *region = None;
+            ui.data_mut(|d| d.insert_persisted(id, mem));
+            return Vec::new();
+        }
     }
 
-    // 浮动条上按下不启动拖拽。
+    // Delete / Backspace：只删除选中的锚点；没有选中时不吞键，避免拦截全局删除。
+    let delete_key =
+        ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace));
+    if delete_key
+        && mem.drag.is_none()
+        && let Some(index) = mem.selected_anchor
+    {
+        ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Delete);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace);
+        });
+        if let Some(c) = primary_contour_mut(region)
+            && index < c.anchors.len()
+        {
+            c.anchors.remove(index);
+            // 结构变化后不再猜测联动对应关系，明确解除。
+            mem.links.clear();
+            mem.selected_anchor = None;
+            if c.anchors.len() < 2 {
+                mem.active_edge = None;
+            }
+            clear_if_empty(region);
+            if region.is_none() {
+                mem.drawing = false;
+                mem.active_edge = None;
+            }
+        }
+    }
+
     let press_on_bar = region.as_ref().is_some_and(|r| {
         let bbox = pixel_bbox(view, r);
         crate::widgets::selection_actions::bar_rect(music_rect, bbox, 1)
             .is_some_and(|bar| pointer.hover_pos().is_some_and(|q| bar.contains(q)))
     });
+
+    // 双击轮廓：De Casteljau 插点保持曲线；联动边同步分割。
+    if pointer.button_double_clicked(egui::PointerButton::Primary)
+        && !press_on_bar
+        && let Some(pos) = pointer.hover_pos()
+        && music_rect.contains(pos)
+    {
+        let local = local_of(content_rect, pos);
+        let hit = primary_contour(region).and_then(|c| hit_test(view, c, &mem, local));
+        if let Some(RegionHit::Segment(seg, t)) = hit {
+            mem.drag = None;
+            let new_idx = if let Some(c) = primary_contour_mut(region) {
+                let mut links = std::mem::take(&mut mem.links);
+                let idx = insert_anchor_linked(c, &mut links, seg, t);
+                mem.links = links;
+                idx
+            } else {
+                None
+            };
+            if let Some(idx) = new_idx {
+                mem.selected_anchor = Some(idx);
+                mem.active_edge = Some(seg);
+            }
+            ui.data_mut(|d| d.insert_persisted(id, mem));
+            return preview_ghosts(region, write_track, ppq);
+        }
+    }
+
+    let gate = quick_gate_ticks(quantize, ppq);
+    let step = region_step(ppq);
 
     if pointer.primary_pressed()
         && !press_on_bar
@@ -360,7 +657,7 @@ pub(crate) fn frame(
         && music_rect.contains(pos)
     {
         let local = local_of(content_rect, pos);
-        // 绘制中点击首锚点附近（较大命中半径）→ 闭合轮廓。
+        // 绘制中点击首锚点附近 → 闭合轮廓。
         let close_hit = mem.drawing
             && primary_contour(region).is_some_and(|c| {
                 c.len() >= 2
@@ -372,40 +669,98 @@ pub(crate) fn frame(
                 c.closed = true;
             }
             mem.drawing = false;
+            mem.active_edge = Some(0);
+            mem.selected_anchor = None;
         } else {
-            let hit = primary_contour(region).and_then(|c| hit_test(view, c, local));
+            let hit = primary_contour(region).and_then(|c| hit_test(view, c, &mem, local));
+            let press_free = free_point(view, content_rect, pos);
             match hit {
-                Some(RegionHit::Handle(index, side)) => {
-                    mem.drag = Some(RegionDrag::Handle { index, side });
-                }
                 Some(RegionHit::Anchor(index)) => {
                     if alt {
                         if let Some(c) = primary_contour_mut(region) {
                             convert_anchor(&mut c.anchors, index, c.closed);
+                            reconcile_anchor_edit(c, &mut mem.links, index);
                         }
-                    } else {
+                        mem.selected_anchor = Some(index);
+                        mem.active_edge = primary_contour(region)
+                            .and_then(|c| c.edge_anchors(index).map(|(s, _)| s));
+                    } else if let Some(origin) = region.clone() {
+                        mem.selected_anchor = Some(index);
                         mem.drag = Some(RegionDrag::Anchor {
                             index,
                             start_mouse: (pos.x, pos.y),
+                            origin,
+                            links: mem.links.clone(),
                         });
                     }
                 }
-                Some(RegionHit::Segment(seg, point)) => {
-                    // 只插入锚点，不进入拖拽态：避免原地松手被当成单击而删除。
-                    if let Some(c) = primary_contour_mut(region) {
-                        c.anchors.insert(seg + 1, Anchor::new(point.0, point.1));
+                Some(RegionHit::Handle(index, side)) => {
+                    if let Some(origin) = region.clone() {
+                        mem.selected_anchor = Some(index);
+                        mem.drag = Some(RegionDrag::Handle {
+                            index,
+                            side,
+                            start_mouse: (pos.x, pos.y),
+                            press_free,
+                            origin,
+                            links: mem.links.clone(),
+                        });
+                    }
+                }
+                Some(RegionHit::Segment(seg, t)) => {
+                    if alt {
+                        if let Some(c) = primary_contour_mut(region) {
+                            c.clear_segment_handles(seg);
+                            reconcile_segment_edit(c, &mut mem.links, seg);
+                        }
+                        mem.active_edge = Some(seg);
+                        mem.selected_anchor = None;
+                    } else if let Some(origin) = region.clone() {
+                        mem.active_edge = Some(seg);
+                        mem.selected_anchor = None;
+                        mem.drag = Some(RegionDrag::Segment {
+                            seg,
+                            t,
+                            start_mouse: (pos.x, pos.y),
+                            press_free,
+                            origin,
+                            links: mem.links.clone(),
+                        });
                     }
                 }
                 None => {
-                    let p = snapped_point(view, content_rect, quantize, ppq, bar_line_data, pos);
                     if mem.drawing {
+                        let p =
+                            snapped_point(view, content_rect, quantize, ppq, bar_line_data, pos);
                         let c = region
                             .get_or_insert_with(Region::default)
                             .ensure_primary_contour_mut();
                         c.anchors.push(Anchor::new(p.0, p.1));
                         let index = c.anchors.len() - 1;
-                        mem.drag = Some(RegionDrag::NewAnchor { index });
+                        mem.selected_anchor = Some(index);
+                        mem.drag = Some(RegionDrag::NewAnchor {
+                            index,
+                            start_mouse: (pos.x, pos.y),
+                            press_free,
+                        });
+                    } else if let Some(r) = region.as_ref() {
+                        if r.contains_point(press_free, step) {
+                            // 点区域内部：整体移动，绝不覆盖草稿。
+                            mem.selected_anchor = None;
+                            mem.hover = Some(HoverKind::Interior);
+                            mem.drag = Some(RegionDrag::MoveRegion {
+                                start_mouse: (pos.x, pos.y),
+                                press_free,
+                                origin: r.clone(),
+                                links: mem.links.clone(),
+                            });
+                        } else {
+                            // 已有草稿时，空白点击不新建也不覆盖。
+                            mem.selected_anchor = None;
+                        }
                     } else {
+                        let p =
+                            snapped_point(view, content_rect, quantize, ppq, bar_line_data, pos);
                         mem.drag = Some(RegionDrag::Quick {
                             start: p,
                             start_mouse: (pos.x, pos.y),
@@ -415,150 +770,364 @@ pub(crate) fn frame(
                 }
             }
         }
-        clear_if_empty(region);
-        ui.data_mut(|d| d.insert_persisted(mem_id, mem));
+        ui.data_mut(|d| d.insert_persisted(id, mem.clone()));
     }
 
-    let gate = quick_gate_ticks(quantize, ppq);
-    if let Some(drag_kind) = mem.drag {
-        if pointer.primary_down()
-            && !pointer.primary_pressed()
+    // 拖动更新（按下移动帧与松手帧都根据最终指针位置重新计算）。
+    if let Some(kind) = mem.drag.clone() {
+        let release = pointer.primary_released();
+        let dragging = pointer.primary_down() && !pointer.primary_pressed();
+        if (dragging || release)
             && let Some(pos) = pointer.hover_pos()
         {
-            drag::drag_scroll_and_clamp(ui, view, content_rect, music_rect, total_ticks, pos);
+            if dragging {
+                drag::drag_scroll_and_clamp(ui, view, content_rect, music_rect, total_ticks, pos);
+            }
             let clamped = pos.clamp(music_rect.min, music_rect.max);
-            match drag_kind {
-                RegionDrag::Anchor { index, .. } => {
-                    let p =
-                        snapped_point(view, content_rect, quantize, ppq, bar_line_data, clamped);
-                    if let Some(a) =
-                        primary_contour_mut(region).and_then(|c| c.anchors.get_mut(index))
-                    {
-                        a.tick = p.0;
-                        a.key = p.1;
-                    }
-                }
-                RegionDrag::Handle { index, side } => {
-                    let f = free_point(view, content_rect, clamped);
-                    if let Some(a) =
-                        primary_contour_mut(region).and_then(|c| c.anchors.get_mut(index))
-                    {
-                        let off = (f.0 - a.tick, f.1 - a.key);
-                        match side {
-                            HandleSide::Out => {
-                                a.out_handle = Some(off);
-                                if !alt && a.in_handle.is_some() {
-                                    a.in_handle = Some((-off.0, -off.1));
-                                }
-                            }
-                            HandleSide::In => {
-                                a.in_handle = Some(off);
-                                if !alt && a.out_handle.is_some() {
-                                    a.out_handle = Some((-off.0, -off.1));
-                                }
-                            }
-                        }
-                    }
-                }
-                RegionDrag::NewAnchor { index } => {
-                    let f = free_point(view, content_rect, clamped);
-                    if let Some(a) =
-                        primary_contour_mut(region).and_then(|c| c.anchors.get_mut(index))
-                    {
-                        let off = (f.0 - a.tick, f.1 - a.key);
-                        a.out_handle = Some(off);
-                        a.in_handle = Some((-off.0, -off.1));
-                    }
-                }
-                RegionDrag::Quick {
-                    start,
-                    start_mouse,
-                    active,
-                } => {
-                    let moved = active
-                        || ((pos.x - start_mouse.0).powi(2) + (pos.y - start_mouse.1).powi(2))
-                            .sqrt()
-                            > CLICK_PX;
-                    if moved {
-                        let cur = snapped_point(
-                            view,
-                            content_rect,
-                            quantize,
-                            ppq,
-                            bar_line_data,
-                            clamped,
-                        );
-                        *region = Some(Region::swept_line(start, cur, gate));
-                        mem.drawing = false;
-                        mem.drag = Some(RegionDrag::Quick {
-                            start,
-                            start_mouse,
-                            active: true,
-                        });
-                    }
-                }
-            }
+            update_drag(
+                &kind,
+                clamped,
+                &mut mem,
+                region,
+                view,
+                content_rect,
+                quantize,
+                ppq,
+                bar_line_data,
+                gate,
+                alt,
+            );
         }
-        if pointer.primary_released() {
-            match drag_kind {
-                RegionDrag::Anchor { index, start_mouse } => {
-                    let moved = pointer.hover_pos().is_none_or(|pos| {
-                        ((pos.x - start_mouse.0).powi(2) + (pos.y - start_mouse.1).powi(2)).sqrt()
-                            > CLICK_PX
-                    });
-                    if !moved && index != 0 {
-                        if let Some(c) = primary_contour_mut(region) {
-                            c.anchors.remove(index);
-                        }
-                        clear_if_empty(region);
-                        if region.is_none() {
-                            mem.drawing = false;
-                        }
-                    }
-                }
-                RegionDrag::Quick {
-                    start,
-                    start_mouse,
-                    active,
-                } => {
-                    let moved = active
-                        || pointer.hover_pos().is_some_and(|pos| {
-                            ((pos.x - start_mouse.0).powi(2) + (pos.y - start_mouse.1).powi(2))
-                                .sqrt()
-                                > CLICK_PX
-                        });
-                    if moved {
-                        if let Some(pos) = pointer.hover_pos() {
-                            let clamped = pos.clamp(music_rect.min, music_rect.max);
-                            let cur = snapped_point(
-                                view,
-                                content_rect,
-                                quantize,
-                                ppq,
-                                bar_line_data,
-                                clamped,
-                            );
-                            *region = Some(Region::swept_line(start, cur, gate));
-                        }
-                        mem.drawing = false;
-                    } else {
-                        *region = Some(Region {
-                            contours: vec![Contour {
-                                anchors: vec![Anchor::new(start.0, start.1)],
-                                closed: false,
-                            }],
-                        });
-                        mem.drawing = true;
-                    }
-                }
-                _ => {}
-            }
+        if release {
+            finalize_release(
+                &kind,
+                pointer.hover_pos(),
+                &mut mem,
+                region,
+                quantize,
+                ppq,
+                bar_line_data,
+                gate,
+            );
             mem.drag = None;
         }
     }
-    ui.data_mut(|d| d.insert_persisted(mem_id, mem));
 
-    // 预览音符：与生成共用 Region::note_slots，保证落盘一致。
+    // 更新悬停目标与光标。
+    if let Some(pos) = pointer.hover_pos()
+        && music_rect.contains(pos)
+        && popup_not_over(ui)
+    {
+        let local = local_of(content_rect, pos);
+        let contour = primary_contour(region);
+        let mut hover = HoverKind::Blank;
+        if let Some(c) = contour {
+            if let Some(hit) = hit_test(view, c, &mem, local) {
+                hover = match hit {
+                    RegionHit::Anchor(i) => HoverKind::Anchor(i),
+                    RegionHit::Handle(i, s) => HoverKind::Handle(i, s),
+                    RegionHit::Segment(seg, _) => HoverKind::Edge(seg),
+                };
+            } else if !mem.drawing
+                && region
+                    .as_ref()
+                    .is_some_and(|r| r.contains_point(free_point(view, content_rect, pos), step))
+            {
+                hover = HoverKind::Interior;
+            }
+        }
+        if mem.drag.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else {
+            let icon = match hover {
+                HoverKind::Anchor(_) | HoverKind::Handle(_, _) | HoverKind::Edge(_) => {
+                    egui::CursorIcon::Grab
+                }
+                HoverKind::Interior => egui::CursorIcon::Move,
+                HoverKind::Blank => {
+                    if region.is_some() && !mem.drawing {
+                        egui::CursorIcon::Default
+                    } else {
+                        egui::CursorIcon::Crosshair
+                    }
+                }
+            };
+            ui.ctx().set_cursor_icon(icon);
+        }
+        mem.hover = Some(hover);
+    } else {
+        mem.hover = None;
+    }
+
+    ui.data_mut(|d| d.insert_persisted(id, mem));
+    preview_ghosts(region, write_track, ppq)
+}
+
+fn popup_not_over(ui: &egui::Ui) -> bool {
+    !crate::view_interaction::pointer_over_popup(ui.ctx())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_drag(
+    kind: &RegionDrag,
+    pos: egui::Pos2,
+    mem: &mut RegionMemory,
+    region: &mut Option<Region>,
+    view: &PianoRollView,
+    content_rect: egui::Rect,
+    quantize: QuantizePreset,
+    ppq: u32,
+    bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    gate: f64,
+    alt: bool,
+) {
+    match kind {
+        RegionDrag::Anchor {
+            index,
+            start_mouse,
+            origin,
+            links,
+            ..
+        } => {
+            if !moved_enough(*start_mouse, pos) {
+                return;
+            }
+            let target = snapped_point(view, content_rect, quantize, ppq, bar_line_data, pos);
+            let mut next = origin.clone();
+            let Some(c) = next.primary_contour_mut() else {
+                return;
+            };
+            let Some(anchor) = c.anchors.get_mut(*index) else {
+                return;
+            };
+            let old = anchor.pos();
+            anchor.tick = target.0;
+            anchor.key = target.1;
+            let mut next_links = links.clone();
+            if (target.0 - old.0).abs() > 1e-9 || (target.1 - old.1).abs() > 1e-9 {
+                reconcile_anchor_edit(c, &mut next_links, *index);
+            }
+            *region = Some(next);
+            mem.links = next_links;
+        }
+        RegionDrag::Handle {
+            index,
+            side,
+            start_mouse,
+            press_free,
+            origin,
+            links,
+        } => {
+            if !moved_enough(*start_mouse, pos) {
+                return;
+            }
+            let Some(origin_c) = origin.primary_contour() else {
+                return;
+            };
+            let Some(origin_anchor) = origin_c.anchors.get(*index) else {
+                return;
+            };
+            let old_off = match side {
+                HandleSide::Out => origin_anchor.out_handle,
+                HandleSide::In => origin_anchor.in_handle,
+            };
+            let Some(old_off) = old_off else {
+                return;
+            };
+            let cur = free_point(view, content_rect, pos);
+            let delta = (cur.0 - press_free.0, cur.1 - press_free.1);
+            let world = (
+                origin_anchor.tick + old_off.0 + delta.0,
+                origin_anchor.key + old_off.1 + delta.1,
+            );
+            let mut next = origin.clone();
+            let Some(c) = next.primary_contour_mut() else {
+                return;
+            };
+            let Some(a) = c.anchors.get_mut(*index) else {
+                return;
+            };
+            let off = (world.0 - a.tick, world.1 - a.key);
+            let mut mirrored = false;
+            let other_present = match side {
+                HandleSide::Out => a.in_handle.is_some(),
+                HandleSide::In => a.out_handle.is_some(),
+            };
+            match side {
+                HandleSide::Out => {
+                    a.out_handle = Some(off);
+                    if !alt && other_present {
+                        a.in_handle = Some((-off.0, -off.1));
+                        mirrored = true;
+                    }
+                }
+                HandleSide::In => {
+                    a.in_handle = Some(off);
+                    if !alt && other_present {
+                        a.out_handle = Some((-off.0, -off.1));
+                        mirrored = true;
+                    }
+                }
+            }
+            let mut next_links = links.clone();
+            reconcile_handle_edit(c, &mut next_links, *index, *side, mirrored);
+            *region = Some(next);
+            mem.links = next_links;
+        }
+        RegionDrag::NewAnchor {
+            index,
+            start_mouse,
+            press_free,
+        } => {
+            if !moved_enough(*start_mouse, pos) {
+                return;
+            }
+            let cur = free_point(view, content_rect, pos);
+            let off = (cur.0 - press_free.0, cur.1 - press_free.1);
+            if let Some(a) = primary_contour_mut(region).and_then(|c| c.anchors.get_mut(*index)) {
+                a.out_handle = Some(off);
+                a.in_handle = Some((-off.0, -off.1));
+            }
+            mem.selected_anchor = Some(*index);
+        }
+        RegionDrag::Segment {
+            seg,
+            t,
+            start_mouse,
+            press_free,
+            origin,
+            links,
+        } => {
+            if !moved_enough(*start_mouse, pos) {
+                return;
+            }
+            let cur = free_point(view, content_rect, pos);
+            let delta = (cur.0 - press_free.0, cur.1 - press_free.1);
+            if delta.0.abs() < 1e-9 && delta.1.abs() < 1e-9 {
+                return;
+            }
+            let mut next = origin.clone();
+            let Some(c) = next.primary_contour_mut() else {
+                return;
+            };
+            if !c.pinch_segment(*seg, *t, delta) {
+                return;
+            }
+            let mut next_links = links.clone();
+            reconcile_segment_edit(c, &mut next_links, *seg);
+            *region = Some(next);
+            mem.links = next_links;
+        }
+        RegionDrag::MoveRegion {
+            start_mouse,
+            press_free,
+            origin,
+            links,
+        } => {
+            if !moved_enough(*start_mouse, pos) {
+                return;
+            }
+            let cur = free_point(view, content_rect, pos);
+            let delta = (cur.0 - press_free.0, cur.1 - press_free.1);
+            let mut next = origin.clone();
+            next.translate(delta.0, delta.1);
+            *region = Some(next);
+            mem.links = links.clone();
+        }
+        RegionDrag::Quick {
+            start,
+            start_mouse,
+            active,
+        } => {
+            let moved = *active || moved_enough(*start_mouse, pos);
+            if moved {
+                let cur = snapped_point(view, content_rect, quantize, ppq, bar_line_data, pos);
+                let r = Region::swept_line(*start, cur, gate);
+                mem.links = r
+                    .primary_contour()
+                    .and_then(quick_link)
+                    .into_iter()
+                    .collect();
+                mem.active_edge = Some(0);
+                mem.selected_anchor = None;
+                mem.drawing = false;
+                *region = Some(r);
+                if let Some(RegionDrag::Quick { active, .. }) = mem.drag.as_mut() {
+                    *active = true;
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_release(
+    kind: &RegionDrag,
+    hover: Option<egui::Pos2>,
+    mem: &mut RegionMemory,
+    region: &mut Option<Region>,
+    quantize: QuantizePreset,
+    ppq: u32,
+    bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    gate: f64,
+) {
+    let _ = (quantize, ppq, bar_line_data, gate);
+    match kind {
+        RegionDrag::Anchor { index, .. } | RegionDrag::Handle { index, .. } => {
+            mem.selected_anchor = Some(*index);
+        }
+        RegionDrag::Segment { seg, .. } => {
+            mem.active_edge = Some(*seg);
+            mem.selected_anchor = None;
+        }
+        RegionDrag::NewAnchor {
+            index, start_mouse, ..
+        } => {
+            let moved = hover.is_some_and(|p| moved_enough(*start_mouse, p));
+            if !moved {
+                // 单击绝不留下手柄（包括拒绝无位移的 Some((0,0))）。
+                if let Some(a) = primary_contour_mut(region).and_then(|c| c.anchors.get_mut(*index))
+                {
+                    a.in_handle = None;
+                    a.out_handle = None;
+                }
+            }
+            mem.selected_anchor = Some(*index);
+        }
+        RegionDrag::Quick {
+            start,
+            start_mouse,
+            active,
+        } => {
+            let moved = *active
+                || hover.is_some_and(|p| {
+                    // 与按下时相同位置：单击新建轮廓；明确拖动才生成区域。
+                    moved_enough(*start_mouse, p)
+                });
+            if !moved {
+                *region = Some(Region {
+                    contours: vec![Contour {
+                        anchors: vec![Anchor::new(start.0, start.1)],
+                        closed: false,
+                    }],
+                });
+                mem.links.clear();
+                mem.active_edge = None;
+                mem.selected_anchor = Some(0);
+                mem.drawing = true;
+            } else {
+                mem.drawing = false;
+            }
+        }
+        RegionDrag::MoveRegion { .. } => {}
+    }
+}
+
+fn preview_ghosts(
+    region: &Option<Region>,
+    write_track: Option<u16>,
+    ppq: u32,
+) -> Vec<(u32, u32, u8, u16, u8)> {
     match (region.as_ref(), write_track) {
         (Some(r), Some(track)) => r
             .note_slots(ppq)
@@ -571,6 +1140,7 @@ pub(crate) fn frame(
 
 /// 绘制区域轮廓、锚点、手柄与橡皮筋（预览音符走 ghost，由 GPU 层渲染）。
 pub(crate) fn paint(
+    ui: &egui::Ui,
     painter: &egui::Painter,
     content_rect: egui::Rect,
     view: &PianoRollView,
@@ -580,55 +1150,91 @@ pub(crate) fn paint(
 ) {
     let color = crate::theme::accent();
     let s = |p: Pt| screen(content_rect, point_px(view, p.0, p.1));
+    let mem = load_mem(ui);
 
     for (ci, contour) in region.contours.iter().enumerate() {
-        // 轮廓段（逐段贝塞尔）。
-        for i in 0..contour.segment_count() {
-            let Some((p0, c0, c1, p1)) = contour.segment(i) else {
+        let edges = edge_count(contour, drawing);
+        for seg in 0..edges {
+            let active = ci == 0 && mem.active_edge == Some(seg);
+            let hovered = ci == 0 && mem.hover == Some(HoverKind::Edge(seg));
+            let show_all = drawing || (ci == 0 && mem.active_edge.is_none());
+            if !(show_all || active || hovered || ci > 0) {
                 continue;
+            }
+            let Some((p0, c0, c1, p1)) = seg_controls(contour, seg) else {
+                continue;
+            };
+            let stroke = if hovered {
+                egui::Stroke::new(2.5, color)
+            } else if active || show_all {
+                egui::Stroke::new(1.6, color.gamma_multiply(0.9))
+            } else {
+                egui::Stroke::new(1.0, color.gamma_multiply(0.25))
             };
             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                 [s(p0), s(c0), s(c1), s(p1)],
                 false,
                 egui::Color32::TRANSPARENT,
-                egui::Stroke::new(1.5, color),
-            ));
-        }
-        // 区域语义下轮廓始终闭合：未显式闭合且不在绘制时，补画闭合段。
-        if !contour.closed
-            && !drawing
-            && contour.anchors.len() >= 3
-            && let Some((p0, c0, c1, p1)) = contour.closed_segment(contour.anchors.len() - 1)
-        {
-            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                [s(p0), s(c0), s(c1), s(p1)],
-                false,
-                egui::Color32::TRANSPARENT,
-                egui::Stroke::new(1.5, color.gamma_multiply(0.6)),
+                stroke,
             ));
         }
 
-        // 手柄。
-        for a in &contour.anchors {
-            let ap = screen(content_rect, point_px(view, a.tick, a.key));
-            for h in [a.in_handle, a.out_handle].into_iter().flatten() {
-                let hp = screen(content_rect, point_px(view, a.tick + h.0, a.key + h.1));
-                painter.line_segment([ap, hp], egui::Stroke::new(1.0, color.gamma_multiply(0.6)));
-                painter.circle_filled(hp, 3.5, color);
+        // 锚点：正常只显示当前激活边/选中锚点；绘制中显示全部。
+        let visible_anchors = if ci == 0 {
+            visible_anchor_indices(&mem, contour)
+        } else {
+            Vec::new()
+        };
+        let selected = if ci == 0 { mem.selected_anchor } else { None };
+        // 只有选中的锚点显示方向手柄。
+        if let Some(si) = selected
+            && let Some(a) = contour.anchors.get(si)
+        {
+            let ap = s(a.pos());
+            for (side, h) in [
+                (HandleSide::In, a.in_handle),
+                (HandleSide::Out, a.out_handle),
+            ] {
+                if let Some(h) = h {
+                    let hp = s((a.tick + h.0, a.key + h.1));
+                    let hovered = ci == 0 && mem.hover == Some(HoverKind::Handle(si, side));
+                    let hc = if hovered {
+                        color
+                    } else {
+                        color.gamma_multiply(0.65)
+                    };
+                    painter.line_segment([ap, hp], egui::Stroke::new(1.0, hc));
+                    painter.circle_filled(hp, if hovered { 4.5 } else { 3.2 }, hc);
+                }
             }
         }
-
-        // 锚点：平滑点画圆、角点画方。
-        for a in &contour.anchors {
-            let p = screen(content_rect, point_px(view, a.tick, a.key));
+        for i in visible_anchors {
+            let Some(a) = contour.anchors.get(i) else {
+                continue;
+            };
+            let p = s(a.pos());
+            let hovered = ci == 0 && mem.hover == Some(HoverKind::Anchor(i));
+            let col = if hovered || Some(i) == selected {
+                color
+            } else {
+                color.gamma_multiply(0.85)
+            };
+            let radius = if Some(i) == selected || hovered {
+                4.8
+            } else {
+                3.6
+            };
             if a.is_smooth() {
-                painter.circle_filled(p, 4.0, color);
+                painter.circle_filled(p, radius, col);
             } else {
                 painter.rect_filled(
-                    egui::Rect::from_center_size(p, egui::vec2(7.0, 7.0)),
+                    egui::Rect::from_center_size(p, egui::vec2(radius * 1.7, radius * 1.7)),
                     0.0,
-                    color,
+                    col,
                 );
+            }
+            if Some(i) == selected {
+                painter.circle_stroke(p, radius + 2.5, egui::Stroke::new(1.0, color));
             }
         }
 
@@ -637,7 +1243,7 @@ pub(crate) fn paint(
             && ci == 0
             && let Some(first) = contour.anchors.first()
         {
-            let p = screen(content_rect, point_px(view, first.tick, first.key));
+            let p = s(first.pos());
             painter.circle_stroke(p, 8.0, egui::Stroke::new(1.5, color));
         }
     }
@@ -647,9 +1253,9 @@ pub(crate) fn paint(
         && let Some(mouse) = mouse_pos
         && let Some(last) = region.primary_contour().and_then(|c| c.anchors.last())
     {
-        let a = screen(content_rect, point_px(view, last.tick, last.key));
+        let a = s(last.pos());
         let f = free_point(view, content_rect, mouse);
-        let b = screen(content_rect, point_px(view, f.0, f.1));
+        let b = s((f.0, f.1));
         painter.line_segment([a, b], egui::Stroke::new(1.0, color.gamma_multiply(0.5)));
     }
 }

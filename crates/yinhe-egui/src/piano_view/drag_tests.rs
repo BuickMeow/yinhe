@@ -278,6 +278,28 @@ fn release_event(pos: egui::Pos2) -> egui::RawInput {
     raw
 }
 
+fn press_event_with_modifiers(pos: egui::Pos2, modifiers: egui::Modifiers) -> egui::RawInput {
+    let mut raw = press_event(pos);
+    raw.events
+        .insert(0, egui::Event::ModifiersChanged(modifiers));
+    if let Some(egui::Event::PointerButton { modifiers: m, .. }) = raw.events.last_mut() {
+        *m = modifiers;
+    }
+    raw
+}
+
+fn delete_key_event() -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: egui::Key::Delete,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    raw
+}
+
 /// 回归测试：移动音符后松开鼠标不得让演奏指示线跳到释放位置。
 /// （release 帧 note_drag_origin 已被清 None，曾导致 marquee 的 simple-click
 /// 路径把 cursor_tick 设为释放点，playhead 错误跳转。）
@@ -2043,14 +2065,56 @@ fn pen_quick_drag_creates_closed_region() {
     assert_eq!(c.anchors[3].pos(), (360.0, 98.0));
 }
 
-/// 单击已有锚点（非首个）：删除该锚点。
+/// 单击锚点只选择；Delete 才删除选中锚点。
 #[test]
-fn pen_click_anchor_deletes_it() {
+fn pen_click_anchor_selects_then_delete_removes() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
 
+    for pos in [egui::pos2(240.0, 295.0), egui::pos2(480.0, 255.0)] {
+        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
+        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
+    }
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
+
+    // 单击第二个锚点：只选中，不删除。
+    run_pen_frame(
+        &ctx,
+        press_event(egui::pos2(480.0, 255.0)),
+        &mut view,
+        &mut region,
+    );
+    run_pen_frame(
+        &ctx,
+        release_event(egui::pos2(480.0, 255.0)),
+        &mut view,
+        &mut region,
+    );
+    assert_eq!(
+        region.as_ref().unwrap().contours[0].anchors.len(),
+        2,
+        "单击锚点不得删除"
+    );
+
+    run_pen_frame(&ctx, delete_key_event(), &mut view, &mut region);
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 1);
+    assert_eq!(
+        region.as_ref().unwrap().contours[0].anchors[0].pos(),
+        (240.0, 98.0)
+    );
+}
+
+/// 单击绝不创建意外手柄：按住不动跨帧也不写入方向手柄（量化吸附差异不算拖动）。
+#[test]
+fn pen_click_never_creates_handles_without_drag() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+
+    // 第一个角点。
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
@@ -2063,38 +2127,250 @@ fn pen_click_anchor_deletes_it() {
         &mut view,
         &mut region,
     );
+    // 第二点故意点在非网格位置 (490, 255)：锚点吸附到 (480,102)，但未拖动。
     run_pen_frame(
         &ctx,
-        press_event(egui::pos2(480.0, 255.0)),
+        press_event(egui::pos2(490.0, 255.0)),
         &mut view,
         &mut region,
     );
+    run_pen_frame(&ctx, egui::RawInput::default(), &mut view, &mut region);
     run_pen_frame(
         &ctx,
-        release_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(490.0, 255.0)),
         &mut view,
         &mut region,
     );
-    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
 
-    // 单击第二个锚点（原地松手）→ 删除。
-    run_pen_frame(
-        &ctx,
-        press_event(egui::pos2(480.0, 255.0)),
-        &mut view,
-        &mut region,
+    let c = &region.as_ref().unwrap().contours[0];
+    assert_eq!(c.anchors[1].pos(), (480.0, 102.0));
+    assert!(
+        c.anchors
+            .iter()
+            .all(|a| a.in_handle.is_none() && a.out_handle.is_none()),
+        "单击产生的折线不得有手柄: {:?}",
+        c.anchors
     );
-    run_pen_frame(
-        &ctx,
+}
+
+/// 拖拽快速区域后，主线捏弯会带动跟随边同步弯曲（保持 gate）。
+#[test]
+fn pen_dragging_main_bends_linked_follower() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
         release_event(egui::pos2(480.0, 255.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    // 主线中点 (360,275) 向下拖。
+    run_pen_frame(
+        &ctx,
+        press_event(egui::pos2(360.0, 275.0)),
         &mut view,
         &mut region,
     );
-    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 1);
-    assert_eq!(
-        region.as_ref().unwrap().contours[0].anchors[0].pos(),
-        (240.0, 98.0)
+    run_pen_frame(
+        &ctx,
+        drag_event(egui::pos2(360.0, 300.0)),
+        &mut view,
+        &mut region,
     );
+    run_pen_frame(
+        &ctx,
+        release_event(egui::pos2(360.0, 300.0)),
+        &mut view,
+        &mut region,
+    );
+    let c = &region.as_ref().unwrap().contours[0];
+    assert_eq!(c.anchors.len(), 4, "捏线不应插入锚点");
+    assert_eq!(c.anchors[0].pos(), (240.0, 98.0));
+    assert_eq!(c.anchors[1].pos(), (480.0, 102.0));
+    assert!(c.anchors[0].out_handle.is_some());
+    assert!(c.anchors[1].in_handle.is_some());
+    assert!(
+        c.anchors[2].out_handle.is_some() && c.anchors[3].in_handle.is_some(),
+        "跟随边应同步获得对应手柄"
+    );
+}
+
+/// 激活跟随边后可独立捏弯，主线保持不变。
+#[test]
+fn pen_drag_follower_keeps_main_unchanged() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(480.0, 255.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    // 跟随边中点 (480,275)：按下拖动，激活并独立塑形。
+    for raw in [
+        press_event(egui::pos2(480.0, 275.0)),
+        drag_event(egui::pos2(480.0, 300.0)),
+        release_event(egui::pos2(480.0, 300.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    let c = &region.as_ref().unwrap().contours[0];
+    assert_eq!(c.anchors.len(), 4);
+    assert!(c.anchors[2].out_handle.is_some());
+    assert!(c.anchors[3].in_handle.is_some());
+    assert!(
+        c.anchors[0].out_handle.is_none(),
+        "主线不应被跟随边拖动改坏"
+    );
+    assert!(c.anchors[1].in_handle.is_none(), "主线不应被跟随边拖动改坏");
+}
+
+/// Alt + 单击线段：清除两端对应手柄，恢复直线段。
+#[test]
+fn pen_alt_click_segment_straightens_it() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(480.0, 255.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    // 先捏弯主线。
+    for raw in [
+        press_event(egui::pos2(360.0, 275.0)),
+        drag_event(egui::pos2(360.0, 300.0)),
+        release_event(egui::pos2(360.0, 300.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    assert!(
+        region.as_ref().unwrap().contours[0].anchors[0]
+            .out_handle
+            .is_some()
+    );
+    // Alt + 单击捏弯后的曲线（经过 (360,300) 附近）。
+    let alt = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let p = egui::pos2(360.0, 300.0);
+    run_pen_frame(
+        &ctx,
+        press_event_with_modifiers(p, alt),
+        &mut view,
+        &mut region,
+    );
+    run_pen_frame(&ctx, release_event(p), &mut view, &mut region);
+    let c = &region.as_ref().unwrap().contours[0];
+    assert!(c.anchors[0].out_handle.is_none());
+    assert!(c.anchors[1].in_handle.is_none());
+}
+
+/// 双击轮廓插入锚点；联动边同步分割且形状保持。
+#[test]
+fn pen_double_click_segment_inserts_anchor_and_splits_link() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(480.0, 255.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 4);
+    let mid = egui::pos2(360.0, 275.0);
+    // 双击轮廓插入锚点，联动边同步分割为两段（4 + 2 = 6 锚点）。
+    for (i, mut raw) in [
+        press_event(mid),
+        release_event(mid),
+        press_event(mid),
+        release_event(mid),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        raw.time = Some(1.0 + i as f64 * 0.05);
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 6);
+}
+
+/// 点击已有区域内部不覆盖草稿；拖动内部整体移动区域。
+#[test]
+fn pen_click_inside_keeps_draft_and_drag_moves_region() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(480.0, 255.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    let before: Vec<_> = region.as_ref().unwrap().contours[0]
+        .anchors
+        .iter()
+        .map(|a| a.pos())
+        .collect();
+    // 草稿存在时，空白点击也不得覆盖草稿。
+    for raw in [
+        press_event(egui::pos2(100.0, 100.0)),
+        release_event(egui::pos2(100.0, 100.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    let after_blank: Vec<_> = region.as_ref().unwrap().contours[0]
+        .anchors
+        .iter()
+        .map(|a| a.pos())
+        .collect();
+    assert_eq!(before, after_blank, "空白点击不得覆盖草稿");
+    // 内部点 (420,275)：单击不得覆盖草稿。
+    for raw in [
+        press_event(egui::pos2(420.0, 275.0)),
+        release_event(egui::pos2(420.0, 275.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    let after_click: Vec<_> = region.as_ref().unwrap().contours[0]
+        .anchors
+        .iter()
+        .map(|a| a.pos())
+        .collect();
+    assert_eq!(before, after_click, "内部单击不得覆盖草稿");
+
+    // 内部拖动：整体平移 (+100 tick, key 不变)。
+    for raw in [
+        press_event(egui::pos2(420.0, 275.0)),
+        drag_event(egui::pos2(520.0, 275.0)),
+        release_event(egui::pos2(520.0, 275.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    let moved: Vec<_> = region.as_ref().unwrap().contours[0]
+        .anchors
+        .iter()
+        .map(|a| a.pos())
+        .collect();
+    for (b, m) in before.iter().zip(moved.iter()) {
+        assert!((m.0 - b.0 - 100.0).abs() < 1e-6, "{before:?} -> {moved:?}");
+        assert!((m.1 - b.1).abs() < 1e-6);
+    }
 }
 
 /// 绘制中点击首个锚点：闭合路径。
@@ -2172,14 +2448,19 @@ fn pen_preview_ghosts_match_generated_slots() {
     assert_eq!(ghosts, expected, "预览应与生成完全一致");
 }
 
-/// 点击线段：插入锚点，松手后保留（不被当作单击删除）。
+/// 双击线段插入锚点，保持原曲线；单击只选择不插点。
 #[test]
-fn pen_click_segment_inserts_anchor() {
+fn pen_double_click_segment_inserts_anchor() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
     let mut region = None;
 
+    for pos in [egui::pos2(240.0, 295.0), egui::pos2(480.0, 255.0)] {
+        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
+        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
+    }
+    // 点击首锚点闭合轮廓后再编辑。
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
@@ -2192,34 +2473,49 @@ fn pen_click_segment_inserts_anchor() {
         &mut view,
         &mut region,
     );
-    run_pen_frame(
-        &ctx,
-        press_event(egui::pos2(480.0, 255.0)),
-        &mut view,
-        &mut region,
-    );
-    run_pen_frame(
-        &ctx,
-        release_event(egui::pos2(480.0, 255.0)),
-        &mut view,
-        &mut region,
-    );
+    assert!(region.as_ref().unwrap().contours[0].closed);
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
 
-    // 线中点 (360, 275) → 插入第三个锚点。
-    run_pen_frame(
-        &ctx,
-        press_event(egui::pos2(360.0, 275.0)),
-        &mut view,
-        &mut region,
-    );
-    run_pen_frame(
-        &ctx,
-        release_event(egui::pos2(360.0, 275.0)),
-        &mut view,
-        &mut region,
-    );
+    let mid = egui::pos2(360.0, 275.0);
+    // 双击 (360,275) → 插入第三个锚点。
+    for (i, mut raw) in [
+        press_event(mid),
+        release_event(mid),
+        press_event(mid),
+        release_event(mid),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        raw.time = Some(1.0 + i as f64 * 0.05);
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 3);
+}
+
+/// 单击线段只激活边，不插入锚点。
+#[test]
+fn pen_click_segment_only_activates_edge() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+
+    for pos in [egui::pos2(240.0, 295.0), egui::pos2(480.0, 255.0)] {
+        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
+        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
+    }
+    for raw in [
+        press_event(egui::pos2(240.0, 295.0)),
+        release_event(egui::pos2(240.0, 295.0)),
+    ] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    let mid = egui::pos2(360.0, 275.0);
+    for raw in [press_event(mid), release_event(mid)] {
+        run_pen_frame(&ctx, raw, &mut view, &mut region);
+    }
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
 }
 
 /// 跑一帧刷子，返回 (ghost 数, release 事件)。
