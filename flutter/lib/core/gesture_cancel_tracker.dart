@@ -8,6 +8,9 @@ class GestureCancelTracker {
   final Set<int> _active = <int>{};
   bool _cancelled = false;
 
+  /// 当前仍在屏的指针数。
+  int get activeCount => _active.length;
+
   /// 本序列是否已被指针取消。
   bool get cancelled => _cancelled;
 

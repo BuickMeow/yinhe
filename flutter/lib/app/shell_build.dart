@@ -796,6 +796,8 @@ mixin _ShellBuild on _ShellBase {
                                                           _automationType,
                                                       onReload: _loadAutomation,
                                                       onNeedsFrame: _wake,
+                                                      markerDragEnabled:
+                                                          _tool == 0,
                                                       textureId: _amTextureId,
                                                       pencilActive:
                                                           _tool == 2 ||

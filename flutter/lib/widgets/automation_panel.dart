@@ -54,6 +54,7 @@ class AutomationPanel extends StatefulWidget {
     required this.onInsertAtTick,
     this.onDocJob,
     this.textureReady = true,
+    this.markerDragEnabled = true,
   });
 
   final double height;
@@ -81,6 +82,9 @@ class AutomationPanel extends StatefulWidget {
 
   /// 面板状态（lane/尺寸/可见性）变化后请求壳层唤醒一帧。
   final VoidCallback? onNeedsFrame;
+
+  /// 只有选框工具允许拖动力度 marker；手形/橡皮/刷子不得误改力度。
+  final bool markerDragEnabled;
 
   /// AM wgpu 独立纹理 ID；null = 尚未创建（退回 Flutter 绘制）。
   final int? textureId;
@@ -219,6 +223,10 @@ class _AutomationPanelState extends State<AutomationPanel>
   Offset? _lineCurrentPos;
   double? _lineStartTick;
   double? _lineStartValue;
+
+  /// 按下原始位置：DragGestureRecognizer 的 onPanStart 已越过 slop，
+  /// 命中/起点必须用 Listener 记录的真实按下点，首帧位移也不能丢。
+  Offset? _panDownPos;
 
   /// 当前绘图区逻辑尺寸（每次 layout 更新）。
   double _amW = 0;
@@ -1051,10 +1059,10 @@ class _AutomationPanelState extends State<AutomationPanel>
   }
 
   bool _startVelocityMarker(Offset p) {
-    if (_laneIdx != null) {
+    if (_laneIdx != null || !widget.markerDragEnabled) {
       return false;
     }
-    // 铅笔仍画笔划；选框/非铅笔工具走 marker 拖动。
+    // 铅笔/直线仍画画线；选框等允许 marker 拖动的工具才进入力度编辑。
     if (widget.velocityDrawEnabled && widget.pencilActive) {
       return false;
     }
@@ -1415,63 +1423,140 @@ class _AutomationPanelState extends State<AutomationPanel>
   /// - 长按空白后拖动：框选。
   void _handlePanStart(DragStartDetails d) {
     _endLpWatch();
+    final startPos = _panDownPos ?? d.localPosition;
+    final currentPos = d.localPosition;
     if (widget.lineTool) {
-      _startLine(d.localPosition);
+      _startLine(startPos);
+      _lineCurrentPos = currentPos;
+      setState(() {});
       return;
     }
     if (_laneIdx == null) {
-      if (_startVelocityMarker(d.localPosition)) {
+      if (_startVelocityMarker(startPos)) {
+        if (currentPos != startPos) {
+          _updateVelocityMarker(currentPos);
+        }
         return;
       }
-      _startVelocityStroke(d.localPosition);
-      return;
+      if (_startVelocityStroke(startPos)) {
+        if (currentPos != startPos) {
+          _handleVelocityUpdate(currentPos);
+        }
+        return;
+      }
+      // 手形/橡皮/刷子或力度栏空白：落到下方平移分支。
     }
     final laneIdx = _laneIdx;
-    if (laneIdx == null || laneIdx >= widget.lanes.length) {
+    if (laneIdx != null && laneIdx >= widget.lanes.length) {
       return;
     }
-    final s = widget.snap.value;
-    if (s[SnapField.ppu] <= 0) {
-      return;
-    }
-    final lane = widget.lanes[laneIdx];
-    widget.status.value = null;
-    // 铅笔和选框工具都可以直接按住锚点拖动位置；空白处仍按各自逻辑处理。
-    final canDragAnchor = widget.pencilActive || widget.marqueeEnabled;
-    final hit = canDragAnchor ? _hitAnchor(lane, d.localPosition) : null;
-    if (hit != null) {
-      final hitTick = hit.round();
-      if (!_selectedTicks.contains(hitTick)) {
-        _selectedTicks
-          ..clear()
-          ..add(hitTick);
-        _marqueeTicks = null;
+    if (laneIdx != null) {
+      final s = widget.snap.value;
+      if (s[SnapField.ppu] <= 0) {
+        return;
       }
-      _singleSelection = _selectedTicks.length == 1;
-      _dragAnchorTick = hit;
-      _dragStartSnapTick = _snapTickAt(d.localPosition.dx);
-      _dragStartValue = _valueAtY(d.localPosition.dy);
-      _movePreview = {};
-      _awaitSnapBreak = _snapSelectionToGrid(lane);
-      if (_awaitSnapBreak) {
-        // 第一次按下就吸附：193 -> 240；在指针跨过下一条量化线前不再移动。
-        final moved = _movePreview[_dragAnchorTick!.round()];
-        if (moved != null) {
-          widget.status.value = EditStatus(
-            position: widget.formatTick(moved.$1.toDouble()),
-            primary: lane.formatValue(moved.$2),
-          );
+      final lane = widget.lanes[laneIdx];
+      widget.status.value = null;
+      // 铅笔和选框工具都可以直接按住锚点拖动位置；空白处仍按各自逻辑处理。
+      final canDragAnchor = widget.pencilActive || widget.marqueeEnabled;
+      final hit = canDragAnchor ? _hitAnchor(lane, startPos) : null;
+      if (hit != null) {
+        final hitTick = hit.round();
+        if (!_selectedTicks.contains(hitTick)) {
+          _selectedTicks
+            ..clear()
+            ..add(hitTick);
+          _marqueeTicks = null;
         }
+        _singleSelection = _selectedTicks.length == 1;
+        _dragAnchorTick = hit;
+        // 以真实按下点为位移基准，首帧越过 slop 的位移完整回放。
+        _dragStartSnapTick = _snapTickAt(startPos.dx);
+        _dragStartValue = _valueAtY(startPos.dy);
+        _movePreview = {};
+        _awaitSnapBreak = _snapSelectionToGrid(lane);
+        if (_awaitSnapBreak) {
+          // 第一次按下就吸附：193 -> 240；在指针跨过下一条量化线前不再移动。
+          final moved = _movePreview[_dragAnchorTick!.round()];
+          if (moved != null) {
+            widget.status.value = EditStatus(
+              position: widget.formatTick(moved.$1.toDouble()),
+              primary: lane.formatValue(moved.$2),
+            );
+          }
+        }
+        _syncGhost();
+        _syncSelection();
+        if (currentPos != startPos) {
+          _updateAnchorDrag(currentPos, lane);
+        } else {
+          setState(() {});
+        }
+        return;
       }
-      _syncGhost();
-      _syncSelection();
-      setState(() {});
-      return;
     }
     // 空白处快速滑动 = 平移共享时间轴；选框改为长按后拖动（与 PR/AR 一致）。
     if (widget.marqueeEnabled || !widget.pencilActive) {
       _panActive = true;
-      _panLast = d.localPosition;
+      _panLast = currentPos;
+      final dx = currentPos.dx - startPos.dx;
+      if (dx != 0) {
+        rust.panBy(dx, 0);
+      }
+    }
+  }
+
+  /// 锚点拖动统一更新（首帧补回 slop 位移与后续 Update 共用）。
+  void _updateAnchorDrag(Offset local, AutomationLaneData lane) {
+    if (_dragAnchorTick == null ||
+        _dragStartSnapTick == null ||
+        _dragStartValue == null) {
+      return;
+    }
+    if (_awaitSnapBreak) {
+      final now = _snapTickAt(local.dx);
+      if (now == _dragStartSnapTick) {
+        return;
+      }
+      // 第一次跨过量化线：保持“只吸附”的结果，把位移基准重置到当前位置。
+      _dragStartSnapTick = now;
+      _dragStartValue = _valueAtY(local.dy);
+      _awaitSnapBreak = false;
+      return;
+    }
+    final dt = _snapTickAt(local.dx) - _dragStartSnapTick!;
+    final dv = _valueAtY(local.dy) - _dragStartValue!;
+    // 批量移动保持统一位移：最左锚点碰到 0 就整体停住，读数与实际落点一致。
+    final minSel = _selectedTicks.isEmpty ? 0 : _selectedTicks.reduce(math.min);
+    final effectiveDt = math.max(dt, -minSel.toDouble());
+    final preview = <int, (int, double)>{};
+    for (final p in lane.points) {
+      final oldTick = p.dx.round();
+      if (!_selectedTicks.contains(oldTick)) {
+        continue;
+      }
+      final baseTick = _dragBaseTicks[oldTick] ?? p.dx.round();
+      final newTick = math.max(0, (baseTick + effectiveDt).round());
+      final newValue = _singleSelection ? (p.dy + dv).clamp(0.0, 1.0) : p.dy;
+      preview[oldTick] = (newTick, newValue);
+    }
+    setState(() => _movePreview = preview);
+    _syncGhost();
+    if (_singleSelection) {
+      final moved = preview[_dragAnchorTick!.round()];
+      if (moved != null) {
+        widget.status.value = EditStatus(
+          position: widget.formatTick(moved.$1.toDouble()),
+          primary: lane.formatValue(moved.$2),
+        );
+      }
+    } else {
+      final dti = effectiveDt.round();
+      widget.status.value = EditStatus(
+        hidePosition: true,
+        primary: '${dti >= 0 ? '+' : ''}$dti tick',
+        secondary: '×${_selectedTicks.length}',
+      );
     }
   }
 
@@ -1510,61 +1595,11 @@ class _AutomationPanelState extends State<AutomationPanel>
       setState(() {});
       return;
     }
-    if (_dragAnchorTick == null ||
-        _dragStartSnapTick == null ||
-        _dragStartValue == null) {
-      return;
-    }
-    if (_awaitSnapBreak) {
-      final now = _snapTickAt(d.localPosition.dx);
-      if (now == _dragStartSnapTick) {
-        return;
-      }
-      // 第一次跨过量化线：保持“只吸附”的结果，把位移基准重置到当前位置。
-      _dragStartSnapTick = now;
-      _dragStartValue = _valueAtY(d.localPosition.dy);
-      _awaitSnapBreak = false;
-      return;
-    }
     final laneIdx = _laneIdx;
     if (laneIdx == null || laneIdx >= widget.lanes.length) {
       return;
     }
-    final lane = widget.lanes[laneIdx];
-    final dt = _snapTickAt(d.localPosition.dx) - _dragStartSnapTick!;
-    final dv = _valueAtY(d.localPosition.dy) - _dragStartValue!;
-    // 批量移动保持统一位移：最左锚点碰到 0 就整体停住，读数与实际落点一致。
-    final minSel = _selectedTicks.isEmpty ? 0 : _selectedTicks.reduce(math.min);
-    final effectiveDt = math.max(dt, -minSel.toDouble());
-    final preview = <int, (int, double)>{};
-    for (final p in lane.points) {
-      final oldTick = p.dx.round();
-      if (!_selectedTicks.contains(oldTick)) {
-        continue;
-      }
-      final baseTick = _dragBaseTicks[oldTick] ?? p.dx.round();
-      final newTick = math.max(0, (baseTick + effectiveDt).round());
-      final newValue = _singleSelection ? (p.dy + dv).clamp(0.0, 1.0) : p.dy;
-      preview[oldTick] = (newTick, newValue);
-    }
-    setState(() => _movePreview = preview);
-    _syncGhost();
-    if (_singleSelection) {
-      final moved = preview[_dragAnchorTick!.round()];
-      if (moved != null) {
-        widget.status.value = EditStatus(
-          position: widget.formatTick(moved.$1.toDouble()),
-          primary: lane.formatValue(moved.$2),
-        );
-      }
-    } else {
-      final dti = effectiveDt.round();
-      widget.status.value = EditStatus(
-        hidePosition: true,
-        primary: '${dti >= 0 ? '+' : ''}$dti tick',
-        secondary: '×${_selectedTicks.length}',
-      );
-    }
+    _updateAnchorDrag(d.localPosition, widget.lanes[laneIdx]);
   }
 
   void _handlePanEnd() {
@@ -1907,14 +1942,19 @@ class _AutomationPanelState extends State<AutomationPanel>
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (e) {
                       _dragCancel.pointerDown(e.pointer);
+                      _panDownPos = e.localPosition;
                       _beginLpWatch(e.localPosition);
                     },
                     onPointerUp: (e) {
                       _dragCancel.pointerUp(e.pointer);
+                      if (_dragCancel.activeCount == 0) {
+                        _panDownPos = null;
+                      }
                       _endLpWatch();
                     },
                     onPointerCancel: (e) {
                       _dragCancel.pointerCancel(e.pointer);
+                      _panDownPos = null;
                       _endLpWatch();
                       _handlePanCancel();
                     },
