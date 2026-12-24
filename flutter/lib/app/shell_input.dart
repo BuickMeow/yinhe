@@ -211,29 +211,31 @@ mixin _ShellInput on _ShellBase {
     // 这条剩余手指只能继续平移视口，不能重新进入铅笔/刷子/选框编辑。
     if (d.pointerCount == 1 && _maxActivePointers < 2) {
       // 用按下点判定（scale 起手点已经被第一次移动带偏）。
-      // 选择层优先：选框控制点 → 选框内部 → 音符边缘/中部。
-      // 橡皮不抢音符移动，交给 editBegin 拖动擦除。
+      // 按当前工具白名单显式分派，避免橡皮/刷子/直线起手被选框或音符
+      // 移动劫持成另一类数据修改；手形始终只平移视口。
       final hit = downPos ?? d.localFocalPoint;
-      var editing =
+      final editing = switch (_tool) {
+        // 选框工具：控制点 → 选框内移动 → 音符边缘/中部。
+        0 =>
           rust.beginSelectionHandle(hit.dx, hit.dy) == 1 ||
-          rust.beginSelectionMove(hit.dx, hit.dy) == 1;
-      if (!editing && _tool != 3) {
-        editing =
-            rust.beginNoteResize(hit.dx, hit.dy) == 1 ||
-            rust.beginNoteMove(hit.dx, hit.dy) == 1;
-      }
-      if (!editing) {
-        // 铅笔刻意保持无工具时的行为：单指空白拖动平移，不进入绘制。
-        // 画刷/直线/橡皮才接管单指拖动。
-        if (_viewMode == kViewPianoroll && _tool != 0 && _tool != 2) {
-          editing = rust.editBegin(hit.dx, hit.dy) == 1;
-        }
-      }
+              rust.beginSelectionMove(hit.dx, hit.dy) == 1 ||
+              rust.beginNoteResize(hit.dx, hit.dy) == 1 ||
+              rust.beginNoteMove(hit.dx, hit.dy) == 1,
+        // 铅笔压在音符上可改长度/移动；空白处保持按下时 PENCIL，拖动转平移。
+        2 =>
+          rust.beginNoteResize(hit.dx, hit.dy) == 1 ||
+              rust.beginNoteMove(hit.dx, hit.dy) == 1,
+        // 橡皮/刷子/直线只进入各自工具语义，不抢选框或既有音符。
+        3 ||
+        4 ||
+        5 => _viewMode == kViewPianoroll && rust.editBegin(hit.dx, hit.dy) == 1,
+        _ => false,
+      };
       _gestureEditing = editing;
       _gestureWasEditing = _gestureEditing;
       if (!editing) {
-        // 铅笔空白/无命中工具按下时 editBegin 建了临时预览，但此手势实际
-        // 转为平移；必须取消 Rust 预览/试听，避免残留 ghost 与旧命中状态。
+        // 铅笔空白/手形等不进入编辑的起手可能残留 PointerDown 创建的临时
+        // 预览/试听；转为平移前必须取消，避免残留 ghost 与旧命中状态。
         rust.editCancel();
       }
     }
