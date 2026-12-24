@@ -356,6 +356,7 @@ pub(crate) enum RawEditPlan {
 }
 
 /// 规划单个 key 的原始层编辑；不访问 GPU，只根据当前模型桶与旧/新音符计算。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn plan_raw_key_edit(
     key: u8,
     bucket: &NoteBucket,
