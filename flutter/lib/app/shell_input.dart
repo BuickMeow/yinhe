@@ -32,6 +32,9 @@ mixin _ShellInput on _ShellBase {
   /// PointerUp 已完成过一次编辑提交，紧随其后的 TapUp 不得再调用 tapTool。
   bool _tapConsumedByEdit = false;
 
+  /// 外部命令打断了当前触摸序列：余下指针只等抬起，禁止再进入编辑/提交/点击。
+  bool _gestureInterrupted = false;
+
   /// 标尺拖动定位（playhead scrub）状态：手指离开标尺也不断，靠 ticker
   /// 在视口边缘继续平移并重算时间。
   bool _rulerScrubbing = false;
@@ -75,6 +78,7 @@ mixin _ShellInput on _ShellBase {
     _gestureMoved = false;
     if (emptyBefore) {
       _tapConsumedByEdit = false;
+      _gestureInterrupted = false;
     }
     rust.stopFling();
     _gestureEditing =
@@ -105,6 +109,15 @@ mixin _ShellInput on _ShellBase {
     _lastFocal = e.localPosition;
     _pinchRebase = false;
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
+    if (_gestureInterrupted) {
+      _tapConsumedByEdit = true;
+      _gestureEditing = false;
+      _gestureWasEditing = false;
+      _gestureZoomed = false;
+      _gestureMoved = false;
+      _clearLongPressUi();
+      return;
+    }
     // PointerUp 带精确落点；编辑在最后一根手指离开时立即提交，避免只靠
     // ScaleEnd 的“最后一次 move”导致笔尖/音符结束位置偏几像素。
     if (_gestureEditing) {
@@ -138,6 +151,12 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleTapUp(TapUpDetails d) {
     _wake();
+    if (_gestureInterrupted) {
+      _tapConsumedByEdit = false;
+      _gestureWasEditing = false;
+      _clearLongPressUi();
+      return;
+    }
     if (_tapConsumedByEdit) {
       _tapConsumedByEdit = false;
       _gestureWasEditing = false;
@@ -173,6 +192,11 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleScaleStart(ScaleStartDetails d) {
     _wake();
+    if (_gestureInterrupted) {
+      _gestureEditing = false;
+      _gestureWasEditing = false;
+      return;
+    }
     rust.stopFling();
     _clearLongPressUi();
     _lastFocal = d.localFocalPoint;
@@ -213,6 +237,9 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleScaleUpdate(ScaleUpdateDetails d) {
     _wake();
+    if (_gestureInterrupted) {
+      return;
+    }
     final focal = d.localFocalPoint;
     if (d.pointerCount >= 2) {
       if (_gestureEditing) {
@@ -289,6 +316,14 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleScaleEnd(ScaleEndDetails d) {
     _wake();
+    if (_gestureInterrupted) {
+      _gestureEditing = false;
+      _gestureWasEditing = false;
+      _gestureZoomed = false;
+      _gestureMoved = false;
+      _pinchRebase = false;
+      return;
+    }
     // 两指→一指时 Flutter 会先发一次 ScaleEnd 再用余指重新 Start。
     // 这不是整个手势结束：不能提交编辑，也不能按中途速度启动惯性。
     if (_activePointers.isNotEmpty) {
@@ -335,6 +370,10 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleLongPressStart(LongPressStartDetails d) {
     _wake();
+    if (_gestureInterrupted) {
+      _clearLongPressUi();
+      return;
+    }
     // 多指按住不应触发 AR 拖轨/选区菜单等单指长按行为。
     if (_maxActivePointers >= 2) {
       _clearLongPressUi();
@@ -570,6 +609,9 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleLongPressMove(LongPressMoveUpdateDetails d) {
     _wake();
+    if (_gestureInterrupted) {
+      return;
+    }
     final p = d.localPosition;
     if (_dragging) {
       // Master（Conductor）固定在 0 号位，拖动不改目标。
@@ -615,6 +657,10 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleLongPressEnd(LongPressEndDetails d) {
     _wake();
+    if (_gestureInterrupted) {
+      _clearLongPressUi();
+      return;
+    }
     if (_dragging) {
       _finishTrackDrag();
       return;
@@ -731,6 +777,14 @@ mixin _ShellInput on _ShellBase {
     _lpPreviewTick = null;
   }
 
+  void _dropLongPressDragState() {
+    _dragFrom.value = -1;
+    _dragTo.value = -1;
+    _dragging = false;
+    _trackDragMoved = false;
+    _trackMenuGlobal = null;
+  }
+
   /// 全量清空 Flutter 手势状态，并让 Rust 取消编辑/惯性。
   @override
   void _resetInteraction() {
@@ -743,9 +797,34 @@ mixin _ShellInput on _ShellBase {
     _gestureWasEditing = false;
     _gestureZoomed = false;
     _gestureMoved = false;
-    _tapConsumedByEdit = false;
+    _gestureInterrupted = true;
+    _tapConsumedByEdit = true;
+    _rulerScrubbing = false;
+    _dropLongPressDragState();
     _clearLongPressUi();
     _clearInsertStatus();
+  }
+
+  /// 外部命令（顶栏/侧栏/切轨/切工具/撤销/新建等）打断当前触摸序列。
+  ///
+  /// 只取消当前编辑与惯性，不清理活跃指针记录：余下手指仍由 Raw Listener
+  /// 跟踪到抬起，但会被 _gestureInterrupted 拦住，不能再拖拽/提交/点击。
+  @override
+  void _cancelActiveGesture() {
+    rust.editCancel();
+    rust.stopFling();
+    _gestureEditing = false;
+    _gestureWasEditing = false;
+    _gestureZoomed = false;
+    _gestureMoved = false;
+    _pinchRebase = false;
+    _gestureInterrupted = true;
+    _tapConsumedByEdit = true;
+    _rulerScrubbing = false;
+    _dropLongPressDragState();
+    _clearLongPressUi();
+    _clearInsertStatus();
+    _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
   }
 
   /// 多指手势：双指轻点撤销。

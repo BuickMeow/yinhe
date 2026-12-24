@@ -578,6 +578,7 @@ abstract class _ShellBase extends State<StudioShell>
     bool cancelable = false,
   });
   void _resetInteraction();
+  void _cancelActiveGesture();
   void _undo();
   void _redo();
   void _undoFromGesture();

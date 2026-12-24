@@ -472,6 +472,7 @@ mixin _ShellDocument on _ShellBase {
 
   /// 真正开始替换文档（调用方已完成未保存确认）。
   void _startOpenPath(String path, {String? displayName}) {
+    _cancelActiveGesture();
     final archive = _isArchivePath(path);
     if (archive) {
       // 压缩包只建立归档会话，选中条目并成功开始加载前不碰当前文档、
@@ -504,6 +505,7 @@ mixin _ShellDocument on _ShellBase {
   /// 文件选择回调：先判同一文件/未保存，再让 Rust 开始加载。
   @override
   Future<void> _handlePickedFile(String path) async {
+    _cancelActiveGesture();
     if (_pickingCover) {
       _pickingCover = false;
       final p = path.toNativeUtf8();
@@ -791,6 +793,7 @@ mixin _ShellDocument on _ShellBase {
   }
 
   Future<void> _openRecentAsync(RecentItem item) async {
+    _cancelActiveGesture();
     final current = rust.takeString(rust.currentPath());
     if (current.isNotEmpty && current == item.path) {
       _returnToWorkspace();

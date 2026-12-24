@@ -116,6 +116,7 @@ mixin _ShellBuild on _ShellBase {
 
   /// 打开侧栏：按设置决定是否暂停播放（沿用旧主页的行为）。
   void _openMenu() {
+    _cancelActiveGesture();
     final pause = rust.pauseOnHome() == 1 && rust.isPlaying() == 1;
     if (pause) {
       rust.transport(1);
@@ -1031,6 +1032,7 @@ mixin _ShellBuild on _ShellBase {
       onDeselect: () {
         rust.clearSelection();
         setState(() => _amDeselectTick++);
+        _cancelActiveGesture();
         _wake();
       },
       keyCount: _keyCount,
@@ -1041,6 +1043,7 @@ mixin _ShellBuild on _ShellBase {
   /// 选择当前编辑音轨：PR 顶部显示它；「全部轨道」关闭时只绘制该轨。
   @override
   void _selectEditTrack(int track) {
+    _cancelActiveGesture();
     setState(() {
       _activeTrack = track;
       if (!_showAllTracks) {
@@ -1102,6 +1105,7 @@ mixin _ShellBuild on _ShellBase {
   /// 撤销一步（含快照/音频刷新）。
   @override
   void _undo() {
+    _cancelActiveGesture();
     if (rust.undo() == 1) {
       unawaited(_runDocJob(title: l.undo));
     }
@@ -1110,6 +1114,7 @@ mixin _ShellBuild on _ShellBase {
   /// 重做一步（含快照/音频刷新）。
   @override
   void _redo() {
+    _cancelActiveGesture();
     if (rust.redo() == 1) {
       unawaited(_runDocJob(title: l.redo));
     }

@@ -103,6 +103,7 @@ mixin _ShellCore on _ShellBase {
 
   @override
   void _selectTool(int tool) {
+    _cancelActiveGesture();
     setState(() {
       if (_viewMode == kViewPianoroll) {
         _mainToolPr = tool;
@@ -121,6 +122,7 @@ mixin _ShellCore on _ShellBase {
   /// 主工具 popup 改工具时不会回写快捷槽位，两个按钮因此互相独立。
   @override
   void _selectQuickTool(int tool) {
+    _cancelActiveGesture();
     setState(() {
       if (_viewMode == kViewPianoroll) {
         _quickToolPr = tool;
@@ -169,6 +171,7 @@ mixin _ShellCore on _ShellBase {
     if (!mounted) {
       return;
     }
+    _cancelActiveGesture();
     rust.newProject();
     _rememberProject('');
     rust.setViewMode(kViewArrangement);
@@ -801,6 +804,7 @@ mixin _ShellCore on _ShellBase {
 
   @override
   void _setView(int mode) {
+    _cancelActiveGesture();
     if (_viewMode == mode) {
       return;
     }
