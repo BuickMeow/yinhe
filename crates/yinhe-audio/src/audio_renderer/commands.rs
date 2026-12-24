@@ -13,12 +13,77 @@ use crate::spawn::{AmMuteMap, AudioCommand, WorkerCmd};
 
 use super::{AudioRenderer, merge_transport_batch, play_log};
 
+/// 同批命令里音符模型更新的合并状态。
+///
+/// `ReloadNotes` 要求全量重建、`UpdateNotes` 只换音符；两者按到达顺序合并，
+/// 既不能让更早的加载覆盖更晚的编辑，也不能丢弃同批 `ReloadNotes` 之后到达的
+/// 最新 `UpdateNotes`。
+#[derive(Default)]
+pub(super) struct PendingNoteModels {
+    reload: Option<Arc<yinhe_core::YinModel>>,
+    update: Option<Arc<yinhe_core::YinModel>>,
+    automation_rebuild: bool,
+}
+
+/// 批次结束时对音频 worker 下发的音符模型计划。
+enum NoteModelPlan {
+    None,
+    /// 只换模型引用与音符（UpdateNotes）。
+    Notes(Arc<yinhe_core::YinModel>),
+    /// 全量重建（ReloadNotes / LoadModel 后重建 / 自动化密度变化）。
+    Full(Arc<yinhe_core::YinModel>),
+}
+
+impl PendingNoteModels {
+    fn on_reload(&mut self, model: Arc<yinhe_core::YinModel>) {
+        // 全量重建晚于之前的 UpdateNotes：旧局部更新作废。
+        self.update = None;
+        self.reload = Some(model);
+    }
+
+    fn on_update(&mut self, model: Arc<yinhe_core::YinModel>) {
+        // 即使同批已有 ReloadNotes 也要记住，因为这条更新更晚，不能丢。
+        self.update = Some(model);
+    }
+
+    fn on_load_model(&mut self) {
+        // 新文档加载优先：同批更早的音符更新属于旧文档，作废。
+        self.reload = None;
+        self.update = None;
+        self.automation_rebuild = false;
+    }
+
+    fn on_automation_rebuild(&mut self) {
+        self.automation_rebuild = true;
+    }
+
+    /// 取出批次计划；`current_model` 用于自动化重建时没有新模型的情况。
+    fn take(&mut self, current_model: Option<&Arc<yinhe_core::YinModel>>) -> NoteModelPlan {
+        if let Some(model) = self.reload.take() {
+            self.automation_rebuild = false;
+            // Reload 之后若还有 UpdateNotes，以最新模型做一次全量重建。
+            let model = self.update.take().unwrap_or(model);
+            return NoteModelPlan::Full(model);
+        }
+        if self.automation_rebuild {
+            self.automation_rebuild = false;
+            let model = self.update.take().or_else(|| current_model.cloned());
+            return match model {
+                Some(model) => NoteModelPlan::Full(model),
+                None => NoteModelPlan::None,
+            };
+        }
+        match self.update.take() {
+            Some(model) => NoteModelPlan::Notes(model),
+            None => NoteModelPlan::None,
+        }
+    }
+}
+
 impl AudioRenderer {
     pub(super) fn process_commands(&mut self) -> bool {
         let mut did_work = false;
-        let mut pending_reload: Option<Arc<yinhe_core::YinModel>> = None;
-        let mut pending_update_notes: Option<Arc<yinhe_core::YinModel>> = None;
-        let mut pending_automation_rebuild: bool = false;
+        let mut pending_notes = PendingNoteModels::default();
 
         // latest-wins 槽：M/S 掩码必达（命令通道满合并时不丢最新值）。
         // 先取值、放锁，再应用（避免临时 guard 借用贯穿 &mut self 调用）。
@@ -50,12 +115,7 @@ impl AudioRenderer {
         if !transport.is_empty() {
             for cmd in merge_transport_batch(transport) {
                 did_work = true;
-                self.apply_command(
-                    cmd,
-                    &mut pending_reload,
-                    &mut pending_update_notes,
-                    &mut pending_automation_rebuild,
-                );
+                self.apply_command(cmd, &mut pending_notes);
             }
         }
 
@@ -63,31 +123,18 @@ impl AudioRenderer {
             match self.cmd_rx.try_recv() {
                 Ok(cmd) => {
                     did_work = true;
-                    self.apply_command(
-                        cmd,
-                        &mut pending_reload,
-                        &mut pending_update_notes,
-                        &mut pending_automation_rebuild,
-                    );
+                    self.apply_command(cmd, &mut pending_notes);
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return did_work,
             }
         }
 
-        if let Some(model) = pending_reload {
-            // 不提前清 ring / 不 seek：已渲染（旧模型）音频继续播到 PreparedModel
-            // 应用时，由 apply_prepared_model(consumer) 无缝接新模型——位置不移动。
-            let density = self.engine.playback.automation_density;
-            let _ = self.worker_tx.send(WorkerCmd::PrepareModel(
-                model,
-                density,
-                self.engine.playback.midi_only_automation,
-            ));
-            did_work = true;
-        } else if pending_automation_rebuild {
-            // density 改变后用当前模型重建 cc_events。
-            if let Some(model) = self.engine.playback.yin_model.clone() {
+        match pending_notes.take(self.engine.playback.yin_model.as_ref()) {
+            NoteModelPlan::Full(model) => {
+                // 不提前清 ring / 不 seek：已渲染（旧模型）音频继续播到
+                // PreparedModel 应用时，由 apply_prepared_model(consumer)
+                // 无缝接新模型——位置不移动。
                 let density = self.engine.playback.automation_density;
                 let _ = self.worker_tx.send(WorkerCmd::PrepareModel(
                     model,
@@ -96,10 +143,12 @@ impl AudioRenderer {
                 ));
                 did_work = true;
             }
-        } else if let Some(model) = pending_update_notes {
-            // 只换模型引用（音符本体就在模型里），不重建 cc_events、不 chase。
-            let _ = self.worker_tx.send(WorkerCmd::PrepareNotes(model));
-            did_work = true;
+            NoteModelPlan::Notes(model) => {
+                // 只换模型引用（音符本体就在模型里），不重建 cc_events、不 chase。
+                let _ = self.worker_tx.send(WorkerCmd::PrepareNotes(model));
+                did_work = true;
+            }
+            NoteModelPlan::None => {}
         }
 
         did_work
@@ -111,12 +160,12 @@ impl AudioRenderer {
     pub(super) fn apply_command(
         &mut self,
         cmd: AudioCommand,
-        pending_reload: &mut Option<Arc<yinhe_core::YinModel>>,
-        pending_update_notes: &mut Option<Arc<yinhe_core::YinModel>>,
-        pending_automation_rebuild: &mut bool,
+        pending_notes: &mut PendingNoteModels,
     ) {
         match cmd {
             AudioCommand::LoadModel { model } => {
+                // 新文档取代同批更早的音符更新，不能再在后面把旧文档模型发给 worker。
+                pending_notes.on_load_model();
                 // 新的加载流程开始：音频重置为未就绪（音色库/采样/管线
                 // 全部就绪后由 mark_audio_ready 置回）。
                 self.state.sf.audio_ready.store(false, Ordering::Release);
@@ -136,7 +185,7 @@ impl AudioRenderer {
                 if self.engine.playback.midi_only_automation != midi_only {
                     self.engine.playback.midi_only_automation = midi_only;
                     // 用当前模型重建 cc_events；不移动播放位置。
-                    *pending_automation_rebuild = true;
+                    pending_notes.on_automation_rebuild();
                 }
             }
             AudioCommand::SetIgnoreVelocity { threshold } => {
@@ -144,15 +193,10 @@ impl AudioRenderer {
                 self.engine.synth.ignore_velocity = threshold;
             }
             AudioCommand::ReloadNotes { model } => {
-                // 全量重建优先于只更新音符 —— 丢弃 pending UpdateNotes
-                *pending_update_notes = None;
-                *pending_reload = Some(model);
+                pending_notes.on_reload(model);
             }
             AudioCommand::UpdateNotes { model } => {
-                // 只在没有 pending ReloadNotes 时记录（ReloadNotes 包含模型应用）
-                if pending_reload.is_none() {
-                    *pending_update_notes = Some(model);
-                }
+                pending_notes.on_update(model);
             }
             AudioCommand::SetSoundFonts { configs } => {
                 // 一次性清 ring（音色切换锚定听音位置，位置不移动）；
@@ -309,7 +353,7 @@ impl AudioRenderer {
                 self.engine.playback.automation_density = density.max(1);
                 // 若已加载模型，触发 worker 重建 cc_events
                 if self.engine.playback.yin_model.is_some() {
-                    *pending_automation_rebuild = true;
+                    pending_notes.on_automation_rebuild();
                 }
             }
             AudioCommand::SkipTracks { skip } => {
@@ -420,5 +464,106 @@ impl AudioRenderer {
             am_ms,
             midi_only,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NoteModelPlan, PendingNoteModels};
+    use std::sync::Arc;
+    use yinhe_core::YinModel;
+
+    fn model() -> Arc<YinModel> {
+        Arc::new(YinModel::default())
+    }
+
+    #[test]
+    fn update_after_reload_is_not_dropped() {
+        let old = model();
+        let new = model();
+        let mut pending = PendingNoteModels::default();
+        pending.on_reload(Arc::clone(&old));
+        pending.on_update(Arc::clone(&new));
+        match pending.take(None) {
+            NoteModelPlan::Full(m) => assert!(
+                Arc::ptr_eq(&m, &new),
+                "Reload 之后到达的 UpdateNotes 应作为最新模型全量重建"
+            ),
+            other => panic!(
+                "应规划全量重建，实际 {}",
+                match other {
+                    NoteModelPlan::None => "None",
+                    NoteModelPlan::Notes(_) => "Notes",
+                    NoteModelPlan::Full(_) => "Full",
+                }
+            ),
+        }
+    }
+
+    #[test]
+    fn reload_after_update_supersedes_older_update() {
+        let old = model();
+        let new = model();
+        let mut pending = PendingNoteModels::default();
+        pending.on_update(Arc::clone(&old));
+        pending.on_reload(Arc::clone(&new));
+        match pending.take(None) {
+            NoteModelPlan::Full(m) => assert!(Arc::ptr_eq(&m, &new)),
+            _ => panic!("应规划 Full"),
+        }
+    }
+
+    #[test]
+    fn consecutive_updates_use_latest_notes_only() {
+        let a = model();
+        let b = model();
+        let mut pending = PendingNoteModels::default();
+        pending.on_update(Arc::clone(&a));
+        pending.on_update(Arc::clone(&b));
+        match pending.take(None) {
+            NoteModelPlan::Notes(m) => assert!(Arc::ptr_eq(&m, &b)),
+            _ => panic!("应规划 Notes"),
+        }
+    }
+
+    #[test]
+    fn automation_rebuild_uses_newest_model_or_current() {
+        let update = model();
+        let mut pending = PendingNoteModels::default();
+        pending.on_automation_rebuild();
+        pending.on_update(Arc::clone(&update));
+        match pending.take(Some(&model())) {
+            NoteModelPlan::Full(m) => assert!(Arc::ptr_eq(&m, &update)),
+            _ => panic!("自动化重建应优先使用同批最新模型"),
+        }
+
+        let current = model();
+        let mut pending = PendingNoteModels::default();
+        pending.on_automation_rebuild();
+        match pending.take(Some(&current)) {
+            NoteModelPlan::Full(m) => assert!(Arc::ptr_eq(&m, &current)),
+            _ => panic!("无新模型时用当前模型重建"),
+        }
+    }
+
+    #[test]
+    fn load_model_discards_older_same_batch_model_commands() {
+        let old = model();
+        let new = model();
+        let mut pending = PendingNoteModels::default();
+        pending.on_update(Arc::clone(&old));
+        pending.on_reload(Arc::clone(&old));
+        pending.on_load_model();
+        assert!(
+            matches!(pending.take(None), NoteModelPlan::None),
+            "加载新文档后，同批更早的旧模型命令必须作废"
+        );
+
+        pending.on_load_model();
+        pending.on_update(Arc::clone(&new));
+        match pending.take(None) {
+            NoteModelPlan::Notes(m) => assert!(Arc::ptr_eq(&m, &new)),
+            _ => panic!("加载后的新文档更新应保留"),
+        }
     }
 }
