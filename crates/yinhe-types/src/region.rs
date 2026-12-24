@@ -6,7 +6,9 @@
 
 use std::cmp::Ordering;
 
-use yinhe_types::MAX_KEY;
+use serde::{Deserialize, Serialize};
+
+use crate::MAX_KEY;
 
 /// 逻辑坐标点：`(tick, key)`。
 pub type Pt = (f64, f64);
@@ -26,7 +28,7 @@ pub(crate) fn cubic(p0: Pt, c0: Pt, c1: Pt, p1: Pt, t: f64) -> Pt {
 }
 
 /// 路径锚点。位置为逻辑坐标；手柄为**相对锚点**的偏移，`None` 表示该侧无手柄。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
     pub tick: f64,
     pub key: f64,
@@ -77,7 +79,7 @@ impl Anchor {
 }
 
 /// 一条轮廓路径（区域语义下始终按闭合处理）。
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Contour {
     pub anchors: Vec<Anchor>,
     pub closed: bool,
@@ -300,7 +302,7 @@ fn append_segment_samples(pts: &mut Vec<Pt>, (p0, c0, c1, p1): (Pt, Pt, Pt, Pt),
 }
 
 /// MIRINAE 区域：一个或多个闭合轮廓，按非零环绕规则确定内部。
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Region {
     pub contours: Vec<Contour>,
 }

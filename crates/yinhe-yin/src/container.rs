@@ -1,7 +1,7 @@
 //! Container framing: header + length-prefixed sections.
 //!
-//! 固定 3 段（project.json / mapping.json / data）+ 3 个可选段
-//! （mixer / audio / cover，老文件没有，读取器按尾部剩余字节惰性识别）。
+//! 固定 3 段（project.json / mapping.json / data）+ 4 个可选段
+//! （mixer / audio / cover / regions，老文件没有，读取器按尾部剩余字节惰性识别）。
 
 use crate::error::YinError;
 use crate::{MAGIC, VERSION, version_readable};
@@ -17,25 +17,27 @@ pub(crate) struct Sections {
     pub audio: Option<Vec<u8>>,
     /// 可选第 6 段：工程最终封面（原始图片字节）。
     pub cover: Option<Vec<u8>>,
+    /// 可选第 7 段：永久 MIRINAE 区域对象（version u32 + zstd(postcard)）。
+    pub regions: Option<Vec<u8>>,
 }
 
 /// Pack header + sections into the final byte buffer.
 pub(crate) fn pack(sections: Sections) -> Vec<u8> {
     // 段序由位置隐含（无段 id）。任意可选段缺失但其后的段存在时，必须写
     // 长度为 0 的占位，否则读取侧会把后一段当作前一段。
-    let mixer_len = sections.mixer.as_ref().map_or(0, |m| 4 + m.len());
-    let audio_len = sections.audio.as_ref().map_or(0, |a| 4 + a.len());
-    let cover_len = sections.cover.as_ref().map_or(0, |c| 4 + c.len());
-    let has_audio_or_cover = sections.audio.is_some() || sections.cover.is_some();
-    let mixer_placeholder = if has_audio_or_cover && sections.mixer.is_none() {
-        4
-    } else {
-        0
-    };
-    let audio_placeholder = if sections.cover.is_some() && sections.audio.is_none() {
-        4
-    } else {
-        0
+    let tail = [
+        sections.mixer.as_ref(),
+        sections.audio.as_ref(),
+        sections.cover.as_ref(),
+        sections.regions.as_ref(),
+    ];
+    let last_optional = tail.iter().rposition(|s| s.is_some());
+    let tail_bytes: usize = match last_optional {
+        Some(last) => tail[..=last]
+            .iter()
+            .map(|s| 4 + s.map_or(0, |v| v.len()))
+            .sum(),
+        None => 0,
     };
     let total = 4
         + 2
@@ -45,11 +47,7 @@ pub(crate) fn pack(sections: Sections) -> Vec<u8> {
         + sections.mapping_json.len()
         + 4
         + sections.data.len()
-        + mixer_len
-        + mixer_placeholder
-        + audio_len
-        + audio_placeholder
-        + cover_len;
+        + tail_bytes;
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -59,21 +57,16 @@ pub(crate) fn pack(sections: Sections) -> Vec<u8> {
     out.extend_from_slice(&sections.mapping_json);
     out.extend_from_slice(&(sections.data.len() as u32).to_le_bytes());
     out.extend_from_slice(&sections.data);
-    if let Some(mixer) = &sections.mixer {
-        out.extend_from_slice(&(mixer.len() as u32).to_le_bytes());
-        out.extend_from_slice(mixer);
-    } else if mixer_placeholder > 0 {
-        out.extend_from_slice(&0u32.to_le_bytes());
-    }
-    if let Some(audio) = &sections.audio {
-        out.extend_from_slice(&(audio.len() as u32).to_le_bytes());
-        out.extend_from_slice(audio);
-    } else if audio_placeholder > 0 {
-        out.extend_from_slice(&0u32.to_le_bytes());
-    }
-    if let Some(cover) = &sections.cover {
-        out.extend_from_slice(&(cover.len() as u32).to_le_bytes());
-        out.extend_from_slice(cover);
+    if let Some(last) = last_optional {
+        for slot in &tail[..=last] {
+            match slot {
+                Some(payload) => {
+                    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                    out.extend_from_slice(payload);
+                }
+                None => out.extend_from_slice(&0u32.to_le_bytes()),
+            }
+        }
     }
     out
 }
@@ -142,6 +135,22 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             Ok(v) => Some(v),
             Err(e) => {
                 tracing::warn!("封面段损坏/被截断，忽略：{e}");
+                optional_damaged = true;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    // 可选第 7 段：封面段之后还有字节 → MIRINAE 区域段。
+    let regions = if !optional_damaged && cur.pos < bytes.len() {
+        match cur
+            .read_u32()
+            .and_then(|len| cur.take(len as usize).map(|b| b.to_vec()))
+        {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::warn!("MIRINAE 区域段损坏/被截断，忽略：{e}");
                 None
             }
         }
@@ -157,6 +166,7 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             mixer,
             audio,
             cover,
+            regions,
         },
     ))
 }
@@ -203,6 +213,7 @@ mod tests {
             mixer,
             audio: None,
             cover: None,
+            regions: None,
         })
     }
 

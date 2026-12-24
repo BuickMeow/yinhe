@@ -1,6 +1,6 @@
 //! YinModel + TrackData + ConductorData + ProjectMeta + rebuild logic.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -10,8 +10,8 @@ use crate::clip::Clip;
 use crate::events::NoteEvent;
 use crate::tempo_map::{TempoMap, TempoSegment, mpq_from_bpm, recompute_tempo_start_times};
 use yinhe_types::{
-    ApGroupId, AutomationLane, AutomationTarget, KEY_COUNT, LogicalChannelId, NoteBucket, PcEvent,
-    RackId,
+    ApGroupId, AutomationLane, AutomationTarget, KEY_COUNT, LogicalChannelId, MirinaeRegion,
+    NoteBucket, PcEvent, RackId, RegionId,
 };
 
 // =========================================================
@@ -944,6 +944,12 @@ pub struct YinModel {
     /// 编辑时调 `alloc_automation_id()`，加载后由
     /// [`YinModel::renumber_automation_ids`] 统一分配（id 不落盘）。
     pub next_automation_id: u32,
+
+    /// 永久 MIRINAE 区域对象（按独立 RegionId 索引）。
+    /// 未栅格化时它是权威几何数据；普通 Note 结构不增加区域字段。
+    pub regions: BTreeMap<RegionId, MirinaeRegion>,
+    /// 全局 MIRINAE 区域 id 发号器（0 保留哨兵，实际从 1 开始）。
+    pub next_region_id: u32,
 }
 
 impl Default for YinModel {
@@ -975,6 +981,8 @@ impl Default for YinModel {
             audio_sources: Vec::new(),
             next_audio_clip_id: 1,
             next_automation_id: 1,
+            regions: BTreeMap::new(),
+            next_region_id: 1,
         }
     }
 }
@@ -1546,6 +1554,49 @@ impl YinModel {
         let id = self.next_automation_id.max(1);
         self.next_automation_id = id.wrapping_add(1);
         id
+    }
+
+    /// 分配一个新的 MIRINAE 区域 id；耗尽时返回 None（禁止回绕）。
+    pub fn alloc_region_id(&mut self) -> Option<RegionId> {
+        let id = self.next_region_id.max(1);
+        let next = id.checked_add(1)?;
+        self.next_region_id = next;
+        Some(RegionId(id))
+    }
+
+    pub fn region(&self, id: RegionId) -> Option<&MirinaeRegion> {
+        self.regions.get(&id)
+    }
+
+    pub fn region_mut(&mut self, id: RegionId) -> Option<&mut MirinaeRegion> {
+        self.regions.get_mut(&id)
+    }
+
+    pub fn insert_region(&mut self, region: MirinaeRegion) -> bool {
+        if region.id == RegionId::UNASSIGNED || self.regions.contains_key(&region.id) {
+            return false;
+        }
+        if region.id.0 >= self.next_region_id {
+            self.next_region_id = region.id.0.saturating_add(1).max(1);
+        }
+        self.regions.insert(region.id, region);
+        true
+    }
+
+    pub fn remove_region(&mut self, id: RegionId) -> Option<MirinaeRegion> {
+        self.regions.remove(&id)
+    }
+
+    pub fn regions_in_track(&self, track: u16) -> impl Iterator<Item = &MirinaeRegion> {
+        self.regions
+            .values()
+            .filter(move |region| region.track == track)
+    }
+
+    /// 加载后按现有区域最大 id 推进发号器，保持会话内身份稳定。
+    pub fn sync_next_region_id(&mut self) {
+        let max = self.regions.keys().map(|id| id.0).max().unwrap_or(0);
+        self.next_region_id = max.saturating_add(1).max(1);
     }
 
     /// 加载后统一为自动化事件发号（conductor tempo + 每轨每条 lane）。
@@ -3066,6 +3117,33 @@ mod tests {
         assert_eq!(rpn0.events.len(), 2);
         assert!((rpn0.events[0].value * 16383.0 - (12u16 << 7) as f32).abs() < 1.0);
         assert!((rpn0.events[1].value * 16383.0 - (24u16 << 7) as f32).abs() < 1.0);
+    }
+
+    #[test]
+    fn region_ids_allocate_monotonically_and_sync_from_loaded_regions() {
+        let mut m = YinModel::default();
+        assert_eq!(m.alloc_region_id(), Some(yinhe_types::RegionId(1)));
+        assert_eq!(m.alloc_region_id(), Some(yinhe_types::RegionId(2)));
+        let geometry = yinhe_types::Region::swept_line((0.0, 60.0), (480.0, 62.0), 120.0);
+        let region = yinhe_types::MirinaeRegion::new(yinhe_types::RegionId(9), 0, geometry, 100);
+        assert!(m.insert_region(region.clone()));
+        assert!(!m.insert_region(region.clone()), "重复 id 应拒绝");
+        assert_eq!(m.next_region_id, 10);
+        let mut loaded = YinModel::default();
+        loaded.regions.insert(yinhe_types::RegionId(42), region);
+        loaded.sync_next_region_id();
+        assert_eq!(loaded.next_region_id, 43);
+        assert_eq!(loaded.regions_in_track(0).count(), 1);
+    }
+
+    #[test]
+    fn region_id_allocator_does_not_wrap_when_exhausted() {
+        let mut m = YinModel {
+            next_region_id: u32::MAX,
+            ..Default::default()
+        };
+        assert_eq!(m.alloc_region_id(), None);
+        assert_eq!(m.next_region_id, u32::MAX);
     }
 }
 

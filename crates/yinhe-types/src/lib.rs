@@ -10,6 +10,7 @@ mod hash;
 pub mod hidden_notes;
 mod log_zoom;
 pub mod metadata;
+pub mod mirinae;
 mod mixer_node;
 mod mute_group;
 mod note;
@@ -21,6 +22,8 @@ pub mod pc_event;
 pub mod piano_roll_view;
 pub mod pitch_layout;
 pub mod polyphony;
+pub mod region;
+pub mod region_edit;
 mod source;
 pub mod synth;
 pub mod synth_params;
@@ -45,6 +48,7 @@ pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
 pub use hash::*;
 pub use hidden_notes::{HiddenFilter, HiddenNotes, HiddenNotesBuilder};
 pub use metadata::{ChordEvent, KeySigEvent, LyricsEvent, MarkerEvent, ScaleType, from_midi_sf_mi};
+pub use mirinae::{MIRINAE_GENERATOR_VERSION, MirinaeRegion, RegionId};
 pub use mixer_node::{
     ApChannelId, ApGroupId, AutomationOwner, ChannelId, ChannelSource, LogicalChannelId,
     RACK_COUNT, RackId, RackOutputMode, TRACK_LC_BASE,
@@ -63,6 +67,8 @@ pub use pitch_layout::{
 pub use polyphony::{
     DEFAULT_KEY_VOICE_LIMIT, DEFAULT_MAX_VOICES, GlobalVoiceLimit, PolyphonyConfig, PolyphonyLimits,
 };
+pub use region::{Anchor, Contour, Pt, Region};
+pub use region_edit::EdgeLink;
 pub use source::NoteSource;
 pub use synth::Interpolation;
 pub use synth_params::{

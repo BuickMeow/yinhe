@@ -50,6 +50,7 @@
 //! v11：自动化目标统一为 MIDI 原生类型（PitchBend / Rpn / CC）；
 //! RPN0（PB Sensitivity）改存 14-bit 原始值（MSB 半音 + LSB 音分）。
 //! 读取 v10 时在加载阶段自动迁移旧 `ChannelInstrument` 参数 lane 与旧值域。
+//! v12：新增可选第 7 段保存永久 MIRINAE 区域对象；旧 v10/v11 工程无该段正常读取。
 
 mod audio_section;
 mod codec;
@@ -59,6 +60,7 @@ mod data_section;
 mod error;
 mod io;
 mod mapping;
+mod mirinae_section;
 mod mixer_section;
 mod progress;
 mod project_meta;
@@ -75,7 +77,7 @@ pub use progress::{YinProgress, YinProgressStage};
 pub use project_meta::{ProjectFile, SfChannelOverride, SfEntryJson};
 
 pub const MAGIC: &[u8; 4] = b"YINH";
-pub const VERSION: u16 = 11;
+pub const VERSION: u16 = 12;
 /// 支持读取的最旧格式版本；更旧版本（v1-v9）不支持。
 pub(crate) const MIN_READABLE_VERSION: u16 = 10;
 

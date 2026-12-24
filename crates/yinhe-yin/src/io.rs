@@ -22,6 +22,9 @@ use crate::data_section::{
 };
 use crate::error::{YinError, invalid_data};
 use crate::mapping::MappingFile;
+use crate::mirinae_section::{
+    apply_mirinae_payload, decode_mirinae_section, encode_mirinae_section,
+};
 use crate::mixer_section::{decode_mixer_section, encode_mixer_section};
 use crate::progress::YinProgress;
 use crate::project_meta::{ProjectFile, SfChannelOverride};
@@ -254,6 +257,7 @@ fn save_yin_bytes_with_files_inner(
         .cover
         .as_ref()
         .map(crate::cover_section::encode_cover_section);
+    let regions = encode_mirinae_section(model, model.meta.compression_level)?;
     let bytes = pack(Sections {
         project_json,
         mapping_json,
@@ -261,6 +265,7 @@ fn save_yin_bytes_with_files_inner(
         mixer,
         audio,
         cover,
+        regions,
     });
     // 编码/压缩的临时缓冲已释放，把空闲页归还 OS（1.64 亿音符可降 RSS ~1GB）。
     yinhe_memtrace::purge_free_pages();
@@ -341,6 +346,7 @@ fn load_yin_bytes_inner(
         .as_deref()
         .map(decode_audio_section)
         .unwrap_or_default();
+    let mirinae_payload = sections.regions.as_deref().and_then(decode_mirinae_section);
 
     let mut project: ProjectFile = serde_json::from_slice(&sections.project_json)?;
     project.cover = sections
@@ -471,9 +477,13 @@ fn load_yin_bytes_inner(
             fraction: done as f32 / total_notes.max(1) as f32,
         });
     });
+    if let Some(payload) = mirinae_payload {
+        apply_mirinae_payload(&mut model, payload);
+    }
     // v10 → v11：旧内置 ChannelInstrument 参数 lane 收敛为原生 MIDI target，
     // RPN/NRPN 参数号改为标准 14-bit 编码，并把旧 RPN0 半音值域重编码为 14-bit。
-    if version < crate::VERSION {
+    // 仅 v10 需要迁移；v11/v12 已是新编码，不能重复迁移。
+    if version == 10 {
         model.migrate_v10_automation_targets();
     }
     // 自动化事件 id 不落盘：加载后统一发号（会话内身份，选择集/undo 用）。
@@ -587,6 +597,7 @@ mod tests {
             mixer: None,
             audio: None,
             cover: None,
+            regions: None,
         });
         let dir = std::env::temp_dir().join(format!(
             "yinhe-io-meta-{}-{:?}",

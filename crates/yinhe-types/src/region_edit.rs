@@ -3,6 +3,8 @@
 //! 几何数据仍然是 [`crate::region::Region`]，这里只保存快速绘制时建立的
 //! “主线 / 跟随边”对应关系。约束不进入工程格式，确认生成后随草稿释放。
 
+use serde::{Deserialize, Serialize};
+
 use crate::region::{Contour, Pt};
 
 /// 一对方向对应的主线段与跟随段。
@@ -11,7 +13,7 @@ use crate::region::{Contour, Pt};
 /// seg 2 是从终点侧回到起点侧）；`offsets[i]` 是**对齐方向**下跟随段
 /// 第 i 个控制点相对主线段第 i 个控制点的偏移。保留每个控制点的偏移，
 /// 可以在独立修改一条边后仍保留相对形变。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EdgeLink {
     pub main_seg: usize,
     pub follower_seg: usize,

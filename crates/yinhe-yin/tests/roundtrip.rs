@@ -1249,6 +1249,67 @@ fn midi_clips_roundtrip() {
     assert_eq!(loaded.next_clip_id, m.next_clip_id);
 }
 
+/// MIRINAE 永久区域随 .yin 可选第 7 段往返，几何、联动、轨道、力度与发号器保持一致。
+#[test]
+fn mirinae_regions_roundtrip_without_notes() {
+    use yinhe_types::region::Region;
+    use yinhe_types::region_edit::quick_link;
+    use yinhe_types::{MirinaeRegion, RegionId, RegionId as Id};
+
+    let mut model = YinModel::default();
+    let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    let links = geometry
+        .primary_contour()
+        .and_then(quick_link)
+        .into_iter()
+        .collect();
+    let mut region = MirinaeRegion::new(Id(7), 2, geometry, 100);
+    region.links = links;
+    model.regions.insert(RegionId(7), region.clone());
+    model.sync_next_region_id();
+
+    let bytes = save_yin_bytes(&model).expect("save");
+    let loaded = load_yin_bytes(&bytes).expect("load");
+    assert_eq!(loaded.regions.len(), 1);
+    assert_eq!(loaded.region(RegionId(7)), Some(&region));
+    assert_eq!(loaded.next_region_id, 8);
+    assert_eq!(loaded.note_count, 0, "区域不物化成普通音符");
+}
+
+/// 旧 v11 文件没有区域段仍可读取，且不会再次执行 v10 自动化迁移。
+#[test]
+fn v11_file_without_regions_still_loads() {
+    let mut m = build_complex_model();
+    // 保存为当前 v12 后把版本头改回 11；无区域时布局与旧文件一致。
+    m.regions.clear();
+    let mut bytes = save_yin_bytes(&m).expect("save");
+    bytes[4..6].copy_from_slice(&11u16.to_le_bytes());
+    let loaded = load_yin_bytes(&bytes).expect("v11 应可读");
+    assert!(loaded.regions.is_empty());
+    let lead = &loaded.tracks[0];
+    assert!(
+        lead.automation_lanes
+            .iter()
+            .all(|l| !matches!(l.target, AutomationTarget::Param { .. })),
+        "v11 不应重复执行 v10 迁移"
+    );
+}
+
+/// 截断区域段不阻断工程本体加载。
+#[test]
+fn truncated_regions_section_does_not_break_load() {
+    let mut model = YinModel::default();
+    let geometry = yinhe_types::Region::swept_line((0.0, 60.0), (240.0, 62.0), 120.0);
+    model.regions.insert(
+        yinhe_types::RegionId(3),
+        yinhe_types::MirinaeRegion::new(yinhe_types::RegionId(3), 0, geometry, 90),
+    );
+    let mut bytes = save_yin_bytes(&model).expect("save");
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    let loaded = load_yin_bytes(&bytes).expect("区域段截断仍应读出工程");
+    assert_eq!(loaded.regions.len(), 1);
+}
+
 #[test]
 fn save_replaces_existing_file_atomically() {
     let dir = tempfile::tempdir().unwrap();
