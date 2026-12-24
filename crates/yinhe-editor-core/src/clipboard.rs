@@ -18,7 +18,7 @@ pub enum NotesClipboardData {
     /// 同实例复制：模型结构共享快照 + 选区，O(1) 且延迟查询。
     Snapshot {
         snapshot: Arc<YinModel>,
-        selection: Selection,
+        selection: Box<Selection>,
     },
     /// 从系统剪贴板文件加载的外来数据（已物化）。
     Materialized(Vec<(Note, u8)>),
@@ -39,7 +39,7 @@ impl NotesClipboard {
         Self {
             data: NotesClipboardData::Snapshot {
                 snapshot,
-                selection,
+                selection: Box::new(selection),
             },
             source_ppq,
         }
@@ -59,7 +59,7 @@ impl NotesClipboard {
             NotesClipboardData::Snapshot {
                 snapshot,
                 selection,
-            } => crate::batch_ops::collect_selected(snapshot, selection),
+            } => crate::batch_ops::collect_selected(snapshot, selection.as_ref()),
             NotesClipboardData::Materialized(notes) => notes.clone(),
         }
     }

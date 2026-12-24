@@ -312,6 +312,15 @@ impl Region {
         self.contours.iter().all(Contour::is_empty)
     }
 
+    /// 区域几何起点：主轮廓第一个锚点 `(tick, key)`。
+    /// 用于对象框选/命中判定，不依赖派生音符。
+    pub fn start_point(&self) -> Option<Pt> {
+        self.contours
+            .first()
+            .and_then(|c| c.anchors.first())
+            .map(|a| (a.tick, a.key))
+    }
+
     pub fn primary_contour(&self) -> Option<&Contour> {
         self.contours.first()
     }

@@ -13,10 +13,12 @@
 //! 成员位图 1 bit/音符（1 亿 ≈ 12.5MB），远低于旧的 `HashSet` (800MB)。
 //! 属性筛选 `filter` 始终是动态谓词，叠加在矩形/成员判定之上。
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use yinhe_types::{
     AutomationEvent, AutomationTarget, HiddenFilter, KeySet, MAX_KEY, Note, NoteSource, PitchShift,
+    RegionId,
 };
 
 use crate::NoteBitset;
@@ -148,6 +150,9 @@ pub struct Selection {
     automation_members: Option<NoteBitset>,
     /// `rects[..materialized_automation_rects]` 已采样进自动化成员位图。
     materialized_automation_rects: usize,
+    /// MIRINAE 区域对象显式成员（RegionId 独立空间，始终是显式集合）。
+    /// 不使用派生音符 id 反推区域，框选时按区域起点与 RegionId 物化。
+    region_members: BTreeSet<RegionId>,
 }
 
 impl Selection {
@@ -162,6 +167,7 @@ impl Selection {
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
+        self.region_members.clear();
         self.key_filter = None;
     }
 
@@ -176,6 +182,7 @@ impl Selection {
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
+        self.region_members.clear();
     }
 
     /// 同步当前 PR 视图可编辑键集合（`None` = 不限制）。
@@ -243,6 +250,54 @@ impl Selection {
     /// 是否处于成员态（框选物化后）。
     pub fn has_explicit_members(&self) -> bool {
         self.members.is_some()
+    }
+
+    /// 是否选中了任何对象（音符矩形/成员或区域对象）。
+    pub fn has_any_object(&self) -> bool {
+        !self.rects.is_empty() || !self.region_members.is_empty()
+    }
+
+    /// 显式选中的 MIRINAE 区域集合（RegionId 升序）。
+    pub fn region_members(&self) -> &BTreeSet<RegionId> {
+        &self.region_members
+    }
+
+    pub fn has_region_members(&self) -> bool {
+        !self.region_members.is_empty()
+    }
+
+    pub fn region_members_contains(&self, id: RegionId) -> bool {
+        self.region_members.contains(&id)
+    }
+
+    pub fn region_member_count(&self) -> usize {
+        self.region_members.len()
+    }
+
+    /// 用给定 RegionId 集合替换显式区域选择。
+    pub fn set_region_members(&mut self, ids: impl IntoIterator<Item = RegionId>) {
+        self.region_members = ids.into_iter().collect();
+    }
+
+    pub fn add_region_members(&mut self, ids: impl IntoIterator<Item = RegionId>) {
+        self.region_members.extend(ids);
+    }
+
+    pub fn remove_region_members(&mut self, ids: impl IntoIterator<Item = RegionId>) {
+        for id in ids {
+            self.region_members.remove(&id);
+        }
+    }
+
+    pub fn toggle_region_member(&mut self, id: RegionId) {
+        if !self.region_members.remove(&id) {
+            self.region_members.insert(id);
+        }
+    }
+
+    /// 清除区域对象选择（不影响音符选区）。
+    pub fn clear_region_selection(&mut self) {
+        self.region_members.clear();
     }
 
     /// 清除自动化锚点选择（“仅选择音符”用），不影响音符选区与筛选器。
@@ -412,6 +467,7 @@ impl Selection {
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
+        self.region_members.clear();
     }
 
     /// 是否处于自动化成员态（AR 框选物化后）。
@@ -535,6 +591,7 @@ impl Selection {
             .as_ref()
             .map(NoteBitset::state_hash)
             .hash(&mut h);
+        self.region_members.hash(&mut h);
         h.finish()
     }
 

@@ -35,6 +35,7 @@ pub mod mirinae_edit;
 pub mod note_edit;
 pub mod note_pencil;
 pub mod rack_edit;
+pub mod region_objects;
 pub mod selection;
 pub mod track_meta_edit;
 pub mod track_ops;

@@ -113,10 +113,10 @@ pub fn write_notes(path: &Path, clipboard: &NotesClipboard) -> io::Result<()> {
             snapshot,
             selection,
         } => {
-            let count = count_selected(snapshot, selection);
+            let count = count_selected(snapshot, selection.as_ref());
             w.write_all(&count.to_le_bytes())?;
             let mut result = Ok(());
-            crate::batch_ops::for_each_selected(snapshot, selection, |note, key| {
+            crate::batch_ops::for_each_selected(snapshot, selection.as_ref(), |note, key| {
                 if result.is_ok() {
                     result = write_note(&mut w, note, key);
                 }
