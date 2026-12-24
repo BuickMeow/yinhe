@@ -392,10 +392,10 @@ pub fn commit_move(
 /// 铅笔精调选择提交：松手时以最后一次真实命中的音符为准。
 pub fn commit_pick(s: &mut RenderScene, x: f32, y: f32) -> bool {
     let geom = PrGeom::new(&s.pr_view);
-    let Some((track, start, end, key, _, _id)) = hit_note(s, &geom, x, y) else {
+    let Some((track, start, end, key, _, id)) = hit_note(s, &geom, x, y) else {
         return false;
     };
-    select_note(s, track, start, end, key);
+    select_note_by_id(s, track, start, end, key, id);
     after_selection_change(s);
     true
 }
@@ -534,7 +534,7 @@ pub fn commit_note_move(
         if PENCIL_PICK_ENABLED && matches!(s.tool, Tool::Pencil) {
             let new_key = (i32::from(d.key) + dk).clamp(0, 255) as u8;
             let new_end = new_start.saturating_add(d.end_tick.saturating_sub(d.start_tick));
-            select_note(s, d.track, new_start, new_end, new_key);
+            select_note_by_id(s, d.track, new_start, new_end, new_key, d.note_id);
         }
         return after_edit(s);
     }

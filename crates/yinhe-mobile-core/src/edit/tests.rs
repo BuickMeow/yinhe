@@ -187,6 +187,60 @@ fn note_move_snaps_start_to_absolute_grid() {
     assert_eq!(start, 6);
 }
 
+/// 同轨同起点同音高重叠音：预览力度与单选必须按稳定 id 命中目标那颗。
+#[test]
+fn duplicate_position_notes_lookup_and_select_by_id() {
+    use yinhe_core::NoteEvent;
+
+    let mut doc = yinhe_editor_core::Document::empty();
+    doc.add_note(
+        1,
+        NoteEvent {
+            id: 0,
+            key: 60,
+            start_tick: 100,
+            end_tick: 200,
+            velocity: 20,
+        },
+    )
+    .unwrap();
+    doc.add_note(
+        1,
+        NoteEvent {
+            id: 0,
+            key: 60,
+            start_tick: 100,
+            end_tick: 200,
+            velocity: 110,
+        },
+    )
+    .unwrap();
+    let ids: Vec<(u32, u8)> = doc.data.model.notes[60]
+        .iter()
+        .map(|n| (n.id, n.velocity))
+        .collect();
+    let (first_id, first_vel) = ids.iter().find(|(_, v)| *v == 20).copied().unwrap();
+    let (second_id, second_vel) = ids.iter().find(|(_, v)| *v == 110).copied().unwrap();
+    let mut s = RenderScene {
+        num_tracks: doc.data.model.tracks.len(),
+        document: Some(doc),
+        ..Default::default()
+    };
+    assert_eq!(
+        note_velocity_by_id(&s, 1, 100, 60, first_id),
+        Some(first_vel)
+    );
+    assert_eq!(
+        note_velocity_by_id(&s, 1, 100, 60, second_id),
+        Some(second_vel)
+    );
+    select_note_by_id(&mut s, 1, 100, 200, 60, second_id);
+    let selected = &s.document.as_ref().unwrap().edit.selected;
+    assert!(selected.members_contains(second_id));
+    assert!(!selected.members_contains(first_id));
+    assert_eq!(selected.explicit_member_count(), Some(1));
+}
+
 /// Conductor（Master）轨使用橡皮时没有写入目标，不能退化为擦全轨。
 #[test]
 fn pr_eraser_on_conductor_does_not_delete_other_tracks() {

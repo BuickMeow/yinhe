@@ -383,7 +383,7 @@ pub fn begin_note_resize(x: f32, y: f32) -> i32 {
     d.drag_hidden = Some(std::sync::Arc::new(yinhe_types::HiddenNotes::single(
         id, key,
     )));
-    if let Some(velocity) = note_velocity(&s, track, start_tick, key) {
+    if let Some(velocity) = note_velocity_by_id(&s, track, start_tick, key, id) {
         preview_note(
             &s,
             track,
@@ -542,7 +542,7 @@ pub fn begin_note_move(x: f32, y: f32) -> i32 {
     d.drag_hidden = Some(std::sync::Arc::new(yinhe_types::HiddenNotes::single(
         id, key,
     )));
-    if let Some(velocity) = note_velocity(&s, track, start_tick, key) {
+    if let Some(velocity) = note_velocity_by_id(&s, track, start_tick, key, id) {
         preview_note(
             &s,
             track,
@@ -656,8 +656,8 @@ fn tap_note_impl(x: f32, y: f32, delete_on_hit: bool, add_on_empty: bool) -> i32
         .map(|d| d.edit.pr_visible())
         .unwrap_or_default();
     let only = s.display_track;
-    // 命中：同一个 key 上，起点 <= tick < 终点，且轨道可见。
-    let mut hit: Option<(u16, u32, u32)> = None;
+    // 命中：同一个 key 上，起点 <= tick < 终点，且轨道可见。保留稳定 id。
+    let mut hit: Option<(u16, u32, u32, u32)> = None;
     if let Some(doc) = s.document.as_ref() {
         for n in doc.data.model.key_notes_in_range(key, tick, tick + 1) {
             if n.start_tick <= tick
@@ -665,7 +665,7 @@ fn tap_note_impl(x: f32, y: f32, delete_on_hit: bool, add_on_empty: bool) -> i32
                 && visible.get(n.track as usize).copied().unwrap_or(true)
                 && only.is_none_or(|o| o == n.track as usize)
             {
-                hit = Some((n.track, n.start_tick, n.end_tick));
+                hit = Some((n.track, n.start_tick, n.end_tick, n.id));
                 break;
             }
         }
@@ -674,10 +674,10 @@ fn tap_note_impl(x: f32, y: f32, delete_on_hit: bool, add_on_empty: bool) -> i32
         return 0;
     }
     // 绘制工具单击已有音符：选中它，不删除。删除统一交给橡皮。
-    if let Some((track, note_start, note_end)) = hit
+    if let Some((track, note_start, note_end, id)) = hit
         && !delete_on_hit
     {
-        select_note(&mut s, track, note_start, note_end, key);
+        select_note_by_id(&mut s, track, note_start, note_end, key, id);
         after_selection_change(&mut s);
         return 1;
     }
@@ -687,10 +687,11 @@ fn tap_note_impl(x: f32, y: f32, delete_on_hit: bool, add_on_empty: bool) -> i32
             return 0;
         };
         let before = doc.capture_snapshot();
-        if let Some((track, note_start, _)) = hit {
-            doc.delete_notes(&[(track, note_start, key)]).map(|action| {
-                doc.push_undo(action, "undo.delete_note", before);
-            })
+        if let Some((track, note_start, _, id)) = hit {
+            doc.delete_note_by_id(key, note_start, track, id)
+                .map(|action| {
+                    doc.push_undo(action, "undo.delete_note", before);
+                })
         } else {
             let Some(track) = write else {
                 return 0;
@@ -1027,7 +1028,7 @@ pub fn begin_pr(d: &mut DragState, s: &mut RenderScene, x: f32, y: f32, tool: To
                     id, key,
                 )));
                 d.preview_last_dk = 0;
-                if let Some(velocity) = note_velocity(s, track, start, key) {
+                if let Some(velocity) = note_velocity_by_id(s, track, start, key, id) {
                     preview_note(s, track, key, velocity, start, end.saturating_sub(start));
                 }
                 return;

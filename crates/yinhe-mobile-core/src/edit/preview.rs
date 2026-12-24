@@ -255,40 +255,42 @@ pub fn preview_note(
     );
 }
 
-pub fn note_velocity(s: &RenderScene, track: u16, start_tick: u32, key: u8) -> Option<u8> {
+/// 按 id 读取音符力度；同轨同起点同音高的重叠音不能按三元组取首条。
+pub fn note_velocity_by_id(
+    s: &RenderScene,
+    track: u16,
+    start_tick: u32,
+    key: u8,
+    id: u32,
+) -> Option<u8> {
     let doc = s.document.as_ref()?;
     doc.data
         .model
         .key_notes_in_range(key, start_tick, start_tick.saturating_add(1))
-        .find(|n| n.track == track && n.start_tick == start_tick)
+        .find(|n| n.track == track && n.start_tick == start_tick && n.id == id)
         .map(|n| n.velocity)
 }
 
-/// 精确匹配 `(track, start, end, key)` 的音符。
-pub fn note_at_bounds(
-    s: &RenderScene,
+/// 按稳定 id 把单个音符设为唯一选中：选区矩形覆盖该音符，成员位图只含它。
+///
+/// 成员位图保证同起点重叠音符不会被一起带走；按 id 定位也避免同边界双音选错。
+pub fn select_note_by_id(
+    s: &mut RenderScene,
     track: u16,
     start_tick: u32,
     end_tick: u32,
     key: u8,
-) -> Option<yinhe_types::Note> {
-    let doc = s.document.as_ref()?;
-    doc.data
-        .model
-        .key_notes_in_range(key, start_tick, start_tick.saturating_add(1))
-        .find(|n| n.track == track && n.start_tick == start_tick && n.end_tick == end_tick)
-        .copied()
-}
-
-/// 把单个音符设为唯一选中：选区矩形覆盖该音符，但成员位图只含它的 id，
-/// 避免 gate 内其他起点被矩形顺带选中。
-pub fn select_note(s: &mut RenderScene, track: u16, start_tick: u32, end_tick: u32, key: u8) {
-    let Some(note) = note_at_bounds(s, track, start_tick, end_tick, key) else {
-        return;
-    };
+    id: u32,
+) {
     let Some(doc) = s.document.as_mut() else {
         return;
     };
+    let exists = doc.data.model.notes[key as usize]
+        .range(start_tick, start_tick.saturating_add(1))
+        .any(|n| n.track == track && n.start_tick == start_tick && n.id == id);
+    if !exists {
+        return;
+    }
     let end = end_tick.max(start_tick.saturating_add(1));
     doc.edit.selected.clear();
     doc.edit.sel_rect.clear();
@@ -298,7 +300,7 @@ pub fn select_note(s: &mut RenderScene, track: u16, start_tick: u32, end_tick: u
     doc.edit
         .selected
         .add_rect_track(start_tick, end, key, key, track, track);
-    doc.edit.selected.set_members([note.id]);
+    doc.edit.selected.set_members([id]);
 }
 
 /// 把移动后的音符转成试听参数（预览与拖动扫描共用同一规则）。
@@ -974,7 +976,7 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                     d.drag_hidden = Some(std::sync::Arc::new(yinhe_types::HiddenNotes::single(
                         id, key,
                     )));
-                    if let Some(velocity) = note_velocity(s, track, start, key) {
+                    if let Some(velocity) = note_velocity_by_id(s, track, start, key, id) {
                         preview_note(s, track, key, velocity, start, end.saturating_sub(start));
                     }
                 }
@@ -1162,7 +1164,9 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
             }
             if dk != d.preview_last_dk {
                 d.preview_last_dk = dk;
-                if let Some(velocity) = note_velocity(s, d.track, d.start_tick, d.key) {
+                if let Some(velocity) =
+                    note_velocity_by_id(s, d.track, d.start_tick, d.key, d.note_id)
+                {
                     preview_note(s, d.track, new_key, velocity, new_start, len);
                 }
             }
