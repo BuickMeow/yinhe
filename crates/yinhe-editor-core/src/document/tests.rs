@@ -665,16 +665,18 @@ fn arrange_duplicate_preserves_originals_and_offsets_copy() {
     assert_eq!(copy[0].end_tick, 960);
     assert_ne!(copy[0].id, orig[0].id, "副本应分配新 id");
 
-    // 原自动化事件保留，副本偏移 +480（同轨追加到同一 lane）
+    // 原自动化事件保留，副本偏移 +480（同轨合并到唯一 tick）：
+    // 原件 tick480 value80 与副本首事件 tick480 value64 冲突取较大值 80，
+    // 副本第二个事件 tick960 保留。
     let lane = &doc.model().tracks[1].automation_lanes[0];
-    assert_eq!(lane.events.len(), 4, "原 2 个 + 副本 2 个");
+    assert_eq!(lane.events.len(), 3, "原 2 个 + 副本 1 个（480 冲突合并）");
     assert_eq!(lane.events[0].tick, 0);
     assert_eq!(lane.events[1].tick, 480);
-    assert_eq!(
-        lane.events[2].tick, 480,
-        "副本第一个事件（与原件同 tick 边界）"
+    assert!(
+        (lane.events[1].value - 80.0).abs() < 1e-6,
+        "同 tick 冲突保留较大值"
     );
-    assert_eq!(lane.events[3].tick, 960, "副本第二个事件");
+    assert_eq!(lane.events[2].tick, 960, "副本第二个事件");
 
     // 选区跟随副本
     assert_eq!(doc.edit.selected.rects.len(), 1);
