@@ -666,6 +666,9 @@ pub fn commit_erase(
     let ppq = s.ppq;
     let interval = q.tick_interval(ppq).max(1);
     let write = write_track(s);
+    if view_mode == ViewMode::Pianoroll && write.is_none() {
+        return None;
+    }
     let geom_pr = PrGeom::new(&s.pr_view);
     let geom_ar = ArGeom::new(&s.arr_view);
     let snap = scene::SnapCtx::new(s);
@@ -681,10 +684,8 @@ pub fn commit_erase(
             let ka = geom_pr.y_to_key(d.y0.max(y));
             let kb = geom_pr.y_to_key(d.y0.min(y));
             let (klo, khi) = (ka.min(kb), ka.max(kb));
-            let (tr_lo, tr_hi) = match write {
-                Some(t) => (t as u16, t as u16),
-                None => (0, num_tracks.saturating_sub(1) as u16),
-            };
+            let w = write?;
+            let (tr_lo, tr_hi) = (w as u16, w as u16);
             let doc = s.document.as_mut()?;
             {
                 let Document { edit, .. } = doc;

@@ -1053,6 +1053,9 @@ pub fn begin_pr(d: &mut DragState, s: &mut RenderScene, x: f32, y: f32, tool: To
             }
         }
         Tool::Eraser => {
+            if write_track(s).is_none() {
+                return;
+            }
             d.kind = kind::ERASE;
             d.drag_hidden = Some(std::sync::Arc::new(yinhe_types::HiddenNotes::default()));
             d.anchor_tick = anchor_tick;

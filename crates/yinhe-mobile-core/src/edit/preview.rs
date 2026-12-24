@@ -163,6 +163,12 @@ pub fn build_erase_preview(s: &mut RenderScene, d: &DragState, x: f32, y: f32) {
         s.preview.clear();
         return;
     };
+    // PR 橡皮只允许擦当前写入轨；Conductor/无写入目标时不能退化为全轨。
+    let write = write_track(s);
+    if s.view_mode == ViewMode::Pianoroll && write.is_none() {
+        s.preview.clear();
+        return;
+    }
     let mut ghost: Vec<(u32, u32, u8, u16)> = Vec::new();
     match s.view_mode {
         ViewMode::Pianoroll => {
@@ -177,7 +183,6 @@ pub fn build_erase_preview(s: &mut RenderScene, d: &DragState, x: f32, y: f32) {
             let ka = geom.y_to_key(d.y0.max(y));
             let kb = geom.y_to_key(d.y0.min(y));
             let (klo, khi) = (ka.min(kb), ka.max(kb));
-            let write = write_track(s);
             for key in klo..=khi {
                 for n in doc.data.model.key_notes_in_range(key, ta, tb) {
                     if n.start_tick < ta || n.start_tick >= tb {

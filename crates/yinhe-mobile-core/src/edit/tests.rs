@@ -187,6 +187,50 @@ fn note_move_snaps_start_to_absolute_grid() {
     assert_eq!(start, 6);
 }
 
+/// Conductor（Master）轨使用橡皮时没有写入目标，不能退化为擦全轨。
+#[test]
+fn pr_eraser_on_conductor_does_not_delete_other_tracks() {
+    use yinhe_core::NoteEvent;
+
+    let mut doc = yinhe_editor_core::Document::empty();
+    doc.add_note(
+        1,
+        NoteEvent {
+            id: 0,
+            key: 60,
+            start_tick: 0,
+            end_tick: 100,
+            velocity: 100,
+        },
+    )
+    .expect("track 1 音符");
+    let mut s = RenderScene {
+        num_tracks: doc.data.model.tracks.len(),
+        document: Some(doc),
+        view_mode: ViewMode::Pianoroll,
+        active_track: Some(0),
+        ..Default::default()
+    };
+    s.pr_view.base.pixels_per_tick = 1.0;
+    let d = DragState {
+        kind: kind::ERASE,
+        x0: 0.0,
+        y0: 0.0,
+        px: 100.0,
+        py: 100.0,
+        anchor_key: 60,
+        ..Default::default()
+    };
+    assert!(
+        commit_erase(&mut s, &d, 100.0, 100.0, true).is_none(),
+        "无写入轨时橡皮提交应拒绝"
+    );
+    let doc = s.document.as_ref().unwrap();
+    assert_eq!(doc.data.model.note_count, 1, "其它轨音符必须保留");
+    assert!(doc.data.model.notes[60].iter().any(|n| n.track == 1));
+    assert!(!doc.history.can_undo(), "不应产生 undo");
+}
+
 /// 命中查询与桌面共用 yinhe-core 的 tick 窗口：长音、右端外扩、轨道作用域。
 #[test]
 fn hit_note_uses_shared_window_and_scope() {
