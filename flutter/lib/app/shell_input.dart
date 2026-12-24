@@ -35,6 +35,9 @@ mixin _ShellInput on _ShellBase {
   /// 外部命令打断了当前触摸序列：余下指针只等抬起，禁止再进入编辑/提交/点击。
   bool _gestureInterrupted = false;
 
+  /// 本序列收到系统 PointerCancel：随后可能到达的 ScaleEnd 只清理不启动惯性。
+  bool _gestureCancelled = false;
+
   /// 标尺拖动定位（playhead scrub）状态：手指离开标尺也不断，靠 ticker
   /// 在视口边缘继续平移并重算时间。
   bool _rulerScrubbing = false;
@@ -80,6 +83,7 @@ mixin _ShellInput on _ShellBase {
     if (emptyBefore) {
       _tapConsumedByEdit = false;
       _gestureInterrupted = false;
+      _gestureCancelled = false;
     }
     rust.stopFling();
     _gestureEditing =
@@ -132,6 +136,7 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handlePointerCancel(PointerCancelEvent e) {
     _wake();
+    _gestureCancelled = true;
     _activePointers.remove(e.pointer);
     _pointerPositions.remove(e.pointer);
     if (_activePointers.isNotEmpty) {
@@ -152,6 +157,13 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleTapUp(TapUpDetails d) {
     _wake();
+    if (_gestureCancelled) {
+      _tapConsumedByEdit = false;
+      _gestureEditing = false;
+      _gestureWasEditing = false;
+      _clearLongPressUi();
+      return;
+    }
     if (_gestureInterrupted) {
       _tapConsumedByEdit = false;
       _gestureWasEditing = false;
@@ -329,6 +341,17 @@ mixin _ShellInput on _ShellBase {
   @override
   void _handleScaleEnd(ScaleEndDetails d) {
     _wake();
+    if (_gestureCancelled) {
+      _gestureCancelled = false;
+      _gestureEditing = false;
+      _gestureWasEditing = false;
+      _gestureZoomed = false;
+      _gestureMoved = false;
+      _pinchRebase = false;
+      _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
+      _clearLongPressUi();
+      return;
+    }
     if (_gestureInterrupted) {
       _gestureEditing = false;
       _gestureWasEditing = false;
