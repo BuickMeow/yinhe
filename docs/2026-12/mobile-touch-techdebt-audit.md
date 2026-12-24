@@ -386,3 +386,12 @@
 - 所有探针在仓库外只读执行，未改产品代码、未加载用户工程；Rust 探针使用独立内存模型，Flutter 探针使用 `flutter_test` 组件/原样复制的面板与真实/隔离 FFI。
 - 未验证：真实设备触控与指针取消时序、GPU/音频听感、Android/iOS/OHOS 完整平台文件选择器、真实 StudioShell 全量手势竞技场、长时间播放/性能。凡涉及“真机/平台回调”的结论已在各条标明，后续 commit 必须按实测结果更新状态。
 - 既有测试通过不等于这些路径已覆盖：现有 `flutter/test` 仅有 `multi_finger_gesture_test.dart`（基础双/三指轻点、三指滑动）与 `pinch_zoom_test.dart`（纯算法），没有 StudioShell 级回调顺序、取消语义、跨表面失效、归档/保存状态机测试。
+
+## 九、后续修复进展（2026-12-24）
+
+上述 P0/P1 条目已按“先数据误改、再统一手势、再 Shell 状态机”的顺序提交修复（基线仍为 `5d0fd0c7`，最新提交见 `git log --oneline 5d0fd0c7..`）。代码层面的修复状态：
+
+- **数据误改 P0**：铅笔轻点单入口、双指回单指不重入编辑、Master 轨橡皮不退化全轨、同起点重音点删/试听按 id、AM 力度横线按 id、事件列表按 id 改删、AR 自动化同 tick 合并、网格切割按选区成员、人性化选区跟随、异步物化不覆盖新选区、事件列表自动化值双向修改并保留形状、AM/标尺/LOOP/Marker 拖拽与长按取消不提交、停手不自动滚动、橡皮用内容锚点、捏合缩放按绝对总倍率。
+- **Shell P0/P1**：压缩包转圈路由可关闭、密码框单例停止循环、取消/失败打开压缩包不改当前工程、当前工程禁止在最近列表重命名（完整平台身份迁移留待统一方案）、缺失 `_wake` 的入口补齐、加载失败复位 `_loadUiSettled`、恢复前台与尺寸变化唤醒、OHOS 保存按 `projectPath` 身份并回传 `requestId/newPath` 与独立临时路径。
+- **仍需真机/平台确认**：取消事件时序（Android/iOS/OHOS 系统返回手势、来电、后台）、旋转分屏恢复、OHOS `DocumentViewPicker` URI 写回与事件时序、AM 全屏/横屏布局和真实触感。对应条目继续保持“未在真机验证”的边界，不将组件/单测结果等同于真机通过。
+- **自动化验证**：`cargo test -p yinhe-types -p yinhe-core -p yinhe-editor-core -p yinhe-mobile-core -p yinhe-flutter --lib`、相关 `cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check`、`flutter test --no-pub`、`flutter analyze --no-pub` 与 `cargo xtask app`；新增回归覆盖以各条目提交记录中的测试名为准。
