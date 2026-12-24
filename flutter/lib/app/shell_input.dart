@@ -552,6 +552,15 @@ mixin _ShellInput on _ShellBase {
     _showPasteMenuAt(local, global, ctx, fromRuler: true);
   }
 
+  @override
+  void _handleRulerInsertCancel() {
+    _lpToken++;
+    rust.editCancel();
+    _clearLongPressUi();
+    _clearInsertStatus();
+    _wake();
+  }
+
   void _markLongPressRecognized() {
     _lpStartTime = null;
     _lpProgress.value = 0;

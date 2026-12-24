@@ -615,6 +615,7 @@ abstract class _ShellBase extends State<StudioShell>
   void _handleRulerInsertStart(Offset local, Offset global);
   void _handleRulerInsertMove(Offset local);
   void _handleRulerInsertEnd(Offset local, Offset global);
+  void _handleRulerInsertCancel();
   void _showPasteMenuAt(
     Offset local,
     Offset global,

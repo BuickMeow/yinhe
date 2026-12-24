@@ -6,6 +6,7 @@ import 'package:ffi/ffi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/ffi.dart' as rust;
+import '../core/gesture_cancel_tracker.dart';
 import '../core/models.dart';
 import '../painters/painters.dart';
 import '../core/theme.dart';
@@ -27,6 +28,7 @@ class MarkerLayer extends StatefulWidget {
     this.onInsertStart,
     this.onInsertMove,
     this.onInsertEnd,
+    this.onInsertCancel,
     this.onScrub,
     this.onScrubEnd,
     this.showMarkers = true,
@@ -40,6 +42,7 @@ class MarkerLayer extends StatefulWidget {
   final void Function(Offset local, Offset global)? onInsertStart;
   final ValueChanged<Offset>? onInsertMove;
   final void Function(Offset local, Offset global)? onInsertEnd;
+  final VoidCallback? onInsertCancel;
 
   /// 未进入长按插入前，水平拖动标尺：切换播放位置（tick 由调用方换算）。
   final ValueChanged<Offset>? onScrub;
@@ -56,6 +59,19 @@ class _MarkerLayerState extends State<MarkerLayer> {
   /// 拖动预览：原 tick + 当前 x（画布逻辑像素）。
   int? _dragTick;
   double? _dragX;
+  final GestureCancelTracker _pillCancel = GestureCancelTracker();
+
+  void _cancelPillDrag() {
+    if (_dragTick == null && _dragX == null) {
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _dragTick = null;
+        _dragX = null;
+      });
+    }
+  }
 
   /// 小节.拍.tick（1.0.000 风格；Rust 按拍号分段计算）。
   String _formatTick(double tick, double ppq) {
@@ -160,6 +176,7 @@ class _MarkerLayerState extends State<MarkerLayer> {
           onLongPressEnd: widget.onInsertEnd == null
               ? null
               : (d) => widget.onInsertEnd!(d.localPosition, d.globalPosition),
+          onLongPressCancel: widget.onInsertCancel,
           child: Stack(
             children: [
               if (widget.showMarkers)
@@ -206,41 +223,58 @@ class _MarkerLayerState extends State<MarkerLayer> {
     return Positioned(
       left: x + 1,
       top: 0,
-      child: GestureDetector(
+      child: Listener(
         behavior: HitTestBehavior.opaque,
-        onTap: () => rust.jumpToTick(m.tick.toDouble()),
-        onLongPressStart: (d) => _showMarkerMenu(m, d.globalPosition),
-        onHorizontalDragStart: (_) => setState(() {
-          _dragTick = m.tick;
-          _dragX = x;
-        }),
-        onHorizontalDragUpdate: (d) => setState(() {
-          _dragX = (_dragX! + d.delta.dx).clamp(0.0, width);
-        }),
-        onHorizontalDragEnd: (_) {
-          final to = _dragX;
-          setState(() {
-            _dragTick = null;
-            _dragX = null;
-          });
-          if (to != null && (to - x).abs() > 1.0) {
-            if (rust.markerMove(m.tick.toDouble(), to) == 1) {
-              widget.onChanged();
-            }
-          }
+        onPointerDown: (e) => _pillCancel.pointerDown(e.pointer),
+        onPointerUp: (e) => _pillCancel.pointerUp(e.pointer),
+        onPointerCancel: (e) {
+          _pillCancel.pointerCancel(e.pointer);
+          _cancelPillDrag();
         },
-        child: Container(
-          margin: const EdgeInsets.only(top: 1, bottom: 1),
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          decoration: BoxDecoration(
-            color: YinheTheme.controlBg,
-            borderRadius: BorderRadius.circular(3),
-            border: Border.all(color: YinheTheme.lineFg),
-          ),
-          child: Text(
-            text,
-            maxLines: 1,
-            style: TextStyle(color: YinheTheme.text, fontSize: 10),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => rust.jumpToTick(m.tick.toDouble()),
+          onLongPressStart: (d) => _showMarkerMenu(m, d.globalPosition),
+          onHorizontalDragStart: (_) => setState(() {
+            _dragTick = m.tick;
+            _dragX = x;
+          }),
+          onHorizontalDragUpdate: (d) => setState(() {
+            _dragX = (_dragX! + d.delta.dx).clamp(0.0, width);
+          }),
+          onHorizontalDragEnd: (_) {
+            if (_pillCancel.consumeCancel()) {
+              _cancelPillDrag();
+              return;
+            }
+            final to = _dragX;
+            setState(() {
+              _dragTick = null;
+              _dragX = null;
+            });
+            if (to != null && (to - x).abs() > 1.0) {
+              if (rust.markerMove(m.tick.toDouble(), to) == 1) {
+                widget.onChanged();
+              }
+            }
+          },
+          onHorizontalDragCancel: () {
+            _pillCancel.reset();
+            _cancelPillDrag();
+          },
+          child: Container(
+            margin: const EdgeInsets.only(top: 1, bottom: 1),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            decoration: BoxDecoration(
+              color: YinheTheme.controlBg,
+              borderRadius: BorderRadius.circular(3),
+              border: Border.all(color: YinheTheme.lineFg),
+            ),
+            child: Text(
+              text,
+              maxLines: 1,
+              style: TextStyle(color: YinheTheme.text, fontSize: 10),
+            ),
           ),
         ),
       ),

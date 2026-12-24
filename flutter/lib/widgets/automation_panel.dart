@@ -10,6 +10,7 @@ import 'package:flutter/scheduler.dart';
 
 import '../core/edit_status.dart';
 import '../core/ffi.dart' as rust;
+import '../core/gesture_cancel_tracker.dart';
 import '../core/midi_names.dart';
 import '../core/models.dart';
 import '../core/snack.dart';
@@ -175,6 +176,11 @@ class _AutomationPanelState extends State<AutomationPanel>
   /// 松手后保留，直到点空白/换轨/换 lane；绘制时按当前 tick→像素换算，
   /// 滚动/缩放后仍贴合网格。
   (double, double)? _marqueeTicks;
+
+  /// 取消/中止拖拽时也从 PointerCancel 识别，避免已接受 pan 的 End 误提交。
+  final GestureCancelTracker _dragCancel = GestureCancelTracker();
+  final Set<int> _marqueeSelectedBefore = <int>{};
+  (double, double)? _marqueeTicksBefore;
 
   /// 本次框选使用的量化间隔（框选起手时取一次，避免在 build 里调 FFI）。
   double _marqueeInterval = 1;
@@ -767,6 +773,8 @@ class _AutomationPanelState extends State<AutomationPanel>
 
   void _clearSelection() {
     _selectedTicks.clear();
+    _marqueeSelectedBefore.clear();
+    _marqueeTicksBefore = null;
     _singleSelection = false;
     _dragAnchorTick = null;
     _movePreview = {};
@@ -1323,6 +1331,10 @@ class _AutomationPanelState extends State<AutomationPanel>
 
   /// 开始长按选框（由 LongPress 手势调用，和 PR/AR 一样不是随手拖动）。
   void _startMarquee(Offset p) {
+    _marqueeSelectedBefore
+      ..clear()
+      ..addAll(_selectedTicks);
+    _marqueeTicksBefore = _marqueeTicks;
     _selectedTicks.clear();
     _singleSelection = false;
     _dragAnchorTick = null;
@@ -1635,6 +1647,8 @@ class _AutomationPanelState extends State<AutomationPanel>
     _marqueeCurrent = null;
     _marqueeDisplay = null;
     _marqueeAnimStart = null;
+    _marqueeSelectedBefore.clear();
+    _marqueeTicksBefore = null;
     if (_marqueeTicker.isActive) {
       _marqueeTicker.stop();
     }
@@ -1660,20 +1674,15 @@ class _AutomationPanelState extends State<AutomationPanel>
   }
 
   void _handlePanCancel() {
-    if (_lineActive) {
-      _resetLine();
-      setState(() {});
-      return;
-    }
-    if (_velocityStrokeActive) {
-      _clearVelocityStroke();
-    }
-    if (_marqueeActive) {
-      _selectedTicks.clear();
-      _singleSelection = false;
-    }
+    _endLpWatch();
+    _hintStart = null;
+    _hintPos.value = null;
+    _hintProgress.value = 0;
+    _clearVelocityStroke();
+    _resetLine();
     _panActive = false;
     _panLast = null;
+    final wasMarquee = _marqueeActive || _longPressMarquee;
     _longPressMarquee = false;
     _marqueeActive = false;
     _marqueeStart = null;
@@ -1683,6 +1692,15 @@ class _AutomationPanelState extends State<AutomationPanel>
     if (_marqueeTicker.isActive) {
       _marqueeTicker.stop();
     }
+    if (wasMarquee) {
+      _selectedTicks
+        ..clear()
+        ..addAll(_marqueeSelectedBefore);
+      _singleSelection = _selectedTicks.length == 1;
+      _marqueeTicks = _marqueeTicksBefore;
+    }
+    _marqueeSelectedBefore.clear();
+    _marqueeTicksBefore = null;
     _dragAnchorTick = null;
     _dragStartSnapTick = null;
     _dragStartValue = null;
@@ -1693,6 +1711,21 @@ class _AutomationPanelState extends State<AutomationPanel>
     _syncSelection();
     widget.status.value = null;
     setState(() {});
+  }
+
+  void _handleLongPressCancel() {
+    _endLpWatch();
+    _hintStart = null;
+    _hintPos.value = null;
+    _hintProgress.value = 0;
+    if (_longPressMarquee || _marqueeActive) {
+      _dragCancel.reset();
+      _handlePanCancel();
+      return;
+    }
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Color get _trackColor {
@@ -1872,9 +1905,19 @@ class _AutomationPanelState extends State<AutomationPanel>
                 Expanded(
                   child: Listener(
                     behavior: HitTestBehavior.opaque,
-                    onPointerDown: (e) => _beginLpWatch(e.localPosition),
-                    onPointerUp: (_) => _endLpWatch(),
-                    onPointerCancel: (_) => _endLpWatch(),
+                    onPointerDown: (e) {
+                      _dragCancel.pointerDown(e.pointer);
+                      _beginLpWatch(e.localPosition);
+                    },
+                    onPointerUp: (e) {
+                      _dragCancel.pointerUp(e.pointer);
+                      _endLpWatch();
+                    },
+                    onPointerCancel: (e) {
+                      _dragCancel.pointerCancel(e.pointer);
+                      _endLpWatch();
+                      _handlePanCancel();
+                    },
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       // 锚点单击不选中；只有拖动才进入编辑，避免误触。
@@ -1911,10 +1954,20 @@ class _AutomationPanelState extends State<AutomationPanel>
                       onLongPressStart: _handleLongPressStart,
                       onLongPressMoveUpdate: _handleLongPressMove,
                       onLongPressEnd: _handleLongPressEnd,
+                      onLongPressCancel: _handleLongPressCancel,
                       onPanStart: _handlePanStart,
                       onPanUpdate: _handlePanUpdate,
-                      onPanEnd: (_) => _handlePanEnd(),
-                      onPanCancel: _handlePanCancel,
+                      onPanEnd: (_) {
+                        if (_dragCancel.consumeCancel()) {
+                          _handlePanCancel();
+                          return;
+                        }
+                        _handlePanEnd();
+                      },
+                      onPanCancel: () {
+                        _dragCancel.reset();
+                        _handlePanCancel();
+                      },
                       child: LayoutBuilder(
                         builder: (context, constraints) {
                           _onPlotLayout(constraints.biggest);

@@ -616,6 +616,8 @@ mixin _ShellBuild on _ShellBase {
                                                   _handleRulerInsertMove,
                                               onInsertEnd:
                                                   _handleRulerInsertEnd,
+                                              onInsertCancel:
+                                                  _handleRulerInsertCancel,
                                               onScrub: _handleRulerScrub,
                                               onScrubEnd: _handleRulerScrubEnd,
                                               showMarkers: false,

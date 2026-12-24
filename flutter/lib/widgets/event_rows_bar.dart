@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/ffi.dart' as rust;
+import '../core/gesture_cancel_tracker.dart';
 import '../core/models.dart';
 import '../core/snap_fields.dart';
 import '../core/theme.dart';
@@ -58,6 +59,8 @@ class _EventRowsBarState extends State<EventRowsBar> {
   double _dragGrabOffset = 0;
   int _origStart = 0;
   int _origEnd = 0;
+  LoopState? _origLoop;
+  final GestureCancelTracker _dragCancel = GestureCancelTracker();
 
   @override
   Widget build(BuildContext context) {
@@ -67,25 +70,43 @@ class _EventRowsBarState extends State<EventRowsBar> {
     }
     return SizedBox(
       height: rows * kEventRowHeight,
-      child: GestureDetector(
+      child: Listener(
         behavior: HitTestBehavior.opaque,
-        onTapUp: _handleTap,
-        onHorizontalDragStart: _handleDragStart,
-        onHorizontalDragUpdate: _handleDragUpdate,
-        onHorizontalDragEnd: (_) => _endDrag(),
-        onHorizontalDragCancel: _endDrag,
-        child: ValueListenableBuilder<List<double>>(
-          valueListenable: widget.snap,
-          builder: (context, snap, _) => ValueListenableBuilder<LoopState>(
-            valueListenable: widget.loop,
-            builder: (context, loop, _) => CustomPaint(
-              painter: _EventRowsPainter(
-                snap: snap,
-                loop: loop,
-                data: widget.data,
-                kinds: widget.visibleKinds,
+        onPointerDown: (e) => _dragCancel.pointerDown(e.pointer),
+        onPointerUp: (e) => _dragCancel.pointerUp(e.pointer),
+        onPointerCancel: (e) {
+          _dragCancel.pointerCancel(e.pointer);
+          _cancelDrag();
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: _handleTap,
+          onHorizontalDragStart: _handleDragStart,
+          onHorizontalDragUpdate: _handleDragUpdate,
+          onHorizontalDragEnd: (_) {
+            if (_dragCancel.consumeCancel()) {
+              _cancelDrag();
+              return;
+            }
+            _endDrag();
+          },
+          onHorizontalDragCancel: () {
+            _dragCancel.reset();
+            _cancelDrag();
+          },
+          child: ValueListenableBuilder<List<double>>(
+            valueListenable: widget.snap,
+            builder: (context, snap, _) => ValueListenableBuilder<LoopState>(
+              valueListenable: widget.loop,
+              builder: (context, loop, _) => CustomPaint(
+                painter: _EventRowsPainter(
+                  snap: snap,
+                  loop: loop,
+                  data: widget.data,
+                  kinds: widget.visibleKinds,
+                ),
+                child: const SizedBox.expand(),
               ),
-              child: const SizedBox.expand(),
             ),
           ),
         ),
@@ -133,6 +154,7 @@ class _EventRowsBarState extends State<EventRowsBar> {
   void _handleDragStart(DragStartDetails d) {
     final kind = _kindAt(d.localPosition.dy);
     _dragMode = null;
+    _origLoop = null;
     if (kind != 'loop') {
       return;
     }
@@ -145,6 +167,7 @@ class _EventRowsBarState extends State<EventRowsBar> {
     final loop = widget.loop.value;
     _origStart = loop.start;
     _origEnd = loop.end;
+    _origLoop = loop;
     if ((x - x0).abs() <= 12) {
       _dragMode = 'left';
     } else if ((x - x1).abs() <= 12) {
@@ -194,6 +217,21 @@ class _EventRowsBarState extends State<EventRowsBar> {
 
   void _endDrag() {
     _dragMode = null;
+    _origLoop = null;
+  }
+
+  /// 取消拖动：LOOP 更新每帧已写入 Rust，必须把区间/开关恢复为拖动前。
+  void _cancelDrag() {
+    final original = _origLoop;
+    _dragMode = null;
+    _origLoop = null;
+    if (original == null) {
+      return;
+    }
+    rust.loopSetRange(original.start.toDouble(), original.end.toDouble());
+    rust.loopSetEnabled(original.enabled ? 1 : 0);
+    widget.loop.value = original;
+    widget.onLoopChanged?.call();
   }
 }
 
