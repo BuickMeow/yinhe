@@ -156,7 +156,7 @@ impl NoteDensityMap {
     pub fn sync(&mut self, model: &YinModel, track_visible: &[bool], budget: Duration) {
         self.ensure_model(model);
         self.ensure_key_span(model);
-        self.ensure_layout(model.tick_length);
+        self.ensure_layout(model.view_tick_length());
         if self.full_rebuild_due {
             self.full_rebuild_due = false;
             self.rebuild_all(model, track_visible);
@@ -293,6 +293,15 @@ impl NoteDensityMap {
                     self.mark(k);
                 }
             }
+            // 区域派生桶不参与 bucket_track_stats；含该轨的区域所在 key 也要
+            // 重扫，否则纯区域轨显隐变化后滚动条仍显示旧计数。
+            if model.regions.values().any(|region| region.track == track) {
+                for k in 0..self.n_keys {
+                    if model.has_region_view(k as u8) {
+                        self.mark(k);
+                    }
+                }
+            }
         }
         self.visible_snapshot = visible.to_vec();
     }
@@ -364,7 +373,7 @@ impl NoteDensityMap {
                 let mut scratch = Vec::new();
                 let mut track_scratch = Vec::new();
                 *peak = scan_key(
-                    &model.notes[key],
+                    model.key_notes_all(key as u8),
                     visible,
                     bucket,
                     row,
@@ -400,7 +409,7 @@ impl NoteDensityMap {
         let row = &mut rows[key * n..(key + 1) * n];
         let dom = &mut dominant[key * n..(key + 1) * n];
         row_max[key] = scan_key(
-            &model.notes[key],
+            model.key_notes_all(key as u8),
             visible,
             bucket,
             row,
@@ -416,8 +425,8 @@ impl NoteDensityMap {
 /// `scratch`/`track_scratch` 为复用缓冲。返回最大格计数。
 ///
 /// 音符按 `start_tick` 有序 → 桶索引单调，单遍分组统计每桶主导轨。
-fn scan_key(
-    notes: &yinhe_types::NoteBucket,
+fn scan_key<'a>(
+    notes: impl Iterator<Item = &'a yinhe_types::Note>,
     visible: &[bool],
     bucket: u32,
     row: &mut [u32],
@@ -431,7 +440,7 @@ fn scan_key(
     dom.fill(NO_TRACK);
     track_scratch.clear();
     let mut cur_bucket = usize::MAX;
-    for note in notes.iter() {
+    for note in notes {
         if !visible.get(note.track as usize).copied().unwrap_or(true) {
             continue;
         }
@@ -830,5 +839,84 @@ mod tests {
         vis[0] = false;
         d.sync(&m, &vis, FULL);
         assert_eq!(d.view().dominant[60 * nb + b100], 1);
+    }
+
+    /// 纯区域工程与混合工程：密度布局按 view_tick_length 展开，计数走双流，
+    /// 区域轨显隐切换也会刷新对应 key。
+    #[test]
+    fn region_notes_feed_density_with_view_length_and_dual_stream() {
+        use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+        let mut m = YinModel::new_empty_with_16_tracks();
+        m.rebuild();
+        let geometry = Region::swept_line((1_000.0, 60.0), (1_480.0, 62.0), 120.0);
+        let slots = geometry.note_slots(m.meta.ppq);
+        assert!(!slots.is_empty());
+        let (region_key, region_start, region_end) = slots[0];
+        assert!(
+            region_end > m.tick_length as u32,
+            "区域应超出普通 tick_length"
+        );
+        assert!(m.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
+        m.bump_region_revision();
+        m.rebuild_region_views();
+
+        // 同 key 再加一颗普通音符，验证双流计数相加。
+        m.insert_note(
+            region_key,
+            Note {
+                id: 9,
+                start_tick: region_start,
+                end_tick: region_end,
+                velocity: 100,
+                track: 0,
+            },
+        );
+        m.rebuild();
+
+        let mut d = NoteDensityMap::new();
+        let vis = visible();
+        d.sync(&m, &vis, FULL);
+        let v = d.view();
+        let max_covered = v.n_buckets * v.bucket_ticks as usize;
+        assert!(
+            max_covered >= m.view_tick_length() as usize || m.view_tick_length() < 16,
+            "布局应覆盖含区域长度: max_covered={max_covered}, view_len={}",
+            m.view_tick_length()
+        );
+        let bucket = v.bucket_ticks as usize;
+        let b = region_start as usize / bucket;
+        assert_eq!(
+            v.rows[region_key as usize * v.n_buckets + b],
+            2,
+            "同 key 普通 + 区域音符计数应相加"
+        );
+
+        // 纯区域生产：先清掉普通音符，并隐藏区域所在 track1。
+        let mut m = model();
+        let geometry = Region::swept_line((2_000.0, 65.0), (2_480.0, 67.0), 120.0);
+        let slots = geometry.note_slots(m.meta.ppq);
+        let (region_key, region_start, _) = slots[0];
+        assert!(m.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
+        m.bump_region_revision();
+        m.rebuild_region_views();
+        let mut d = NoteDensityMap::new();
+        let mut vis = visible();
+        d.sync(&m, &vis, FULL);
+        let v = d.view();
+        let b = region_start as usize / v.bucket_ticks as usize;
+        assert!(
+            v.rows[region_key as usize * v.n_buckets + b] > 0,
+            "纯区域工程应显示密度"
+        );
+
+        vis[1] = false;
+        d.sync(&m, &vis, FULL);
+        let v = d.view();
+        assert_eq!(
+            v.rows[region_key as usize * v.n_buckets + b],
+            0,
+            "隐藏区域轨后密度应清掉"
+        );
     }
 }
