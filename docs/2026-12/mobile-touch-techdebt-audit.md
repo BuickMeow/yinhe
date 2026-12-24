@@ -395,3 +395,35 @@
 - **Shell P0/P1**：压缩包转圈路由可关闭、密码框单例停止循环、取消/失败打开压缩包不改当前工程、当前工程禁止在最近列表重命名（完整平台身份迁移留待统一方案）、缺失 `_wake` 的入口补齐、加载失败复位 `_loadUiSettled`、恢复前台与尺寸变化唤醒、OHOS 保存按 `projectPath` 身份并回传 `requestId/newPath` 与独立临时路径。
 - **仍需真机/平台确认**：取消事件时序（Android/iOS/OHOS 系统返回手势、来电、后台）、旋转分屏恢复、OHOS `DocumentViewPicker` URI 写回与事件时序、AM 全屏/横屏布局和真实触感。对应条目继续保持“未在真机验证”的边界，不将组件/单测结果等同于真机通过。
 - **自动化验证**：`cargo test -p yinhe-types -p yinhe-core -p yinhe-editor-core -p yinhe-mobile-core -p yinhe-flutter --lib`、相关 `cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check`、`flutter test --no-pub`、`flutter analyze --no-pub` 与 `cargo xtask app`；新增回归覆盖以各条目提交记录中的测试名为准。
+
+## 十、P2/P3 修复进展（2026-12-24）
+
+P2/P3 已按“数据正确性/后台任务竞态 → Shell 状态与协议 → 性能与收尾清理”分批提交，基线仍为 `5d0fd0c7`，提交列表见 `git log --oneline 613c62f2..`。代码层面的处理结果：
+
+- **P2 数据与任务正确性**：
+  - D10：批量 Tick 保留原 gate 并夹到 `u32::MAX - len`，Gate 按剩余上限夹紧且保证 `end > start`；搬运/复制/排列/铅笔拖动等 `start + len` 路径统一防溢出，补极大值与 undo/redo 回归。
+  - D11：跨轨粘贴校验目标轨存在且 `can_hold(Notes)`，越界或 Folder/Audio/Master 目标跳过。
+  - D9/P2-3：Conductor Tempo 的选区删除/翻转/重复与批量处理统一落到 `conductor.tempo`，批量按 BPM 显示值域计算。
+  - P2-5：`doc_job` 状态 JSON 增加 `applied`，闭包返回 false 不再被当成已应用；启动任务记录 `model_epoch`，归还文档前校验身份，任务期间打开/新建文档时丢弃旧文档与旧结果并报错。
+  - G7/G8：PointerCancel 后的 ScaleEnd 不再启动惯性；AR 拖轨落到添加音轨占位行时夹到末轨并与高亮一致。
+- **P2 AM/性能**：
+  - P2-2：AM 收起 dispose 清空 Rust 选区；文档替换清 `selected_ticks`/ghost；lanes/轨道变化时按当前锚点校正 Dart 选区并同步 Rust；Rust `set_automation_selection` 过滤当前 lane 不存在的 tick。
+  - G9/P2-8：Shell 增加 `_amCancelTick` 外部打断信号，顶栏/侧栏/切轨/切工具/撤销重做等取消 AM 活动手势；销毁时取消监听。
+  - P2-9：AM 锚点命中先换算 24px tick 窗口再二分；拖动预览/提交只遍历选中锚点集合；框选只扫区间内锚点。
+  - 自动滚动速度按帧 dt 计算（Rust 边缘自动滚动与标尺拖动）；刷子改用 HashSet 去重并增量追加 ghost/覆盖层，不再每次重建整份数组。
+  - P2-1：标尺/网格缓存 key 纳入 PPQ、画布宽度、文档代次与默认拍号。
+  - P2-10：路由/设置页覆盖时同样执行空闲停帧检查，并通过路由 `secondaryAnimation` dismissed 重新唤醒；时间码缓存 tick/秒/拍号/PPQ/文档代次；任务列表与 autosave 降至 500ms 轮询。播放中仍保留帧驱动以同步时间码与自动暂停。
+  - P2-11：设置页加载设置时回读 `pause_on_home`/`pause_on_exit`。
+- **P2 Shell 状态机**：
+  - P2-4：`_armSaveTimeout` 超时只对当前 requestId 生效，abort 并释放 `_saveCompleter`/保存圆环并提示失败；保存复制进度事件延长计时；切后台暂停计时、resumed 按待确认请求重启而不是无条件清 `_saving`；移除缺 requestId 的旧字符串兜底。
+  - P2-6：新建工程后立即 `_refreshDocumentMeta()`，不再等待 200ms generation 轮询。
+  - P2-7：`_clearPickerIntent` 在取消/拒绝/异常/其他打开入口清理导入/封面意图；Android/iOS/OHOS 选择器取消回 `onFilePickCancelled`。
+- **P3 收尾**：
+  - MarkerLayer 的水平拖动取消与长按取消已在前一轮 `d0930305` 覆盖，本轮核对保留。
+  - 最近列表移除/重命名失败显示提示；AR 双击缓存 `_arrLastTap` 在切视图/切轨/外部命令时清理；`set_display_track` 收窄到具体轨时清选区、切回全轨保留当前选区；AM 异步菜单/确认/形状/批量操作 await 后校验目标 epoch；清理 TopBar 未使用的双工具槽参数与 Shell 旧状态链路。
+
+**本轮未覆盖/仍待验证**：
+
+- Android/iOS/OHOS 原生改动（选择器取消事件）未在本机构建 APK/IPA/HAP，未真机验证；保存超时/后台切换、路由覆盖唤醒、AM 外部打断、标尺缓存刷新与刷子真实手感仍需真机验收。
+- 时间码在播放期间仍随帧更新（按显示值变化触发 FFI 格式化）；覆盖层下播放时仍保留 ticker 以避免自动暂停/时间码落后。
+- 自动化验证：`cargo fmt --all -- --check`、`cargo test -p yinhe-editor-core -p yinhe-mobile-core`、`cargo clippy -p yinhe-types -p yinhe-core -p yinhe-editor-core -p yinhe-mobile-core -p yinhe-flutter --all-targets -- -D warnings`、`flutter test --no-pub`（全部通过）、`flutter analyze --no-pub`；新增 Rust 集成测试文件 `automation_tempo.rs`、`display_track_selection.rs`、`doc_job_race.rs` 及 Flutter `automation_index_test.dart`。
