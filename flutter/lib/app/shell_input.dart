@@ -46,6 +46,9 @@ mixin _ShellInput on _ShellBase {
   /// 标尺自动滚动触发区（逻辑像素）：比选框更宽，避免拖到边缘还进不去。
   static const double _rulerScrubZone = 48.0;
 
+  /// 本帧帧间隔（秒），标尺自动滚动按时间换算像素，不随刷新率漂移。
+  double _pendingFrameDt = 1.0 / 60.0;
+
   /// 第一根手指按下时立即 begin，保证铅笔/选框没有 100ms 点击延迟。
   /// 后续的 tap / long press / scale 全部交给 Flutter gesture arena。
   @override
@@ -600,7 +603,7 @@ mixin _ShellInput on _ShellBase {
     if (vx == 0.0) {
       return;
     }
-    rust.panBy(vx, 0);
+    rust.panBy(vx * (_pendingFrameDt * 60.0), 0);
     _applyRulerScrub();
   }
 

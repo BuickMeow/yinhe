@@ -230,6 +230,15 @@ mixin _ShellTransport on _ShellBase {
     setState(() => _playing = false);
   }
 
+  // 时间码缓存：只在显示值/拍号/PPQ/文档变化时调用 Rust 生成文本，
+  // 静态编辑帧不再每帧分配 barBeatText 字符串。
+  bool? _tcBarCache;
+  double? _tcValueCache;
+  int? _tcDocCache;
+  double? _tcPpqCache;
+  int? _tcSigNumCache;
+  int? _tcSigDenCache;
+
   /// 每帧刷新时间码文本（只触发文本重建，不动整棵布局）。
   @override
   void _updateTimecode() {
@@ -238,13 +247,43 @@ mixin _ShellTransport on _ShellBase {
     }
     // 长按微调时时间码临时显示手指位置（松手/取消后恢复播放光标）。
     final preview = _lpPreviewTick;
-    final text = _timecodeBar
-        ? _fmtBarBeat(preview ?? rust.playheadTick(), _ppq)
-        : _fmtTime(
-            preview != null
-                ? rust.secondsAtTick(preview)
-                : rust.playbackSeconds(),
-          );
+    final barMode = _timecodeBar;
+    final ppq = _ppq;
+    final docGeneration = _docGeneration;
+    final String text;
+    if (barMode) {
+      final tick = preview ?? rust.playheadTick();
+      if (_tcBarCache == true &&
+          _tcValueCache == tick &&
+          _tcDocCache == docGeneration &&
+          _tcPpqCache == ppq &&
+          _tcSigNumCache == _projectSigNum &&
+          _tcSigDenCache == _projectSigDen) {
+        text = _timecodeText.value;
+      } else {
+        text = _fmtBarBeat(tick, ppq);
+        _tcBarCache = true;
+        _tcValueCache = tick;
+        _tcDocCache = docGeneration;
+        _tcPpqCache = ppq;
+        _tcSigNumCache = _projectSigNum;
+        _tcSigDenCache = _projectSigDen;
+      }
+    } else {
+      final seconds = preview != null
+          ? rust.secondsAtTick(preview)
+          : rust.playbackSeconds();
+      if (_tcBarCache == false &&
+          _tcValueCache == seconds &&
+          _tcDocCache == docGeneration) {
+        text = _timecodeText.value;
+      } else {
+        text = _fmtTime(seconds);
+        _tcBarCache = false;
+        _tcValueCache = seconds;
+        _tcDocCache = docGeneration;
+      }
+    }
     if (_timecodeText.value != text) {
       _timecodeText.value = text;
     }

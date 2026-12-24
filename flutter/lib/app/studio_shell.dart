@@ -417,7 +417,9 @@ abstract class _ShellBase extends State<StudioShell>
   bool _frameRequested = true;
   DateTime? _lastFrameAt;
   Timer? _statusTimer;
+  Timer? _taskTimer;
   Timer? _audioRecoverTimer;
+  Animation<double>? _routeSecondary;
 
   /// 统一任务列表（低频轮询，驱动底部小进度条）。
   ///
@@ -721,6 +723,23 @@ class _StudioShellState extends _ShellBase
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final secondary = ModalRoute.of(context)?.secondaryAnimation;
+    if (!identical(secondary, _routeSecondary)) {
+      _routeSecondary?.removeListener(_onRouteCoverChanged);
+      _routeSecondary = secondary;
+      _routeSecondary?.addListener(_onRouteCoverChanged);
+    }
+  }
+
+  void _onRouteCoverChanged() {
+    if (_routeSecondary?.status == AnimationStatus.dismissed) {
+      _wake();
+    }
+  }
+
+  @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
@@ -744,8 +763,11 @@ class _StudioShellState extends _ShellBase
       final now = DateTime.now();
       final last = _lastFrameAt;
       _lastFrameAt = now;
+      var frameDt = 1.0 / 60.0;
       if (last != null) {
-        final gap = now.difference(last).inMilliseconds;
+        final gapUs = now.difference(last).inMicroseconds;
+        final gap = gapUs ~/ 1000;
+        frameDt = gapUs.clamp(0, 100000) / 1000000.0;
         if (gap > 1000) {
           debugPrint(
             '[yinhe] frame gap ${gap}ms mode=$_viewMode playing=$_playing '
@@ -753,12 +775,21 @@ class _StudioShellState extends _ShellBase
           );
         }
       }
+      _pendingFrameDt = frameDt;
       // 模态路由（各类对话框）或全屏设置页在上层时编辑器被完全遮住：跳过
       // wgpu 帧提交与视图同步。`renderFrame` 会同步等待渲染线程 present，
       // 被遮住还每帧提交会白烧 GPU/UI 线程。帧循环仍保持，关闭后自动恢复。
       final coveredByRoute =
           !(ModalRoute.of(context)?.isCurrent ?? true) || _showSettings;
-      if (!coveredByRoute) {
+      if (coveredByRoute) {
+        // 模态/设置页盖住编辑器：不提交 wgpu 帧；空闲时同样停掉 vsync，
+        // 路由关闭（secondaryAnimation dismissed）或设置页返回时再 _wake。
+        _frameRequested = false;
+        if (!_needsFrames()) {
+          _ticker.stop();
+          return;
+        }
+      } else {
         // 帧驱动同步：`renderFrame` 同步等到 present 完成，之后读取的浮层数据
         // 与纹理来自同一份 Rust 状态，不需要再按帧数延迟。
         // 拖拽边缘自动滚动/惯性先推进；它返回 1 时继续出帧。
@@ -847,8 +878,6 @@ class _StudioShellState extends _ShellBase
       }
       _readDocState();
       _pollArchive();
-      _readTasks();
-      rust.autosaveTick();
       final generation = rust.documentGeneration();
       if (generation != _docGeneration) {
         _docGeneration = generation;
@@ -863,6 +892,15 @@ class _StudioShellState extends _ShellBase
         }
         _wake();
       }
+    });
+    // 统一任务列表/自动保存低频轮询：500ms 一次，避免 200ms 频繁解析
+    // 5 份任务 JSON；进度框自己仍以 200ms 轮询各自任务状态。
+    _taskTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) {
+        return;
+      }
+      _readTasks();
+      rust.autosaveTick();
     });
     // 移动端没有桌面那种音频设备切换对话框：每秒检查一次 cpal 流是否
     // 已失效（AAudio 长时间后台/模拟器音频后端重启），失效则自动重建。
@@ -912,7 +950,10 @@ class _StudioShellState extends _ShellBase
     YinheTheme.transition.removeListener(_onThemeTransition);
     _workTimer?.cancel();
     _statusTimer?.cancel();
+    _taskTimer?.cancel();
     _audioRecoverTimer?.cancel();
+    _routeSecondary?.removeListener(_onRouteCoverChanged);
+    _routeSecondary = null;
     _workSeconds.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
