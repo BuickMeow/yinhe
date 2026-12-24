@@ -308,6 +308,35 @@ impl Document {
         self.apply_velocity_edits(edits.iter().map(|e| (*e, None)))
     }
 
+    /// 按精确 id 修改单个音符 velocity。事件列表等有稳定身份入口使用，
+    /// 避免同轨同起点同音高的重叠音符按三元组命中到另一颗。
+    pub fn set_note_velocity_by_id(
+        &mut self,
+        key: u8,
+        start_tick: u32,
+        track: u16,
+        note_id: u32,
+        new_velocity: u8,
+    ) -> Option<UndoAction> {
+        let orig = *self.data.model.notes[key as usize]
+            .range(start_tick, start_tick.saturating_add(1))
+            .find(|n| n.track == track && n.id == note_id)?;
+        if orig.velocity == new_velocity {
+            return None;
+        }
+        let model = Arc::make_mut(&mut self.data.model);
+        let (old, updated) = model.update_note_at(key, start_tick, track, note_id, |n| {
+            n.velocity = new_velocity
+        })?;
+        self.data.bump_revision();
+        self.edit
+            .remember_velocity(updated.track, updated.start_tick, updated.velocity);
+        Some(UndoAction::Notes(NoteDelta {
+            before: vec![(old, key)],
+            after: vec![(updated, key)],
+        }))
+    }
+
     /// 桌面 AM 松手时重新校验音符身份、锁轨和当前选区，过期目标不得改写同位置的其他音符。
     pub fn set_notes_velocity_by_id(
         &mut self,
@@ -580,6 +609,54 @@ mod tests {
         let mut doc = make_doc_with_note();
         // 当前 velocity = 100, 改成 100 应返回 None
         assert!(doc.set_note_velocity(0, 100, 60, 100).is_none());
+    }
+
+    #[test]
+    fn set_note_velocity_by_id_targets_duplicate_position_exactly() {
+        let mut doc = make_doc_with_note();
+        doc.add_note(
+            0,
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 60,
+                velocity: 70,
+            },
+        )
+        .expect("允许重叠，应添加成功");
+        let target_id = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.velocity == 100)
+            .unwrap()
+            .id;
+        let other_id = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.velocity == 70)
+            .unwrap()
+            .id;
+        assert!(
+            doc.set_note_velocity_by_id(60, 100, 0, u32::MAX, 55)
+                .is_none(),
+            "不存在的 id 不得回退到同位置首条"
+        );
+        let action = doc
+            .set_note_velocity_by_id(60, 100, 0, target_id, 55)
+            .expect("按 id 修改应成功");
+        let by_id = |id| {
+            doc.data.model.notes[60]
+                .iter()
+                .find(|n| n.id == id)
+                .unwrap()
+                .velocity
+        };
+        assert_eq!(by_id(target_id), 55);
+        assert_eq!(by_id(other_id), 70);
+        let UndoAction::Notes(delta) = action else {
+            panic!("期望 Notes undo");
+        };
+        assert_eq!(delta.before[0].0.id, target_id);
+        assert_eq!(delta.after[0].0.id, target_id);
     }
 
     #[test]

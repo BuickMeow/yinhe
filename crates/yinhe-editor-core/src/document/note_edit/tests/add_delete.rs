@@ -35,6 +35,42 @@ fn add_note_rejects_overlap_when_disallowed() {
     assert!(doc.add_note(0, ev(400, 500, 60)).is_some());
 }
 
+/// 同轨同起点同音高的重叠音符按 id 删除，不能误删桶中另一颗。
+#[test]
+fn delete_note_by_id_targets_duplicate_position_exactly() {
+    let mut doc = make_doc_with_note(); // id1: [100,200) vel=100
+    doc.add_note(
+        0,
+        NoteEvent {
+            id: 0,
+            start_tick: 100,
+            end_tick: 150,
+            key: 60,
+            velocity: 70,
+        },
+    )
+    .expect("允许重叠，应添加成功");
+    let first_id = doc.data.model.notes[60]
+        .iter()
+        .find(|n| n.velocity == 100)
+        .unwrap()
+        .id;
+    let second_id = doc.data.model.notes[60]
+        .iter()
+        .find(|n| n.velocity == 70)
+        .unwrap()
+        .id;
+    let before = doc.capture_snapshot();
+    let action = doc
+        .delete_note_by_id(60, 100, 0, first_id)
+        .expect("按 id 删除应成功");
+    doc.push_undo(action, "delete", before);
+    let remaining: Vec<u32> = doc.data.model.notes[60].iter().map(|n| n.id).collect();
+    assert_eq!(remaining, vec![second_id]);
+    assert!(doc.undo(), "撤销应恢复被删音符");
+    assert_eq!(doc.data.model.notes[60].len(), 2);
+}
+
 #[test]
 fn set_note_end_tick_updates_gate_and_undo() {
     let mut doc = make_doc_with_note();

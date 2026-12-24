@@ -690,10 +690,7 @@ pub fn event_delete(json: &str) -> i32 {
     };
     let before = doc.capture_snapshot();
     let action = match kind {
-        "note" => {
-            let key = event_field(&v, "key").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
-            doc.delete_notes(&[(track as u16, tick, key)])
-        }
+        "note" => event_delete_note(doc, &v, tick, track),
         "cc" | "pb" | "rpn" => {
             let lane = event_field(&v, "lane")
                 .and_then(|x| x.as_u64())
@@ -729,6 +726,21 @@ pub fn event_delete(json: &str) -> i32 {
     1
 }
 
+/// 事件行删除音符：有稳定 id 时必须按 id 命中，仅在旧格式无 id 时回退三元组。
+fn event_delete_note(
+    doc: &mut yinhe_editor_core::Document,
+    v: &serde_json::Value,
+    tick: u32,
+    track: usize,
+) -> Option<yinhe_editor_core::history::UndoAction> {
+    let key = event_field(v, "key").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+    if let Some(id) = event_field(v, "id").and_then(|x| x.as_u64()) {
+        doc.delete_note_by_id(key, tick, track as u16, id as u32)
+    } else {
+        doc.delete_notes(&[(track as u16, tick, key)])
+    }
+}
+
 /// 修改事件：音符 = (力度, 结束 tick)；自动化 = 显示值；标签走 `event_set_text`。
 pub fn event_update(json: &str, value: f64, gate: f64) -> i32 {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
@@ -746,28 +758,53 @@ pub fn event_update(json: &str, value: f64, gate: f64) -> i32 {
         return 0;
     };
     let before = doc.capture_snapshot();
+    let Some(action) = event_update_doc(doc, &v, kind, tick, track, value, gate) else {
+        return 0;
+    };
+    doc.push_undo(action, "事件列表修改", before);
+    let model = doc.data.model.clone();
+    refresh_snapshot(&mut s);
+    drop(s);
+    crate::audio::reload_notes(model);
+    1
+}
+
+/// 事件列表编辑的纯文档实现（供 FFI 与单测共用）。
+fn event_update_doc(
+    doc: &mut yinhe_editor_core::Document,
+    v: &serde_json::Value,
+    kind: &str,
+    tick: u32,
+    track: usize,
+    value: f64,
+    gate: f64,
+) -> Option<yinhe_editor_core::history::UndoAction> {
     let mut actions: Vec<yinhe_editor_core::history::UndoAction> = Vec::new();
     match kind {
         "note" => {
-            let key = event_field(&v, "key").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
-            let id = event_field(&v, "id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let key = event_field(v, "key").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+            let row_id = event_field(v, "id")
+                .and_then(|x| x.as_u64())
+                .map(|x| x as u32);
             let vel = value.round().clamp(1.0, 127.0) as u8;
             let end = gate.round().max(1.0) as u32;
-            if let Some(a) = doc.set_note_velocity(track as u16, tick, key, vel) {
+            let velocity_action = match row_id {
+                Some(id) => doc.set_note_velocity_by_id(key, tick, track as u16, id, vel),
+                None => doc.set_note_velocity(track as u16, tick, key, vel),
+            };
+            if let Some(a) = velocity_action {
                 actions.push(a);
             }
-            if let Some(a) = doc.set_note_end_tick(key, tick, track as u16, id, end) {
+            if let Some(id) = row_id
+                && let Some(a) = doc.set_note_end_tick(key, tick, track as u16, id, end)
+            {
                 actions.push(a);
             }
         }
         "cc" | "pb" | "rpn" => {
-            let num = event_field(&v, "num").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-            let kind = event_field(&v, "kind")
-                .and_then(|x| x.as_i64())
-                .unwrap_or(0) as i32;
-            let Some(target) = insert_target(kind, num) else {
-                return 0;
-            };
+            let num = event_field(v, "num").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let kind = event_field(v, "kind").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+            let target = insert_target(kind, num)?;
             let normalized = target.from_display_value(value as f32);
             let event = yinhe_types::automation::AutomationEvent {
                 id: 0,
@@ -775,9 +812,7 @@ pub fn event_update(json: &str, value: f64, gate: f64) -> i32 {
                 value: normalized.clamp(0.0, 1.0),
                 shape: target.default_shape(),
             };
-            let Some((_, _, a)) = doc.upsert_automation_event(track, target, event) else {
-                return 0;
-            };
+            let (_, _, a) = doc.upsert_automation_event(track, target, event)?;
             actions.push(a);
         }
         "tempo" => {
@@ -787,31 +822,20 @@ pub fn event_update(json: &str, value: f64, gate: f64) -> i32 {
                 value: (value as f32).clamp(0.0, 60_000_000.0),
                 shape: yinhe_types::AutomationTarget::Tempo.default_shape(),
             };
-            let Some((_, _, a)) = doc.upsert_automation_event(
+            let (_, _, a) = doc.upsert_automation_event(
                 0,
                 yinhe_types::automation::AutomationTarget::Tempo,
                 event,
-            ) else {
-                return 0;
-            };
+            )?;
             actions.push(a);
         }
-        _ => return 0,
+        _ => return None,
     }
-    if actions.is_empty() {
-        return 0;
+    match actions.len() {
+        0 => None,
+        1 => actions.pop(),
+        _ => Some(yinhe_editor_core::history::UndoAction::Composite(actions)),
     }
-    let action = if actions.len() == 1 {
-        actions.pop().unwrap()
-    } else {
-        yinhe_editor_core::history::UndoAction::Composite(actions)
-    };
-    doc.push_undo(action, "事件列表修改", before);
-    let model = doc.data.model.clone();
-    refresh_snapshot(&mut s);
-    drop(s);
-    crate::audio::reload_notes(model);
-    1
 }
 
 /// 修改标签文本。成功 1。
@@ -938,4 +962,83 @@ pub fn event_paste(source: &str, target: &str) -> i32 {
 /// 解析事件行 JSON 的公共字段。
 fn event_field<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
     v.get(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_core::NoteEvent;
+
+    fn doc_with_duplicate_notes() -> (yinhe_editor_core::Document, u32, u32) {
+        let mut doc = yinhe_editor_core::Document::empty();
+        doc.add_note(
+            1,
+            NoteEvent {
+                id: 0,
+                key: 60,
+                start_tick: 100,
+                end_tick: 230,
+                velocity: 10,
+            },
+        )
+        .expect("first note");
+        doc.add_note(
+            1,
+            NoteEvent {
+                id: 0,
+                key: 60,
+                start_tick: 100,
+                end_tick: 110,
+                velocity: 110,
+            },
+        )
+        .expect("second note");
+        let first = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.velocity == 10)
+            .unwrap()
+            .id;
+        let second = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.velocity == 110)
+            .unwrap()
+            .id;
+        (doc, first, second)
+    }
+
+    #[test]
+    fn event_update_targets_note_by_id_for_velocity_and_gate() {
+        let (mut doc, first, second) = doc_with_duplicate_notes();
+        let row = serde_json::json!({
+            "k": "note", "t": 100, "tr": 1, "key": 60, "id": first
+        });
+        let action =
+            event_update_doc(&mut doc, &row, "note", 100, 1, 50.0, 240.0).expect("修改应产生 undo");
+        assert!(matches!(
+            action,
+            yinhe_editor_core::history::UndoAction::Composite(_)
+        ));
+        let by_id = |id| {
+            doc.data.model.notes[60]
+                .iter()
+                .find(|n| n.id == id)
+                .copied()
+                .unwrap()
+        };
+        assert_eq!(by_id(first).velocity, 50);
+        assert_eq!(by_id(first).end_tick, 240);
+        assert_eq!(by_id(second).velocity, 110);
+        assert_eq!(by_id(second).end_tick, 110);
+    }
+
+    #[test]
+    fn event_delete_removes_note_by_id_not_first_at_position() {
+        let (mut doc, first, second) = doc_with_duplicate_notes();
+        let row = serde_json::json!({
+            "k": "note", "t": 100, "tr": 1, "key": 60, "id": first
+        });
+        event_delete_note(&mut doc, &row, 100, 1).expect("删除应命中 id");
+        let ids: Vec<u32> = doc.data.model.notes[60].iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![second]);
+    }
 }

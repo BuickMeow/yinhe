@@ -88,6 +88,27 @@ impl Document {
         }))
     }
 
+    /// 按精确 id 删除音符。事件列表等有稳定身份入口不得回退到同位置首条。
+    pub fn delete_note_by_id(
+        &mut self,
+        key: u8,
+        start_tick: u32,
+        track: u16,
+        note_id: u32,
+    ) -> Option<UndoAction> {
+        let bucket = &self.data.model.notes[key as usize];
+        let note = *bucket
+            .range(start_tick, start_tick.saturating_add(1))
+            .find(|n| n.track == track && n.start_tick == start_tick && n.id == note_id)?;
+        let model = Arc::make_mut(&mut self.data.model);
+        let removed = model.remove_note_at(key, note.start_tick, note.track, note.id)?;
+        self.data.bump_revision();
+        Some(UndoAction::Notes(NoteDelta {
+            before: vec![(removed, key)],
+            after: vec![],
+        }))
+    }
+
     /// Delete a single note by `(track, start_tick, key)`. Used by quick-delete (double-click / right-click).
     pub fn delete_single_note(
         &mut self,
