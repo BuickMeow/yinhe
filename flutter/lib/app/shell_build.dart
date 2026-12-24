@@ -850,10 +850,22 @@ mixin _ShellBuild on _ShellBase {
                                       Positioned(
                                         right: 12,
                                         bottom:
-                                            12 +
-                                            (amVisible
-                                                ? kAmHandleHeight + amH
-                                                : 0),
+                                            (12 +
+                                                    (amVisible
+                                                        ? kAmHandleHeight + amH
+                                                        : 0))
+                                                .clamp(
+                                                  12.0,
+                                                  (canvasH -
+                                                          contentTop -
+                                                          44.0 -
+                                                          12.0)
+                                                      .clamp(
+                                                        12.0,
+                                                        double.infinity,
+                                                      ),
+                                                )
+                                                .toDouble(),
                                         child: ToolDock(
                                           activeTool: _tool,
                                           tools: toolDockPr,
