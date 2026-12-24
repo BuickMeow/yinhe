@@ -252,6 +252,16 @@ class _AutomationPanelState extends State<AutomationPanel>
   @override
   void didUpdateWidget(covariant AutomationPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // 顶栏切轨/取消选区/外部重载 lane 或撤销导致数据变化时，旧目标上的
+    // 拖动/直线/框选必须取消，不能在新轨道/新 lane 松手后提交。
+    final externalTargetChanged =
+        oldWidget.activeTrack != widget.activeTrack ||
+        oldWidget.deselectTick != widget.deselectTick ||
+        !identical(oldWidget.lanes, widget.lanes);
+    if (externalTargetChanged) {
+      // didUpdateWidget 后框架必构建一次，不再额外 setState。
+      _cancelActiveInteraction(notify: false);
+    }
     // 顶栏点空白：清空 AM 锚点选择（音符选区由 Rust 同时清掉）。
     if (oldWidget.deselectTick != widget.deselectTick) {
       _clearSelection();
@@ -1708,7 +1718,7 @@ class _AutomationPanelState extends State<AutomationPanel>
     setState(() {});
   }
 
-  void _handlePanCancel() {
+  void _handlePanCancel({bool notify = true}) {
     _endLpWatch();
     _hintStart = null;
     _hintPos.value = null;
@@ -1745,7 +1755,15 @@ class _AutomationPanelState extends State<AutomationPanel>
     _syncGhost();
     _syncSelection();
     widget.status.value = null;
-    setState(() {});
+    if (notify) {
+      setState(() {});
+    }
+  }
+
+  void _cancelActiveInteraction({bool notify = true}) {
+    _dragCancel.reset();
+    _panDownPos = null;
+    _handlePanCancel(notify: notify);
   }
 
   void _handleLongPressCancel() {
@@ -1877,6 +1895,7 @@ class _AutomationPanelState extends State<AutomationPanel>
                                 PopupMenuItem(value: value, child: Text(label)),
                             ],
                             onSelected: (v) {
+                              _cancelActiveInteraction();
                               _clearVelocityStroke();
                               _clearSelection();
                               widget.status.value = null;
