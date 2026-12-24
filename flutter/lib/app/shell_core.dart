@@ -811,6 +811,7 @@ mixin _ShellCore on _ShellBase {
   @override
   void _setView(int mode) {
     _cancelActiveGesture();
+    _clearArrLastTap();
     if (_viewMode == mode) {
       return;
     }

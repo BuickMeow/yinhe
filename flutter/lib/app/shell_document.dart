@@ -450,6 +450,7 @@ mixin _ShellDocument on _ShellBase {
 
   /// 文档开始加载后再切 UI 状态：压缩包在选中条目之前不能改动当前工程外观。
   void _resetViewForOpenedDocument(String displayName) {
+    _clearArrLastTap();
     setState(() {
       _fileName = displayName;
       _viewMode = kViewArrangement;

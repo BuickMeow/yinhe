@@ -1060,6 +1060,7 @@ mixin _ShellBuild on _ShellBase {
   @override
   void _selectEditTrack(int track) {
     _cancelActiveGesture();
+    _clearArrLastTap();
     setState(() {
       _activeTrack = track;
       if (!_showAllTracks) {

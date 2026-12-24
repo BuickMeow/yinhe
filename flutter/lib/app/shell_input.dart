@@ -849,6 +849,7 @@ mixin _ShellInput on _ShellBase {
     _dropLongPressDragState();
     _clearLongPressUi();
     _clearInsertStatus();
+    _clearArrLastTap();
     _amCancelTick.value++;
   }
 
@@ -871,6 +872,7 @@ mixin _ShellInput on _ShellBase {
     _dropLongPressDragState();
     _clearLongPressUi();
     _clearInsertStatus();
+    _clearArrLastTap();
     _pinchZoom.rebase(_pointerPositions.values.toList(growable: false));
     _amCancelTick.value++;
   }
@@ -977,8 +979,7 @@ mixin _ShellInput on _ShellBase {
           lastPos != null &&
           now.difference(last).inMilliseconds <= 300 &&
           (lastPos - p).distance <= 30) {
-        _arrLastTap = null;
-        _arrLastTapPos = null;
+        _clearArrLastTap();
         _selectEditTrack(idx);
         _setView(kViewPianoroll);
       } else {
@@ -989,8 +990,7 @@ mixin _ShellInput on _ShellBase {
       }
       return;
     }
-    _arrLastTap = null;
-    _arrLastTapPos = null;
+    _clearArrLastTap();
     final idx = _rowAt(p);
     if (idx == null) {
       return;

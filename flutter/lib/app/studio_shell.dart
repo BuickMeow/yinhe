@@ -338,6 +338,11 @@ abstract class _ShellBase extends State<StudioShell>
   DateTime? _arrLastTap;
   Offset? _arrLastTapPos;
 
+  void _clearArrLastTap() {
+    _arrLastTap = null;
+    _arrLastTapPos = null;
+  }
+
   /// PR 选框长按：圆环进度（500ms）；完成后进入移动态，未移动则弹菜单。
   Offset? _lpPos;
   Offset? _lpGlobalPos;
