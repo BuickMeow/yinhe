@@ -663,11 +663,14 @@ mixin _ShellInput on _ShellBase {
       if (idx == null) {
         return;
       }
-      if (idx != _dragFrom.value) {
+      // 列表末尾的“添加音轨”只是占位行，拖轨落点夹到最后一轨，与高亮一致。
+      final lastRow = _tracks.value.length - 1;
+      final target = lastRow >= 0 ? idx.clamp(0, lastRow) : idx;
+      if (target != _dragFrom.value) {
         _trackDragMoved = true;
       }
-      if (idx != _dragTo.value) {
-        setState(() => _dragTo.value = idx);
+      if (target != _dragTo.value) {
+        setState(() => _dragTo.value = target);
       }
       return;
     }
@@ -752,7 +755,9 @@ mixin _ShellInput on _ShellBase {
 
   void _finishTrackDrag() {
     final from = _dragFrom.value;
-    final to = _dragTo.value;
+    final rawTo = _dragTo.value;
+    final lastRow = _tracks.value.length - 1;
+    final to = lastRow >= 0 ? rawTo.clamp(0, lastRow) : rawTo;
     setState(() {
       _dragFrom.value = -1;
       _dragTo.value = -1;
