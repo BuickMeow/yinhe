@@ -102,6 +102,8 @@ pub struct DragState {
     /// 本手势是否已收到真实拖动更新（越过 Flutter slop 后才为真）。
     /// 仅按下/长按待定时不触发边缘自动滚动，避免静止手指把预览拉长。
     dragged: bool,
+    /// 上一次边缘自动滚动的时间：按帧 dt 计算速度，不随刷新率漂移。
+    last_scroll_at: Option<std::time::Instant>,
     /// 内容锚点（拖动开始时吸附后的 tick/key/row；视图滚动后仍固定）。
     anchor_tick: f64,
     /// 按下点的**原始** tick（未吸附）：拖动位移用它计算整格步进，
@@ -152,6 +154,7 @@ impl Default for DragState {
             px: 0.0,
             py: 0.0,
             dragged: false,
+            last_scroll_at: None,
             anchor_tick: 0.0,
             anchor_tick_raw: 0.0,
             anchor_key: 0,
@@ -187,6 +190,7 @@ static DRAG: std::sync::Mutex<DragState> = std::sync::Mutex::new(DragState {
     px: 0.0,
     py: 0.0,
     dragged: false,
+    last_scroll_at: None,
     anchor_tick: 0.0,
     anchor_tick_raw: 0.0,
     anchor_key: 0,

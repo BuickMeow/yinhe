@@ -475,3 +475,38 @@ fn ar_auto_ghost_scans_selected_ranges_once() {
     assert_eq!(ghost[0].events[0].tick, 15);
     assert_eq!(ghost[0].src_ticks, vec![10]);
 }
+
+/// 边缘自动滚动按帧 dt 推进：同一位移下 2 倍时间得到 2 倍滚动量。
+#[test]
+fn edge_auto_scroll_scales_with_frame_dt() {
+    fn scroll_after(dt: f32) -> f64 {
+        let mut s = RenderScene {
+            num_tracks: 1,
+            total_ticks: 100_000.0,
+            view_mode: ViewMode::Pianoroll,
+            ..Default::default()
+        };
+        s.pr_view.base.pixels_per_tick = 1.0;
+        s.pr_view.base.scroll_x = 100.0;
+        let mut d = DragState {
+            kind: kind::PENCIL,
+            px: 490.0,
+            py: 100.0,
+            dragged: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::lifecycle::tick_scroll_inner_dt(&mut d, &mut s, 500.0, 300.0, dt),
+            1
+        );
+        s.pr_view.base.scroll_x - 100.0
+    }
+
+    let one = scroll_after(1.0 / 60.0);
+    let two = scroll_after(2.0 / 60.0);
+    assert!(one > 0.0);
+    assert!(
+        (two - one * 2.0).abs() < 1e-3,
+        "dt 翻倍滚动量应翻倍: one={one}, two={two}"
+    );
+}

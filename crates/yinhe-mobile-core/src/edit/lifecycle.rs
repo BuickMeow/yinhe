@@ -181,10 +181,28 @@ pub fn tick_scroll() -> i32 {
     if lw < 1.0 || lh < 1.0 {
         return 0;
     }
-    tick_scroll_inner(&mut d, &mut s, lw, lh)
+    let now = std::time::Instant::now();
+    let dt = d
+        .last_scroll_at
+        .map(|last| now.duration_since(last).as_secs_f32())
+        .unwrap_or(1.0 / 60.0);
+    d.last_scroll_at = Some(now);
+    tick_scroll_inner_dt(&mut d, &mut s, lw, lh, dt)
 }
 
+/// 按固定 60fps 帧步长推进（单测/纯函数入口）。
+#[cfg(test)]
 pub(super) fn tick_scroll_inner(d: &mut DragState, s: &mut RenderScene, lw: f32, lh: f32) -> i32 {
+    tick_scroll_inner_dt(d, s, lw, lh, 1.0 / 60.0)
+}
+
+pub(super) fn tick_scroll_inner_dt(
+    d: &mut DragState,
+    s: &mut RenderScene,
+    lw: f32,
+    lh: f32,
+    dt: f32,
+) -> i32 {
     // 只有真实拖动后（Flutter 发出过 editUpdate）才允许自动滚动；
     // 手指静止在边缘时不能把滚动位移翻译成铅笔/直线长度。
     if !d.dragged {
@@ -204,6 +222,8 @@ pub(super) fn tick_scroll_inner(d: &mut DragState, s: &mut RenderScene, lw: f32,
     }
     let total = s.total_ticks;
     let num_tracks = s.num_tracks;
+    // 原公式以 60fps 每帧像素为单位；按本次帧间隔换算回像素，刷新率无关。
+    let frame_scale = dt.max(0.0) * 60.0;
     let moved = match s.view_mode {
         ViewMode::Pianoroll => {
             // 水平：以内容区左缘（键盘右缘）为判定基准；指针拖到键盘列
@@ -219,11 +239,11 @@ pub(super) fn tick_scroll_inner(d: &mut DragState, s: &mut RenderScene, lw: f32,
             }
             let mut changed = false;
             if vx != 0.0 {
-                *s.pr_view.main_scroll() -= f64::from(vx);
+                *s.pr_view.main_scroll() -= f64::from(vx * frame_scale);
                 changed = true;
             }
             if vy != 0.0 {
-                *s.pr_view.cross_scroll() -= f64::from(vy);
+                *s.pr_view.cross_scroll() -= f64::from(vy * frame_scale);
                 changed = true;
             }
             if changed {
@@ -244,11 +264,11 @@ pub(super) fn tick_scroll_inner(d: &mut DragState, s: &mut RenderScene, lw: f32,
             }
             let mut changed = false;
             if vx != 0.0 {
-                s.arr_view.base.scroll_x -= f64::from(vx);
+                s.arr_view.base.scroll_x -= f64::from(vx * frame_scale);
                 changed = true;
             }
             if vy != 0.0 {
-                s.arr_view.base.scroll_y -= f64::from(vy);
+                s.arr_view.base.scroll_y -= f64::from(vy * frame_scale);
                 changed = true;
             }
             if changed {
