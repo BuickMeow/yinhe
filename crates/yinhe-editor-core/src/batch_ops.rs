@@ -321,7 +321,8 @@ impl MoveTally {
         new_track: u16,
     ) {
         let (note, old_key) = *original;
-        let length = note.end_tick - note.start_tick;
+        let length = note.end_tick.saturating_sub(note.start_tick);
+        let new_tick = new_tick.min(u32::MAX - length);
         let moved = Note {
             id: note.id,
             start_tick: new_tick,
@@ -368,8 +369,10 @@ pub(crate) fn move_one_note_blocked(
     tally: &mut MoveTally,
 ) -> bool {
     let (note, old_key) = *original;
-    let length = note.end_tick - note.start_tick;
-    if !has_overlapping_note(model, new_track, new_key, new_tick, new_tick + length) {
+    let length = note.end_tick.saturating_sub(note.start_tick);
+    let new_tick = new_tick.min(u32::MAX - length);
+    let new_end = new_tick + length;
+    if !has_overlapping_note(model, new_track, new_key, new_tick, new_end) {
         return false;
     }
     match behavior {
@@ -381,7 +384,6 @@ pub(crate) fn move_one_note_blocked(
             tally.deleted_before.push((note, old_key));
         }
         OverlapBlockedBehavior::ReplaceTarget => {
-            let new_end = new_tick + length;
             let overlapping: Vec<Note> = model.notes[new_key as usize]
                 .range_including_long(new_tick, new_end)
                 .filter(|n| n.track == new_track && n.start_tick < new_end && n.end_tick > new_tick)

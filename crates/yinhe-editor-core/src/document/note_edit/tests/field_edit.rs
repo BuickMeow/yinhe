@@ -237,3 +237,51 @@ fn apply_note_field_edit_velocity_updates_audible_stats_and_undo() {
     assert_eq!(doc.data.model.track_audible_count[0], 0);
     assert_eq!(doc.data.model.bucket_track_stats[60].get(&0), Some(&(1, 0)));
 }
+
+/// 回归：批量 Tick/Gate 极大表达式不得让 `start + len/end` 回绕出负 gate。
+#[test]
+fn apply_note_field_edit_max_values_keep_valid_gate_and_undo() {
+    let mut doc = make_doc_with_note(); // key 60, t100-200, len=100
+    let snap = doc.capture_snapshot();
+    let ops = crate::num_expr::parse_num_expr("4294967295").unwrap();
+
+    // Tick 推到 u32 上限：保留原 gate，起点夹到 u32::MAX - len。
+    let action = doc
+        .apply_note_field_edit(NoteField::Tick, &ops)
+        .expect("tick clamp should still edit");
+    let note = doc.data.model.notes[60][0];
+    assert_eq!(note.end_tick, u32::MAX);
+    assert_eq!(note.start_tick, u32::MAX - 100);
+    assert_eq!(note.end_tick - note.start_tick, 100, "gate 必须保持不变");
+    assert!(note.end_tick > note.start_tick);
+    doc.push_undo(action, "tick-max", snap);
+    assert!(doc.undo());
+    assert_eq!(
+        (
+            doc.data.model.notes[60][0].start_tick,
+            doc.data.model.notes[60][0].end_tick
+        ),
+        (100, 200)
+    );
+
+    // Gate 推到上限：end 夹到 u32::MAX，且至少大于 start。
+    let snap = doc.capture_snapshot();
+    let gate_action = doc
+        .apply_note_field_edit(NoteField::Gate, &ops)
+        .expect("gate clamp should still edit");
+    let note = doc.data.model.notes[60][0];
+    assert_eq!(note.start_tick, 100);
+    assert_eq!(note.end_tick, u32::MAX);
+    assert!(note.end_tick > note.start_tick, "不得出现负 gate");
+    doc.push_undo(gate_action, "gate-max", snap);
+    assert!(doc.undo());
+    assert_eq!(
+        (
+            doc.data.model.notes[60][0].start_tick,
+            doc.data.model.notes[60][0].end_tick
+        ),
+        (100, 200)
+    );
+    assert!(doc.redo());
+    assert_eq!(doc.data.model.notes[60][0].end_tick, u32::MAX);
+}

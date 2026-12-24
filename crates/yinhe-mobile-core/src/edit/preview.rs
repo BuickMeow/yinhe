@@ -1137,7 +1137,7 @@ pub fn refresh_preview(d: &mut DragState, s: &mut RenderScene) {
                 apply_preview(
                     s,
                     d,
-                    vec![(new_start, new_start + len, new_key, d.track)],
+                    vec![(new_start, new_start.saturating_add(len), new_key, d.track)],
                     true,
                 );
             }

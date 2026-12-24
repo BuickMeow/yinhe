@@ -159,7 +159,7 @@ impl Document {
                             *track,
                             new_key,
                             new_tick,
-                            new_tick + length,
+                            new_tick.saturating_add(length),
                             orig_note.id,
                         ) {
                             return None;
@@ -198,7 +198,7 @@ impl Document {
                     let before = *note;
                     // 「允许新重叠音符」关闭：拉伸后与已有音符重叠 → 拒绝（模型不动）
                     if !self.edit.allow_overlapping_notes {
-                        let new_end = (*new_end_tick).max(before.start_tick + 1);
+                        let new_end = (*new_end_tick).max(before.start_tick.saturating_add(1));
                         if batch_ops::has_overlapping_note_excluding(
                             model,
                             *track,
@@ -216,7 +216,7 @@ impl Document {
                         before.start_tick,
                         before.track,
                         before.id,
-                        |n| n.end_tick = (*new_end_tick).max(n.start_tick + 1),
+                        |n| n.end_tick = (*new_end_tick).max(n.start_tick.saturating_add(1)),
                     )?;
                     self.edit.selected.follow_member_note(&after, *key);
                     self.data.bump_revision();
@@ -243,7 +243,7 @@ impl Document {
                     let before = *note;
                     // 「允许新重叠音符」关闭：拉伸后与已有音符重叠 → 拒绝（模型不动）
                     if !self.edit.allow_overlapping_notes {
-                        let new_start = (*new_start_tick).min(before.end_tick - 1);
+                        let new_start = (*new_start_tick).min(before.end_tick.saturating_sub(1));
                         if batch_ops::has_overlapping_note_excluding(
                             model,
                             *track,
@@ -262,7 +262,7 @@ impl Document {
                         before.start_tick,
                         before.track,
                         before.id,
-                        |n| n.start_tick = (*new_start_tick).min(n.end_tick - 1),
+                        |n| n.start_tick = (*new_start_tick).min(n.end_tick.saturating_sub(1)),
                     )?;
                     self.edit.selected.follow_member_note(&after, *key);
                     self.data.bump_revision();

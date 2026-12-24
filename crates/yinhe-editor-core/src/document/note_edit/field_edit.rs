@@ -82,13 +82,17 @@ impl Document {
                                 yinhe_types::Note { velocity: v, ..*n }
                             }
                             NoteField::Gate => {
-                                let gate = (n.end_tick - n.start_tick) as f64;
-                                let new_gate =
-                                    apply_ops_round(ops, gate).clamp(1.0, u32::MAX as f64) as u32;
-                                yinhe_types::Note {
-                                    end_tick: n.start_tick + new_gate,
-                                    ..*n
-                                }
+                                let gate = (n.end_tick.saturating_sub(n.start_tick)) as f64;
+                                // 保持 end > start 且不越过 u32：起点很高时按剩余上限夹紧。
+                                let max_gate = (u32::MAX - n.start_tick).max(1);
+                                let new_gate = apply_ops_round(ops, gate)
+                                    .clamp(1.0, f64::from(max_gate))
+                                    as u32;
+                                let end_tick = n
+                                    .start_tick
+                                    .saturating_add(new_gate)
+                                    .max(n.start_tick.saturating_add(1));
+                                yinhe_types::Note { end_tick, ..*n }
                             }
                             _ => unreachable!(),
                         };
@@ -188,9 +192,12 @@ impl Document {
                     new_by_key.entry(new_key).or_default().push(*note);
                 }
                 NoteField::Tick => {
+                    let len = note.end_tick.saturating_sub(note.start_tick);
+                    // 保留原 gate：新起点不能越过 `u32::MAX - len`，否则 end 会回绕。
+                    let max_start = u32::MAX - len;
                     let new_start = apply_ops_round(ops, note.start_tick as f64)
-                        .clamp(0.0, u32::MAX as f64) as u32;
-                    let len = note.end_tick - note.start_tick;
+                        .clamp(0.0, f64::from(max_start))
+                        as u32;
                     let new_note = yinhe_types::Note {
                         start_tick: new_start,
                         end_tick: new_start + len,

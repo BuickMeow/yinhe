@@ -141,7 +141,7 @@ impl Document {
                         delta_tracks,
                     ) {
                         Some(track) => (
-                            (note.start_tick as i64 + delta_ticks).max(0) as u32,
+                            super::note_edit::translate_note_tick(note.start_tick, delta_ticks),
                             track as u16,
                         ),
                         None => (note.start_tick, note.track),
@@ -355,7 +355,6 @@ impl Document {
             let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
                 std::collections::HashMap::new();
             for (note, old_key) in &selected_data {
-                let new_tick = (note.start_tick as i64 + delta_ticks).max(0) as u32;
                 // 权限解析：副本不能落到 Folder/Master。
                 let Some(new_track) = yinhe_core::resolve_capable_track(
                     &note_capable,
@@ -365,15 +364,14 @@ impl Document {
                     continue;
                 };
                 let new_track = new_track as u16;
-                let length = note.end_tick - note.start_tick;
+                let length = note.end_tick.saturating_sub(note.start_tick);
+                let new_tick = super::note_edit::translate_note_tick(note.start_tick, delta_ticks)
+                    .min(u32::MAX - length);
+                let new_end = new_tick + length;
                 // 「允许新重叠音符」关闭：副本与已有音符重叠 → 跳过该副本。
                 if !allow_overlap
                     && batch_ops::has_overlapping_note(
-                        model,
-                        new_track,
-                        *old_key,
-                        new_tick,
-                        new_tick + length,
+                        model, new_track, *old_key, new_tick, new_end,
                     )
                 {
                     continue;
@@ -384,7 +382,7 @@ impl Document {
                     .push(yinhe_types::Note {
                         id: model.alloc_note_id()?,
                         start_tick: new_tick,
-                        end_tick: new_tick + length,
+                        end_tick: new_end,
                         velocity: note.velocity,
                         track: new_track,
                     });

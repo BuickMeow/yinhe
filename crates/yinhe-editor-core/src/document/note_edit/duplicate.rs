@@ -368,17 +368,15 @@ impl Document {
                 std::collections::HashMap::new();
             batch_ops::for_each_selected(model, &self.edit.selected, |note, old_key| {
                 let new_key = pitch.map_key(old_key);
-                let new_start = (note.start_tick as i64 + delta_ticks).max(0) as u32;
-                let length = note.end_tick - note.start_tick;
+                let length = note.end_tick.saturating_sub(note.start_tick);
+                let new_start =
+                    super::translate_note_tick(note.start_tick, delta_ticks).min(u32::MAX - length);
+                let new_end = new_start + length;
                 // 「允许新重叠音符」关闭：副本与操作前已有音符重叠 → 跳过该副本。
                 // 检查在批量插入前进行，批次内部互不影响（含各副本的原音符）。
                 if !allow_overlap
                     && batch_ops::has_overlapping_note(
-                        model,
-                        note.track,
-                        new_key,
-                        new_start,
-                        new_start + length,
+                        model, note.track, new_key, new_start, new_end,
                     )
                 {
                     return;
@@ -390,7 +388,7 @@ impl Document {
                     .push(yinhe_types::Note {
                         id: 0,
                         start_tick: new_start,
-                        end_tick: new_start + length,
+                        end_tick: new_end,
                         velocity: note.velocity,
                         track: note.track,
                     });
