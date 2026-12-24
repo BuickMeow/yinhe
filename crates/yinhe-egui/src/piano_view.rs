@@ -25,10 +25,10 @@ mod marquee;
 mod note_labels;
 mod overlay;
 mod panels;
-mod pen_tool;
 mod pencil;
 mod perf;
 mod quick_erase;
+mod region_tool;
 mod scrollbar;
 mod status;
 mod tool;
@@ -102,7 +102,7 @@ pub fn show(
     lod_enabled: bool,
     tempo_lane: &AutomationLane,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
-    pen_path: &mut Option<yinhe_editor_core::pen::PenPath>,
+    region: &mut Option<yinhe_editor_core::region::Region>,
     scissors_line: &mut Option<yinhe_editor_core::edit_state::AnchorLine>,
     track_selected: &std::collections::HashSet<u16>,
     conductor_idx: Option<u16>,
@@ -331,7 +331,7 @@ pub fn show(
         bar_line_data,
         total_ticks,
         sel_rect,
-        pen_path,
+        region,
         scissors_line,
         track_selected,
         write_track,
@@ -561,7 +561,7 @@ pub fn show(
         ppq,
         bar_line_data,
         selected,
-        pen_path.as_ref(),
+        region.as_ref(),
         scissors_line.as_ref(),
         write_track,
     );

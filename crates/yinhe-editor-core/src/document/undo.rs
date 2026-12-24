@@ -151,8 +151,8 @@ impl Document {
             }
             view.dirty = true;
         }
-        // 临时绘制路径的 tick 语义已变，直接丢弃，避免落笔到错误位置。
-        self.edit.pen_path = None;
+        // 临时绘制区域的 tick 语义已变，直接丢弃，避免落笔到错误位置。
+        self.edit.region = None;
         self.edit.scissors_line = None;
         self.edit.playback.rescale_ticks(factor);
     }

@@ -296,32 +296,20 @@ impl Document {
         })
     }
 
-    /// 钢笔工具确认：曲线每经过一个整数音高行生成一个音符（gate = 一个量化
-    /// 间隔），非单调曲线同一行可出现多个音符。
-    ///
-    /// start = 曲线与该行交点的 tick 吸附量化（含小节感知）；力度 = 该轨记忆
-    /// 力度。目标轨 = 主音轨，无主音轨/Conductor 时返回 None。
-    pub fn generate_pen_notes(&mut self) -> Option<UndoAction> {
-        let path = self.edit.pen_path.clone()?;
+    /// MIRINAE 区域确认：扫描线每个音高行区间生成一颗音符（最短 1 tick），
+    /// 同音高行多个区间生成多颗音符。力度 = 该轨记忆力度；目标轨 = 主音轨，
+    /// 无主音轨/Conductor 时返回 None。
+    pub fn generate_region_notes(&mut self) -> Option<UndoAction> {
+        let region = self.edit.region.clone()?;
         let track = self.edit.main_track()?;
         if Some(track) == self.edit.track_cache.conductor_idx {
             return None;
         }
         let ppq = self.data.model.meta.ppq;
-        let (sig_num, sig_den) = self.data.model.tempo_map.time_sig_default;
-        // Auto 先按 PR 缩放出具体网格（与直线工具预览一致）；Off 无网格不生成。
-        let quantize = self.edit.quantize_pianoroll.resolved_with_time_sig(
-            self.edit.pianoroll_view.base.pixels_per_tick as f32,
-            ppq,
-            sig_num,
-            sig_den,
-            true,
-        );
-        let (tpb, num, den, events) = pr_bar_line_data(&self.data.model);
-        let bar = Some((tpb, num, den, events.as_slice()));
         let velocity = self.edit.default_velocity(track);
         let layout = self.edit.pianoroll_view.layout.clone();
-        let notes: Vec<NoteEvent> = crate::pen::note_slots(&path, quantize, ppq, bar)
+        let notes: Vec<NoteEvent> = region
+            .note_slots(ppq)
             .into_iter()
             .map(|(key, start, end)| NoteEvent {
                 id: 0,

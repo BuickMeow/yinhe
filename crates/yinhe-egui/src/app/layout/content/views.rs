@@ -661,7 +661,7 @@ impl App {
                     self.settings.audio_mut().lod_enabled,
                     &doc.data.model.conductor.tempo,
                     &mut doc.edit.sel_rect,
-                    &mut doc.edit.pen_path,
+                    &mut doc.edit.region,
                     &mut doc.edit.scissors_line,
                     &doc.edit.track_selected,
                     doc.edit.track_cache.conductor_idx,

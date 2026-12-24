@@ -282,12 +282,14 @@ impl App {
         });
     }
 
-    /// 钢笔工具确认：沿曲线逐行生成音符，然后清空路径（一个 undo entry）。
+    /// 区域工具确认：按扫描线区间生成音符，然后清空区域（一个 undo entry）。
     pub(crate) fn line_tool_confirm(&mut self) {
-        self.with_undo(t!("undo.add_note").as_ref(), |doc| doc.generate_pen_notes());
+        self.with_undo(t!("undo.add_note").as_ref(), |doc| {
+            doc.generate_region_notes()
+        });
         if let Some(idx) = self.docs.workspace_mut().active_doc {
             let doc = &mut self.docs.workspace_mut().documents[idx];
-            doc.edit.pen_path = None;
+            doc.edit.region = None;
             doc.edit.pianoroll_view.base.dirty = true;
         }
     }

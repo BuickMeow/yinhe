@@ -74,7 +74,7 @@ pub(crate) fn draw_overlays(
     ppq: u32,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     selected: &mut yinhe_core::Selection,
-    pen_path: Option<&yinhe_editor_core::pen::PenPath>,
+    region: Option<&yinhe_editor_core::region::Region>,
     scissors_line: Option<&yinhe_editor_core::edit_state::AnchorLine>,
     write_track: Option<u16>,
 ) -> OverlayOutcome {
@@ -407,13 +407,13 @@ pub(crate) fn draw_overlays(
     // ── 锚点线工具（直线/剪刀）：线、锚点与生成/切割位置预览 ──
     match effective_tool {
         crate::widgets::tools_panel::Tool::Line => {
-            if let Some(path) = pen_path {
-                super::pen_tool::paint(
+            if let Some(region) = region {
+                super::region_tool::paint(
                     painter,
                     content_rect,
                     view,
-                    path,
-                    super::pen_tool::is_drawing(ui),
+                    region,
+                    super::region_tool::is_drawing(ui),
                     ui.input(|i| i.pointer.hover_pos()),
                 );
             }
@@ -547,10 +547,10 @@ pub(crate) fn draw_overlays(
         | crate::widgets::tools_panel::Tool::SelectVertical
         | crate::widgets::tools_panel::Tool::Transform
         | crate::widgets::tools_panel::Tool::Riff => None,
-        crate::widgets::tools_panel::Tool::Line => pen_path.map(|p| {
+        crate::widgets::tools_panel::Tool::Line => region.map(|r| {
             (
                 &line_buttons[..],
-                Some(super::pen_tool::pixel_bbox(view, p)),
+                Some(super::region_tool::pixel_bbox(view, r)),
             )
         }),
         crate::widgets::tools_panel::Tool::Scissors => scissors_line.map(|l| {

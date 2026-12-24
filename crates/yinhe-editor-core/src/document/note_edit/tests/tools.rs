@@ -307,24 +307,22 @@ fn split_selection_by_grid_resolves_auto_quantize() {
     assert_eq!(starts, expect, "按解析出的 Auto 网格切开");
 }
 
-/// 钢笔生成：沿音高行逐行、gate=量化间隔、力度=记忆力度，undo/redo 回放。
+/// 区域生成：快速扫出的带覆盖起终行、每行 gate 相等、力度=记忆力度，undo/redo 回放。
 #[test]
-fn generate_pen_notes_per_row_with_memory_velocity_and_undo() {
+fn generate_region_notes_per_row_with_memory_velocity_and_undo() {
     let mut doc = make_doc_with_note(); // k60 [100,200)
     doc.edit.track_selected.insert(0);
     doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Absolute(120);
     doc.edit.remember_velocity(0, 0, 77);
-    // 线 (0,62) → (480,64)：key 62→0、63→240、64→480
-    doc.edit.pen_path = Some(crate::pen::PenPath {
-        anchors: vec![
-            crate::pen::PenAnchor::new(0.0, 62.0),
-            crate::pen::PenAnchor::new(480.0, 64.0),
-        ],
-        closed: false,
-    });
+    // 快速区域 (0,62) → (480,64)，默认 gate 120：62→0、63→240、64→480
+    doc.edit.region = Some(crate::region::Region::swept_line(
+        (0.0, 62.0),
+        (480.0, 64.0),
+        120.0,
+    ));
 
     let before_snap = doc.capture_snapshot();
-    let action = doc.generate_pen_notes().expect("应生成");
+    let action = doc.generate_region_notes().expect("应生成");
     assert_eq!(doc.data.model.notes[62].len(), 1);
     assert_eq!(doc.data.model.notes[63].len(), 1);
     assert_eq!(doc.data.model.notes[64].len(), 1);
@@ -345,15 +343,16 @@ fn generate_pen_notes_per_row_with_memory_velocity_and_undo() {
     assert_eq!(doc.data.model.notes[62].len(), 1);
 }
 
-/// 钢笔生成：无主音轨时返回 None（与 PR 铅笔一致）。
+/// 区域生成：无主音轨时返回 None（与 PR 铅笔一致）。
 #[test]
-fn generate_pen_notes_requires_main_track() {
+fn generate_region_notes_requires_main_track() {
     let mut doc = make_doc_with_note();
-    doc.edit.pen_path = Some(crate::pen::PenPath {
-        anchors: vec![crate::pen::PenAnchor::new(0.0, 60.0)],
-        closed: false,
-    });
-    assert!(doc.generate_pen_notes().is_none(), "无主音轨不生成");
+    doc.edit.region = Some(crate::region::Region::swept_line(
+        (0.0, 60.0),
+        (480.0, 62.0),
+        120.0,
+    ));
+    assert!(doc.generate_region_notes().is_none(), "无主音轨不生成");
 }
 
 /// 批量添加：「允许新重叠音符」关闭时过滤与已有音符重叠的项。
@@ -405,10 +404,9 @@ fn split_scissors_line_cuts_via_anchor_line() {
     assert!(doc.split_scissors_line().is_none(), "无线时返回 None");
 }
 
-/// 回归：直线工具在 `Auto` 档也必须能生成（Auto 先按 PR 缩放出具体网格；
-/// 与预览同源，否则预览有音符、确认却生成空）。
+/// 回归：区域生成不依赖 `Auto` 量化解析，也不会因为量化档位变化而丢音符。
 #[test]
-fn generate_pen_notes_resolves_auto_quantize() {
+fn generate_region_notes_works_with_auto_quantize() {
     let mut doc = make_doc_with_note();
     doc.edit.track_selected.insert(0);
     doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Auto;
@@ -422,23 +420,20 @@ fn generate_pen_notes_resolves_auto_quantize() {
         )
         .tick_interval(doc.data.model.meta.ppq);
     assert!(interval > 0, "Auto 应解析出具体网格");
-    doc.edit.pen_path = Some(crate::pen::PenPath {
-        anchors: vec![
-            crate::pen::PenAnchor::new(0.0, 62.0),
-            crate::pen::PenAnchor::new(interval as f64 * 4.0, 62.0),
-        ],
-        closed: false,
-    });
+    doc.edit.region = Some(crate::region::Region::swept_line(
+        (0.0, 62.0),
+        (f64::from(interval) * 4.0, 64.0),
+        f64::from(interval),
+    ));
 
-    doc.generate_pen_notes().expect("Auto 解析后应生成");
-    let notes: Vec<(u32, u32)> = doc.data.model.notes[62]
-        .iter()
-        .map(|n| (n.start_tick, n.end_tick))
-        .collect();
-    assert!(!notes.is_empty(), "应生成音符");
-    for (s, e) in notes {
-        assert_eq!(e - s, interval, "gate = 解析出的网格间隔");
-        assert_eq!(s % interval, 0, "起点落在网格上");
+    doc.generate_region_notes().expect("区域应生成");
+    assert_eq!(doc.data.model.notes[62].len(), 1);
+    assert_eq!(doc.data.model.notes[63].len(), 1);
+    assert_eq!(doc.data.model.notes[64].len(), 1);
+    for k in 62..=64 {
+        let n = doc.data.model.notes[k][0];
+        assert_eq!(n.end_tick - n.start_tick, interval, "gate = 默认厚度");
+        assert_eq!(n.start_tick % interval, 0, "起点落在网格上");
     }
 }
 

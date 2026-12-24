@@ -1884,21 +1884,21 @@ fn scissors_click_clears_line() {
     assert!(line.is_none(), "剪刀单击空白应清空线");
 }
 
-/// 跑一帧钢笔工具，返回该帧的预览 ghost 音符。
+/// 跑一帧区域工具，返回该帧的预览 ghost 音符。
 fn run_pen_frame(
     ctx: &egui::Context,
     raw: egui::RawInput,
     view: &mut yinhe_types::PianoRollView,
-    path: &mut Option<yinhe_editor_core::pen::PenPath>,
+    region: &mut Option<yinhe_editor_core::region::Region>,
 ) -> Vec<(u32, u32, u8, u16, u8)> {
     let mut ghosts = Vec::new();
     ctx.run_ui(raw, |ui| {
-        ghosts = crate::piano_view::pen_tool::frame(
+        ghosts = crate::piano_view::region_tool::frame(
             ui,
             content(),
             content(),
             view,
-            path,
+            region,
             QuantizePreset::Fraction(1, 16),
             480,
             None,
@@ -1917,35 +1917,36 @@ fn pen_click_creates_two_corner_anchors() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
-    let mut path = None;
+    let mut region = None;
 
     // key 68 行中心 y=595；key 72 行中心 y=555；tick 吸附 1/16@480 = 120。
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
 
-    let p = path.expect("应有路径");
+    let region = region.expect("应有区域");
+    let p = region.primary_contour().expect("应有轮廓");
     assert_eq!(p.anchors.len(), 2);
     assert_eq!(p.anchors[0].pos(), (240.0, 98.0));
     assert_eq!(p.anchors[1].pos(), (480.0, 102.0));
@@ -1956,37 +1957,90 @@ fn pen_click_creates_two_corner_anchors() {
     );
 }
 
-/// press 后拖拽：新锚点成为平滑点，拖出对称手柄。
+/// 绘制中 press 后拖拽：新锚点成为平滑点，拖出对称手柄。
 #[test]
 fn pen_drag_creates_smooth_anchor_with_handles() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
-    let mut path = None;
+    let mut region = None;
+
+    // 先单击空白进入绘制状态。
+    run_pen_frame(
+        &ctx,
+        press_event(egui::pos2(240.0, 295.0)),
+        &mut view,
+        &mut region,
+    );
+    run_pen_frame(
+        &ctx,
+        release_event(egui::pos2(240.0, 295.0)),
+        &mut view,
+        &mut region,
+    );
+    // 绘制中按下并拖拽新锚点 → 拖出对称手柄。
+    run_pen_frame(
+        &ctx,
+        press_event(egui::pos2(480.0, 255.0)),
+        &mut view,
+        &mut region,
+    );
+    run_pen_frame(
+        &ctx,
+        drag_event(egui::pos2(600.0, 245.0)),
+        &mut view,
+        &mut region,
+    );
+    run_pen_frame(
+        &ctx,
+        release_event(egui::pos2(600.0, 245.0)),
+        &mut view,
+        &mut region,
+    );
+
+    let region = region.expect("应有区域");
+    let a = region.primary_contour().unwrap().anchors[1];
+    assert_eq!(a.pos(), (480.0, 102.0));
+    assert_eq!(a.out_handle, Some((120.0, 1.0)));
+    assert_eq!(a.in_handle, Some((-120.0, -1.0)));
+}
+
+/// 未绘制时拖拽空白：生成闭合的普通区域（西侧起点 + 东侧默认 gate），不是单独的模式。
+#[test]
+fn pen_quick_drag_creates_closed_region() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
 
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
-        drag_event(egui::pos2(360.0, 285.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
-        release_event(egui::pos2(360.0, 285.0)),
+        release_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
 
-    let a = path.expect("应有路径").anchors[0];
-    assert_eq!(a.pos(), (240.0, 98.0));
-    assert_eq!(a.out_handle, Some((120.0, 1.0)));
-    assert_eq!(a.in_handle, Some((-120.0, -1.0)));
+    let region = region.expect("拖拽应生成区域");
+    let c = region.primary_contour().expect("应有轮廓");
+    assert!(c.closed, "快速拖拽应直接闭合成区域");
+    assert_eq!(c.anchors.len(), 4);
+    assert_eq!(c.anchors[0].pos(), (240.0, 98.0));
+    assert_eq!(c.anchors[1].pos(), (480.0, 102.0));
+    // 默认 gate = 1/16@480 = 120 tick。
+    assert_eq!(c.anchors[2].pos(), (600.0, 102.0));
+    assert_eq!(c.anchors[3].pos(), (360.0, 98.0));
 }
 
 /// 单击已有锚点（非首个）：删除该锚点。
@@ -1995,49 +2049,52 @@ fn pen_click_anchor_deletes_it() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
-    let mut path = None;
+    let mut region = None;
 
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
-    assert_eq!(path.as_ref().unwrap().anchors.len(), 2);
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
 
     // 单击第二个锚点（原地松手）→ 删除。
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
-    assert_eq!(path.as_ref().unwrap().anchors.len(), 1);
-    assert_eq!(path.as_ref().unwrap().anchors[0].pos(), (240.0, 98.0));
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 1);
+    assert_eq!(
+        region.as_ref().unwrap().contours[0].anchors[0].pos(),
+        (240.0, 98.0)
+    );
 }
 
 /// 绘制中点击首个锚点：闭合路径。
@@ -2046,31 +2103,34 @@ fn pen_click_first_anchor_closes_path() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
-    let mut path = None;
+    let mut region = None;
     for pos in [
         egui::pos2(240.0, 295.0),
         egui::pos2(480.0, 255.0),
         egui::pos2(360.0, 175.0),
     ] {
-        run_pen_frame(&ctx, press_event(pos), &mut view, &mut path);
-        run_pen_frame(&ctx, release_event(pos), &mut view, &mut path);
+        run_pen_frame(&ctx, press_event(pos), &mut view, &mut region);
+        run_pen_frame(&ctx, release_event(pos), &mut view, &mut region);
     }
-    assert_eq!(path.as_ref().unwrap().anchors.len(), 3);
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 3);
 
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
-    assert!(path.as_ref().unwrap().closed, "点击首锚点应闭合路径");
-    assert_eq!(path.as_ref().unwrap().anchors.len(), 3);
+    assert!(
+        region.as_ref().unwrap().contours[0].closed,
+        "点击首锚点应闭合路径"
+    );
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 3);
 }
 
 /// 预览 ghost 音符与生成用的 note_slots 完全一致。
@@ -2079,43 +2139,36 @@ fn pen_preview_ghosts_match_generated_slots() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
-    let mut path = None;
+    let mut region = None;
 
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
-        release_event(egui::pos2(240.0, 295.0)),
+        drag_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
-    );
-    run_pen_frame(
-        &ctx,
-        press_event(egui::pos2(480.0, 255.0)),
-        &mut view,
-        &mut path,
+        &mut region,
     );
     let ghosts = run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
 
-    assert!(!ghosts.is_empty(), "两锚点线段应产生预览 ghost");
-    let expected: Vec<(u32, u32, u8, u16, u8)> = yinhe_editor_core::pen::note_slots(
-        path.as_ref().unwrap(),
-        QuantizePreset::Fraction(1, 16),
-        480,
-        None,
-    )
-    .into_iter()
-    .map(|(key, start, end)| (start, end, key, 0, 100))
-    .collect();
+    assert!(!ghosts.is_empty(), "快速拖拽区域应产生预览 ghost");
+    assert!(region.as_ref().unwrap().contours[0].closed);
+    let expected: Vec<(u32, u32, u8, u16, u8)> = region
+        .as_ref()
+        .unwrap()
+        .note_slots(480)
+        .into_iter()
+        .map(|(key, start, end)| (start, end, key, 0, 100))
+        .collect();
     assert_eq!(ghosts, expected, "预览应与生成完全一致");
 }
 
@@ -2125,48 +2178,48 @@ fn pen_click_segment_inserts_anchor() {
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
-    let mut path = None;
+    let mut region = None;
 
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(240.0, 295.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(480.0, 255.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
-    assert_eq!(path.as_ref().unwrap().anchors.len(), 2);
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 2);
 
     // 线中点 (360, 275) → 插入第三个锚点。
     run_pen_frame(
         &ctx,
         press_event(egui::pos2(360.0, 275.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
     run_pen_frame(
         &ctx,
         release_event(egui::pos2(360.0, 275.0)),
         &mut view,
-        &mut path,
+        &mut region,
     );
-    assert_eq!(path.as_ref().unwrap().anchors.len(), 3);
+    assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 3);
 }
 
 /// 跑一帧刷子，返回 (ghost 数, release 事件)。

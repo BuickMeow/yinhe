@@ -48,7 +48,7 @@ pub(crate) fn dispatch(
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     total_ticks: f64,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
-    pen_path: &mut Option<yinhe_editor_core::pen::PenPath>,
+    region: &mut Option<yinhe_editor_core::region::Region>,
     scissors_line: &mut Option<yinhe_editor_core::edit_state::AnchorLine>,
     track_selected: &HashSet<u16>,
     write_track: Option<u16>,
@@ -223,12 +223,12 @@ pub(crate) fn dispatch(
             "scissors_drag",
         );
     } else if effective_tool == Tool::Line {
-        ghost_notes = super::pen_tool::frame(
+        ghost_notes = super::region_tool::frame(
             ui,
             content_rect,
             music_rect,
             view,
-            pen_path,
+            region,
             quantize,
             ppq,
             bar_line_data,
@@ -463,7 +463,7 @@ mod tests {
         let mut selected = yinhe_core::Selection::default();
         let mut cursor_tick = None;
         let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
-        let mut pen_path = None;
+        let mut region = None;
         let mut scissors_line = None;
         let mut auto_edit_events = Vec::new();
         let mut info_content = None;
@@ -517,7 +517,7 @@ mod tests {
                 None,
                 10000.0,
                 &mut sel_rect,
-                &mut pen_path,
+                &mut region,
                 &mut scissors_line,
                 &selected_tracks,
                 write_track,
