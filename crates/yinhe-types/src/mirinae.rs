@@ -68,12 +68,19 @@ impl MirinaeRegion {
     }
 
     /// 展开当前区域的音符区间 `(key, start_tick, end_tick)`。
+    /// 生成版本不是当前版本时拒绝生成，避免用新算法悄悄改变旧工程结果。
     pub fn note_slots(&self, ppq: u32) -> Vec<(u8, u32, u32)> {
+        if !self.generator_is_current() {
+            return Vec::new();
+        }
         self.geometry.note_slots(ppq)
     }
 
     /// 只展开指定音高键范围的音符区间。
     pub fn note_slots_in_key_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
+        if !self.generator_is_current() {
+            return Vec::new();
+        }
         self.geometry.note_slots_in_range(ppq, key_lo, key_hi)
     }
 }
@@ -91,6 +98,17 @@ mod tests {
         assert_eq!(region.velocity, 127);
         assert!(region.generator_is_current());
         assert_eq!(region.note_slots(480).len(), 3);
+    }
+
+    #[test]
+    fn unsupported_generator_version_refuses_to_generate() {
+        let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+        let mut region = MirinaeRegion::new(RegionId(8), 0, geometry, 100);
+        assert_eq!(region.note_slots(480).len(), 3);
+        region.generator_version = MIRINAE_GENERATOR_VERSION.wrapping_add(1);
+        assert!(!region.generator_is_current());
+        assert!(region.note_slots(480).is_empty());
+        assert!(region.note_slots_in_key_range(480, 62, 64).is_empty());
     }
 
     #[test]

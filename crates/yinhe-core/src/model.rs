@@ -963,6 +963,8 @@ pub struct YinModel {
     pub region_max_end_tick: u32,
     /// 所有区域生成的音符数量（分析统计，不计入权威 `note_count`）。
     pub region_note_count: u32,
+    /// 加载时区域段存在但无法解析的原因；非空时禁止保存覆盖原工程。
+    pub mirinae_load_error: Option<String>,
 }
 
 impl Default for YinModel {
@@ -1002,6 +1004,7 @@ impl Default for YinModel {
             region_views_note_revisions: [0; KEY_COUNT],
             region_max_end_tick: 0,
             region_note_count: 0,
+            mirinae_load_error: None,
         }
     }
 }
@@ -1312,6 +1315,35 @@ impl YinModel {
                 _ => false,
             });
         }
+        self.remap_region_tracks(remap);
+    }
+
+    /// 让永久区域与普通音符共用同一份轨道重映射；被删轨上的区域随轨删除并返回。
+    fn remap_region_tracks(&mut self, remap: &[u16]) -> Vec<MirinaeRegion> {
+        let mut changed = false;
+        let mut removed_ids = Vec::new();
+        for region in self.regions.values_mut() {
+            match remap.get(region.track as usize) {
+                Some(&new) if new != u16::MAX => {
+                    if region.track != new {
+                        region.track = new;
+                        changed = true;
+                    }
+                }
+                _ => removed_ids.push(region.id),
+            }
+        }
+        let mut deleted = Vec::with_capacity(removed_ids.len());
+        for id in removed_ids {
+            if let Some(region) = self.regions.remove(&id) {
+                deleted.push(region);
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_region_revision();
+        }
+        deleted
     }
 
     /// 一趟完成轨号重映射并收集被删除的音符（含 key），供 undo 恢复。
@@ -1319,10 +1351,13 @@ impl YinModel {
     /// 语义与 [`YinModel::apply_track_remap`] 相同，但额外返回 `(Note, key)`；
     /// 调用方仍需自行重建统计（推荐 [`YinModel::rebuild_stats_only`]，
     /// remap 不破坏桶内排序，无需全量 sort）。
-    pub fn apply_track_remap_collect(&mut self, remap: &[u16]) -> Vec<(yinhe_types::Note, u8)> {
+    pub fn apply_track_remap_collect(
+        &mut self,
+        remap: &[u16],
+    ) -> (Vec<(yinhe_types::Note, u8)>, Vec<MirinaeRegion>) {
         let mut deleted = Vec::new();
         if remap.iter().enumerate().all(|(i, &new)| i as u16 == new) {
-            return deleted;
+            return (deleted, Vec::new());
         }
         for (key, bucket) in self.notes.iter_mut().enumerate() {
             let bucket = Arc::make_mut(bucket);
@@ -1337,7 +1372,8 @@ impl YinModel {
                 }
             });
         }
-        deleted
+        let deleted_regions = self.remap_region_tracks(remap);
+        (deleted, deleted_regions)
     }
 
     /// 轨道结构变化后，把每条 automation lane 的 `track` 字段同步为所属轨道
@@ -1654,16 +1690,23 @@ impl YinModel {
             self.region_views[key as usize] = None;
             return 0;
         }
-        let mut notes: Vec<Note> = self.notes[key as usize].iter().copied().collect();
-        notes.append(generated);
-        notes.sort_by_key(|n| (n.start_tick, n.id, n.end_tick, n.track, n.velocity));
-        self.region_views[key as usize] = Some(Arc::new(NoteBucket::from_sorted(notes)));
+        // 只深拷贝受影响的块：先共享原桶全部 Arc 块，再按 start 有序插入
+        // 区域音符。这样 128 颗区域音符不会复制一亿颗普通音符。
+        let mut bucket = (*self.notes[key as usize]).clone();
+        generated.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.velocity));
+        for note in generated.drain(..) {
+            bucket.insert_sorted(note);
+        }
+        self.region_views[key as usize] = Some(Arc::new(bucket));
         max_end
     }
 
     /// 重建全部区域派生视图（区域几何/属性变化或加载后调用）。
     pub fn rebuild_region_views(&mut self) {
         let ppq = self.meta.ppq;
+        let mut affected_keys: Vec<usize> = (0..KEY_COUNT)
+            .filter(|&k| self.region_views[k].is_some())
+            .collect();
         let mut generated: Vec<Vec<Note>> = (0..KEY_COUNT).map(|_| Vec::new()).collect();
         for region in self.regions.values() {
             for (key, start, end) in region.note_slots(ppq) {
@@ -1682,7 +1725,17 @@ impl YinModel {
             let n = generated_key.len() as u32;
             count = count.saturating_add(n);
             let key_max = self.merge_region_key(key as u8, generated_key);
+            if self.region_views[key].is_some() {
+                affected_keys.push(key);
+            }
             max_end = max_end.max(key_max);
+        }
+        affected_keys.sort_unstable();
+        affected_keys.dedup();
+        // 区域视图变化必须推进对应 key 的普通 note_revisions：
+        // GPU 上传计划按 note_revisions 判断脏 key，否则只更新 revision 会跳过上传。
+        for key in affected_keys {
+            self.note_revisions[key] = self.note_revisions[key].wrapping_add(1);
         }
         self.region_max_end_tick = max_end;
         self.region_note_count = count;
@@ -3308,6 +3361,17 @@ mod tests {
         m.sync_region_views();
         assert_eq!(m.view_bucket(62).len(), 2);
         assert_eq!(m.notes[62].len(), 1, "权威桶只保留手工音符");
+
+        // 删除最后一个区域必须清理全部派生视图/长度/计数，并让 GPU 感知脏 key。
+        let rev_before = m.note_revisions[63];
+        m.remove_region(yinhe_types::RegionId(1));
+        m.bump_region_revision();
+        m.rebuild_region_views();
+        assert!(m.region_views.iter().all(Option::is_none));
+        assert_eq!(m.region_note_count, 0);
+        assert_eq!(m.region_max_end_tick, 0);
+        assert!(m.note_revisions[63] > rev_before);
+        assert_eq!(m.view_bucket(62).len(), 1);
     }
 
     #[test]
@@ -3341,6 +3405,45 @@ mod tests {
         // 主/跟随段控制点偏移时间分量也按比例缩放。
         assert_eq!(r.links[0].offsets[0].0, 240.0);
         assert!(!m.view_bucket(62).is_empty(), "缩放后区域视图应重建");
+    }
+
+    #[test]
+    fn region_geometry_changes_bump_note_revisions_for_gpu_dirty_keys() {
+        let mut m = YinModel {
+            meta: ProjectMeta {
+                ppq: 480,
+                ..Default::default()
+            },
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        let geometry = yinhe_types::Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+        m.insert_region(yinhe_types::MirinaeRegion::new(
+            yinhe_types::RegionId(1),
+            0,
+            geometry.clone(),
+            100,
+        ));
+        m.bump_region_revision();
+        m.rebuild_region_views();
+        let before: Vec<u64> = (60..=64).map(|k| m.note_revisions[k]).collect();
+        assert!(
+            before.iter().any(|&r| r > 0),
+            "区域 key 应推进 note_revisions"
+        );
+
+        // 移动区域到另一组音高：旧 key 与新 key 都要推进，GPU 才会清旧画新。
+        let mut moved = geometry;
+        moved.translate(0.0, 10.0);
+        m.region_mut(yinhe_types::RegionId(1)).unwrap().geometry = moved;
+        m.bump_region_revision();
+        m.rebuild_region_views();
+        for k in 60..=64 {
+            assert!(m.note_revisions[k] > before[k - 60]);
+            assert!(!m.has_region_view(k as u8), "旧 key 视图应清空");
+        }
+        assert!(m.has_region_view(70), "新 key 应生成视图");
+        assert!(m.note_revisions[70] > 0);
     }
 
     #[test]

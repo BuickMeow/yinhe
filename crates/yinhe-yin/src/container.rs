@@ -19,6 +19,8 @@ pub(crate) struct Sections {
     pub cover: Option<Vec<u8>>,
     /// 可选第 7 段：永久 MIRINAE 区域对象（version u32 + zstd(postcard)）。
     pub regions: Option<Vec<u8>>,
+    /// 区域段存在但被截断/无法读取的原因（与“没有区域段”严格区分）。
+    pub regions_error: Option<String>,
 }
 
 /// Pack header + sections into the final byte buffer.
@@ -143,6 +145,7 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
         None
     };
     // 可选第 7 段：封面段之后还有字节 → MIRINAE 区域段。
+    let mut regions_error = None;
     let regions = if !optional_damaged && cur.pos < bytes.len() {
         match cur
             .read_u32()
@@ -150,7 +153,8 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
         {
             Ok(v) => Some(v),
             Err(e) => {
-                tracing::warn!("MIRINAE 区域段损坏/被截断，忽略：{e}");
+                tracing::warn!("MIRINAE 区域段损坏/被截断：{e}");
+                regions_error = Some(format!("区域段损坏/被截断: {e}"));
                 None
             }
         }
@@ -167,6 +171,7 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             audio,
             cover,
             regions,
+            regions_error,
         },
     ))
 }
@@ -214,6 +219,7 @@ mod tests {
             audio: None,
             cover: None,
             regions: None,
+            regions_error: None,
         })
     }
 

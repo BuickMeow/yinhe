@@ -200,6 +200,7 @@ impl UndoAction {
                 note_remap,
                 note_remap_inverse: _,
                 deleted_notes,
+                deleted_regions,
             } => {
                 let model = Arc::make_mut(&mut doc.data.model);
                 model.tracks = tracks_after.clone();
@@ -208,12 +209,20 @@ impl UndoAction {
                 // 此时需要把先前被物理删除的音符插回模型。
                 // add_track 的 undo（tracks_after 更短）与 move_track（等长）
                 // 都不会进入此分支，deleted_notes 为空时也安全。
-                if tracks_after.len() > tracks_before.len() && !deleted_notes.is_empty() {
-                    let mut by_key: HashMap<u8, Vec<Note>> = HashMap::new();
-                    for (note, key) in deleted_notes {
-                        by_key.entry(*key).or_default().push(*note);
+                if tracks_after.len() > tracks_before.len() {
+                    if !deleted_notes.is_empty() {
+                        let mut by_key: HashMap<u8, Vec<Note>> = HashMap::new();
+                        for (note, key) in deleted_notes {
+                            by_key.entry(*key).or_default().push(*note);
+                        }
+                        crate::batch_ops::insert_batch(model, by_key);
                     }
-                    crate::batch_ops::insert_batch(model, by_key);
+                    if !deleted_regions.is_empty() {
+                        for region in deleted_regions {
+                            model.regions.insert(region.id, region.clone());
+                        }
+                        model.bump_region_revision();
+                    }
                 }
                 // 轨道重映射保序（track 非排序键），统计重建无需全量 sort。
                 model.rebuild_stats_only();

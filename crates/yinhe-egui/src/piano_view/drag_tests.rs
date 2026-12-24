@@ -1943,6 +1943,35 @@ fn run_pen_frame_event(
     active_region_id: &mut Option<yinhe_types::RegionId>,
     model: Option<&yinhe_core::YinModel>,
 ) -> PenFrameResult {
+    run_pen_frame_event_ex(
+        ctx,
+        raw,
+        view,
+        region,
+        region_links,
+        active_region_id,
+        model,
+        &[true],
+        &[false],
+        100,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pen_frame_event_ex(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    view: &mut yinhe_types::PianoRollView,
+    region: &mut Option<yinhe_editor_core::region::Region>,
+    region_links: &mut Vec<yinhe_editor_core::region_edit::EdgeLink>,
+    active_region_id: &mut Option<yinhe_types::RegionId>,
+    model: Option<&yinhe_core::YinModel>,
+    track_visible: &[bool],
+    track_locked: &[bool],
+    write_velocity: u8,
+    doc_id: u64,
+) -> PenFrameResult {
     let mut ghosts = Vec::new();
     let mut event = None;
     ctx.run_ui(raw, |ui| {
@@ -1955,6 +1984,10 @@ fn run_pen_frame_event(
             region_links,
             active_region_id,
             model,
+            track_visible,
+            track_locked,
+            write_velocity,
+            doc_id,
             QuantizePreset::Fraction(1, 16),
             480,
             None,
@@ -2323,6 +2356,143 @@ fn pen_click_activates_permanent_region_and_blank_drag_creates_next() {
     }
     assert!(got, "连续绘制应发出新的 RegionCreate");
     assert_eq!(model_owned.regions.len(), 1, "旧区域仍在工程模型");
+}
+
+/// 隐藏轨或锁定轨上的区域不能被点击激活；多轨重叠时优先可编辑轨。
+#[test]
+fn pen_region_activation_filters_hidden_and_locked_tracks() {
+    use std::sync::Arc;
+    use yinhe_core::{TrackData, YinModel};
+    use yinhe_types::{MirinaeRegion, RegionId};
+
+    let geometry =
+        yinhe_editor_core::region::Region::swept_line((0.0, 100.0), (480.0, 104.0), 120.0);
+    let mut model = YinModel::default();
+    model.meta.ppq = 480;
+    model.tracks = vec![
+        Arc::new(TrackData::new(0, 0)),
+        Arc::new(TrackData::new(0, 1)),
+    ];
+    model.regions.insert(
+        RegionId(1),
+        MirinaeRegion::new(RegionId(1), 0, geometry.clone(), 100),
+    );
+    model.regions.insert(
+        RegionId(2),
+        MirinaeRegion::new(RegionId(2), 1, geometry.clone(), 80),
+    );
+    let model = Some(&model);
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let inside = egui::pos2(300.0, 255.0);
+
+    // track1 隐藏：即使 id=2 更新，也只能激活可见的 track0 区域。
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+    for raw in [press_event(inside), release_event(inside)] {
+        let _ = run_pen_frame_event_ex(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            model,
+            &[true, false],
+            &[false, false],
+            100,
+            0,
+        );
+    }
+    assert_eq!(active_id, Some(RegionId(1)), "隐藏轨区域不得被命中");
+
+    // track1 可见但锁定：仍只能激活可编辑的 track0。
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+    for raw in [press_event(inside), release_event(inside)] {
+        let _ = run_pen_frame_event_ex(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            model,
+            &[true, true],
+            &[false, true],
+            100,
+            0,
+        );
+    }
+    assert_eq!(active_id, Some(RegionId(1)), "锁定轨区域不得被命中");
+}
+
+/// 预览必须使用已提交区域自身的轨道与力度，而不是固定 100/当前写入轨。
+#[test]
+fn pen_preview_uses_region_track_and_velocity() {
+    use std::sync::Arc;
+    use yinhe_core::{TrackData, YinModel};
+    use yinhe_types::region_edit::quick_link;
+    use yinhe_types::{MirinaeRegion, RegionId};
+
+    let geometry =
+        yinhe_editor_core::region::Region::swept_line((0.0, 100.0), (480.0, 104.0), 120.0);
+    let links: Vec<_> = geometry
+        .primary_contour()
+        .and_then(quick_link)
+        .into_iter()
+        .collect();
+    let mut model = YinModel::default();
+    model.meta.ppq = 480;
+    model.tracks = vec![
+        Arc::new(TrackData::new(0, 0)),
+        Arc::new(TrackData::new(0, 1)),
+    ];
+    model.regions.insert(
+        RegionId(1),
+        MirinaeRegion::new(RegionId(1), 1, geometry.clone(), 77),
+    );
+    let model = Some(&model);
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = Some(geometry);
+    let mut region_links = links;
+    let mut active_id = Some(RegionId(1));
+
+    // 当前写入轨是 0（力度 100），但区域属于轨 1、力度 77。
+    // 主线中点：key102 → y=(127-102)*10+5=255，tick≈240。
+    let start = egui::pos2(240.0, 255.0);
+    let drag = egui::pos2(240.0, 280.0);
+    let mut ghosts = Vec::new();
+    for raw in [press_event(start), drag_event(drag), release_event(drag)] {
+        let (g, _) = run_pen_frame_event_ex(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut region_links,
+            &mut active_id,
+            model,
+            &[true, true],
+            &[false, false],
+            100,
+            0,
+        );
+        if !g.is_empty() {
+            ghosts = g;
+        }
+    }
+    assert!(!ghosts.is_empty(), "拖动预览应产生 ghost");
+    assert!(
+        ghosts
+            .iter()
+            .all(|&(_, _, _, track, vel)| track == 1 && vel == 77),
+        "预览轨道/力度应来自区域自身: {ghosts:?}"
+    );
 }
 
 /// 单击锚点只选择；Delete 才删除选中锚点。

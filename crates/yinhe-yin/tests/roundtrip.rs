@@ -1299,6 +1299,34 @@ fn v11_file_without_regions_still_loads() {
     );
 }
 
+/// 区域段存在但损坏时：工程可打开抢救普通音符，但必须禁止覆盖保存。
+#[test]
+fn corrupt_regions_section_blocks_save_and_preserves_original() {
+    use yinhe_types::region::Region;
+    use yinhe_types::{MirinaeRegion, RegionId};
+
+    let mut model = YinModel::default();
+    let geometry = Region::swept_line((0.0, 60.0), (240.0, 62.0), 120.0);
+    model.regions.insert(
+        RegionId(3),
+        MirinaeRegion::new(RegionId(3), 0, geometry, 90),
+    );
+    let mut bytes = save_yin_bytes(&model).expect("save");
+    // 翻转最后一字节，让 regions 段的 zstd/postcard 解码失败。
+    *bytes.last_mut().unwrap() ^= 0xFF;
+    let loaded = load_yin_bytes(&bytes).expect("损坏区域段仍应打开工程本体");
+    assert!(loaded.regions.is_empty());
+    assert!(
+        loaded.mirinae_load_error.is_some(),
+        "必须标记区域段损坏，不能当作没有区域"
+    );
+    let err = save_yin_bytes(&loaded).unwrap_err();
+    assert!(
+        matches!(err, yinhe_yin::YinError::CorruptMirinaeSection(_)),
+        "损坏加载后禁止保存覆盖原工程"
+    );
+}
+
 /// 截断区域段不阻断工程本体加载。
 #[test]
 fn truncated_regions_section_does_not_break_load() {

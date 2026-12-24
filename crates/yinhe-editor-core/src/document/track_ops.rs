@@ -225,6 +225,7 @@ impl Document {
             note_remap,
             note_remap_inverse,
             deleted_notes: Vec::new(),
+            deleted_regions: Vec::new(),
         })
     }
 
@@ -312,6 +313,7 @@ impl Document {
             note_remap,
             note_remap_inverse,
             deleted_notes: Vec::new(),
+            deleted_regions: Vec::new(),
         })
     }
 
@@ -343,7 +345,7 @@ impl Document {
         let note_remap_inverse: Vec<u16> = (0..model.tracks.len())
             .map(|i| if i < idx { i as u16 } else { (i + 1) as u16 })
             .collect();
-        let deleted_notes = model.apply_track_remap_collect(&note_remap);
+        let (deleted_notes, deleted_regions) = model.apply_track_remap_collect(&note_remap);
         model.normalize_folder_structure();
         model.rebuild_stats_only();
         let tracks_after: Vec<Arc<yinhe_core::TrackData>> = model.tracks.clone();
@@ -357,6 +359,7 @@ impl Document {
             note_remap,
             note_remap_inverse,
             deleted_notes,
+            deleted_regions,
         })
     }
 
@@ -400,6 +403,7 @@ impl Document {
             note_remap: old_to_new,
             note_remap_inverse: new_to_old,
             deleted_notes: Vec::new(),
+            deleted_regions: Vec::new(),
         })
     }
 
@@ -538,6 +542,7 @@ impl Document {
             note_remap,
             note_remap_inverse,
             deleted_notes: Vec::new(),
+            deleted_regions: Vec::new(),
         })
     }
 
@@ -587,8 +592,10 @@ impl Document {
 
         // 一趟完成删除 + 重编号 + 收集被删音符（供 undo）；remap 保序，
         // 统计重建无需全量 sort。
-        let deleted_notes: Vec<(yinhe_types::Note, u8)> =
-            model.apply_track_remap_collect(&note_remap);
+        let (deleted_notes, deleted_regions): (
+            Vec<(yinhe_types::Note, u8)>,
+            Vec<yinhe_types::MirinaeRegion>,
+        ) = model.apply_track_remap_collect(&note_remap);
         model.rebuild_stats_only();
         let num_tracks = model.tracks.len();
         self.data.bump_revision();
@@ -612,6 +619,7 @@ impl Document {
             note_remap,
             note_remap_inverse,
             deleted_notes,
+            deleted_regions,
         })
     }
 
@@ -691,6 +699,7 @@ impl Document {
             note_remap,
             note_remap_inverse,
             deleted_notes: Vec::new(),
+            deleted_regions: Vec::new(),
         })
     }
 }

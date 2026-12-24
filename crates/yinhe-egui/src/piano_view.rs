@@ -110,6 +110,8 @@ pub fn show(
     conductor_idx: Option<u16>,
     // 写入目标轨 = 主音轨或回退轨（无选中时第一个非 Conductor 轨），由 layout 计算。
     write_track: Option<u16>,
+    write_velocity: u8,
+    doc_id: u64,
     revision: u64,
     note_revisions: &[u64; yinhe_types::KEY_COUNT],
     pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
@@ -338,6 +340,8 @@ pub fn show(
         region_links,
         region_id,
         midi_arc.map(|m| m.as_ref()),
+        write_velocity,
+        doc_id,
         scissors_line,
         track_selected,
         write_track,

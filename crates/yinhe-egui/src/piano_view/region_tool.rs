@@ -110,6 +110,7 @@ struct RegionMemory {
     selected_anchor: Option<usize>,
     active_edge: Option<usize>,
     hover: Option<HoverKind>,
+    doc_id: u64,
 }
 
 enum RegionHit {
@@ -525,16 +526,26 @@ fn emit_region_update(
     }
 }
 
+fn track_editable(track: u16, track_visible: &[bool], track_locked: &[bool]) -> bool {
+    track_visible.get(track as usize).copied().unwrap_or(false)
+        && !track_locked.get(track as usize).copied().unwrap_or(false)
+}
+
 fn find_permanent_region(
     model: Option<&YinModel>,
     point: Pt,
     step: f64,
+    track_visible: &[bool],
+    track_locked: &[bool],
 ) -> Option<(RegionId, Region, Vec<EdgeLink>)> {
     model?
         .regions
         .values()
         .rev()
-        .find(|r| r.geometry.contains_point(point, step))
+        .find(|r| {
+            track_editable(r.track, track_visible, track_locked)
+                && r.geometry.contains_point(point, step)
+        })
         .map(|r| (r.id, r.geometry.clone(), r.links.clone()))
 }
 
@@ -549,6 +560,10 @@ pub(crate) fn frame(
     region_links: &mut Vec<EdgeLink>,
     active_region_id: &mut Option<RegionId>,
     model: Option<&YinModel>,
+    track_visible: &[bool],
+    track_locked: &[bool],
+    write_velocity: u8,
+    doc_id: u64,
     quantize: QuantizePreset,
     ppq: u32,
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
@@ -558,6 +573,13 @@ pub(crate) fn frame(
 ) -> Vec<(u32, u32, u8, u16, u8)> {
     let id = mem_id(ui);
     let mut mem: RegionMemory = ui.data_mut(|d| d.get_persisted(id)).unwrap_or_default();
+    if mem.doc_id != doc_id {
+        mem = RegionMemory {
+            doc_id,
+            ..Default::default()
+        };
+        region_links.clear();
+    }
     validate_mem(&mut mem, region);
 
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
@@ -591,6 +613,16 @@ pub(crate) fn frame(
                 mem.selected_anchor = None;
                 mem.active_edge = None;
             }
+        }
+        if let Some(pr) = active_region_id.and_then(|id| model.and_then(|m| m.region(id)))
+            && !track_editable(pr.track, track_visible, track_locked)
+        {
+            *active_region_id = None;
+            *region = None;
+            region_links.clear();
+            mem.selected_anchor = None;
+            mem.active_edge = None;
+            mem.hover = None;
         }
     }
     if region.is_none() {
@@ -708,6 +740,7 @@ pub(crate) fn frame(
                 *active_region_id,
                 model,
                 write_track,
+                write_velocity,
                 ppq,
                 mem.drawing,
             );
@@ -827,9 +860,13 @@ pub(crate) fn frame(
                                 links: region_links.clone(),
                             });
                         } else if active_region_id.is_some() {
-                            if let Some((rid, geometry, links)) =
-                                find_permanent_region(model, press_free, step)
-                            {
+                            if let Some((rid, geometry, links)) = find_permanent_region(
+                                model,
+                                press_free,
+                                step,
+                                track_visible,
+                                track_locked,
+                            ) {
                                 *active_region_id = Some(rid);
                                 *region = Some(geometry);
                                 *region_links = links;
@@ -863,7 +900,7 @@ pub(crate) fn frame(
                             mem.selected_anchor = None;
                         }
                     } else if let Some((rid, geometry, links)) =
-                        find_permanent_region(model, press_free, step)
+                        find_permanent_region(model, press_free, step, track_visible, track_locked)
                     {
                         *active_region_id = Some(rid);
                         *region = Some(geometry);
@@ -980,6 +1017,7 @@ pub(crate) fn frame(
         *active_region_id,
         model,
         write_track,
+        write_velocity,
         ppq,
         mem.drawing,
     )
@@ -1263,19 +1301,30 @@ fn finalize_release(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn preview_ghosts(
     region: &Option<Region>,
     region_links: &[EdgeLink],
     active_region_id: Option<RegionId>,
     model: Option<&YinModel>,
     write_track: Option<u16>,
+    write_velocity: u8,
     ppq: u32,
     drawing: bool,
 ) -> Vec<(u32, u32, u8, u16, u8)> {
-    let (Some(track), Some(geometry)) = (write_track, region.as_ref()) else {
+    let Some(geometry) = region.as_ref() else {
         return Vec::new();
     };
     let committed = active_region_id.and_then(|id| model.and_then(|m| m.region(id)));
+    let (track, velocity) = match committed {
+        Some(pr) => (pr.track, pr.velocity),
+        None => {
+            let Some(track) = write_track else {
+                return Vec::new();
+            };
+            (track, write_velocity)
+        }
+    };
     let needs_preview = drawing
         || active_region_id.is_none()
         || committed.is_none()
@@ -1287,7 +1336,7 @@ fn preview_ghosts(
     geometry
         .note_slots(ppq)
         .into_iter()
-        .map(|(key, start, end)| (start, end, key, track, 100u8))
+        .map(|(key, start, end)| (start, end, key, track, velocity))
         .collect()
 }
 

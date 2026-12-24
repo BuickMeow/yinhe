@@ -571,6 +571,9 @@ impl App {
                     };
                     doc.edit.default_gate(t, fallback)
                 });
+                let write_velocity = write_track
+                    .map(|t| doc.edit.default_velocity(t))
+                    .unwrap_or(100);
                 let auto_ctx = Some(piano_view::AutomationPanelsCtx {
                     panels: &mut doc.edit.controller_panels,
                     renderers: &mut self.gpu.controller[idx],
@@ -668,6 +671,8 @@ impl App {
                     &doc.edit.track_selected,
                     doc.edit.track_cache.conductor_idx,
                     write_track,
+                    write_velocity,
+                    doc.doc_id,
                     doc.data.revision,
                     &doc.data.model.note_revisions,
                     &mut doc.data.pending_gpu_note_deltas,

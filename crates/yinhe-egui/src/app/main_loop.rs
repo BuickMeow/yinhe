@@ -584,7 +584,14 @@ impl eframe::App for App {
 
         // ── Detect document switch → invalidate GPU caches ──
         if self.docs.workspace().active_doc != self.docs.workspace().prev_active_doc {
+            let prev_doc = self.docs.workspace().prev_active_doc;
+            if let Some(prev) = prev_doc
+                && let Some(doc) = self.docs.workspace_mut().documents.get_mut(prev)
+            {
+                doc.cancel_region_gesture();
+            }
             if let Some(doc) = self.docs.workspace_mut().active_doc_mut() {
+                doc.cancel_region_gesture();
                 doc.edit.arrange_view.base.dirty = true;
                 doc.edit.pianoroll_view.base.dirty = true;
             }

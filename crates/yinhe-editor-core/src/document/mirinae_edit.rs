@@ -87,6 +87,15 @@ impl Document {
         self.replace_region(updated)
     }
 
+    /// 切文档/取消手势：丢弃尚未提交的逐点草稿与联动工作副本。
+    /// 已提交的永久区域模型不受影响，激活对象会在下次绘制时从模型同步。
+    pub fn cancel_region_gesture(&mut self) {
+        if self.edit.region_id.is_none() {
+            self.edit.region = None;
+        }
+        self.edit.region_links.clear();
+    }
+
     /// 删除指定区域。
     pub fn remove_region(&mut self, id: RegionId) -> Option<UndoAction> {
         let model = Arc::make_mut(&mut self.data.model);
@@ -132,6 +141,36 @@ mod tests {
             density: Default::default(),
             density_pr: Default::default(),
         }
+    }
+
+    #[test]
+    fn track_changes_remap_delete_and_undo_regions() {
+        let mut doc = Document::empty();
+        let geometry = Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+        let (id, action) = doc
+            .create_region(2, geometry.clone(), Vec::new(), 100)
+            .expect("创建区域");
+        doc.push_undo(action, "region-create", doc.capture_snapshot());
+
+        // 删除前面的轨：区域跟随重映射，不串到别的轨。
+        let before = doc.capture_snapshot();
+        let remove_idx1 = doc.remove_track(1).expect("删除轨道");
+        doc.push_undo(remove_idx1, "track-remove", before);
+        assert_eq!(doc.region(id).unwrap().track, 1);
+
+        // 撤销删除：轨道与区域轨道归属一起恢复。
+        assert!(doc.undo());
+        assert_eq!(doc.region(id).unwrap().track, 2);
+
+        // 删除区域所在轨道：区域一并移除；撤销恢复原 RegionId 与轨道。
+        let before = doc.capture_snapshot();
+        let remove_region_track = doc.remove_track(2).expect("删除区域轨道");
+        doc.push_undo(remove_region_track, "track-remove-region", before);
+        assert!(doc.region(id).is_none());
+        assert!(doc.undo());
+        let restored = doc.region(id).expect("撤销应恢复被删轨上的区域");
+        assert_eq!(restored.track, 2);
+        assert_eq!(restored.geometry, geometry);
     }
 
     #[test]

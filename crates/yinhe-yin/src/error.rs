@@ -14,6 +14,8 @@ pub enum YinError {
     Json(#[from] serde_json::Error),
     #[error("postcard error: {0}")]
     Postcard(#[from] postcard::Error),
+    #[error("MIRINAE 区域数据损坏或版本不受支持，已阻止保存以保护原工程: {0}")]
+    CorruptMirinaeSection(String),
 }
 
 impl YinError {

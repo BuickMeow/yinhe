@@ -221,6 +221,9 @@ fn save_yin_bytes_with_files_inner(
     mixer: Option<&MixerParams>,
     on_progress: &mut dyn FnMut(YinProgress),
 ) -> Result<Vec<u8>, YinError> {
+    if let Some(reason) = &model.mirinae_load_error {
+        return Err(YinError::CorruptMirinaeSection(reason.clone()));
+    }
     let project_json = serde_json::to_vec_pretty(project)?;
     let mapping_json = serde_json::to_vec_pretty(mapping)?;
 
@@ -266,6 +269,7 @@ fn save_yin_bytes_with_files_inner(
         audio,
         cover,
         regions,
+        regions_error: None,
     });
     // 编码/压缩的临时缓冲已释放，把空闲页归还 OS（1.64 亿音符可降 RSS ~1GB）。
     yinhe_memtrace::purge_free_pages();
@@ -346,7 +350,18 @@ fn load_yin_bytes_inner(
         .as_deref()
         .map(decode_audio_section)
         .unwrap_or_default();
-    let mirinae_payload = sections.regions.as_deref().and_then(decode_mirinae_section);
+    let mut mirinae_load_error = sections.regions_error.clone();
+    let mirinae_payload = match sections.regions.as_deref() {
+        None => None,
+        Some(section) => match decode_mirinae_section(section) {
+            Ok(payload) => Some(payload),
+            Err(reason) => {
+                tracing::error!("MIRINAE 区域段无法读取，禁止覆盖原工程：{reason}");
+                mirinae_load_error = Some(reason);
+                None
+            }
+        },
+    };
 
     let mut project: ProjectFile = serde_json::from_slice(&sections.project_json)?;
     project.cover = sections
@@ -477,9 +492,13 @@ fn load_yin_bytes_inner(
             fraction: done as f32 / total_notes.max(1) as f32,
         });
     });
-    if let Some(payload) = mirinae_payload {
-        apply_mirinae_payload(&mut model, payload);
+    if let Some(payload) = mirinae_payload
+        && let Err(reason) = apply_mirinae_payload(&mut model, payload)
+    {
+        tracing::error!("MIRINAE 区域数据不可用，禁止覆盖原工程：{reason}");
+        mirinae_load_error = Some(reason);
     }
+    model.mirinae_load_error = mirinae_load_error;
     // v10 → v11：旧内置 ChannelInstrument 参数 lane 收敛为原生 MIDI target，
     // RPN/NRPN 参数号改为标准 14-bit 编码，并把旧 RPN0 半音值域重编码为 14-bit。
     // 仅 v10 需要迁移；v11/v12 已是新编码，不能重复迁移。
@@ -598,6 +617,7 @@ mod tests {
             audio: None,
             cover: None,
             regions: None,
+            regions_error: None,
         });
         let dir = std::env::temp_dir().join(format!(
             "yinhe-io-meta-{}-{:?}",

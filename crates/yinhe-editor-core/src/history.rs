@@ -223,6 +223,7 @@ pub enum UndoAction {
         note_remap: Vec<u16>, // old_track → new_track (u16::MAX = deleted)
         note_remap_inverse: Vec<u16>, // new_track -> old_track (for undo)
         deleted_notes: Vec<(Note, u8)>, // 被 remove_track 删掉的音符（含 key），用于 undo 恢复
+        deleted_regions: Vec<yinhe_types::MirinaeRegion>, // 被删轨上的永久区域，用于 undo 恢复
     },
     /// MIDI 导入：只存轨道/全局事件快照 + 新增音符的 id 区间。
     ///
@@ -473,9 +474,10 @@ impl UndoAction {
                 mut note_remap,
                 mut note_remap_inverse,
                 deleted_notes,
+                deleted_regions,
             } => {
                 // 交换前后 + 交换 remap / inverse_remap。
-                // deleted_notes 不交换：它记录的是 remove_track 删掉的音符，
+                // deleted_* 不交换：记录 remove_track 删掉的音符/区域，
                 // 在 undo（tracks_after.len() > tracks_before.len()）时插回。
                 std::mem::swap(&mut tracks_before, &mut tracks_after);
                 std::mem::swap(&mut note_remap, &mut note_remap_inverse);
@@ -485,6 +487,7 @@ impl UndoAction {
                     note_remap,
                     note_remap_inverse,
                     deleted_notes,
+                    deleted_regions,
                 }
             }
             UndoAction::ImportMidi {
