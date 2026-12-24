@@ -1251,12 +1251,19 @@ fn midi_clips_roundtrip() {
 
 /// MIRINAE 永久区域随 .yin 可选第 7 段往返，几何、联动、轨道、力度与发号器保持一致。
 #[test]
-fn mirinae_regions_roundtrip_without_notes() {
+fn mirinae_regions_roundtrip_preserves_notes_and_ownership() {
     use yinhe_types::region::Region;
     use yinhe_types::region_edit::quick_link;
     use yinhe_types::{MirinaeRegion, RegionId, RegionId as Id};
 
-    let mut model = YinModel::default();
+    let mut model = YinModel {
+        tracks: vec![
+            Arc::new(TrackData::new(0, 0)),
+            Arc::new(TrackData::new(0, 1)),
+            Arc::new(TrackData::new(0, 2)),
+        ],
+        ..YinModel::default()
+    };
     let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
     let links = geometry
         .primary_contour()
@@ -1267,16 +1274,69 @@ fn mirinae_regions_roundtrip_without_notes() {
     region.links = links;
     model.regions.insert(RegionId(7), region.clone());
     model.sync_next_region_id();
+    model.insert_note(
+        62,
+        yinhe_types::Note {
+            id: 1,
+            start_tick: 240,
+            end_tick: 300,
+            velocity: 50,
+            track: 0,
+        },
+    );
+    model.rebuild();
 
     let bytes = save_yin_bytes(&model).expect("save");
     let loaded = load_yin_bytes(&bytes).expect("load");
     assert_eq!(loaded.regions.len(), 1);
     assert_eq!(loaded.region(RegionId(7)), Some(&region));
     assert_eq!(loaded.next_region_id, 8);
-    assert_eq!(loaded.note_count, 0, "区域不物化成普通音符");
+    assert_eq!(loaded.note_count, 1, "区域不物化成普通音符");
+    assert_eq!(loaded.region_note_count, 3);
+    assert_eq!(loaded.view_note_count(), 4);
+    let raw = yinhe_types::NoteSource::key_notes(&loaded, 62);
+    assert_eq!(raw.len(), 1, "重开权威桶只含手工音符");
+    assert_eq!(raw.first().unwrap().id, 1);
+    assert_eq!(raw.first().unwrap().velocity, 50);
+    let region_bucket = loaded.region_bucket(62).expect("加载后应构建区域派生桶");
     assert!(
-        !loaded.view_bucket(62).is_empty(),
-        "加载后应构建区域派生视图供渲染/播放/导出"
+        region_bucket.iter().all(|n| n.id == 0),
+        "区域桶只含生成音符"
+    );
+    assert!(
+        region_bucket
+            .iter()
+            .all(|n| n.velocity == 100 && n.track == 2)
+    );
+    let merged: Vec<yinhe_types::Note> = yinhe_types::NoteSource::key_notes_all(&loaded, 62)
+        .copied()
+        .collect();
+    assert_eq!(merged.len(), 2, "普通 + 区域音符都保留且归属正确");
+    assert!(
+        merged
+            .windows(2)
+            .all(|w| w[0].start_tick <= w[1].start_tick)
+    );
+    assert!(merged.iter().any(|n| n.id == 1 && n.velocity == 50));
+    assert!(merged.iter().any(|n| n.id == 0 && n.velocity == 100));
+
+    // 真实磁盘文件保存/重开同样保留区域与普通音符的归属。
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mirinae-own.yin");
+    save_yin(&model, &path).expect("save yin to disk");
+    let from_disk = load_yin(&path).expect("load yin from disk");
+    assert_eq!(from_disk.region(RegionId(7)), Some(&region));
+    assert_eq!(from_disk.note_count, 1);
+    assert_eq!(from_disk.region_note_count, 3);
+    assert_eq!(
+        yinhe_types::NoteSource::key_notes(&from_disk, 62).len(),
+        1,
+        "磁盘重开只保留手工音符到权威桶"
+    );
+    assert_eq!(
+        yinhe_types::NoteSource::key_notes_all(&from_disk, 62).count(),
+        2,
+        "磁盘重开合并流包含手工与区域音符"
     );
 }
 

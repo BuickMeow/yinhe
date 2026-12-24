@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use yinhe_core::{ConductorData, NoteLoader, ProjectMeta, TrackData, TrackKind, YinModel};
-use yinhe_types::{AutomationEvent, KEY_COUNT};
+use yinhe_types::{AutomationEvent, KEY_COUNT, NoteSource};
 
 /// 合并后最多保留的 MIDI 内容轨数。
 ///
@@ -256,8 +256,7 @@ impl MultiProjectMidiBuilder {
         let mut fed_notes = 0u64;
         let mut next_report = NOTE_PROGRESS_INTERVAL;
         for key in 0..model.notes.len() {
-            let bucket = model.view_bucket(key as u8);
-            for note in bucket.iter() {
+            for note in model.key_notes_all(key as u8) {
                 let Some(&new_track) = track_map.get(note.track as usize) else {
                     continue;
                 };

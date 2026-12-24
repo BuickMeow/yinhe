@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use yinhe_core::{NoteEvent, TrackData, YinModel};
-use yinhe_types::NoteSource;
+use yinhe_types::{MirinaeRegion, NoteSource, Region, RegionId};
 
 /// 时间轴长度：与 note_hotpath_bench 一致，1 亿音符摊开后密度仍然稀疏。
 const MAX_TICK: u32 = 10_000_000;
@@ -84,6 +84,81 @@ fn main() {
     model.rebuild();
     print_time("rebuild", t0.elapsed().as_secs_f64(), count);
     assert_eq!(model.note_count, count as u32, "造模型音符数不符");
+
+    // ── 小区域 + 1 亿普通音符：区域派生桶只物化区域音符，不复制普通桶 ──
+    let region_geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    let region_slots = region_geometry.note_slots(model.meta.ppq);
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, region_geometry, 90)));
+    model.bump_region_revision();
+    let t0 = Instant::now();
+    model.rebuild_region_views();
+    let region_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(model.note_count, count as u32, "区域不写回权威桶");
+    assert_eq!(model.region_note_count as usize, region_slots.len());
+    assert_eq!(
+        model.view_note_count(),
+        count as u64 + region_slots.len() as u64
+    );
+    println!(
+        "  小区域 rebuild_region_views {region_ms:>8.3} ms（区域 {} 音符 ≈ {} B；普通桶零复制）",
+        model.region_note_count,
+        model.region_note_count as usize * std::mem::size_of::<yinhe_types::Note>()
+    );
+
+    // 普通桶 LOD 仍可直接构建；区域 key 的摘要走双流合并。
+    let t0 = Instant::now();
+    let summary = model.key_summary_for_render(62, 4096);
+    let summary_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        summary
+            .segments
+            .iter()
+            .any(|s| s.track == 0 && s.velocity >= 90),
+        "区域 key 的 LOD 摘要应包含区域音符"
+    );
+    println!("  key62 合并 LOD 摘要         {summary_ms:>8.3} ms");
+
+    // 窗口查询对照：读合并流不得额外复制普通音符桶。
+    let window_lo = 0u32;
+    let window_hi = 50_000u32;
+    let t0 = Instant::now();
+    let mut raw_hits = 0usize;
+    for key in 0..128u8 {
+        raw_hits += model.key_notes(key).range(window_lo, window_hi).count();
+    }
+    let raw_range_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let t0 = Instant::now();
+    let mut merged_hits = 0usize;
+    for key in 0..128u8 {
+        merged_hits += model
+            .key_notes_all_start_range(key, window_lo, window_hi)
+            .count();
+    }
+    let merged_range_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(merged_hits, raw_hits + region_slots.len());
+    println!(
+        "  窗口起点查询 raw/merged     {raw_range_ms:>8.3} / {merged_range_ms:>8.3} ms（命中 {} + {} 区域）",
+        raw_hits,
+        region_slots.len()
+    );
+
+    let t0 = Instant::now();
+    let mut raw_overlap = 0usize;
+    for key in 0..128u8 {
+        raw_overlap += model.key_notes_in_range(key, window_lo, window_hi).count();
+    }
+    let raw_overlap_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let t0 = Instant::now();
+    let mut merged_overlap = 0usize;
+    for key in 0..128u8 {
+        merged_overlap += model
+            .key_notes_all_in_range(key, window_lo, window_hi)
+            .count();
+    }
+    let merged_overlap_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "  窗口重叠查询 raw/merged     {raw_overlap_ms:>8.3} / {merged_overlap_ms:>8.3} ms（命中 {raw_overlap} / {merged_overlap}）"
+    );
 
     // ── 区间查询：每个 key 取 1/100 时间窗，累计命中数 ──
     let t0 = Instant::now();

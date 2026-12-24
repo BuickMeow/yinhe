@@ -50,7 +50,7 @@ pub fn submit(ctx: PerfCtx) {
         .map(|m| {
             let mut sum = 0u64;
             for k in 0..128u8 {
-                sum += m.key_notes(k).len() as u64;
+                sum += m.key_notes_all(k).count() as u64;
             }
             sum
         })

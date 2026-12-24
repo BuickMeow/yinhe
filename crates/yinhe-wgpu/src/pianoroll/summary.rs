@@ -156,7 +156,7 @@ pub(crate) fn build_key_summaries_full_bucket_specialized(
             let block_ticks = block_ticks.max(1);
             let mut out = Vec::new();
             let mut builder = SummaryBuilder::new(scratch);
-            for note in midi.key_notes(key).iter() {
+            for note in midi.key_notes_all(key) {
                 if !track_visible
                     .get(note.track as usize)
                     .copied()
@@ -427,7 +427,6 @@ fn build_key_summary_in_range_with(
         return Vec::new();
     }
     let has_hidden = !hidden_notes.is_empty_hidden();
-    let bucket = midi.key_notes(key);
     // 查询覆盖整个曲目时无需范围迭代器的重叠过滤，直接遍历完整键桶；
     // 仍需经过可见性/隐藏/聚合，语义与范围查询一致。
     let covers_whole_song = tick_start == 0
@@ -437,7 +436,7 @@ fn build_key_summary_in_range_with(
     if covers_whole_song {
         return aggregate_notes_in_range(
             key,
-            bucket.iter(),
+            midi.key_notes_all(key),
             0,
             block_ticks,
             track_visible,
@@ -453,7 +452,7 @@ fn build_key_summary_in_range_with(
     // 段（块内音符起点在查询两侧的合并矩形）可见，也必须纳入完整块统计。
     let mut first_block: Option<u32> = None;
     let mut last_block: Option<u32> = None;
-    for note in bucket.range_including_long(tick_start, tick_end) {
+    for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
         let block = note.start_tick / block_ticks;
         if first_block.is_none() {
             first_block = Some(block);
@@ -468,7 +467,7 @@ fn build_key_summary_in_range_with(
     let hi_tick = hi_block.saturating_add(1).saturating_mul(block_ticks);
     let mut out = aggregate_notes_in_range(
         key,
-        bucket.range(lo_tick, hi_tick),
+        midi.key_notes_all_start_range(key, lo_tick, hi_tick),
         0,
         block_ticks,
         track_visible,
@@ -565,7 +564,7 @@ pub fn build_key_summary_from_source(
     let has_hidden = !hidden_notes.is_empty_hidden();
     aggregate_notes_in_range(
         key,
-        midi.key_notes(key).iter(),
+        midi.key_notes_all(key),
         0,
         block_ticks,
         track_visible,
@@ -618,7 +617,7 @@ pub fn build_key_summaries_from_source(
         }
     }
 
-    for note in midi.key_notes(key).iter() {
+    for note in midi.key_notes_all(key) {
         if !track_visible
             .get(note.track as usize)
             .copied()
@@ -724,7 +723,7 @@ pub(crate) fn build_key_summary_blocks_with(
             note.velocity,
         );
     };
-    for note in midi.key_notes(key).range(lo_tick, hi_tick) {
+    for note in midi.key_notes_all_start_range(key, lo_tick, hi_tick) {
         if skip_ids.is_some_and(|s| s.contains(&note.id)) {
             continue;
         }

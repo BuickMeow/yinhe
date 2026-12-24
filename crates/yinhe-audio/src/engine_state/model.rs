@@ -1,6 +1,7 @@
 //! 模型与音色库应用：LoadModel/UpdateNotes 结果落引擎、鼓组模式、音色库挂载。
 
 use std::sync::Arc;
+use yinhe_types::NoteSource;
 
 use yinhe_core::YinModel;
 use yinhe_types::KEY_COUNT;
@@ -42,7 +43,7 @@ impl AudioEngine {
             .map(|t| t.kind == yinhe_core::TrackKind::Audio && t.audio_clips.is_empty())
             .collect();
 
-        self.playback.note_cursor = [yinhe_types::NoteCursor::default(); KEY_COUNT];
+        self.playback.note_cursor = [yinhe_types::MergedNoteCursor::default(); KEY_COUNT];
         self.playback.current_tick = 0;
         self.playback.loop_wrap_offset = 0;
         self.playback.yin_model = Some(Arc::clone(model));
@@ -131,7 +132,7 @@ impl AudioEngine {
         // 跳过同一 tick 上的音符，避免块边界上的音符被重复触发。
         let tick = self.playback.current_tick;
         for (key, cursor) in self.playback.note_cursor.iter_mut().enumerate() {
-            *cursor = yin_model.view_bucket(key as u8).cursor_after(tick);
+            *cursor = yin_model.merged_cursor_after(key as u8, tick);
         }
         self.playback.yin_model = Some(yin_model);
         self.sync_track_lc_routing();

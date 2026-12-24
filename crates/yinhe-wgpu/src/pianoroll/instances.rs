@@ -30,7 +30,7 @@ fn for_each_key_note(
 ) {
     match range {
         Some((ts, te)) => {
-            for note in midi.key_notes_in_range(key, ts as u32, te as u32) {
+            for note in midi.key_notes_all_in_range(key, ts as u32, te as u32) {
                 if (note.end_tick as f64) < ts {
                     continue;
                 }
@@ -38,7 +38,7 @@ fn for_each_key_note(
             }
         }
         None => {
-            for note in midi.key_notes(key).iter() {
+            for note in midi.key_notes_all(key) {
                 f(note);
             }
         }
@@ -1019,6 +1019,129 @@ mod tests {
         let mut summary_keys: Vec<u8> = summary.iter().map(|n| n.key()).collect();
         summary_keys.sort_unstable();
         assert_eq!(summary_keys, vec![60, 62], "LOD 摘要同样跳过隐藏键");
+    }
+
+    fn model_with_region() -> (yinhe_core::YinModel, Vec<(u8, u32, u32)>) {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, ProjectMeta, TrackData, YinModel};
+        use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+        let mut model = YinModel {
+            tracks: vec![
+                Arc::new(TrackData::new(0, 0)),
+                Arc::new(TrackData::new(0, 1)),
+            ],
+            meta: ProjectMeta {
+                ppq: 480,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        model.load_track_notes(vec![
+            vec![NoteEvent {
+                id: 0,
+                start_tick: 120,
+                end_tick: 240,
+                key: 60,
+                velocity: 50,
+            }],
+            Vec::new(),
+        ]);
+        model.rebuild();
+        let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+        let slots = geometry.note_slots(480);
+        assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
+        model.bump_region_revision();
+        model.rebuild_region_views();
+        (model, slots)
+    }
+
+    /// 区域生成音符不需要复制普通音符：PR 原始层、全量层、LOD 摘要和
+    /// 视口构建都通过双流读取到区域音符，权威桶仍只保留普通音符。
+    #[test]
+    fn region_notes_render_through_merged_streams_without_copying_raw() {
+        let (model, slots) = model_with_region();
+        let region_key = *slots.iter().map(|s| &s.0).max().expect("区域应生成音符");
+        assert_eq!(model.note_count, 1);
+        assert_eq!(model.region_note_count as usize, slots.len());
+        let hidden = std::collections::HashSet::new();
+        let tv = [true, true];
+
+        let raw60 = build_key_notes(&model, 60, &hidden, &tv);
+        assert_eq!(raw60.len(), 1, "key60 只有普通音符");
+        assert_eq!(raw60[0].velocity(), 50);
+        assert!(model.notes[60].iter().all(|n| n.id != 0));
+
+        let region_instances = build_key_notes(&model, region_key, &hidden, &tv);
+        assert!(
+            region_instances
+                .iter()
+                .any(|n| n.velocity() == 90 && n.track() == 1),
+            "PR 原始层应包含区域生成音符"
+        );
+        assert!(region_instances.iter().all(|n| n.key() == region_key));
+
+        let (all, offsets) = build_all_notes(&model, &hidden, &tv);
+        assert_eq!(all.len(), 1 + slots.len(), "全量实例 = 普通 + 区域");
+        assert_eq!(offsets[KEY_COUNT] as usize, all.len());
+
+        // AR/PR LOD 摘要也合并区域音符。
+        let summary = model
+            .key_summary(region_key, 480)
+            .expect("YinModel 应提供 LOD 摘要");
+        assert!(
+            summary
+                .segments
+                .iter()
+                .any(|s| s.velocity == 90 && s.track == 1),
+            "LOD 摘要应包含区域音符"
+        );
+        let levels = crate::pianoroll::summary::build_key_summaries_from_source(
+            &model, region_key, &tv, &hidden,
+        );
+        assert!(
+            levels
+                .iter()
+                .any(|level| { level.iter().any(|n| n.velocity() == 90 && n.track() == 1) })
+        );
+
+        // 视口原始层与摘要层都包含区域。
+        let mut view = make_view();
+        view.base.pixels_per_tick = 1.0;
+        view.base.scroll_y = (127.0 - 64.0) * f64::from(view.key_height);
+        let mut out = Vec::new();
+        build_notes(
+            &mut out,
+            800.0,
+            500.0,
+            &model,
+            &view,
+            &hidden,
+            &tv,
+            &std::collections::HashSet::new(),
+            None,
+        );
+        assert!(
+            out.iter().any(|n| n.velocity() == 90 && n.track() == 1),
+            "视口原始层应包含区域音符"
+        );
+        let mut summary_out = Vec::new();
+        build_summary_notes(
+            &mut summary_out,
+            800.0,
+            500.0,
+            &model,
+            &view,
+            &hidden,
+            &tv,
+            120,
+        );
+        assert!(
+            summary_out
+                .iter()
+                .any(|n| n.velocity() == 90 && n.track() == 1),
+            "视口摘要层应包含区域音符"
+        );
     }
 }
 

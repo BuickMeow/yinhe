@@ -476,3 +476,90 @@ fn vertical_velocity_fill_modes_change_pixels() {
         "纵向深浅颜色：上下颜色应基本一致：top={top:?} bottom={bottom:?}"
     );
 }
+
+/// 区域生成音符通过双流进入 PR 实例并真实画到 GPU 像素上，
+/// 而不是只停留在数据层计数。
+#[test]
+fn region_note_from_model_renders_to_pixels() {
+    use std::sync::Arc;
+    use yinhe_core::{ProjectMeta, TrackData, YinModel};
+    use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let mut model = YinModel {
+        tracks: vec![Arc::new(TrackData::new(0, 0))],
+        meta: ProjectMeta {
+            ppq: 480,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    model.rebuild();
+    let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    let slots = geometry.note_slots(480);
+    assert_eq!(slots.first().copied(), Some((62, 0, 120)));
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 90)));
+    model.bump_region_revision();
+    model.rebuild_region_views();
+    assert_eq!(model.note_count, 0, "区域音符不写回权威桶");
+
+    let hidden = std::collections::HashSet::new();
+    let instances = crate::pianoroll::build_key_notes(&model, 62, &hidden, &[true]);
+    assert_eq!(instances.len(), 1);
+    assert_eq!(instances[0].velocity(), 90);
+
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (width, height) = (200u32, 200u32);
+    let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("region_note_target"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let uniforms = Uniforms {
+        width: width as f32,
+        height: height as f32,
+        scroll_x: 0.0,
+        scroll_y: 1240.0,
+        pixels_per_tick: 0.5,
+        key_height: 20.0,
+        keyboard_width: 0.0,
+        mode: 1,
+        note_outline: 1,
+        track_count: 1,
+        ..Default::default()
+    };
+    renderer.upload_track_colors(&[[0.2, 0.7, 1.0, 1.0]]);
+    renderer.upload_selection(&SelectionUniform {
+        rects: [[0; 4]; MAX_SEL_RECTS * 2],
+    });
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |out| out.extend_from_slice(&instances));
+    renderer.upload_uniforms(uniforms);
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &target_view, width, height);
+    queue.submit([enc.finish()]);
+    let pixels = read_rgba(&device, &queue, &target, width, height);
+    let inside = pixels[(70 * width + 20) as usize];
+    let outside = pixels[(70 * width + 100) as usize];
+    assert!(
+        inside[2] > 150 && inside[1] > 100,
+        "区域音符应画出到 key62 行 x=0..60，实际内部像素 {inside:?}"
+    );
+    assert!(
+        outside[2] < 120,
+        "区域音符范围外不应被涂色，实际外部像素 {outside:?}"
+    );
+}

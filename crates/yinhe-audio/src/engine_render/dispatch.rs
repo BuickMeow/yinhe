@@ -1,6 +1,7 @@
 //! 事件分发：tick 域逐事件派发（CC/NoteOn/NoteOff）到合成后端/插件/DSP。
 
 use std::cmp::Reverse;
+use yinhe_types::NoteSource;
 
 use crate::audio_model::ChannelAudioEvent;
 use yinhe_mixer::PluginEvent;
@@ -209,10 +210,9 @@ impl AudioEngine {
                 && !self.synth.cpu_synth.has_keyswitches()
         });
         for key in 0..yinhe_types::KEY_COUNT {
-            let bucket = model.view_bucket(key as u8);
             let mut cursor = self.playback.note_cursor[key];
 
-            while let Some((nc, note)) = bucket.peek(cursor) {
+            while let Some((nc, note)) = model.merged_peek(key as u8, cursor) {
                 cursor = nc;
                 // 先做可听性判断：被力度阈值过滤的音符不是事件边界，
                 // 否则每个哑音都会多触发一次 dispatch（每次都要扫 256 个 key）。
@@ -225,7 +225,7 @@ impl AudioEngine {
                         if note.start_tick >= block_end_tick {
                             break;
                         }
-                        bucket.advance(&mut cursor);
+                        model.merged_advance(key as u8, &mut cursor);
                         continue;
                     }
                     // 该桶下一个待处理**可听**音符 → 记录为边界候选
@@ -236,7 +236,7 @@ impl AudioEngine {
                 }
                 // start_tick ≤ tick 且可听 → dispatch NoteOn；被过滤则前进。
                 let Some(end_tick) = audible else {
-                    bucket.advance(&mut cursor);
+                    model.merged_advance(key as u8, &mut cursor);
                     continue;
                 };
                 let track = note.track as usize;
@@ -246,7 +246,7 @@ impl AudioEngine {
                     .as_ref()
                     .and_then(|m| m.track_channel(track))
                 else {
-                    bucket.advance(&mut cursor);
+                    model.merged_advance(key as u8, &mut cursor);
                     continue;
                 };
                 if !self
@@ -308,7 +308,7 @@ impl AudioEngine {
                         }
                     }
                 }
-                bucket.advance(&mut cursor);
+                model.merged_advance(key as u8, &mut cursor);
             }
             self.playback.note_cursor[key] = cursor;
         }

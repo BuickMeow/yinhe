@@ -137,6 +137,7 @@ impl YinModel {
         }
 
         let region_scale = new_ppq as f64 / old_ppq as f64;
+        self.meta.ppq = new_ppq;
         if !self.regions.is_empty() {
             self.rescale_region_ticks(region_scale);
             // offset 只在导入拼接时使用：区域 tick 也要整体平移。
@@ -152,7 +153,6 @@ impl YinModel {
             }
             self.rebuild_region_views();
         }
-        self.meta.ppq = new_ppq;
     }
 
     /// Content end: last note end or last event tick on any conductor/track

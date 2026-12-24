@@ -188,7 +188,7 @@ fn build_notes_range(
         .filter_map(|key| {
             // Wrap key processing in stacker to get fresh stack segments on demand.
             stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
-                let notes = midi.key_notes_in_range(key, tick_start as u32, tick_end as u32);
+                let notes = midi.key_notes_all_in_range(key, tick_start as u32, tick_end as u32);
 
                 let mut local = Vec::new();
 
@@ -377,33 +377,30 @@ pub fn build_notes_culled(
                     return if local.is_empty() { None } else { Some(local) };
                 }
 
-                let chunks = midi.key_notes(key).chunks_in_range(tick_start, tick_end);
-                'chunks: for chunk in chunks {
-                    for note in chunk.iter() {
-                        if note.start_tick as f64 > tick_end_f {
-                            break 'chunks;
-                        }
-                        if (note.end_tick as f64) < tick_start_f {
-                            continue;
-                        }
-                        let ti = note.track as usize;
-                        if ti < trk_first || ti >= trk_last {
-                            continue;
-                        }
-                        if !track_visible.get(ti).copied().unwrap_or(true) {
-                            continue;
-                        }
-                        if hidden_notes.is_hidden(note, key) {
-                            continue;
-                        }
-                        merges.push(
-                            &mut local,
-                            ti - trk_first,
-                            note.start_tick,
-                            note.end_tick,
-                            note.velocity,
-                        );
+                for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
+                    if note.start_tick as f64 > tick_end_f {
+                        break;
                     }
+                    if (note.end_tick as f64) < tick_start_f {
+                        continue;
+                    }
+                    let ti = note.track as usize;
+                    if ti < trk_first || ti >= trk_last {
+                        continue;
+                    }
+                    if !track_visible.get(ti).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    if hidden_notes.is_hidden(note, key) {
+                        continue;
+                    }
+                    merges.push(
+                        &mut local,
+                        ti - trk_first,
+                        note.start_tick,
+                        note.end_tick,
+                        note.velocity,
+                    );
                 }
                 merges.finish(&mut local);
 
@@ -533,7 +530,7 @@ pub fn build_channel_notes(
         .into_par_iter()
         .filter_map(|key| {
             stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
-                let notes = midi.key_notes_in_range(key, tick_start as u32, tick_end as u32);
+                let notes = midi.key_notes_all_in_range(key, tick_start as u32, tick_end as u32);
 
                 // (行 id, start, end, vel)；同一音符展开时可能入多个行。
                 let mut entries: Vec<(u16, u32, u32, u8)> = Vec::new();
@@ -905,6 +902,89 @@ mod tests {
             &hidden,
         );
         assert!(out.is_empty(), "轨道 0 被 hidden、轨道 1 不可见 → 无实例");
+    }
+
+    /// 区域生成音符在两套 AR 构建路径（摘要优先 / 原始层回退 / 通道行）都出现。
+    #[test]
+    fn arrangement_includes_region_notes_in_summary_and_raw_paths() {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, ProjectMeta, TrackData, YinModel};
+        use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+        let mut model = YinModel {
+            tracks: vec![
+                Arc::new(TrackData::new(0, 0)),
+                Arc::new(TrackData::new(0, 1)),
+            ],
+            meta: ProjectMeta {
+                ppq: 480,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        model.load_track_notes(vec![
+            vec![NoteEvent {
+                id: 0,
+                start_tick: 120,
+                end_tick: 240,
+                key: 60,
+                velocity: 50,
+            }],
+            Vec::new(),
+        ]);
+        model.rebuild();
+        let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+        let slots = geometry.note_slots(480);
+        assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
+        model.bump_region_revision();
+        model.rebuild_region_views();
+        assert_eq!(model.region_note_count as usize, slots.len());
+
+        let view = ArrangementView::default();
+        let tv = [true, true];
+        let hidden = HashSet::new();
+        let mut cached = Vec::new();
+        build_notes_culled(&mut cached, 2000.0, &model, &view, (0, 2), &tv, &hidden);
+        assert!(
+            cached
+                .iter()
+                .any(|n| n.velocity() == 90 && packed_track(n.packed) == 1),
+            "AR 摘要路径应包含区域音符: {cached:?}"
+        );
+
+        // 非空 hidden 强制回退原始层路径。
+        let mut force_raw = HashSet::new();
+        force_raw.insert((0u16, 0u32, 255u8));
+        let mut raw = Vec::new();
+        build_notes_culled(&mut raw, 2000.0, &model, &view, (0, 2), &tv, &force_raw);
+        assert!(
+            raw.iter()
+                .any(|n| n.velocity() == 90 && packed_track(n.packed) == 1),
+            "AR 原始层回退路径应包含区域音符: {raw:?}"
+        );
+
+        let mut full = Vec::new();
+        build_notes(&mut full, 2000.0, &model, &view, (0, 2), &tv, &force_raw);
+        assert!(
+            full.iter()
+                .any(|n| n.velocity() == 90 && packed_track(n.packed) == 1)
+        );
+
+        let mut channel = Vec::new();
+        build_channel_notes(
+            &mut channel,
+            2000.0,
+            &model,
+            &view,
+            &[vec![0], vec![1]],
+            &tv,
+            &force_raw,
+        );
+        assert!(
+            channel
+                .iter()
+                .any(|n| n.velocity() == 90 && packed_track(n.packed) == 1)
+        );
     }
 
     /// ghost 构建：行 id 直通 + 子像素合并。

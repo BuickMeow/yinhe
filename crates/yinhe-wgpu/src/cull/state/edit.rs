@@ -11,7 +11,7 @@ pub(crate) mod plan;
 use std::collections::HashSet;
 
 use wgpu::*;
-use yinhe_types::{Note, NoteSource};
+use yinhe_types::{Note, NoteBucket, NoteSource};
 
 use super::CullState;
 use crate::cull::summary::PatchError;
@@ -74,7 +74,13 @@ impl CullState {
         let mut total = GpuEditStats::default();
         for edit in edits {
             let key = edit.key;
-            let bucket = midi_src.key_notes(key);
+            let merged;
+            let bucket: &NoteBucket = if midi_src.region_notes(key).is_some() {
+                merged = NoteBucket::from_sorted(midi_src.key_notes_all(key).copied().collect());
+                &merged
+            } else {
+                midi_src.key_notes(key)
+            };
             let current_count = bucket.len() as u32;
             let old_count = self.raw.count(key);
             let expected_new =

@@ -61,8 +61,13 @@ fn fit_prefetch(midi: &dyn NoteSource, mut window: NoteWindow, lo: u32, hi: u32)
     let rank = |tick| {
         (window.key_lo..=window.key_hi)
             .map(|key| {
-                let c = midi.key_notes(key).cursor_at(tick);
-                u64::from(c.chunk) * yinhe_types::BUCKET_CHUNK_CAP as u64 + u64::from(c.idx)
+                let rank_of = |bucket: &yinhe_types::NoteBucket| {
+                    let c = bucket.cursor_at(tick);
+                    u64::from(c.chunk) * yinhe_types::BUCKET_CHUNK_CAP as u64 + u64::from(c.idx)
+                };
+                let raw = rank_of(midi.key_notes(key));
+                let region = midi.region_notes(key).map_or(0, rank_of);
+                raw.saturating_add(region)
             })
             .sum::<u64>()
     };

@@ -76,11 +76,7 @@ pub fn playing_keys_at(
     }
     let tick = tick as u32;
     for key in key_lo..=key_hi {
-        let bucket = src.key_notes(key);
-        if bucket.is_empty() {
-            continue;
-        }
-        for note in src.key_notes_in_range(key, tick, tick + 1) {
+        for note in src.key_notes_all_in_range(key, tick, tick + 1) {
             if note.start_tick <= tick
                 && note.end_tick > tick
                 && visible.get(note.track as usize).copied().unwrap_or(true)

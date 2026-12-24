@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yinhe_core::{TrackKind, YinModel};
+use yinhe_types::NoteSource;
 
 use crate::FlpExportStats;
 use crate::error::FlpError;
@@ -248,8 +249,7 @@ fn build_note_index(
         notes_total: notes_total.max(1),
     });
     for key in 0..model.notes.len() {
-        let bucket = model.view_bucket(key as u8);
-        for note in bucket.iter() {
+        for note in model.key_notes_all(key as u8) {
             scanned += 1;
             if let Some(track_notes) = per_track.get_mut(note.track as usize) {
                 track_notes.push(NoteRef {

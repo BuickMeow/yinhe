@@ -82,7 +82,7 @@ pub fn build_velocity_bars(
         .into_par_iter()
         .flat_map_iter(|key| {
             stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
-                let notes = midi.key_notes_in_range(key, pad_start, pad_end);
+                let notes = midi.key_notes_all_in_range(key, pad_start, pad_end);
                 let mut local: Vec<VelocityBarInstance> = Vec::new();
                 for note in notes {
                     if note.start_tick as f64 > pad_end as f64 {
@@ -301,7 +301,7 @@ pub fn build_selected_velocity_bars(
             }
         }
         for (lo, hi) in merged {
-            for note in midi.key_notes(key).range(lo, hi) {
+            for note in midi.key_notes_all_start_range(key, lo, hi) {
                 if f64::from(note.end_tick) <= tick_start || f64::from(note.start_tick) >= tick_end
                 {
                     continue;

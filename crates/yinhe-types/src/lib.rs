@@ -56,7 +56,10 @@ pub use mixer_node::{
 pub use mute_group::solo_mute_group;
 pub use note::{Note, PencilNoteDrag, TimeSigEvent, VelocityEdit};
 pub use note_bitset::{NoteBitset, NoteBitsetBuilder};
-pub use note_bucket::{BUCKET_CHUNK_CAP, NoteBucket, NoteCursor, NoteRangeIter};
+pub use note_bucket::{
+    BUCKET_CHUNK_CAP, MergedNoteIter, MergedNoteRangeIter, NoteBucket, NoteCursor, NoteIter,
+    NoteRangeIter,
+};
 pub use note_summary::{KeySummary, NoteSummary};
 pub use palette::TRACK_PALETTE;
 pub use pc_event::PcEvent;
@@ -69,7 +72,7 @@ pub use polyphony::{
 };
 pub use region::{Anchor, Contour, Pt, Region};
 pub use region_edit::EdgeLink;
-pub use source::NoteSource;
+pub use source::{MergedNoteCursor, NoteSource};
 pub use synth::Interpolation;
 pub use synth_params::{
     SYNTH_PARAMS, SynthParamCategory, SynthParamId, SynthParamInfo, SynthParams, synth_param_info,

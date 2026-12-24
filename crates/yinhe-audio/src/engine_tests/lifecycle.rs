@@ -122,7 +122,7 @@ fn test_render_dispatches_note_inside_large_buffer_at_exact_sample() {
     // NoteOff at tick 1440 > block_end 1200, so no next event in range.
     assert_eq!(next, None);
 
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
     assert_eq!(engine.playback.active_notes.len(), 1);
     assert_eq!(engine.sample_position(), 0);
 }
@@ -244,18 +244,18 @@ fn test_audible_index_filters_vel_and_inactive_channel() {
     let mut engine = AudioEngine::new(44100, ChannelLayout::from_mask(mask));
     engine.load_model(&model);
 
-    assert_eq!(engine.playback.note_cursor[60].idx, 0);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 0);
     // Note at key 60, start_tick=960, velocity=100 → should dispatch at tick 960
     //（44100 Hz：1 tick = 45.94 sample，960 tick = 44100 sample）。
     let next = engine.dispatch_and_find_next(960, 1306);
     // Next note (other track) starts at tick1440 = 66150 sample > block_end, so no next event.
     assert_eq!(next, None);
     // key 60 桶有 3 个音符：vel 0/1 在 dispatch 时被跳过，vel=100 已派发。
-    assert_eq!(engine.playback.note_cursor[60].idx, 3);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 3);
     assert_eq!(engine.playback.active_notes.len(), 1);
     for (key, cursor) in engine.playback.note_cursor.iter().enumerate() {
         if key != 60 {
-            assert_eq!(cursor.idx, 0);
+            assert_eq!(cursor.raw.idx, 0);
         }
     }
 }
@@ -274,8 +274,8 @@ fn test_audible_index_empty_when_all_filtered() {
     let next = engine.dispatch_and_find_next(0, 60000);
     assert_eq!(next, None);
     // 力度 ≤1 的音符在 dispatch 时被跳过（游标越过它们），不产生事件。
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
-    assert_eq!(engine.playback.note_cursor[61].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
+    assert_eq!(engine.playback.note_cursor[61].raw.idx, 1);
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn test_audible_index_uses_per_key_tempo_cursor() {
     let next = engine.dispatch_and_find_next(480, 2500);
     // NoteOff at end_tick=960 是下一个事件（早于 key 0 的 NoteOn at 2000）。
     assert_eq!(next, Some(960));
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
     assert_eq!(engine.playback.active_notes.len(), 1);
 
     let next = engine.dispatch_and_find_next(960, 2500);
@@ -355,7 +355,7 @@ fn test_audible_index_uses_per_key_tempo_cursor() {
     let next = engine.dispatch_and_find_next(2000, 2500);
     // key 0 NoteOn 后，NoteOff at end_tick=2480。
     assert_eq!(next, Some(2480));
-    assert_eq!(engine.playback.note_cursor[0].idx, 1);
+    assert_eq!(engine.playback.note_cursor[0].raw.idx, 1);
     // key 0 is active.
     assert_eq!(engine.playback.active_notes.len(), 1);
 
@@ -596,7 +596,7 @@ fn test_track_existence_activates_channel() {
     // NoteOff at tick 480 = 1 beat @ 120 BPM @ 44100 Hz = 22050 samples.
     let next = engine.dispatch_and_find_next(0, 60000);
     assert_eq!(next, Some(480));
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
     assert_eq!(engine.playback.active_notes.len(), 1);
 }
 

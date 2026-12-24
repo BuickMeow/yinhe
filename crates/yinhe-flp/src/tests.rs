@@ -486,3 +486,31 @@ fn writes_file_and_zip_with_progress() {
         1
     );
 }
+
+/// 区域生成音符与普通音符一起进入 FLP 导出，不被当成空工程或漏掉。
+#[test]
+fn exports_region_generated_notes() {
+    use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+    let mut model = model_with_tracks(
+        vec![track("Region", 0, 0, [1.0, 0.25, 0.0, 1.0], false)],
+        vec![vec![note(240, 300, 60, 100)]],
+    );
+    model.rebuild();
+    let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    assert_eq!(geometry.note_slots(480).len(), 3);
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
+    model.bump_region_revision();
+    model.rebuild_region_views();
+    assert_eq!(model.view_note_count(), 4);
+
+    let bytes = write_to_bytes(&model).expect("export");
+    let parsed = parse_flp(&bytes);
+    let total_notes: usize = parsed
+        .events
+        .iter()
+        .filter(|event| event.id == 224)
+        .map(|event| event.bytes().len() / 24)
+        .sum();
+    assert_eq!(total_notes, 4, "1 普通 + 3 区域音符都应写入 FLP");
+}

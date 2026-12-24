@@ -185,10 +185,10 @@ fn build_level(
     for key in 0u8..=MAX_KEY {
         let notes: Box<dyn Iterator<Item = &yinhe_types::Note> + '_> =
             if scan_lo == 0 && scan_hi == u32::MAX {
-                Box::new(midi.key_notes(key).iter())
+                Box::new(midi.key_notes_all(key))
             } else {
                 Box::new(
-                    midi.key_notes_in_range(key, scan_lo, scan_hi)
+                    midi.key_notes_all_in_range(key, scan_lo, scan_hi)
                         .filter(move |n| n.end_tick > scan_lo && n.start_tick < scan_hi),
                 )
             };
@@ -306,7 +306,7 @@ fn merge_line_groups(groups: HashMap<(u16, u8), Vec<(u32, u32)>>) -> Vec<Velocit
 fn collect_lines_full(midi: &dyn NoteSource, track_visible: &[bool]) -> Vec<VelocityLine> {
     let mut groups: LineGroups = HashMap::new();
     for key in 0u8..=MAX_KEY {
-        for note in midi.key_notes(key).iter() {
+        for note in midi.key_notes_all(key) {
             if !track_visible
                 .get(note.track as usize)
                 .copied()

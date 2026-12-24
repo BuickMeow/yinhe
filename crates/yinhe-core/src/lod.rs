@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use yinhe_types::{KEY_COUNT, KeySummary, NoteBucket, NoteSummary};
+#[cfg(test)]
+use yinhe_types::NoteBucket;
+use yinhe_types::{KEY_COUNT, KeySummary, NoteSource, NoteSummary};
 
 use crate::model::YinModel;
 
@@ -92,7 +94,11 @@ impl LodCache {
         // 切档时清掉旧档；只有真正用到摘要时才释放旧内存。
         let _ = self.reset(block_ticks);
 
-        let summary = Arc::new(build_key_summary(model.view_bucket(key), key, block_ticks));
+        let summary = Arc::new(build_key_summary_iter(
+            model.key_notes_all(key),
+            key,
+            block_ticks,
+        ));
         self.insert(key, block_ticks, revision, &summary);
         summary
     }
@@ -102,7 +108,17 @@ impl LodCache {
 ///
 /// 输入 `bucket` 已按 `start_tick` 升序；输出按 `(block, track)` 升序。
 /// 每段保留块内最小起点、最大终点与最大力度，长音符跨块显示。
+#[cfg(test)]
 pub fn build_key_summary(bucket: &NoteBucket, key: u8, block_ticks: u32) -> KeySummary {
+    build_key_summary_iter(bucket.iter(), key, block_ticks)
+}
+
+/// 从任意按 `start_tick` 升序的音符流构建摘要（合并普通音符与区域生成音符）。
+pub fn build_key_summary_iter<'a>(
+    notes: impl Iterator<Item = &'a yinhe_types::Note>,
+    key: u8,
+    block_ticks: u32,
+) -> KeySummary {
     let block_ticks = block_ticks.max(1);
     let mut segments = Vec::new();
     let mut states: Vec<TrackState> = Vec::new();
@@ -110,7 +126,7 @@ pub fn build_key_summary(bucket: &NoteBucket, key: u8, block_ticks: u32) -> KeyS
     let mut current_block = u32::MAX;
     let mut max_note_len = 0u32;
 
-    for note in bucket.iter() {
+    for note in notes {
         let block = note.start_tick / block_ticks;
         if block != current_block {
             flush_block(&mut states, &mut index, &mut segments, key, current_block);

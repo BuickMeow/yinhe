@@ -1,6 +1,7 @@
 //! 音符生命周期：跨点音符重启、mute 即时杀音、unmute 恢复。
 
 use std::collections::BinaryHeap;
+use yinhe_types::NoteSource;
 
 use yinhe_mixer::PluginEvent;
 use yinhe_types::KEY_COUNT;
@@ -20,10 +21,7 @@ impl AudioEngine {
         };
         let mut out = Vec::new();
         for key in 0..KEY_COUNT {
-            for n in model
-                .view_bucket(key as u8)
-                .range_including_long(tick, tick.saturating_add(1))
-            {
+            for n in model.key_notes_all_in_range(key as u8, tick, tick.saturating_add(1)) {
                 if n.start_tick >= tick {
                     continue;
                 }

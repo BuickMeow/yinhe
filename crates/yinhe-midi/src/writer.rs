@@ -13,6 +13,7 @@ use midly::num::{u4, u7, u24};
 use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
 
 use yinhe_core::{TrackData, YinModel};
+use yinhe_types::NoteSource;
 use yinhe_types::automation::{MidiBinding, binding_max, builtin_param};
 use yinhe_types::{AutomationLane, AutomationTarget, SegmentShape};
 
@@ -466,8 +467,7 @@ fn build_note_index(
         total_tracks,
     });
     for key in 0..yinhe_types::KEY_COUNT {
-        let bucket = model.view_bucket(key as u8);
-        for n in bucket.iter() {
+        for n in model.key_notes_all(key as u8) {
             scanned += 1;
             if let Some(notes) = per_track.get_mut(n.track as usize) {
                 notes.push(NoteRef {

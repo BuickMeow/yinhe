@@ -1849,3 +1849,53 @@ fn kar_prefers_ff05_when_both_exist() {
     assert_eq!(texts, vec!["standard lyric"], "只保留 FF 05 歌词");
     assert_eq!(model.meta.language, "en");
 }
+
+/// MIRINAE 区域生成音符与普通音符一起导出到标准 MIDI，力度与音高正确。
+#[test]
+fn export_includes_region_generated_notes() {
+    use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+    let mut track = TrackData::new(0, 0);
+    track.name = "Region".to_string();
+    let mut model = YinModel {
+        conductor: Arc::new(empty_conductor()),
+        tracks: vec![Arc::new(track)],
+        meta: ProjectMeta {
+            ppq: 480,
+            ..ProjectMeta::default()
+        },
+        ..Default::default()
+    };
+    model.load_track_notes(vec![vec![cut_note(240, 300, 60)]]);
+    model.rebuild();
+    let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    assert_eq!(geometry.note_slots(480).len(), 3);
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 90)));
+    model.bump_region_revision();
+    model.rebuild_region_views();
+    assert_eq!(model.view_note_count(), 4);
+
+    let bytes = write_to_bytes(&model).expect("export");
+    let smf = midly::Smf::parse(&bytes).expect("parse smf");
+    let mut note_ons = Vec::new();
+    let mut note_offs = 0usize;
+    for ev in &smf.tracks[1] {
+        if let midly::TrackEventKind::Midi {
+            message: midly::MidiMessage::NoteOn { key, vel },
+            ..
+        } = ev.kind
+        {
+            if vel.as_int() > 0 {
+                note_ons.push((key.as_int(), vel.as_int()));
+            } else {
+                note_offs += 1;
+            }
+        }
+    }
+    note_ons.sort_unstable();
+    assert_eq!(note_ons.len(), 4, "1 普通 + 3 区域音符都应导出");
+    assert!(note_ons.contains(&(60, 100)));
+    assert!(note_ons.iter().any(|&(key, vel)| key == 62 && vel == 90));
+    assert!(note_ons.iter().any(|&(key, vel)| key == 64 && vel == 90));
+    assert_eq!(note_offs, 4, "Off 以 NoteOn vel=0 编码");
+}

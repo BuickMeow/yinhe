@@ -125,9 +125,9 @@ pub(super) fn playback(
     for history in [false, true] {
         for key in 0..128u8 {
             let notes = if history {
-                model.key_notes(key).range(lo, hi)
+                model.key_notes_all_start_range(key, lo, hi)
             } else {
-                model.key_notes_in_range(key, tick, hi)
+                model.key_notes_all_in_range(key, tick, hi)
             };
             for note in notes {
                 if note.velocity <= 1 || history != (note.end_tick <= tick) {

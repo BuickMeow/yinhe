@@ -378,6 +378,37 @@ mod tests {
     }
 
     #[test]
+    fn region_revision_change_without_delta_rebuilds_only_dirty_keys() {
+        let mut uploaded = [0u64; KEY_COUNT];
+        uploaded[62] = 1;
+        let mut revisions = uploaded;
+        revisions[62] = 2; // 旧区域 key 被清理
+        revisions[70] = 1; // 新区域 key 新出现
+        let mut sync = done_state(&uploaded);
+        sync.done_revision = 4;
+        sync.done_key = 0xCAFE;
+        let input = PlanInput {
+            revision: 5,
+            note_key_value: 0xBEEF,
+            ..base_input(&sync, &revisions, &uploaded, &[])
+        };
+        match plan_upload(&input).action {
+            UploadAction::DirtyKeys(mask) => {
+                assert!(
+                    mask[62 / 64] & (1u64 << 62) != 0,
+                    "旧区域 key 62 需重传清理"
+                );
+                assert!(
+                    mask[70 / 64] & (1u64 << (70 % 64)) != 0,
+                    "新区域 key 70 需重传绘制"
+                );
+                assert!(mask[60 / 64] & (1u64 << 60) == 0, "未变化 key 不应重传");
+            }
+            other => panic!("区域变化无增量日志应退回按 key 重建，实际 {other:?}"),
+        }
+    }
+
+    #[test]
     fn tv_change_lod_disabled_does_not_rebuild_summaries() {
         let revs = [0u64; KEY_COUNT];
         let sync = done_state(&revs);

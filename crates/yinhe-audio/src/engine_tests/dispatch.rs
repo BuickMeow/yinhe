@@ -33,8 +33,48 @@ fn test_first_note_on_fresh_document_dispatches_without_rebuild() {
 
     let next = engine.dispatch_and_find_next(0, 60000);
     assert_eq!(next, Some(480));
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
     assert_eq!(engine.playback.active_notes.len(), 1);
+}
+
+/// 区域生成音符与普通音符一起被播放游标消费，离散触发与 NoteOff 边界都正确。
+#[test]
+fn test_region_generated_notes_dispatch_with_raw_notes() {
+    use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+    let mut model = make_model_with_notes(vec![(60, 0, 480, 100, 0)]);
+    let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    let slots = geometry.note_slots(480);
+    let (region_key, region_start, region_end) = slots[0];
+    assert_eq!((region_key, region_start, region_end), (62, 0, 120));
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 90)));
+    model.bump_region_revision();
+    model.rebuild_region_views();
+    assert_eq!(model.region_note_count as usize, slots.len());
+    assert_eq!(model.note_count, 1);
+
+    let model = Arc::new(model);
+    let mask = vec![true; 16];
+    let mut engine = AudioEngine::new(44100, ChannelLayout::from_mask(mask));
+    engine.load_model(&model);
+    engine.playback.playing = true;
+
+    let next = engine.dispatch_and_find_next(0, 60_000);
+    assert_eq!(
+        next,
+        Some(region_end),
+        "区域音符的 NoteOff 应成为下一事件边界"
+    );
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1, "普通音符已派发");
+    assert_eq!(
+        engine.playback.note_cursor[region_key as usize].region.idx, 1,
+        "区域音符已派发"
+    );
+    assert_eq!(
+        engine.playback.active_notes.len(),
+        2,
+        "普通 + 区域各一个发声音符"
+    );
 }
 
 /// 增量 UpdateNotes 回归：换模型引用 + 按当前 tick 重定位游标后，
@@ -71,8 +111,8 @@ fn test_notes_update_repositions_cursors_without_replaying() {
     // 播放推进一块：两个音符 NoteOn，游标越过它们
     let mut out = vec![0.0f32; 1024];
     engine.render(&mut out);
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
-    assert_eq!(engine.playback.note_cursor[64].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
+    assert_eq!(engine.playback.note_cursor[64].raw.idx, 1);
 
     // 编辑：key 60 桶加一个更晚的音符
     doc.add_note(
@@ -93,11 +133,11 @@ fn test_notes_update_repositions_cursors_without_replaying() {
 
     // 两个桶都按当前 tick 重定位：已派发的 0..480 音符不会被重复派发
     assert_eq!(
-        engine.playback.note_cursor[64].idx, 1,
+        engine.playback.note_cursor[64].raw.idx, 1,
         "干净桶游标越过已派发音符"
     );
     assert_eq!(
-        engine.playback.note_cursor[60].idx, 1,
+        engine.playback.note_cursor[60].raw.idx, 1,
         "新音符排在已派发音符之后"
     );
 
@@ -156,7 +196,7 @@ fn test_add_track_then_rebuild_activates_new_channel() {
     engine.playback.playing = true;
     let next = engine.dispatch_and_find_next(0, 60000);
     assert_eq!(next, Some(480));
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
     assert_eq!(engine.playback.active_notes.len(), 1);
 }
 
@@ -208,8 +248,8 @@ fn test_remove_track_then_rebuild_deactivates_channel() {
     engine.playback.playing = true;
     let next = engine.dispatch_and_find_next(0, 60000);
     assert_eq!(next, Some(480));
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
-    assert_eq!(engine.playback.note_cursor[64].idx, 0);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
+    assert_eq!(engine.playback.note_cursor[64].raw.idx, 0);
     assert_eq!(engine.playback.active_notes.len(), 1);
 }
 
@@ -691,7 +731,7 @@ fn test_full_render_all_events_exactly_once() {
     assert!(max_active >= 2, "渲染过程中应存在叠层音符");
     for key in 0..128usize {
         assert_eq!(
-            engine.playback.note_cursor[key].idx as usize,
+            engine.playback.note_cursor[key].raw.idx as usize,
             engine
                 .playback
                 .yin_model
@@ -737,8 +777,8 @@ fn test_fast_tempo_zero_length_segments_no_hang() {
         "整块渲染完成，无死循环"
     );
     assert_eq!(engine.playback.active_notes.len(), 0, "两个音符都 NoteOff");
-    assert_eq!(engine.playback.note_cursor[60].idx, 1);
-    assert_eq!(engine.playback.note_cursor[64].idx, 1);
+    assert_eq!(engine.playback.note_cursor[60].raw.idx, 1);
+    assert_eq!(engine.playback.note_cursor[64].raw.idx, 1);
 }
 
 /// seek 到任意位置后 dispatch：跨 seek 点的音符不重复 NoteOn

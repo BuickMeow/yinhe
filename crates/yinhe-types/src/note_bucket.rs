@@ -204,8 +204,11 @@ impl NoteBucket {
     }
 
     /// 跨块顺序迭代。
-    pub fn iter(&self) -> impl Iterator<Item = &Note> + '_ {
-        self.chunks.iter().flat_map(|c| c.iter())
+    pub fn iter(&self) -> NoteIter<'_> {
+        NoteIter {
+            chunks: self.chunks.iter(),
+            inner: None,
+        }
     }
 
     /// 游标处的音符（自动跨块、跳过空块），返回**规范化后**的游标。
@@ -1003,6 +1006,130 @@ impl std::ops::Index<usize> for NoteBucket {
     /// 跨块索引（O(块数)）。测试/诊断用；越界 panic 语义与 `Vec` 一致。
     fn index(&self, index: usize) -> &Note {
         self.get(index).expect("NoteBucket index out of bounds")
+    }
+}
+
+/// [`NoteBucket::iter`] 返回的具体迭代器类型。
+pub struct NoteIter<'a> {
+    chunks: std::slice::Iter<'a, Arc<Vec<Note>>>,
+    inner: Option<std::slice::Iter<'a, Note>>,
+}
+
+impl<'a> Iterator for NoteIter<'a> {
+    type Item = &'a Note;
+
+    fn next(&mut self) -> Option<&'a Note> {
+        loop {
+            if let Some(inner) = &mut self.inner
+                && let Some(note) = inner.next()
+            {
+                return Some(note);
+            }
+            let chunk = self.chunks.next()?;
+            self.inner = Some(chunk.iter());
+        }
+    }
+}
+
+/// 合并两路按 `start_tick` 升序的音符流（普通音符 + 区域生成音符）。
+pub struct MergedNoteIter<'a> {
+    a: NoteIter<'a>,
+    b: Option<NoteIter<'a>>,
+    a_head: Option<&'a Note>,
+    b_head: Option<&'a Note>,
+}
+
+impl<'a> MergedNoteIter<'a> {
+    pub fn new(a: NoteIter<'a>, b: Option<NoteIter<'a>>) -> Self {
+        let mut iter = Self {
+            a,
+            b,
+            a_head: None,
+            b_head: None,
+        };
+        iter.a_head = iter.a.next();
+        iter.b_head = iter.b.as_mut().and_then(Iterator::next);
+        iter
+    }
+}
+
+impl<'a> Iterator for MergedNoteIter<'a> {
+    type Item = &'a Note;
+
+    fn next(&mut self) -> Option<&'a Note> {
+        match (self.a_head, self.b_head) {
+            (Some(a), Some(b)) => {
+                if (a.start_tick, a.end_tick, a.track, a.id)
+                    <= (b.start_tick, b.end_tick, b.track, b.id)
+                {
+                    self.a_head = self.a.next();
+                    Some(a)
+                } else {
+                    self.b_head = self.b.as_mut().and_then(Iterator::next);
+                    Some(b)
+                }
+            }
+            (Some(a), None) => {
+                self.a_head = self.a.next();
+                Some(a)
+            }
+            (None, Some(b)) => {
+                self.b_head = self.b.as_mut().and_then(Iterator::next);
+                Some(b)
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+/// 合并两路候选音符范围迭代器（普通音符 + 区域生成音符）。
+pub struct MergedNoteRangeIter<'a> {
+    a: NoteRangeIter<'a>,
+    b: Option<NoteRangeIter<'a>>,
+    a_head: Option<&'a Note>,
+    b_head: Option<&'a Note>,
+}
+
+impl<'a> MergedNoteRangeIter<'a> {
+    pub fn new(a: NoteRangeIter<'a>, b: Option<NoteRangeIter<'a>>) -> Self {
+        let mut iter = Self {
+            a,
+            b,
+            a_head: None,
+            b_head: None,
+        };
+        iter.a_head = iter.a.next();
+        iter.b_head = iter.b.as_mut().and_then(Iterator::next);
+        iter
+    }
+}
+
+impl<'a> Iterator for MergedNoteRangeIter<'a> {
+    type Item = &'a Note;
+
+    fn next(&mut self) -> Option<&'a Note> {
+        match (self.a_head, self.b_head) {
+            (Some(a), Some(b)) => {
+                if (a.start_tick, a.end_tick, a.track, a.id)
+                    <= (b.start_tick, b.end_tick, b.track, b.id)
+                {
+                    self.a_head = self.a.next();
+                    Some(a)
+                } else {
+                    self.b_head = self.b.as_mut().and_then(Iterator::next);
+                    Some(b)
+                }
+            }
+            (Some(a), None) => {
+                self.a_head = self.a.next();
+                Some(a)
+            }
+            (None, Some(b)) => {
+                self.b_head = self.b.as_mut().and_then(Iterator::next);
+                Some(b)
+            }
+            (None, None) => None,
+        }
     }
 }
 
