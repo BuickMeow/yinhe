@@ -109,6 +109,7 @@ impl IntRect {
 }
 
 /// 一段未覆盖区域对应的物理子矩形与虚拟 uniforms。
+#[derive(Clone)]
 pub(crate) struct RingPiece {
     /// 目标 ring 纹理上的物理矩形 (x, y, w, h)。
     pub physical: (u32, u32, u32, u32),
@@ -117,9 +118,9 @@ pub(crate) struct RingPiece {
 }
 
 /// 一个未覆盖规范矩形对应的 dispatch 组；物理子块共享一次 cull dispatch。
+#[derive(Clone)]
 pub(crate) struct RingGroup {
     /// 覆盖实际未覆盖（含预取）的规范矩形。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub canonical: IntRect,
     /// 该组一次 cull dispatch 使用的虚拟 uniforms。
     pub dispatch_uniforms: Uniforms,
@@ -128,6 +129,7 @@ pub(crate) struct RingGroup {
 }
 
 /// 一次平移的增量绘制计划；渲染全部 groups 后调用 `commit_pan`。
+#[derive(Clone)]
 pub(crate) struct RingPanPlan {
     uniforms: Uniforms,
     bias_x: f64,
@@ -220,9 +222,6 @@ pub(crate) struct RingState {
     anchor_time: f64,
     anchor_aux: f64,
     covered: Option<IntRect>,
-    /// 是否已确认当前视口与完整重绘一致；增量复用/移动后为 false，停止后必须
-    /// 走一次完整精确重绘才回到 true。
-    exact: bool,
 }
 
 impl Default for RingState {
@@ -235,7 +234,6 @@ impl Default for RingState {
             anchor_time: 0.0,
             anchor_aux: 0.0,
             covered: None,
-            exact: false,
         }
     }
 }
@@ -254,6 +252,10 @@ fn world_anchor(uniforms: &Uniforms) -> (f64, f64) {
             f64::from(uniforms.scroll_y),
         )
     }
+}
+
+pub(crate) fn same_ring_view(a: &Uniforms, b: &Uniforms) -> bool {
+    same_view_uniforms(a, b)
 }
 
 fn same_view_uniforms(a: &Uniforms, b: &Uniforms) -> bool {
@@ -313,14 +315,26 @@ impl RingState {
         *self = Self::default();
     }
 
-    /// 当前视口是否已确认精确（停止移动后必须回到 true）。
+    /// 当前环形画面是否与整帧渲染像素对齐。
+    ///
+    /// 条带始终把世界内容栅格化到规范整数 texel；只有屏幕采样偏移是整数
+    /// 物理像素时最终显示才与整帧一致。纯整数像素平移保持精确，不触发补画；
+    /// 亚像素偏移才需要停稳后的精确校正。
     pub(crate) fn is_exact(&self) -> bool {
-        self.exact
+        self.key.is_some()
+            && self.covered.is_some()
+            && pixel_aligned(self.bias_x)
+            && pixel_aligned(self.bias_y)
     }
 
     /// 当前 uniforms 是否与上一帧完全相同（交互停止检测）。
     pub(crate) fn same_view(&self, uniforms: &Uniforms) -> bool {
         self.key.is_some() && same_view_uniforms(&self.last, uniforms)
+    }
+
+    /// 视口静止且当前采样不在整数物理像素上时才需要精确校正。
+    pub(crate) fn needs_exact_correction(&self, uniforms: &Uniforms) -> bool {
+        self.same_view(uniforms) && !self.is_exact()
     }
 
     /// 稳定锚点到当前 uniform 的环形 bias（不逐帧累加，无 f64 漂移）。
@@ -370,7 +384,6 @@ impl RingState {
         self.anchor_time = anchor_time;
         self.anchor_aux = anchor_aux;
         self.covered = Some(covered);
-        self.exact = true;
         true
     }
 
@@ -516,37 +529,11 @@ impl RingState {
 
         let mut groups = Vec::new();
         for rect in self.uncovered_rects(desired) {
-            let mut pieces = Vec::new();
-            split_rect(
-                rect,
-                ring_dim,
-                uniforms,
-                sx,
-                sy,
-                new_bias_x,
-                new_bias_y,
-                &mut pieces,
-            )?;
-            if pieces.is_empty() {
-                continue;
+            if let Some(group) =
+                build_ring_group(rect, ring_dim, uniforms, sx, sy, new_bias_x, new_bias_y)?
+            {
+                groups.push(group);
             }
-            let dispatch_uniforms = make_virtual_uniforms(
-                uniforms,
-                sx,
-                sy,
-                new_bias_x,
-                new_bias_y,
-                rect.x0,
-                rect.y0,
-                (rect.x1 - rect.x0) as u32,
-                (rect.y1 - rect.y0) as u32,
-                true,
-            )?;
-            groups.push(RingGroup {
-                canonical: rect,
-                dispatch_uniforms,
-                pieces,
-            });
         }
         let covered = self
             .covered
@@ -574,14 +561,87 @@ impl RingState {
     }
 
     pub(crate) fn commit_pan(&mut self, plan: RingPanPlan) {
-        let view_changed = !same_view_uniforms(&self.last, &plan.uniforms);
-        if view_changed || !plan.groups.is_empty() {
-            self.exact = false;
-        }
         self.last = plan.uniforms;
         self.bias_x = plan.bias_x;
         self.bias_y = plan.bias_y;
         self.covered = Some(plan.covered);
+    }
+
+    /// 把超预算的规范条带沿指定轴一分为二；两个子块写不同物理区域，
+    /// 可跨帧分批提交而无需清掉已画部分。PR 音符行边界按 key_height 对齐，
+    /// 避免切线落在音符行内部导致两个子块仍重复包含同一批行。
+    pub(crate) fn split_group_for_budget_axis(
+        &self,
+        plan: &RingPanPlan,
+        group: &RingGroup,
+        viewport: (u32, u32),
+        split_x: bool,
+    ) -> Option<(RingGroup, RingGroup)> {
+        let ring_dim = ring_dimensions(&plan.uniforms, viewport)?;
+        let (sx, sy) = scales(&plan.uniforms, viewport)?;
+        let rect = group.canonical;
+        let (w, h) = (rect.width(), rect.height());
+        if split_x && w <= 1 {
+            return None;
+        }
+        if !split_x && h <= 1 {
+            return None;
+        }
+        let axis_aligned_split = |lo: i64, hi: i64, step: f64, origin: f64| -> i64 {
+            if plan.uniforms.mode == 1 && step > 1.0 && step.is_finite() && origin.is_finite() {
+                let mid = (lo as f64 + hi as f64) * 0.5;
+                let k = ((mid - origin) / step).round();
+                let cand = (origin + k * step).round() as i64;
+                if cand > lo && cand < hi {
+                    return cand;
+                }
+            }
+            lo + (hi - lo) / 2
+        };
+        let (a, b) = if split_x {
+            let step = if plan.uniforms.orientation == 1 {
+                f64::from(plan.uniforms.key_height) * sx
+            } else {
+                0.0
+            };
+            let origin = if plan.uniforms.orientation == 1 {
+                -sx * self.anchor_aux
+            } else {
+                0.0
+            };
+            let mid = axis_aligned_split(rect.x0, rect.x1, step, origin);
+            (IntRect { x1: mid, ..rect }, IntRect { x0: mid, ..rect })
+        } else {
+            let (step, origin) = if plan.uniforms.orientation == 0 {
+                (
+                    f64::from(plan.uniforms.key_height) * sy,
+                    -sy * self.anchor_aux,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            let mid = axis_aligned_split(rect.y0, rect.y1, step, origin);
+            (IntRect { y1: mid, ..rect }, IntRect { y0: mid, ..rect })
+        };
+        let ga = build_ring_group(
+            a,
+            ring_dim,
+            &plan.uniforms,
+            sx,
+            sy,
+            plan.bias_x,
+            plan.bias_y,
+        )??;
+        let gb = build_ring_group(
+            b,
+            ring_dim,
+            &plan.uniforms,
+            sx,
+            sy,
+            plan.bias_x,
+            plan.bias_y,
+        )??;
+        Some((ga, gb))
     }
 
     /// 时间轴预取余量（像素）：基于当前内容区的可见时间跨度与环容量。
@@ -1027,6 +1087,10 @@ fn scales(uniforms: &Uniforms, viewport: (u32, u32)) -> Option<(f64, f64)> {
     ))
 }
 
+fn pixel_aligned(v: f64) -> bool {
+    (v - v.round()).abs() <= 1e-6
+}
+
 fn sign_or_zero(v: f64) -> f64 {
     if v > 0.0 {
         1.0
@@ -1161,9 +1225,8 @@ fn split_rect(
     let ys = split_mod(rect.y0, rect.y1, ring.1)?;
     for (cx0, px, pw) in &xs {
         for (cy0, py, ph) in &ys {
-            let virtual_uniforms = make_virtual_uniforms(
-                uniforms, sx, sy, bias_x, bias_y, *cx0, *cy0, *pw, *ph, false,
-            )?;
+            let virtual_uniforms =
+                make_virtual_uniforms(uniforms, sx, sy, bias_x, bias_y, *cx0, *cy0, *pw, *ph)?;
             out.push(RingPiece {
                 physical: (*px, *py, *pw, *ph),
                 virtual_uniforms,
@@ -1171,6 +1234,48 @@ fn split_rect(
         }
     }
     Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_ring_group(
+    rect: IntRect,
+    ring_dim: (u32, u32),
+    uniforms: &Uniforms,
+    sx: f64,
+    sy: f64,
+    bias_x: f64,
+    bias_y: f64,
+) -> Option<Option<RingGroup>> {
+    let mut pieces = Vec::new();
+    split_rect(
+        rect,
+        ring_dim,
+        uniforms,
+        sx,
+        sy,
+        bias_x,
+        bias_y,
+        &mut pieces,
+    )?;
+    if pieces.is_empty() {
+        return Some(None);
+    }
+    let dispatch_uniforms = make_virtual_uniforms(
+        uniforms,
+        sx,
+        sy,
+        bias_x,
+        bias_y,
+        rect.x0,
+        rect.y0,
+        (rect.x1 - rect.x0) as u32,
+        (rect.y1 - rect.y0) as u32,
+    )?;
+    Some(Some(RingGroup {
+        canonical: rect,
+        dispatch_uniforms,
+        pieces,
+    }))
 }
 
 /// 构造把物理矩形 `(pw,ph)` 映射到 `canonical` 世界区域的虚拟 uniforms。
@@ -1189,7 +1294,6 @@ fn make_virtual_uniforms(
     cy0: i64,
     pw: u32,
     ph: u32,
-    clamp_keyboard_for_cull: bool,
 ) -> Option<Uniforms> {
     if sx <= 0.0 || sy <= 0.0 || pw == 0 || ph == 0 {
         return None;
@@ -1207,18 +1311,14 @@ fn make_virtual_uniforms(
         v.scroll_y = uniforms.height - v.height + uniforms.scroll_y - t0 as f32;
         v.keyboard_width = 0.0;
     } else {
-        // 横向：时间 X（左侧键盘列裁剪按 L0 平移），音高 Y。
+        // 横向：世界条带使用独立局部坐标，keyboard_width 固定为 0，
+        // 时间轴滚动补偿固定面板偏移，固定控件只在最终显示裁剪。
         let kw = f64::from(uniforms.keyboard_width);
-        let kw_virtual = kw - l0;
-        let kw_prime = if clamp_keyboard_for_cull {
-            kw_virtual.max(0.0)
-        } else {
-            kw_virtual
-        };
-        v.keyboard_width = kw_prime as f32;
-        v.scroll_x = (kw_prime - kw + f64::from(uniforms.scroll_x) + l0) as f32;
+        v.keyboard_width = 0.0;
+        v.scroll_x = (f64::from(uniforms.scroll_x) + l0 - kw) as f32;
         v.scroll_y = uniforms.scroll_y + t0 as f32;
     }
+    v.strip_mode = 1;
     if !v.width.is_finite()
         || !v.height.is_finite()
         || !v.scroll_x.is_finite()
@@ -1239,6 +1339,11 @@ pub(crate) struct CanvasIncremental {
     pub diag_ring_frames: u32,
     pub diag_ring_seeds: u32,
     pub diag_ring_pieces: u32,
+    pub diag_ring_hits: u32,
+    pub diag_ring_miss_content: u32,
+    pub diag_ring_miss_layout: u32,
+    pub diag_ring_miss_correct: u32,
+    pub diag_ring_miss_fail: u32,
 }
 
 impl CanvasIncremental {
@@ -1252,6 +1357,11 @@ impl CanvasIncremental {
         self.diag_ring_frames = 0;
         self.diag_ring_seeds = 0;
         self.diag_ring_pieces = 0;
+        self.diag_ring_hits = 0;
+        self.diag_ring_miss_content = 0;
+        self.diag_ring_miss_layout = 0;
+        self.diag_ring_miss_correct = 0;
+        self.diag_ring_miss_fail = 0;
     }
 
     /// 尝试环形增量绘制；返回 Some(display) 表示调用方应直接采样 ring。
@@ -1276,20 +1386,32 @@ impl CanvasIncremental {
             self.target_generation = generation;
         }
         if self.content_sig != Some(content_sig) {
+            self.diag_ring_miss_content = self.diag_ring_miss_content.saturating_add(1);
             return None;
         }
-        let dims = ring_dimensions(uniforms, viewport)?;
-        let ring_size = render_ctx.ring_size()?;
+        let Some(dims) = ring_dimensions(uniforms, viewport) else {
+            self.diag_ring_miss_layout = self.diag_ring_miss_layout.saturating_add(1);
+            return None;
+        };
+        let Some(ring_size) = render_ctx.ring_size() else {
+            self.diag_ring_miss_layout = self.diag_ring_miss_layout.saturating_add(1);
+            return None;
+        };
         if ring_size != dims {
+            self.diag_ring_miss_layout = self.diag_ring_miss_layout.saturating_add(1);
             self.reset();
             return None;
         }
-        // 交互停止后的精确收敛：增量/复用画面在视口不变时交回调用方做一次
-        // 完整重绘并 seed，画面确认精确后才允许长期静止复用。
-        if self.ring.same_view(uniforms) && !self.ring.is_exact() {
+        // 只有亚像素采样偏移在视口停稳后才交回完整绘制校正；整数像素平移
+        // 直接复用已经正确的环形像素，不触发整帧重绘。
+        if self.ring.needs_exact_correction(uniforms) {
+            self.diag_ring_miss_correct = self.diag_ring_miss_correct.saturating_add(1);
             return None;
         }
-        let base = self.ring.pan_plan(uniforms, viewport, 0)?;
+        let Some(base) = self.ring.pan_plan(uniforms, viewport, 0) else {
+            self.diag_ring_miss_layout = self.diag_ring_miss_layout.saturating_add(1);
+            return None;
+        };
         let mut chosen = base;
         let exposed = chosen.exposed_time_px;
         if allow_prefetch && exposed > 0 {
@@ -1311,6 +1433,7 @@ impl CanvasIncremental {
             }
             self.diag_ring_pieces = pieces.len() as u32;
             if !renderer.render_direct_strip_group(&target, ring_size, uniforms, &pieces) {
+                self.diag_ring_miss_fail = self.diag_ring_miss_fail.saturating_add(1);
                 self.reset();
                 return None;
             }
@@ -1319,6 +1442,7 @@ impl CanvasIncremental {
         }
         self.ring.commit_pan(chosen);
         self.diag_ring_frames = self.diag_ring_frames.saturating_add(1);
+        self.diag_ring_hits = self.diag_ring_hits.saturating_add(1);
         self.ring.display(uniforms, viewport, ring_size)
     }
 
@@ -2489,8 +2613,19 @@ mod tests {
         }
         assert!(st.bias_x.abs() < 1e-9, "往返后 bias 漂移 {}", st.bias_x);
         assert!(st.bias_y.abs() < 1e-9);
-        assert!(!st.is_exact(), "移动过的预览画面必须等待精确收敛");
-        assert!(st.same_view(&base));
+        assert!(
+            st.is_exact(),
+            "整数物理像素平移后复用像素仍然精确，不应触发整帧重绘"
+        );
+        assert!(!st.needs_exact_correction(&base));
+        // 亚像素偏移才需要停稳后的精确校正。
+        let mut frac = base;
+        frac.scroll_x += 0.1;
+        let p = st.pan_plan(&frac, vp, 0).unwrap();
+        st.commit_pan(p);
+        assert!(!st.is_exact(), "亚像素偏移后采样网格未对齐");
+        assert!(st.same_view(&frac));
+        assert!(st.needs_exact_correction(&frac));
         // 0.1px/帧连续移动：直接公式与一次性跳跃结果一致。
         let mut step_st = RingState::default();
         assert!(step_st.seed(&base, vp, ring));
@@ -2611,7 +2746,10 @@ mod tests {
                 &full,
                 &format!("single note scroll={scroll}"),
             );
-            assert!(!state.is_exact());
+            assert!(
+                state.is_exact(),
+                "整数逻辑像素平移后应保持精确: scroll={scroll}"
+            );
         }
         // 停止后（视口回到最后一个位置）：精确收敛重绘，再与整帧逐像素对照。
         let mut last = base;
@@ -2787,13 +2925,23 @@ mod tests {
         moved.scroll_x += 10.0;
         let plan = canvas.ring.pan_plan(&moved, vp, 0).unwrap();
         canvas.ring.commit_pan(plan);
-        assert!(canvas.needs_repaint(), "增量移动后必须请求下一帧继续/收敛");
+        assert!(!canvas.needs_repaint(), "整数像素平移精确，不应请求重绘");
         assert!(canvas.ring.same_view(&moved));
+        assert!(canvas.ring.is_exact());
+        assert!(!canvas.ring.needs_exact_correction(&moved));
+        // 亚像素移动后停稳才需要校正。
+        let mut frac = moved;
+        frac.scroll_x += 0.1;
+        let plan = canvas.ring.pan_plan(&frac, vp, 0).unwrap();
+        canvas.ring.commit_pan(plan);
         assert!(
-            !canvas.ring.is_exact(),
-            "静止同视口且未精确时调用方应完整重绘"
+            canvas.needs_repaint(),
+            "亚像素移动后必须请求下一帧继续/收敛"
         );
-        assert!(canvas.ring.seed(&moved, vp, ring));
+        assert!(canvas.ring.same_view(&frac));
+        assert!(!canvas.ring.is_exact(), "亚像素偏移采样网格未对齐");
+        assert!(canvas.ring.needs_exact_correction(&frac));
+        assert!(canvas.ring.seed(&frac, vp, ring));
         assert!(!canvas.needs_repaint(), "停止并完整重绘 seed 后收敛");
     }
     #[test]
@@ -2925,6 +3073,36 @@ mod tests {
         assert!(
             mismatches * 50 <= visible,
             "AR 直接层环形条带与整帧偏差过大: mismatches={mismatches} visible={visible}"
+        );
+    }
+    #[test]
+    fn gpu_left_prefetch_strip_not_clipped_by_keyboard() {
+        let base = ring_test_uniforms(50.0);
+        let vp = (800u32, 600u32);
+        // 音符初始全部位于键盘列下方（raw_x=-10..25，键盘右缘 40），只有向左
+        // 预取的条带能把世界内容真正画进环里，随后移动才应正常显示。
+        let Some(mut harness) = RingGpuHarness::new(&one_note(0, 35), &base, vp) else {
+            return;
+        };
+        let mut state = RingState::default();
+        harness.seed_from_full(&base, &mut state);
+        let mut u = base;
+        u.scroll_x -= 30.0; // 视口向更早 tick 移动 30px
+        let exposed = state.pan_plan(&u, vp, 0).unwrap().exposed_time_px;
+        assert!(exposed > 0);
+        assert!(harness.apply_plan(&mut state, &u, exposed));
+        let full = harness.render_full(&u);
+        assert_pixels_match(&harness, &state, &u, &full, "left prefetch first frame");
+        // 再向左 10px：上一帧预取覆盖区进入可见音乐区，不能再被键盘宽度裁掉。
+        let mut u2 = base;
+        u2.scroll_x -= 40.0;
+        assert!(harness.apply_plan(&mut state, &u2, 0));
+        let full = harness.render_full(&u2);
+        let (mismatches, visible) = harness.compare_full(&state, &u2, &full);
+        assert!(visible > 50, "预取音符应进入可见区: visible={visible}");
+        assert!(
+            mismatches * 50 <= visible,
+            "左侧预取条带被键盘裁剪或丢失: mismatches={mismatches} visible={visible}"
         );
     }
 }

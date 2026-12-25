@@ -464,6 +464,22 @@ impl InstanceRenderer {
         }
     }
 
+    /// 上传等值行高表（AR 全宽轨道行）：缓存命中时不分配数组也不写缓冲。
+    pub fn upload_uniform_row_heights(&mut self, count: usize, height: f32) {
+        if count == 0 {
+            return;
+        }
+        if self
+            .cached_row_heights
+            .as_ref()
+            .is_some_and(|c| c.len() == count && c.iter().all(|&v| v == height))
+        {
+            return;
+        }
+        let heights = vec![height; count];
+        self.upload_row_heights(&heights);
+    }
+
     /// Grow the row_heights storage buffer when count exceeds current capacity.
     fn ensure_row_heights_capacity(&mut self, count: usize) {
         if count <= self.render.row_heights_capacity as usize {
@@ -1102,7 +1118,7 @@ impl InstanceRenderer {
         layer: ProgressiveLayer,
         uniforms: &Uniforms,
     ) -> ProgressiveWork {
-        let (key_lo, key_hi) = visible_key_range_for(uniforms);
+        let (key_lo, key_hi) = visible_key_range_for_strip(uniforms);
         self.cull.visible_work(layer, key_lo, key_hi, uniforms)
     }
 
@@ -2062,6 +2078,16 @@ impl InstanceRenderer {
 
 /// 由给定 uniforms 计算 PR 可见键范围（纵向/AR 返回全范围，由 GPU 再裁）。
 fn visible_key_range_for(u: &Uniforms) -> (u8, u8) {
+    visible_key_range_impl(u, true)
+}
+
+/// 环形条带局部坐标的精确可见键范围：不做整键 padding，避免垂直切分
+/// 条带时父子矩形重复计入边界键导致候选量无法随切分下降。
+fn visible_key_range_for_strip(u: &Uniforms) -> (u8, u8) {
+    visible_key_range_impl(u, false)
+}
+
+fn visible_key_range_impl(u: &Uniforms, pad_keys: bool) -> (u8, u8) {
     if u.mode != 1 || u.key_height <= 0.0 {
         return (0, 127);
     }
@@ -2082,10 +2108,18 @@ fn visible_key_range_for(u: &Uniforms) -> (u8, u8) {
         let row = row_u32 as f32;
         let visible = if u.orientation == 1 {
             let left = row * kh - u.scroll_x;
-            left + kh >= 0.0 && left <= u.width
+            if pad_keys {
+                left + kh >= 0.0 && left <= u.width
+            } else {
+                left + kh > 0.0 && left < u.width
+            }
         } else {
             let top = (rows - 1.0 - row) * kh - u.scroll_y;
-            top + kh >= 0.0 && top <= u.height
+            if pad_keys {
+                top + kh >= 0.0 && top <= u.height
+            } else {
+                top + kh > 0.0 && top < u.height
+            }
         };
         if visible {
             lo = Some(lo.map_or(key, |v: u8| v.min(key)));
@@ -2095,6 +2129,9 @@ fn visible_key_range_for(u: &Uniforms) -> (u8, u8) {
     let Some((lo, hi)) = lo.zip(hi) else {
         return (first, first);
     };
+    if !pad_keys {
+        return (lo, hi);
+    }
     // 向上下各扩一个「可见键」作为粗剔除 padding（跳过隐藏键）。
     let pad_lo = (first..=lo)
         .rev()

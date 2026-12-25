@@ -91,6 +91,8 @@ struct DetailFill {
 
 struct InFlight {
     done: Arc<AtomicBool>,
+    /// GPU 完成回调时间（用于统计队列空闲间隔）。
+    done_at: Arc<std::sync::Mutex<Option<Instant>>>,
     started: Instant,
     chunks: u64,
     update_budget: bool,
@@ -155,6 +157,8 @@ pub(crate) struct ProgressiveState {
     timed_fallbacks: Vec<TimedFallback>,
     /// 环形增量画布状态（PR）。
     ring: RingState,
+    /// 超预算的小条带拆分后待跨帧补完的计划（PR）。
+    ring_pending: Option<ring::RingPending>,
     /// 共享预算裁剪后的本帧 chunk 上限与最近真实每 chunk 耗时（ms）。
     shared_chunk_cap: u64,
     gpu_ms_per_chunk: f64,
@@ -162,6 +166,16 @@ pub(crate) struct ProgressiveState {
     diag_ring_frames: u32,
     diag_ring_groups: usize,
     diag_ring_chunks: u64,
+    diag_ring_hits: u32,
+    diag_ring_miss_content: u32,
+    diag_ring_miss_layout: u32,
+    diag_ring_miss_busy: u32,
+    diag_ring_miss_correct: u32,
+    diag_ring_miss_fail: u32,
+    diag_full_redraws: u32,
+    diag_gpu_idle_ms_sum: f64,
+    diag_gpu_idle_count: u32,
+    last_gpu_done_at: Option<Instant>,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_frames: u32,
     diag_budget_sum: f64,
@@ -187,12 +201,23 @@ impl Default for ProgressiveState {
             gpu_timing_confirmed: false,
             timed_fallbacks: Vec::new(),
             ring: RingState::default(),
+            ring_pending: None,
             shared_chunk_cap: u64::MAX,
             gpu_ms_per_chunk: 0.0,
             diag_ring_seeds: 0,
             diag_ring_frames: 0,
             diag_ring_groups: 0,
             diag_ring_chunks: 0,
+            diag_ring_hits: 0,
+            diag_ring_miss_content: 0,
+            diag_ring_miss_layout: 0,
+            diag_ring_miss_busy: 0,
+            diag_ring_miss_correct: 0,
+            diag_ring_miss_fail: 0,
+            diag_full_redraws: 0,
+            diag_gpu_idle_ms_sum: 0.0,
+            diag_gpu_idle_count: 0,
+            last_gpu_done_at: None,
             diag_frames: 0,
             diag_budget_sum: 0.0,
             diag_budget_min: f64::INFINITY,

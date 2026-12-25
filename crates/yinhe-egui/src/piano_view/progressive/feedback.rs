@@ -32,6 +32,10 @@ impl ProgressiveState {
         let waited_frames = f.waited_frames;
         let gpu_timed = f.gpu_timed;
         let timing_applied = f.timing_applied;
+        let done_at = f.done_at.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(at) = done_at {
+            self.last_gpu_done_at = Some(at);
+        }
         self.diag_last_waited = waited_frames;
         self.in_flight = None;
         if !update || chunks == 0 {
@@ -142,14 +146,25 @@ impl ProgressiveState {
         update_budget: bool,
         gpu_timed: bool,
     ) {
+        if let Some(done) = self.last_gpu_done_at.take() {
+            let idle_ms = Instant::now().saturating_duration_since(done).as_secs_f64() * 1000.0;
+            self.diag_gpu_idle_ms_sum += idle_ms;
+            self.diag_gpu_idle_count = self.diag_gpu_idle_count.saturating_add(1);
+        }
         let done = Arc::new(AtomicBool::new(false));
         let done2 = Arc::clone(&done);
-        render_ctx
-            .queue()
-            .on_submitted_work_done(move || done2.store(true, Ordering::Release));
+        let done_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+        let done_at2 = Arc::clone(&done_at);
+        render_ctx.queue().on_submitted_work_done(move || {
+            if let Ok(mut guard) = done_at2.lock() {
+                *guard = Some(Instant::now());
+            }
+            done2.store(true, Ordering::Release);
+        });
         self.diag_last_submitted = chunks;
         self.in_flight = Some(InFlight {
             done,
+            done_at,
             started: Instant::now(),
             chunks,
             update_budget,

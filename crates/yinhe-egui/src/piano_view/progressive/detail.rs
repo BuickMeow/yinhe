@@ -34,6 +34,7 @@ impl ProgressiveState {
                 repaint: false,
             };
         }
+        self.diag_full_redraws = self.diag_full_redraws.saturating_add(1);
         let quality = if force_summary {
             RenderedQuality::Summary(level)
         } else {
@@ -56,6 +57,7 @@ impl ProgressiveState {
         });
         self.detail = None;
         self.ring.reset();
+        self.ring_pending = None;
         let chunks = req
             .renderer
             .progressive_visible_work(
@@ -90,6 +92,7 @@ impl ProgressiveState {
         {
             return self.draw_full_to_front(req, scene, uv_max, false, 0);
         }
+        self.diag_full_redraws = self.diag_full_redraws.saturating_add(1);
         req.render_ctx.swap_front_back();
         self.front = Some(FrontInfo {
             content_sig: req.content_sig,
@@ -102,6 +105,7 @@ impl ProgressiveState {
         });
         self.detail = None;
         self.ring.reset();
+        self.ring_pending = None;
 
         // 把刚换到后缓冲的旧前缓冲清空并画静态层，作为原始层渐进补全目标。
         // 无论视口是否仍在移动都立即启动任务，由后续帧持续推进，避免饥饿。
@@ -179,6 +183,7 @@ impl ProgressiveState {
                 in_ring: false,
             });
             self.ring.reset();
+            self.ring_pending = None;
         } else {
             let back_view = req.render_ctx.ensure_back_view();
             req.renderer
@@ -241,6 +246,7 @@ impl ProgressiveState {
                 in_ring: false,
             });
             self.ring.reset();
+            self.ring_pending = None;
         } else {
             let back_view = req.render_ctx.ensure_back_view();
             req.renderer
@@ -334,6 +340,7 @@ impl ProgressiveState {
             });
             self.detail = None;
             self.ring.reset();
+            self.ring_pending = None;
             let gpu_timed = req.renderer.last_submit_gpu_timed();
             self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
             let current_scene = SceneKey::new(req.uniforms);

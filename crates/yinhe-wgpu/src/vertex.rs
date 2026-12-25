@@ -72,7 +72,9 @@ pub struct Uniforms {
     /// 环形条带虚拟视口的像素平移（像素坐标实例：曲线/装饰/文字；默认 0）。
     pub pixel_offset_x: f32,
     pub pixel_offset_y: f32,
-    pub strip_pad: [f32; 2],
+    /// 0 = 普通整帧/视口绘制；1 = 环形世界条带局部坐标（不参与固定键盘裁剪）。
+    pub strip_mode: u32,
+    pub strip_pad: u32,
     /// 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = `HIDDEN_ROW`）。
     pub row_map: [[u32; 4]; 64],
 }

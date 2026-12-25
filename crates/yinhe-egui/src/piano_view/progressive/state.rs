@@ -17,6 +17,7 @@ impl ProgressiveState {
         self.in_flight = None;
         self.prev_scene = None;
         self.ring.reset();
+        self.ring_pending = None;
     }
 
     /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
@@ -54,6 +55,7 @@ impl ProgressiveState {
             self.detail = None;
             self.prev_scene = None;
             self.ring.reset();
+            self.ring_pending = None;
         }
 
         let (actual_w, actual_h) = req.render_ctx.actual_size();
@@ -80,6 +82,7 @@ impl ProgressiveState {
         {
             self.front = None;
             self.ring.reset();
+            self.ring_pending = None;
         }
         // 数据/样式变化后旧进度失效；**视口移动不清空 detail**：任务绑定开始时的
         // 锚定视口继续推进，避免持续移动时进度永远归零。
@@ -128,13 +131,17 @@ impl ProgressiveState {
                     return self.output(on_plane, true);
                 }
                 self.ring.reset();
+                self.ring_pending = None;
                 self.front = None;
             }
         }
-        let front_exact = self
-            .front
-            .as_ref()
-            .is_some_and(|f| f.content_sig == req.content_sig && f.scene.eq_bits(&scene));
+        let ring_needs_exact = self.front.as_ref().is_some_and(|f| f.in_ring)
+            && self.ring.needs_exact_correction(req.uniforms);
+        let front_exact = !ring_needs_exact
+            && self
+                .front
+                .as_ref()
+                .is_some_and(|f| f.content_sig == req.content_sig && f.scene.eq_bits(&scene));
         let on_plane = self.paint_for_current(req.data_sig, &scene, &req);
 
         // 进行中的分批任务即使视口仍在移动也必须持续推进，避免任务饥饿。

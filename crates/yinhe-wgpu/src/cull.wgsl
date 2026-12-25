@@ -64,7 +64,8 @@ struct Uniforms {
     unfilled_factor: f32,
     pixel_offset_x: f32,
     pixel_offset_y: f32,
-    strip_pad: vec2<f32>,
+    strip_mode: u32,
+    strip_pad: u32,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 };
