@@ -104,8 +104,6 @@ impl VelocityGeometry {
 }
 
 /// 环形增量条带物理块：`(物理矩形 x,y,w,h)` + 该块虚拟 uniforms。
-pub type StripPiece = ((u32, u32, u32, u32), Uniforms);
-
 pub struct InstanceRenderer {
     device: Device,
     queue: Queue,
@@ -1111,17 +1109,6 @@ impl InstanceRenderer {
         self.cull.use_indirect()
     }
 
-    /// 某个层按给定 uniforms（不要求等于当前 cached_uniforms）的可见工作。
-    /// 环形增量条带用虚拟 uniforms 计算条带内的候选 chunk。
-    pub fn progressive_visible_work_for(
-        &self,
-        layer: ProgressiveLayer,
-        uniforms: &Uniforms,
-    ) -> ProgressiveWork {
-        let (key_lo, key_hi) = visible_key_range_for_strip(uniforms);
-        self.cull.visible_work(layer, key_lo, key_hi, uniforms)
-    }
-
     /// 某个层按当前 cached_uniforms 的可见 key 范围生成的渐进工作；
     /// 尚未上传 uniforms 时返回空工作。
     pub fn progressive_visible_work(
@@ -1554,262 +1541,6 @@ impl InstanceRenderer {
         true
     }
 
-    /// 环形增量目标上渲染一组共享一次 cull dispatch 的物理子块。
-    ///
-    /// 目标纹理按 `(px, py, pw, ph)` 视口写入；每个子块使用自己的虚拟 uniforms
-    /// 还原映射。cull 只针对该组规范矩形的 tick/key 范围派发一次，工作区只占
-    /// 一个槽位；绘制完成后恢复调用方传入的完整视口 uniforms。
-    ///
-    /// 返回 false 表示 dispatch 失败（未提交绘制），调用方应回退完整渐进路径。
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_progressive_strip_group(
-        &mut self,
-        target: &TextureView,
-        ring_size: (u32, u32),
-        layer: ProgressiveLayer,
-        dispatch_uniforms: &Uniforms,
-        restore_uniforms: &Uniforms,
-        segments: &[KeyChunkRange],
-        pieces: &[StripPiece],
-        phase: ProgressivePhase,
-    ) -> bool {
-        if pieces.is_empty() || ring_size.0 == 0 || ring_size.1 == 0 {
-            return false;
-        }
-        if !self.cull.use_indirect() {
-            return false;
-        }
-        if pieces.len() == 1 {
-            let (rect, virtual_uniforms) = &pieces[0];
-            let (px, py, pw, ph) = *rect;
-            if px + pw > ring_size.0 || py + ph > ring_size.1 || pw == 0 || ph == 0 {
-                self.upload_uniforms(*restore_uniforms);
-                return false;
-            }
-            // 单子块：compute cull + render 同一提交（同一虚拟 uniforms，Metal
-            // query resolve 才可见两段的时间戳），同时少一次 queue.submit。
-            let query = self.gpu_timer.as_mut().and_then(|timer| timer.start(0));
-            self.last_submit_gpu_timed = false;
-            self.upload_uniforms(*virtual_uniforms);
-            let mut enc = self
-                .device
-                .create_command_encoder(&CommandEncoderDescriptor {
-                    label: Some("progressive_strip_single"),
-                });
-            let dispatched = self.cull.dispatch_progressive_batch(
-                &mut enc,
-                &self.queue,
-                layer,
-                segments,
-                virtual_uniforms,
-                query.as_ref(),
-            );
-            if !dispatched {
-                self.cancel_gpu_timing();
-                self.upload_uniforms(*restore_uniforms);
-                return false;
-            }
-            self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
-            self.upload_stats.args_calls += 1;
-            let ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
-                query_set: qs,
-                beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
-                end_of_pass_write_index: None,
-            });
-            let mut pass = crate::util::begin_pianoroll_pass_rect(
-                &mut enc,
-                target,
-                &self.render.clear_pipeline,
-                &self.render.bind_group,
-                *rect,
-                ts,
-            );
-            pass.draw(0..6, 0..1);
-            let (c, e) = self.cull.draw_progressive_batch_indirect(
-                &mut pass,
-                &self.render.note_pipeline,
-                &self.render.bind_group,
-                &self.render.index_buffer,
-                layer,
-                segments,
-                phase,
-            );
-            self.last_draw_calls = c;
-            self.last_draw_entries = e;
-            if let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note) {
-                pass.set_pipeline(&self.render.note_direct_pipeline);
-                ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-            }
-            drop(pass);
-            if let Some(qs) = query.as_ref() {
-                self.encode_timing_end(&mut enc, target, qs);
-                self.last_submit_gpu_timed = true;
-            }
-            self.queue.submit([enc.finish()]);
-            if query.is_some() && self.last_submit_gpu_timed {
-                self.mark_gpu_timing_encoded();
-                self.notify_submitted();
-            }
-            self.cull.workspace().frame_submitted(&self.queue);
-            self.upload_uniforms(*restore_uniforms);
-            return true;
-        }
-        // 多子块：compute 单独提交；单 query 无法跨 submit 汇总，跳过时间戳。
-        let query: Option<QuerySet> = None;
-        self.last_submit_gpu_timed = false;
-        // 1) 一次 compute cull，写本组虚拟视口的可见索引/args。
-        self.upload_uniforms(*dispatch_uniforms);
-        let mut enc = self
-            .device
-            .create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("progressive_strip_cull"),
-            });
-        let dispatched = self.cull.dispatch_progressive_batch(
-            &mut enc,
-            &self.queue,
-            layer,
-            segments,
-            dispatch_uniforms,
-            query.as_ref(),
-        );
-        if !dispatched {
-            self.cancel_gpu_timing();
-            self.upload_uniforms(*restore_uniforms);
-            return false;
-        }
-        self.queue.submit([enc.finish()]);
-        // 2) 每个物理子块一次 render pass（虚拟 uniforms 不同需各自提交）。
-        for (rect, virtual_uniforms) in pieces {
-            let (px, py, pw, ph) = *rect;
-            if px + pw > ring_size.0 || py + ph > ring_size.1 || pw == 0 || ph == 0 {
-                self.cancel_gpu_timing();
-                self.upload_uniforms(*restore_uniforms);
-                return false;
-            }
-            self.upload_uniforms(*virtual_uniforms);
-            let mut enc = self
-                .device
-                .create_command_encoder(&CommandEncoderDescriptor {
-                    label: Some("progressive_strip_draw"),
-                });
-            let ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
-                query_set: qs,
-                beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
-                end_of_pass_write_index: None,
-            });
-            let mut pass = crate::util::begin_pianoroll_pass_rect(
-                &mut enc,
-                target,
-                &self.render.clear_pipeline,
-                &self.render.bind_group,
-                *rect,
-                ts,
-            );
-            pass.draw(0..6, 0..1);
-            let (c, e) = self.cull.draw_progressive_batch_indirect(
-                &mut pass,
-                &self.render.note_pipeline,
-                &self.render.bind_group,
-                &self.render.index_buffer,
-                layer,
-                segments,
-                phase,
-            );
-            self.last_draw_calls = c;
-            self.last_draw_entries = e;
-            // ghost 层（若存在）在音符之后补画，保证条带内拖拽预览一致。
-            if let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note) {
-                pass.set_pipeline(&self.render.note_direct_pipeline);
-                ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-            }
-            drop(pass);
-            if let Some(qs) = query.as_ref() {
-                self.encode_timing_end(&mut enc, target, qs);
-                self.last_submit_gpu_timed = true;
-            }
-            self.queue.submit([enc.finish()]);
-            if query.is_some() {
-                if self.last_submit_gpu_timed {
-                    self.mark_gpu_timing_encoded();
-                }
-                self.notify_submitted();
-            }
-        }
-        self.cull.workspace().frame_submitted(&self.queue);
-        self.upload_uniforms(*restore_uniforms);
-        true
-    }
-
-    /// 直接层（AR/AM CPU 实例路径）在环形目标物理矩形内绘制一组子块。
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_direct_strip_group(
-        &mut self,
-        target: &TextureView,
-        ring_size: (u32, u32),
-        restore_uniforms: &Uniforms,
-        pieces: &[StripPiece],
-    ) -> bool {
-        if pieces.is_empty() || ring_size.0 == 0 || ring_size.1 == 0 {
-            return false;
-        }
-        // 单子块（常见水平条带）记录真实 GPU 时间供共享帧预算反馈；多子块
-        // 跨多次提交无法用单个 query 汇总，保持未计时由上层按 CPU 耗时估计。
-        let query = if pieces.len() == 1 {
-            self.gpu_timer.as_mut().and_then(|timer| timer.start(0))
-        } else {
-            None
-        };
-        self.last_submit_gpu_timed = query.is_some();
-        for (rect, virtual_uniforms) in pieces {
-            let (px, py, pw, ph) = *rect;
-            if px + pw > ring_size.0 || py + ph > ring_size.1 || pw == 0 || ph == 0 {
-                self.cancel_gpu_timing();
-                self.upload_uniforms(*restore_uniforms);
-                return false;
-            }
-            self.upload_uniforms(*virtual_uniforms);
-            let mut enc = self
-                .device
-                .create_command_encoder(&CommandEncoderDescriptor {
-                    label: Some("direct_strip_draw"),
-                });
-            let ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
-                query_set: qs,
-                beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
-                end_of_pass_write_index: None,
-            });
-            let mut pass = crate::util::begin_pianoroll_pass_rect(
-                &mut enc,
-                target,
-                &self.render.clear_pipeline,
-                &self.render.bind_group,
-                *rect,
-                ts,
-            );
-            pass.draw(0..6, 0..1);
-            // 静态层（decor/velocity/curve/folded overlay）也按虚拟 uniforms 重画，
-            // 但 AR 纹理主要用于音符/自动化层；ploy 层坐标由实例像素计算。
-            let _ = self.draw_static_layers(&mut pass);
-            for layer in &self.layers {
-                if layer.kind() == LayerKind::Note {
-                    pass.set_pipeline(&self.render.note_direct_pipeline);
-                    let _ = layer.draw(&mut pass, 0, Some(&self.render.index_buffer));
-                }
-            }
-            drop(pass);
-            if let Some(qs) = query.as_ref() {
-                self.encode_timing_end(&mut enc, target, qs);
-                self.mark_gpu_timing_encoded();
-            }
-            self.queue.submit([enc.finish()]);
-            if query.is_some() {
-                self.notify_submitted();
-            }
-        }
-        self.upload_uniforms(*restore_uniforms);
-        true
-    }
-
     /// GPU compute cull draw: dispatch cull pass, then draw layers.
     ///
     /// Z-order: decor (bg + grid) → velocity bars → curve (automation) → culled notes → ghost notes.
@@ -2078,16 +1809,6 @@ impl InstanceRenderer {
 
 /// 由给定 uniforms 计算 PR 可见键范围（纵向/AR 返回全范围，由 GPU 再裁）。
 fn visible_key_range_for(u: &Uniforms) -> (u8, u8) {
-    visible_key_range_impl(u, true)
-}
-
-/// 环形条带局部坐标的精确可见键范围：不做整键 padding，避免垂直切分
-/// 条带时父子矩形重复计入边界键导致候选量无法随切分下降。
-fn visible_key_range_for_strip(u: &Uniforms) -> (u8, u8) {
-    visible_key_range_impl(u, false)
-}
-
-fn visible_key_range_impl(u: &Uniforms, pad_keys: bool) -> (u8, u8) {
     if u.mode != 1 || u.key_height <= 0.0 {
         return (0, 127);
     }
@@ -2108,18 +1829,10 @@ fn visible_key_range_impl(u: &Uniforms, pad_keys: bool) -> (u8, u8) {
         let row = row_u32 as f32;
         let visible = if u.orientation == 1 {
             let left = row * kh - u.scroll_x;
-            if pad_keys {
-                left + kh >= 0.0 && left <= u.width
-            } else {
-                left + kh > 0.0 && left < u.width
-            }
+            left + kh >= 0.0 && left <= u.width
         } else {
             let top = (rows - 1.0 - row) * kh - u.scroll_y;
-            if pad_keys {
-                top + kh >= 0.0 && top <= u.height
-            } else {
-                top + kh > 0.0 && top < u.height
-            }
+            top + kh >= 0.0 && top <= u.height
         };
         if visible {
             lo = Some(lo.map_or(key, |v: u8| v.min(key)));
@@ -2129,9 +1842,6 @@ fn visible_key_range_impl(u: &Uniforms, pad_keys: bool) -> (u8, u8) {
     let Some((lo, hi)) = lo.zip(hi) else {
         return (first, first);
     };
-    if !pad_keys {
-        return (lo, hi);
-    }
     // 向上下各扩一个「可见键」作为粗剔除 padding（跳过隐藏键）。
     let pad_lo = (first..=lo)
         .rev()

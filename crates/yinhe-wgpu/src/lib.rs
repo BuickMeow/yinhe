@@ -34,7 +34,7 @@ pub use note_label::{NOTE_LABEL_ATLAS_KEYS, NOTE_LABEL_METRIC_VECS, NoteLabelAtl
 pub use render_thread::{NoteLayerData, RenderJob, RenderThreadHandle};
 pub use renderer::{
     CullWorkspaceStats, GpuCaps, GpuEditStats, GpuUploadStats, IncrementalKeyEdit,
-    InstanceRenderer, PrepareTimings, StripPiece,
+    InstanceRenderer, PrepareTimings,
 };
 pub use util::{hash_bools, hash_f32s, hash_f64s, hash_time_sigs};
 pub use vertex::{

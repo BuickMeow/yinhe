@@ -84,10 +84,6 @@ struct Uniforms {
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
     unfilled_factor: f32, // PR 力度未填充背景亮度系数（1=与音符本色相同）
-    pixel_offset_x: f32, // 环形条带虚拟视口像素平移
-    pixel_offset_y: f32,
-    strip_mode: u32,
-    strip_pad: u32,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 }
@@ -299,8 +295,8 @@ fn vs_main(
     var out: VertexOutput;
 
     // Decor（网格/键盘/光标等）一律使用像素坐标；音符走 NoteInstance 管线。
-    let pixel_x = instance.xywh.x + u.pixel_offset_x;
-    let pixel_y = instance.xywh.y + u.pixel_offset_y;
+    let pixel_x = instance.xywh.x;
+    let pixel_y = instance.xywh.y;
     let pixel_w = instance.xywh.z;
     let pixel_h = instance.xywh.w;
 
@@ -426,18 +422,11 @@ fn note_geometry(
         // 完全在视口左/右侧的音符直接退化。legacy 路径（GPU cull 未就绪）
         // 只靠顶点几何，若不剔除，滚出左边界的长音符会在键盘列右缘留下
         // 1~2px 的“旧音符”残影。
-        let strip_mode = u.strip_mode != 0u;
         if raw_right <= u.keyboard_width || raw_x >= u.width {
             pixel_x = u.width + 100.0;
             pixel_w = 0.0;
         } else {
-            // 普通画面左边界 = keyboard_width；环形世界条带使用局部坐标，
-            // 固定键盘只由最终显示裁剪，条带内不参与音符几何裁剪。
-            if strip_mode {
-                pixel_x = raw_x;
-            } else {
-                pixel_x = max(raw_x, u.keyboard_width);
-            }
+            pixel_x = max(raw_x, u.keyboard_width);
             // AR 保留 1px 可视下限；PR 仍保留 2px，避免短音符消失。
             pixel_w = max(raw_right - pixel_x, 1.0);
             if u.mode == 1u {
@@ -666,8 +655,8 @@ fn vs_main_velocity(
     }
     // quad 左缘可按视口裁剪，但圆心保持真实坐标（通过 label_rect.x 传给片元）。
     // 旧实现把左缘夹到 keyboard_width 后仍把圆心算在 quad 左端，长音符滑出
-    // 左边界时会在视口最左侧生成一个假圆点。世界条带模式不裁剪几何。
-    let pixel_x = select(max(true_left, u.keyboard_width), true_left, u.strip_mode != 0u);
+    // 左边界时会在视口最左侧生成一个假圆点。
+    let pixel_x = max(true_left, u.keyboard_width);
     let pixel_w = max(true_right - pixel_x, 1.0);
     let center_local_x = select(marker_x - (pixel_x + pixel_w * 0.5), -pixel_w * 0.5, line_only);
 
@@ -996,9 +985,8 @@ fn vs_main_curve(
 ) -> CurveOutput {
     let is_ghost = (instance.shape & 0x100u) != 0u;
     let ghost_offset = select(vec2<f32>(0.0), vec2<f32>(u.ghost_dx, u.ghost_dy), is_ghost);
-    let strip_offset = vec2<f32>(u.pixel_offset_x, u.pixel_offset_y);
-    let p0 = instance.endp.xy + ghost_offset + strip_offset;  // P0
-    let p3 = instance.endp.zw + ghost_offset + strip_offset;  // P3
+    let p0 = instance.endp.xy + ghost_offset;  // P0
+    let p3 = instance.endp.zw + ghost_offset;  // P3
 
     // AABB 包含 P0, P3（对 circle/square/hollow，全部重合）
     let pad = instance.thickness + 1.0;
