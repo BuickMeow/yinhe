@@ -4,9 +4,11 @@
 //!   cargo run --release -p yinhe-midi-io --example coremidi_bench -- <路径> [选项]
 //!
 //! 路径：
-//!   inproc  进程内 parse_event + rtrb 队列基线（不走 CoreMIDI）
-//!   midir   midir 虚拟源逐条 MIDI send → MidiInputStream（midir → 无锁队列）
-//!   raw     原生 CoreMIDI：PacketBuffer 批量 send → PacketList 回调内批量解析
+//!   inproc       进程内 parse_event + rtrb 队列基线（不走 CoreMIDI）
+//!   midir        midir 虚拟源逐条 MIDI send → MidiInputStream（midir → 无锁队列）
+//!   raw          原生 CoreMIDI：PacketBuffer 批量 send → PacketList 回调内批量解析
+//!   xproc-raw    跨进程：子进程原生 CoreMIDI PacketBuffer 批量 send → 父进程虚拟目标回调
+//!   xproc-midir  跨进程：子进程 midir 逐条 send → 父进程虚拟目标回调
 //!
 //! 选项：
 //!   --mode max|paced    最大吞吐（默认）或按目标速率限速
@@ -17,6 +19,8 @@
 //!   --latency           记录 send→接收延迟样本（paced 默认开启）
 //!   --no-latency        关闭延迟记录
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
@@ -32,6 +36,8 @@ enum Path {
     Inproc,
     Midir,
     Raw,
+    XprocRaw,
+    XprocMidir,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +70,8 @@ impl Args {
             "inproc" => Path::Inproc,
             "midir" => Path::Midir,
             "raw" => Path::Raw,
+            "xproc-raw" => Path::XprocRaw,
+            "xproc-midir" => Path::XprocMidir,
             "help" | "--help" | "-h" => return Err(Self::usage()),
             other => return Err(format!("未知路径 {other}\n\n{}", Self::usage())),
         };
@@ -123,8 +131,11 @@ impl Args {
         if out.mode == Mode::Paced && !latency_set {
             out.latency = true;
         }
-        if out.path != Path::Raw {
+        if !matches!(out.path, Path::Raw | Path::XprocRaw) {
             out.batch = 1;
+        }
+        if matches!(out.path, Path::XprocRaw | Path::XprocMidir) && out.mode == Mode::Paced {
+            return Err("xproc 路径仅支持 max 模式".into());
         }
         if out.batch == 0
             || !out.rate.is_finite()
@@ -139,7 +150,7 @@ impl Args {
     }
 
     fn usage() -> String {
-        "用法: coremidi_bench <inproc|midir|raw> [--mode max|paced] [--messages N] [--seconds S] [--rate R] [--batch N] [--latency|--no-latency]".into()
+        "用法: coremidi_bench <inproc|midir|raw|xproc-raw|xproc-midir> [--mode max|paced] [--messages N] [--seconds S] [--rate R] [--batch N] [--latency|--no-latency]".into()
     }
 }
 
@@ -153,6 +164,38 @@ fn message_for(seq: u64) -> [u8; 3] {
     } else {
         [0x80, key, 0]
     }
+}
+
+/// 解析一个 CoreMIDI PacketList：返回 (消息数, 解析失败数)。
+/// 一个 Packet 的 data 可能拼接多条消息（批量发送时 CoreMIDI 会合并）。
+fn parse_packet_list(packets: &coremidi::PacketList) -> (u64, u64) {
+    let mut count = 0u64;
+    let mut failed = 0u64;
+    for packet in packets.iter() {
+        let data = packet.data();
+        let mut i = 0usize;
+        while i < data.len() {
+            let status = data[i];
+            if status & 0x80 == 0 {
+                i += 1;
+                continue;
+            }
+            let len = match status & 0xF0 {
+                0x80 | 0x90 | 0xA0 | 0xB0 | 0xE0 => 3usize,
+                0xC0 | 0xD0 => 2,
+                _ => break,
+            };
+            if i + len > data.len() {
+                break;
+            }
+            if parse_event(&data[i..i + len]).is_none() {
+                failed += 1;
+            }
+            count += 1;
+            i += len;
+        }
+    }
+    (count, failed)
 }
 
 /// 延迟样本的无锁定长槽：回调内只做原子写，结束后统一聚合。
@@ -261,6 +304,10 @@ fn print_result(label: &str, args: &Args, sent: u64, result: &RunResult) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("__child-sender") {
+        run_child_sender();
+        return;
+    }
     let args = match Args::parse() {
         Ok(a) => a,
         Err(msg) => {
@@ -272,6 +319,8 @@ fn main() {
         Path::Inproc => run_inproc(&args),
         Path::Midir => run_midir(&args),
         Path::Raw => run_raw(&args),
+        Path::XprocRaw => run_xproc(&args, false),
+        Path::XprocMidir => run_xproc(&args, true),
     };
     print_result(
         &format!(
@@ -574,6 +623,194 @@ fn run_raw(args: &Args) -> RunResult {
             samples,
             latency_overflow + ts_overflow + counters.latency_ts_missing.load(Ordering::Relaxed),
         )),
+    }
+}
+
+/// 跨进程基准：父进程建虚拟 CoreMIDI 目标，子进程负责发送。
+fn run_xproc(args: &Args, use_midir_sender: bool) -> RunResult {
+    let dest_name = format!("yinhe-coremidi-bench-xproc-{}", std::process::id());
+    let rx_client =
+        coremidi::Client::new("yinhe-coremidi-bench-xproc-rx").expect("创建 CoreMIDI 接收 client");
+    let counters = Arc::new(Counters::default());
+    let callback_counters = Arc::clone(&counters);
+    let _destination = rx_client
+        .virtual_destination(&dest_name, move |packets: &coremidi::PacketList| {
+            let (count, failed) = parse_packet_list(packets);
+            if failed > 0 {
+                callback_counters
+                    .parse_failed
+                    .fetch_add(failed, Ordering::Relaxed);
+            }
+            callback_counters
+                .received
+                .fetch_add(count, Ordering::Relaxed);
+        })
+        .expect("创建虚拟 MIDI 目标");
+
+    let exe = std::env::current_exe().expect("获取当前可执行文件");
+    let batch = if use_midir_sender {
+        1
+    } else {
+        args.batch.max(1)
+    };
+    let mut child = Command::new(exe)
+        .arg("__child-sender")
+        .arg(&dest_name)
+        .arg(if use_midir_sender { "midir" } else { "raw" })
+        .arg(args.messages.to_string())
+        .arg(batch.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("启动发送子进程");
+    let mut child_in = child.stdin.take().expect("子进程 stdin");
+    let mut reader = BufReader::new(child.stdout.take().expect("子进程 stdout"));
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).expect("读取子进程输出");
+        if n == 0 {
+            panic!("发送子进程在 ready 前退出");
+        }
+        if line.starts_with("ready") {
+            break;
+        }
+    }
+    let start = Instant::now();
+    child_in.write_all(b"g").expect("通知子进程开始");
+    child_in.flush().ok();
+    let mut sent = args.messages;
+    let mut child_send_ms = 0.0f64;
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).expect("读取子进程输出");
+        if n == 0 {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("done ") {
+            let mut parts = rest.split_whitespace();
+            sent = parts
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(args.messages);
+            child_send_ms = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            break;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while counters.received.load(Ordering::Relaxed) < sent && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    // 允许子进程退出（其间 CoreMIDI 出站队列已投递或被真实丢弃）。
+    child_in.write_all(b"a").ok();
+    child_in.flush().ok();
+    let _ = child.wait();
+    let elapsed = start.elapsed();
+    let received = counters.received.load(Ordering::Relaxed);
+    RunResult {
+        sent,
+        received,
+        parse_failed: counters.parse_failed.load(Ordering::Relaxed),
+        dropped_queue: 0,
+        elapsed,
+        send_elapsed: Duration::from_secs_f64(child_send_ms / 1000.0),
+        latency: None,
+    }
+}
+
+fn write_stdout_line(line: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+fn wait_child_go() {
+    let mut buf = [0u8; 1];
+    let _ = std::io::stdin().lock().read_exact(&mut buf);
+}
+
+fn find_destination(dest_name: &str) -> coremidi::Destination {
+    for _ in 0..400 {
+        for dest in coremidi::Destinations {
+            if dest.display_name().as_deref() == Some(dest_name) {
+                return dest;
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("子进程未发现目标 {dest_name}");
+}
+
+fn find_midir_destination(dest_name: &str) -> (midir::MidiOutput, midir::MidiOutputPort) {
+    for _ in 0..400 {
+        let output =
+            midir::MidiOutput::new("yinhe-coremidi-bench-child-midir").expect("创建 midir 输出");
+        for port in output.ports() {
+            if output.port_name(&port).ok().as_deref() == Some(dest_name) {
+                return (output, port);
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("midir 子进程未发现目标 {dest_name}");
+}
+
+fn run_child_sender() {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.len() < 6 {
+        eprintln!("__child-sender 参数不完整");
+        std::process::exit(2);
+    }
+    let dest_name = &argv[2];
+    let sender = &argv[3];
+    let total: u64 = argv[4].parse().expect("total");
+    let batch: usize = argv[5].parse().expect("batch");
+    match sender.as_str() {
+        "raw" => {
+            let client = coremidi::Client::new("yinhe-coremidi-bench-child-tx")
+                .expect("创建子进程 CoreMIDI client");
+            let output_port = client.output_port("child-out").expect("创建子进程输出端口");
+            let destination = find_destination(dest_name);
+            write_stdout_line("ready");
+            wait_child_go();
+            let start = Instant::now();
+            let mut packet_buffer = coremidi::PacketBuffer::with_capacity(batch * 16 + 256);
+            let mut sent = 0u64;
+            while sent < total {
+                packet_buffer.clear();
+                let count = (total - sent).min(batch as u64) as usize;
+                for j in 0..count {
+                    let msg = message_for(sent + j as u64);
+                    packet_buffer.push_data(0, &msg);
+                }
+                let _ = output_port.send(&destination, &packet_buffer);
+                sent += count as u64;
+            }
+            let send_ms = start.elapsed().as_secs_f64() * 1000.0;
+            write_stdout_line(&format!("done {sent} {send_ms}"));
+            // 等父进程确认收齐/超时后再退出，避免进程退出时清掉尚未投递的 CoreMIDI 出站队列。
+            let mut ack = [0u8; 1];
+            let _ = std::io::stdin().lock().read_exact(&mut ack);
+        }
+        "midir" => {
+            let (output, port) = find_midir_destination(dest_name);
+            let mut conn = output
+                .connect(&port, "yinhe-bench-child")
+                .expect("连接目标端口");
+            write_stdout_line("ready");
+            wait_child_go();
+            let start = Instant::now();
+            for seq in 0..total {
+                let msg = message_for(seq);
+                let _ = conn.send(&msg);
+            }
+            let send_ms = start.elapsed().as_secs_f64() * 1000.0;
+            write_stdout_line(&format!("done {total} {send_ms}"));
+            let mut ack = [0u8; 1];
+            let _ = std::io::stdin().lock().read_exact(&mut ack);
+        }
+        other => panic!("未知子进程发送方式 {other}"),
     }
 }
 
