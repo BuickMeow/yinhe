@@ -23,7 +23,7 @@ use crate::live_queue::TimedLiveMidiMessage;
 
 /// 输出设备时钟锚点：墙钟 `instant` 对应输出时间轴帧 `frame`。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct OutputClockAnchor {
+pub struct OutputClockAnchor {
     pub instant: Instant,
     pub frame: u64,
     pub sample_rate: u32,
@@ -54,7 +54,7 @@ impl OutputClockAnchor {
 ///
 /// `frames` 为本块长度；调用方保证同一输出流内 `block_frame` 单调递增。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct LiveBlockClock {
+pub struct LiveBlockClock {
     pub anchor: OutputClockAnchor,
     pub block_frame: u64,
     pub frames: u32,
@@ -110,7 +110,6 @@ pub(crate) struct LiveEventScheduler {
     /// 无外部块时钟时的持久回退锚点（引擎单测/无设备路径）。
     fallback_anchor: Option<OutputClockAnchor>,
     fallback_next_frame: u64,
-    #[cfg_attr(not(test), allow(dead_code))]
     stats: LiveScheduleStats,
 }
 
@@ -153,7 +152,6 @@ impl LiveEventScheduler {
         !self.pending.is_empty()
     }
 
-    #[cfg(test)]
     pub(crate) fn stats(&self) -> LiveScheduleStats {
         self.stats
     }
@@ -233,8 +231,8 @@ impl LiveEventScheduler {
                 (anchor, block_frame)
             }
         };
-        self.stats.pending_now = self.pending.len();
         if self.pending.is_empty() {
+            self.stats.pending_now = 0;
             return;
         }
         debug_assert_eq!(anchor.sample_rate, self.sample_rate);
@@ -262,6 +260,7 @@ impl LiveEventScheduler {
             due_len += 1;
         }
         if due_len == 0 {
+            self.stats.pending_now = self.pending.len();
             return;
         }
 
@@ -313,6 +312,7 @@ impl LiveEventScheduler {
             self.pending.sort_by_key(PendingEvent::sort_key);
             self.sorted = true;
         }
+        self.stats.pending_now = self.pending.len();
     }
 }
 

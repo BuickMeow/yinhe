@@ -20,6 +20,7 @@ pub mod export;
 pub mod freeze;
 mod instrument;
 mod live_queue;
+pub mod live_synth;
 mod live_timeline;
 mod midi_live;
 mod onsets;
@@ -44,9 +45,11 @@ pub use builtin_insert::BuiltinInsert;
 pub use clap_insert::ClapInsert;
 pub use diagnostics::VoiceDiagnostics;
 pub use engine::MAX_ENGINE_BLOCK_FRAMES;
-pub use live_queue::{MidiLiveReceiver, MidiLiveSender, TimedLiveMidiMessage, midi_live_queue};
-pub use live_timeline::LiveScheduleStats;
-pub use midi_live::MidiInputMessage;
+pub use live_queue::{
+    MidiLiveQueueStats, MidiLiveReceiver, MidiLiveSender, TimedLiveMidiMessage, midi_live_queue,
+};
+pub use live_synth::{LiveSynth, MidiInputMessage};
+pub use live_timeline::{LiveBlockClock, LiveScheduleStats, OutputClockAnchor};
 pub use spawn::{
     AudioCommand, AudioHandle, CpalAudioHandle, InsertTarget, PreviewNoteParams, PreviewSession,
     channels_for_model, discover_sample_rates, list_input_devices, list_output_devices,
