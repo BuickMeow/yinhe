@@ -9,7 +9,8 @@
 //! `YIN_BENCH_NO_GPU_WAIT=1`。
 //!
 //! 口径：headless 直接驱动生产 `InstanceRenderer` / `RingState` / 条带渲染与
-//! 共享预算；不含 egui UI 构建与音频合成（即全部场景均为无音源渲染对照）。
+//! 共享预算；AR 保留 200px 左侧轨道标题面板（排除出有效音乐内容）；不含 egui
+//! UI 构建与音频合成（即全部场景均为无音源渲染对照）。
 //! 每帧等待 GPU 完成并以 16.667ms 节拍起帧；帧间隔按实测 CPU+GPU 工作耗时
 //! 是否超过 60Hz/30Hz 呈现预算计算（超过则记为错过的垂直同步帧）。
 //!
@@ -35,6 +36,8 @@ use crate::ring_canvas::{RingState, ring_dimensions};
 const TARGET_VISIBLE_NOTES: usize = 689_725;
 const FRAME_MS: f64 = 16.667;
 const PR_KW: f32 = 60.0;
+/// AR 左侧轨道标题面板宽度（非零，覆盖固定面板排除与左侧 Clamp 约束）。
+const AR_LEFT_PANEL: f32 = 200.0;
 const KEY_HEIGHT: f32 = 10.0;
 const LANE_HEIGHT: f32 = 40.0;
 const VIEWPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -150,7 +153,7 @@ fn load_scene() -> Scene {
         model.tempo_map.tick_to_seconds(bar253 as u64),
     );
     eprintln!(
-        "[bench] bpm={bpm:.1} ppu={ppu:.6} visible_notes={visible_notes} new_notes/frame≈{new_notes} ticks/frame={ticks_per_frame:.2} pr_view={pr_w:.0}x{pr_h:.0} ar_view_h={ar_h:.0}",
+        "[bench] bpm={bpm:.1} ppu={ppu:.6} visible_notes={visible_notes} new_notes/frame≈{new_notes} ticks/frame={ticks_per_frame:.2} pr_view={pr_w:.0}x{pr_h:.0} ar_view_h={ar_h:.0} ar_left_panel={AR_LEFT_PANEL:.0}",
     );
     Scene {
         model,
@@ -323,7 +326,7 @@ fn make_ar_uniforms(model: &YinModel, view: &ArrangementView, w: f32, h: f32) ->
         scroll_y: view.base.scroll_y as f32,
         pixels_per_tick: view.base.pixels_per_tick as f32,
         tick_origin,
-        keyboard_width: 0.0,
+        keyboard_width: AR_LEFT_PANEL,
         mode: 2,
         lane_height: LANE_HEIGHT,
         track_count: model.tracks.len().min(yinhe_wgpu::MAX_TRACKS) as u32,
@@ -820,7 +823,7 @@ fn run_scenario(
         pixels_per_tick: ppu,
         scroll_x,
         scroll_y: 0.0,
-        left_panel_width: 0.0,
+        left_panel_width: AR_LEFT_PANEL,
         dirty: true,
         track_panel_row_height: LANE_HEIGHT,
         track_panel_scroll_y: 0.0,
