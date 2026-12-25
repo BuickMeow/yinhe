@@ -52,15 +52,53 @@ pub(crate) struct TexturePlacement {
     pub size_y: f32,
     pub uv_max_x: f32,
     pub uv_max_y: f32,
+    /// 当前视口的逻辑尺寸（与 uniforms.width/height 一致）。
+    pub view_w: f32,
+    pub view_h: f32,
 }
 
 impl TexturePlacement {
+    /// 让旧纹理铺满当前内容区的 UV 范围；超出旧纹理有效范围的部分由采样器
+    /// `ClampToEdge` 延伸最外侧像素，消除高速平移时露出的背景空白。
+    ///
+    /// 纹理被设备尺寸上限裁剪（`uv_max < 1`）时无法靠采样器钳到有效边缘，
+    /// 返回 `None` 退回原来的局部贴图路径，避免采到未绘制区域。
+    fn cover_uv(&self) -> Option<((f32, f32), (f32, f32))> {
+        if self.uv_max_x < 1.0 || self.uv_max_y < 1.0 {
+            return None;
+        }
+        if self.size_x <= 0.0 || self.size_y <= 0.0 || self.view_w <= 0.0 || self.view_h <= 0.0 {
+            return None;
+        }
+        let u0 = (-self.min_x / self.size_x) * self.uv_max_x;
+        let u1 = ((self.view_w - self.min_x) / self.size_x) * self.uv_max_x;
+        let v0 = (-self.min_y / self.size_y) * self.uv_max_y;
+        let v1 = ((self.view_h - self.min_y) / self.size_y) * self.uv_max_y;
+        if !u0.is_finite()
+            || !u1.is_finite()
+            || !v0.is_finite()
+            || !v1.is_finite()
+            || u1 <= u0
+            || v1 <= v0
+        {
+            return None;
+        }
+        Some(((u0, v0), (u1, v1)))
+    }
+
     pub(crate) fn paint(
         &self,
         render_ctx: &RenderContext,
         painter: &egui::Painter,
         content_rect: egui::Rect,
     ) {
+        if let Some(((u0, v0), (u1, v1))) = self.cover_uv() {
+            // 目标矩形始终铺满内容区；UV 允许越过 [0,1]，由 wgpu 采样器的
+            // ClampToEdge 把外侧像素按行/列延伸。
+            let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
+            render_ctx.paint_front_placed(painter, content_rect, content_rect, uv);
+            return;
+        }
         let dest = egui::Rect::from_min_size(
             content_rect.min + egui::vec2(self.min_x, self.min_y),
             egui::vec2(self.size_x, self.size_y),
@@ -223,6 +261,8 @@ fn texture_placement(
         size_y: size_y as f32,
         uv_max_x: old_uv_max.0,
         uv_max_y: old_uv_max.1,
+        view_w: new.width,
+        view_h: new.height,
     })
 }
 
@@ -913,6 +953,36 @@ mod tests {
         assert!((p.min_y).abs() < 1e-3);
         assert!((p.size_x - 800.0).abs() < 1e-3);
         assert!((p.size_y - 600.0).abs() < 1e-3);
+        // 铺满内容区做 ClampToEdge：右边界超出旧纹理 50px，采样钳在边缘。
+        let ((u0, v0), (u1, v1)) = p.cover_uv().expect("uv_max=1 时应启用边缘延伸");
+        assert!((u0 - 50.0 / 800.0).abs() < 1e-4);
+        assert!((u1 - 850.0 / 800.0).abs() < 1e-4);
+        assert_eq!((v0, v1), (0.0, 1.0));
+    }
+
+    #[test]
+    fn pan_left_and_vertical_pan_extend_clamped_edges() {
+        let old = uniforms(0, 0.1, 60.0, 120.0, 12.0, 0);
+        let new = uniforms(0, 0.1, 10.0, 170.0, 12.0, 0);
+        let p = placement(&old, &new);
+        let ((u0, v0), (u1, v1)) = p.cover_uv().expect("应启用边缘延伸");
+        assert!((u0 + 50.0 / 800.0).abs() < 1e-4);
+        assert!((u1 - 750.0 / 800.0).abs() < 1e-4);
+        assert!((v0 - 50.0 / 600.0).abs() < 1e-4);
+        assert!((v1 - 650.0 / 600.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn clamped_texture_falls_back_to_clipped_placement() {
+        let old = uniforms(0, 0.1, 10.0, 120.0, 12.0, 0);
+        let new = uniforms(0, 0.1, 60.0, 120.0, 12.0, 0);
+        let mut p = placement(&old, &new);
+        assert!(p.cover_uv().is_some());
+        p.uv_max_x = 0.75;
+        assert!(
+            p.cover_uv().is_none(),
+            "设备上限裁剪后的纹理不能直接靠采样器钳到有效边缘"
+        );
     }
 
     #[test]
