@@ -845,3 +845,16 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
         "停稳后的渐进首批必须立即绘制可见内容，不能留下纯空白帧"
     );
 }
+
+#[test]
+fn gpu_per_chunk_estimate_is_smoothed_against_single_outlier() {
+    let mut state = ProgressiveState::default();
+    state.record_gpu_ms_per_chunk(10.0, 1000);
+    assert!((state.gpu_ms_per_chunk - 0.01).abs() < 1e-9);
+    // 单个慢样本只按 0.3 权重注入，不能把整帧预测直接翻倍卡死。
+    state.record_gpu_ms_per_chunk(30.0, 1000);
+    assert!((state.gpu_ms_per_chunk - 0.016).abs() < 1e-9);
+    // 后续恢复正常样本后预测继续下降。
+    state.record_gpu_ms_per_chunk(10.0, 1000);
+    assert!((state.gpu_ms_per_chunk - 0.0142).abs() < 1e-9);
+}

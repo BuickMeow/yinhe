@@ -93,7 +93,7 @@ impl ProgressiveState {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
                     }
                     if chunks > 0 {
-                        self.gpu_ms_per_chunk = timing.total_ms / chunks as f64;
+                        self.record_gpu_ms_per_chunk(timing.total_ms, chunks);
                     }
                     paint_budget.record_gpu(crate::paint_budget::CanvasKind::Pr, timing.total_ms);
                 } else if let Some(fb) = self.timed_fallbacks.first().copied() {
@@ -106,7 +106,7 @@ impl ProgressiveState {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
                     }
                     if chunks > 0 {
-                        self.gpu_ms_per_chunk = timing.total_ms / chunks as f64;
+                        self.record_gpu_ms_per_chunk(timing.total_ms, chunks);
                     }
                     paint_budget.record_gpu(crate::paint_budget::CanvasKind::Pr, timing.total_ms);
                 }
@@ -144,6 +144,20 @@ impl ProgressiveState {
         if let Some(ms) = full_gpu_ms {
             self.record_full_gpu_ms(ms);
         }
+    }
+
+    /// 用真实 GPU 样本更新每 chunk 耗时估计；EWMA 避免单个慢样本把整帧
+    /// 预测推过预算后、又因持续复用旧画面而再也收不到新样本。
+    pub(super) fn record_gpu_ms_per_chunk(&mut self, total_ms: f64, chunks: u64) {
+        if chunks == 0 || !total_ms.is_finite() || total_ms < 0.0 {
+            return;
+        }
+        let sample = total_ms / chunks as f64;
+        self.gpu_ms_per_chunk = if self.gpu_ms_per_chunk > 0.0 {
+            self.gpu_ms_per_chunk * 0.7 + sample * 0.3
+        } else {
+            sample
+        };
     }
 
     pub(super) fn apply_completion_feedback(&mut self, fb: TimedFallback) {
