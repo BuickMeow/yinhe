@@ -6,9 +6,10 @@
 //!
 //! 文件布局（全小端）：
 //! - header: magic `YHCL` + version u8 + kind u8 + source_ppq u32（v2 起；
-//!   v1 没有 PPQ，读取时按未知处理）
+//!   v1 没有 PPQ，读取时按未知处理；v3 音符段尾部追加区域对象 JSON 段）
 //! - notes: count u64，随后每条 12 字节
 //!   `start_tick u32 | end_tick u32 | velocity u8 | key u8 | track u16`
+//! - regions（仅 v3）：长度 u64 + UTF-8 JSON `Vec<MirinaeRegion>`
 //! - automation: clip_count u32，随后每个 clip:
 //!   target（tag u8 + 参数）+ event_count u64，随后每个事件
 //!   `tick u32 | value f32 | shape（tag u8 + 可选 4×f32）`

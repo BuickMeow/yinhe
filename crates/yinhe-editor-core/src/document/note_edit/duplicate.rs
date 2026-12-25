@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::batch_ops;
 use crate::document::{Document, RepeatTile, repeat_tiles_x};
-use crate::history::{NoteDelta, UndoAction};
+use crate::history::{NoteDelta, RegionDelta, UndoAction};
 
 /// Riff 的纵向轴：PR 复制到不同 key，AR 复制到不同 track。
 #[derive(Clone, Copy)]
@@ -225,7 +225,7 @@ impl Document {
             y_end,
             extent_y,
         } = extent;
-        if self.edit.selected.is_empty() || (extent_x == 0 && extent_y == 0) {
+        if !self.edit.selected.has_any_object() || (extent_x == 0 && extent_y == 0) {
             return None;
         }
         let width = sel_end - sel_start;
@@ -249,16 +249,138 @@ impl Document {
             len: y_span,
         });
         y_tiles.extend(repeat_tiles_x(y_start, y_end, extent_y));
-        let after = {
+
+        // 区域对象按同一组瓦片平移；每个瓦片副本分配独立 RegionId。
+        // 部分尾段只复制起点落在该源窗口内的区域，保持与音符 Riff 相近的裁剪边界。
+        let region_candidates: Vec<yinhe_types::MirinaeRegion> = {
             let model = &self.data.model;
-            let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
-                std::collections::HashMap::new();
-            batch_ops::for_each_selected(model, &self.edit.selected, |note, old_key| {
-                let (x_origin, x_tiles) = (x_tiles.first(), &x_tiles[1..]);
-                for &yt in y_tiles.iter() {
-                    let y_origin = yt.src_start == y_start && yt.dst_start == y_start;
-                    // 原选区本身不复制；只处理至少一个轴有偏移的格子。
-                    if y_origin {
+            let track_locked = &self.edit.track_locked;
+            let mut candidates = Vec::new();
+            for id in self.edit.selected.region_members() {
+                let Some(source) = model.region(*id) else {
+                    continue;
+                };
+                let Some((start_tick, start_key)) = source.geometry.start_point() else {
+                    continue;
+                };
+                if !start_tick.is_finite() || !start_key.is_finite() {
+                    continue;
+                }
+                let Some((rough_min_t, rough_max_t, rough_min_k, rough_max_k)) =
+                    source.geometry.rough_bounds()
+                else {
+                    continue;
+                };
+                for (yi, yt) in y_tiles.iter().enumerate() {
+                    let in_y_window = match axis {
+                        FillAxis::Key => {
+                            start_key >= yt.src_start as f64
+                                && start_key < (yt.src_start + yt.len) as f64
+                        }
+                        FillAxis::Track => {
+                            source.track >= yt.src_start as u16
+                                && source.track < (yt.src_start + yt.len) as u16
+                        }
+                    };
+                    if !in_y_window {
+                        continue;
+                    }
+                    let dy = yt.dst_start - yt.src_start;
+                    for (xi, xt) in x_tiles.iter().enumerate() {
+                        if xi == 0 && yi == 0 {
+                            continue;
+                        }
+                        if start_tick < xt.src_start as f64
+                            || start_tick >= (xt.src_start + xt.len) as f64
+                        {
+                            continue;
+                        }
+                        let dx = xt.dst_start - xt.src_start;
+                        let mut copy = source.clone();
+                        copy.id = yinhe_types::RegionId::UNASSIGNED;
+                        let new_min_t = rough_min_t + dx as f64;
+                        let new_max_t = rough_max_t + dx as f64;
+                        if new_min_t < 0.0 || new_max_t > f64::from(u32::MAX) {
+                            continue;
+                        }
+                        copy.translate(dx as f64, 0.0);
+                        match axis {
+                            FillAxis::Key => {
+                                let new_min_k = rough_min_k + dy as f64;
+                                let new_max_k = rough_max_k + dy as f64;
+                                if new_min_k < 0.0 || new_max_k > f64::from(yinhe_types::MAX_KEY) {
+                                    continue;
+                                }
+                                copy.translate(0.0, dy as f64);
+                            }
+                            FillAxis::Track => {
+                                let new_track = source.track as i64 + dy;
+                                if new_track < 0 || new_track >= num_tracks as i64 {
+                                    continue;
+                                }
+                                let new_track = new_track as usize;
+                                if model.tracks[new_track].kind != yinhe_core::TrackKind::Midi
+                                    || track_locked.get(new_track).copied().unwrap_or(false)
+                                {
+                                    continue;
+                                }
+                                copy.track = new_track as u16;
+                            }
+                        }
+                        candidates.push(copy);
+                    }
+                }
+            }
+            candidates
+        };
+
+        let model_before = self.data.model.clone();
+        type RepeatResult = (
+            Vec<(yinhe_types::Note, u8)>,
+            Vec<yinhe_types::MirinaeRegion>,
+        );
+        let outcome = (|| -> Option<RepeatResult> {
+            let after_notes: Vec<(yinhe_types::Note, u8)> = {
+                let model = &self.data.model;
+                let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
+                    std::collections::HashMap::new();
+                batch_ops::for_each_selected(model, &self.edit.selected, |note, old_key| {
+                    let (x_origin, x_tiles) = (x_tiles.first(), &x_tiles[1..]);
+                    for &yt in y_tiles.iter() {
+                        let y_origin = yt.src_start == y_start && yt.dst_start == y_start;
+                        // 原选区本身不复制；只处理至少一个轴有偏移的格子。
+                        if y_origin {
+                            for &xt in x_tiles {
+                                copy_cell(
+                                    model,
+                                    &mut new_by_key,
+                                    allow_overlap,
+                                    axis,
+                                    num_tracks,
+                                    note,
+                                    old_key,
+                                    xt,
+                                    yt,
+                                    width,
+                                );
+                            }
+                            continue;
+                        }
+                        // y 方向有偏移：x=0 的整列 + 横向延伸段。
+                        if let Some(xt) = x_origin {
+                            copy_cell(
+                                model,
+                                &mut new_by_key,
+                                allow_overlap,
+                                axis,
+                                num_tracks,
+                                note,
+                                old_key,
+                                *xt,
+                                yt,
+                                width,
+                            );
+                        }
                         for &xt in x_tiles {
                             copy_cell(
                                 model,
@@ -273,59 +395,70 @@ impl Document {
                                 width,
                             );
                         }
-                        continue;
                     }
-                    // y 方向有偏移：x=0 的整列 + 横向延伸段。
-                    if let Some(xt) = x_origin {
-                        copy_cell(
-                            model,
-                            &mut new_by_key,
-                            allow_overlap,
-                            axis,
-                            num_tracks,
-                            note,
-                            old_key,
-                            *xt,
-                            yt,
-                            width,
-                        );
-                    }
-                    for &xt in x_tiles {
-                        copy_cell(
-                            model,
-                            &mut new_by_key,
-                            allow_overlap,
-                            axis,
-                            num_tracks,
-                            note,
-                            old_key,
-                            xt,
-                            yt,
-                            width,
-                        );
-                    }
+                });
+                if new_by_key.is_empty() && region_candidates.is_empty() {
+                    return None;
                 }
-            });
-            if new_by_key.is_empty() {
-                return None;
-            }
+                if new_by_key.is_empty() {
+                    Vec::new()
+                } else {
+                    let model = Arc::make_mut(&mut self.data.model);
+                    let mut after = Vec::new();
+                    for (key, notes) in new_by_key.iter_mut() {
+                        for n in notes.iter_mut() {
+                            n.id = model.alloc_note_id()?;
+                            after.push((*n, *key));
+                        }
+                    }
+                    batch_ops::insert_batch(model, new_by_key);
+                    after
+                }
+            };
             let model = Arc::make_mut(&mut self.data.model);
-            let mut after = Vec::new();
-            for (key, notes) in new_by_key.iter_mut() {
-                for n in notes.iter_mut() {
-                    n.id = model.alloc_note_id()?;
-                    after.push((*n, *key));
-                }
+            let mut region_after = Vec::with_capacity(region_candidates.len());
+            for mut copy in region_candidates {
+                copy.id = model.alloc_region_id()?;
+                region_after.push(copy);
             }
-            batch_ops::insert_batch(model, new_by_key);
-            after
+            if !region_after.is_empty() {
+                for region in &region_after {
+                    model.regions.insert(region.id, region.clone());
+                }
+                model.sync_next_region_id();
+                model.bump_region_revision();
+            }
+            Some((after_notes, region_after))
+        })();
+
+        let Some((after, region_after)) = outcome else {
+            self.data.model = model_before;
+            return None;
         };
         self.data.rebuild_model_dirty();
         self.data.bump_revision();
-        Some(UndoAction::Notes(NoteDelta {
-            before: vec![],
-            after,
-        }))
+        let note_action = if after.is_empty() {
+            None
+        } else {
+            Some(UndoAction::Notes(NoteDelta {
+                before: vec![],
+                after,
+            }))
+        };
+        let region_action = if region_after.is_empty() {
+            None
+        } else {
+            Some(UndoAction::Regions(RegionDelta {
+                before: vec![],
+                after: region_after,
+            }))
+        };
+        match (note_action, region_action) {
+            (Some(a), Some(b)) => Some(UndoAction::Composite(vec![a, b])),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     /// 复制的公共实现（`duplicate_selected` / `duplicate_selected_to`）。

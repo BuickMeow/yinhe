@@ -376,3 +376,93 @@ fn repeat_extent_down_copies_partial_first_row() {
         200
     );
 }
+
+#[test]
+fn repeat_riff_tiles_selected_regions_with_independent_ids() {
+    use yinhe_types::{Region, RegionId};
+    let mut doc = make_doc_with_note();
+    doc.edit.selected.set_region_members([]);
+    let (rid, _) = doc
+        .create_region(
+            0,
+            Region::swept_line((100.0, 60.0), (200.0, 60.0), 60.0),
+            Vec::new(),
+            90,
+        )
+        .unwrap();
+    doc.edit.selected.set_region_members([rid]);
+    let action = doc
+        .repeat_selected_keys_extent(100, 200, 200, 60, 61, 0)
+        .expect("区域 Riff 应产生副本");
+    assert!(matches!(action, UndoAction::Composite(_)));
+    assert_eq!(doc.data.model.regions.len(), 3, "原区域 + 2 个重复副本");
+    let mut starts: Vec<f64> = doc
+        .data
+        .model
+        .regions
+        .values()
+        .map(|r| r.geometry.start_point().unwrap().0)
+        .collect();
+    starts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(starts, vec![100.0, 200.0, 300.0]);
+    let ids: std::collections::BTreeSet<RegionId> =
+        doc.data.model.regions.keys().copied().collect();
+    assert_eq!(ids.len(), 3, "每个 Riff 区域具有独立 RegionId");
+    assert!(doc.edit.selected.region_members_contains(rid));
+    assert_eq!(doc.edit.selected.region_member_count(), 1, "原选区保持");
+}
+
+#[test]
+fn repeat_riff_tiles_regions_across_tracks_and_skips_invalid_tracks() {
+    use yinhe_types::{Region, RegionId};
+    let mut doc = Document::empty(); // 0 = Conductor，1..16 = MIDI（共 17 轨）
+    let (rid_invalid, _) = doc
+        .create_region(
+            16,
+            Region::swept_line((100.0, 60.0), (200.0, 60.0), 60.0),
+            Vec::new(),
+            90,
+        )
+        .unwrap();
+    doc.edit.selected.clear();
+    doc.edit
+        .selected
+        .add_rect_track(100, 201, 0, yinhe_types::MAX_KEY, 16, 16);
+    doc.edit.selected.set_region_members([rid_invalid]);
+    // 轨 16 向下延伸 1 轨：目标轨 17 越界，应没有任何区域副本。
+    assert!(
+        doc.repeat_selected_tracks_extent(100, 200, 0, 16, 17, 1)
+            .is_none()
+    );
+    assert_eq!(doc.data.model.regions.len(), 1);
+
+    // 选区 14..16 向下延伸 2 轨：轨 14 的区域复制到轨 16（合法 MIDI 轨）。
+    let (rid, _) = doc
+        .create_region(
+            14,
+            Region::swept_line((100.0, 60.0), (200.0, 60.0), 60.0),
+            Vec::new(),
+            90,
+        )
+        .unwrap();
+    doc.edit.selected.clear();
+    doc.edit
+        .selected
+        .add_rect_track(100, 201, 0, yinhe_types::MAX_KEY, 14, 15);
+    doc.edit.selected.set_region_members([rid]);
+    doc.repeat_selected_tracks_extent(100, 200, 0, 14, 16, 2)
+        .expect("AR 轨 Riff 应产生副本");
+    let ids: std::collections::BTreeSet<RegionId> =
+        doc.data.model.regions.keys().copied().collect();
+    assert_eq!(ids.len(), 3, "原区域 + 合法跨轨副本，越界跳过不产生区域");
+    let copied: Vec<_> = doc
+        .data
+        .model
+        .regions
+        .values()
+        .filter(|r| r.id != rid && r.id != rid_invalid)
+        .collect();
+    assert_eq!(copied.len(), 1);
+    assert_eq!(copied[0].track, 16);
+    assert_eq!(copied[0].geometry.start_point().unwrap().0, 100.0);
+}

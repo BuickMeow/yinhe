@@ -188,9 +188,7 @@ fn translated_region_by(
     delta_keys: i32,
 ) -> MirinaeRegion {
     let mut updated = region.clone();
-    updated
-        .geometry
-        .translate(delta_ticks as f64, delta_keys as f64);
+    updated.translate(delta_ticks as f64, delta_keys as f64);
     updated
 }
 
@@ -282,7 +280,10 @@ impl Document {
         self.edit.selected.region_members() != &before
     }
 
-    fn validate_region_targets(&self, ids: &BTreeSet<RegionId>) -> Option<Vec<MirinaeRegion>> {
+    pub(crate) fn validate_region_targets(
+        &self,
+        ids: &BTreeSet<RegionId>,
+    ) -> Option<Vec<MirinaeRegion>> {
         let mut before = Vec::with_capacity(ids.len());
         for id in ids {
             let region = self.data.model.region(*id)?;
@@ -335,7 +336,7 @@ impl Document {
     }
 
     /// 一次性应用区域集合增量：一次 bump 区域版本、一次刷新派生视图。
-    fn apply_region_objects_delta(
+    pub(crate) fn apply_region_objects_delta(
         &mut self,
         before: Vec<MirinaeRegion>,
         after: Vec<MirinaeRegion>,

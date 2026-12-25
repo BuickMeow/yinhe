@@ -430,6 +430,39 @@ impl Selection {
         self.materialized_rects = self.rects.len();
     }
 
+    /// 向当前显式成员集追加 id（对象转换/栅格化后保留原有成员并加入新成员）。
+    ///
+    /// 调用方在矩形态有选中对象时应先 `materialize_pending(source)`，避免
+    /// 直接覆盖掉矩形选区内的已有成员。
+    pub fn add_members(&mut self, ids: impl IntoIterator<Item = u32>) {
+        if let Some(bits) = self.members.as_mut() {
+            for id in ids {
+                bits.insert(id);
+            }
+            self.materialized_rects = self.rects.len();
+            return;
+        }
+        let mut builder = yinhe_types::NoteBitsetBuilder::new();
+        for id in ids {
+            builder.insert(id);
+        }
+        self.members = Some(builder.build());
+        self.materialized_rects = self.rects.len();
+    }
+
+    /// 仅追加一个扫描矩形，不改变成员语义（成员态仍按位图精确命中）。
+    pub fn add_scan_rect(&mut self, rect: (u32, u32, u8, u8, u16, u16)) {
+        self.rects.push(rect);
+        if let Some(st) = self.key_filter.as_deref_mut() {
+            while st.rect_keys.len() < self.rects.len() {
+                st.rect_keys.push(None);
+            }
+        }
+        if self.members.is_some() {
+            self.materialized_rects = self.rects.len();
+        }
+    }
+
     /// 用给定 id 重建显式成员集（复制/粘贴后让选区跟随新音符）。
     pub fn set_members(&mut self, ids: impl IntoIterator<Item = u32>) {
         let mut builder = yinhe_types::NoteBitsetBuilder::new();

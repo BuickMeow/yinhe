@@ -214,7 +214,7 @@ impl Document {
         } else {
             Vec::new()
         };
-        let note = self.flip_selected_notes(axis);
+        let note = self.flip_selected_objects(axis);
         let Some((t0, t1)) = bounds else {
             return note;
         };
