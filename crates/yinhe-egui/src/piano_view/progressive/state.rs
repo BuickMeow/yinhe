@@ -69,6 +69,7 @@ impl ProgressiveState {
         );
 
         let scene = SceneKey::new(req.uniforms);
+        self.last_content_sig = req.content_sig;
         let previous_scene = self.prev_scene;
         let moving = previous_scene.is_some_and(|p| !p.eq_bits(&scene));
         self.prev_scene = Some(scene);
@@ -212,18 +213,21 @@ impl ProgressiveState {
         if let PaintPlan::Preview(_) = paint
             && let Some(front) = self.front
         {
-            let partial = self.detail.is_some() || front.quality == RenderedQuality::Partial;
-            if partial {
-                self.note_partial_frame();
-            }
             let scene_exact = self
                 .prev_scene
                 .is_some_and(|scene| front.scene.eq_bits(&scene));
-            if (partial || !scene_exact)
-                && let Some(at) = self.front_changed_at
-            {
-                let age_ms = Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
-                self.note_preview_age(age_ms);
+            let content_exact = front.content_sig == self.last_content_sig;
+            let partial = self.detail.is_some()
+                || front.quality == RenderedQuality::Partial
+                || !scene_exact
+                || !content_exact;
+            if partial {
+                self.note_partial_frame();
+                if let Some(at) = self.front_changed_at {
+                    let age_ms =
+                        Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
+                    self.note_preview_age(age_ms);
+                }
             }
         }
         self.record_diag();

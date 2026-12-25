@@ -210,6 +210,8 @@ pub(crate) struct ProgressiveState {
     perf_estimated_gpu_count: u64,
     /// 当前纹理最近一次完整绘制或渐进启动的时刻（旧画面预览年龄起点）。
     front_changed_at: Option<Instant>,
+    /// 本帧请求的完整内容指纹（用于判定当前显示是否精确属于当前内容）。
+    last_content_sig: u64,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_progressive_starts: u64,
     diag_clear_only_frames: u64,
@@ -272,6 +274,7 @@ impl Default for ProgressiveState {
             perf_estimated_gpu_ms_sum: 0.0,
             perf_estimated_gpu_count: 0,
             front_changed_at: None,
+            last_content_sig: 0,
             diag_progressive_starts: 0,
             diag_clear_only_frames: 0,
             diag_partial_frames: 0,
