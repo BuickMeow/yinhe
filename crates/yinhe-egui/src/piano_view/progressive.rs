@@ -28,15 +28,16 @@ const MIN_CHUNK_BUDGET: f64 = 1.0;
 const MAX_CHUNK_BUDGET: f64 = 1_000_000.0;
 
 /// 当前帧由 GPU Cull 路径返回给覆盖层的绘制计划。
+///
+/// 所有有效预览纹理统一走 `Preview(TexturePlacement)` 合成：后台任务只生产
+/// 音符纹理，覆盖层每帧独立计算视口变换并执行边缘钳制，不依赖任务进度。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PaintPlan {
     /// 沿用旧路径：由覆盖层调用 `RenderContext::paint` 同步绘制并显示。
     LegacyDraw,
-    /// 前缓冲与当前视口/内容完全一致，直接显示。
-    Exact,
-    /// 前缓冲来自兼容的旧视口，按平移/缩放结果临时贴合当前视口显示。
-    Placed(TexturePlacement),
-    /// 没有可用内容（切换文档/内容失效且 GPU 仍忙）：本帧不画旧内容。
+    /// 有效前缓冲：按 placement 重投影，缺失区域由 ClampToEdge 自动补齐。
+    Preview(TexturePlacement),
+    /// 没有有效内容（切换文档/数据失效且 GPU 仍忙）：本帧不画旧内容。
     Blank,
 }
 
@@ -58,15 +59,22 @@ pub(crate) struct TexturePlacement {
 }
 
 impl TexturePlacement {
+    fn identity(view: &ViewParams, uv_max: (f32, f32)) -> Self {
+        Self {
+            min_x: 0.0,
+            min_y: 0.0,
+            size_x: view.width,
+            size_y: view.height,
+            uv_max_x: uv_max.0,
+            uv_max_y: uv_max.1,
+            view_w: view.width,
+            view_h: view.height,
+        }
+    }
+
     /// 让旧纹理铺满当前内容区的 UV 范围；超出旧纹理有效范围的部分由采样器
     /// `ClampToEdge` 延伸最外侧像素，消除高速平移时露出的背景空白。
-    ///
-    /// 纹理被设备尺寸上限裁剪（`uv_max < 1`）时无法靠采样器钳到有效边缘，
-    /// 返回 `None` 退回原来的局部贴图路径，避免采到未绘制区域。
     fn cover_uv(&self) -> Option<((f32, f32), (f32, f32))> {
-        if self.uv_max_x < 1.0 || self.uv_max_y < 1.0 {
-            return None;
-        }
         if self.size_x <= 0.0 || self.size_y <= 0.0 || self.view_w <= 0.0 || self.view_h <= 0.0 {
             return None;
         }
@@ -86,28 +94,19 @@ impl TexturePlacement {
         Some(((u0, v0), (u1, v1)))
     }
 
+    /// 统一的最终合成：目标矩形始终铺满内容区，UV 允许越过 [0,1]，由 wgpu
+    /// 采样器 ClampToEdge 把外侧像素按行/列延伸；不区分 Exact/Placed。
     pub(crate) fn paint(
         &self,
         render_ctx: &RenderContext,
         painter: &egui::Painter,
         content_rect: egui::Rect,
     ) {
-        if let Some(((u0, v0), (u1, v1))) = self.cover_uv() {
-            // 目标矩形始终铺满内容区；UV 允许越过 [0,1]，由 wgpu 采样器的
-            // ClampToEdge 把外侧像素按行/列延伸。
-            let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
-            render_ctx.paint_front_placed(painter, content_rect, content_rect, uv);
+        let Some(((u0, v0), (u1, v1))) = self.cover_uv() else {
             return;
-        }
-        let dest = egui::Rect::from_min_size(
-            content_rect.min + egui::vec2(self.min_x, self.min_y),
-            egui::vec2(self.size_x, self.size_y),
-        );
-        let uv = egui::Rect::from_min_max(
-            egui::pos2(0.0, 0.0),
-            egui::pos2(self.uv_max_x, self.uv_max_y),
-        );
-        render_ctx.paint_front_placed(painter, content_rect, dest, uv);
+        };
+        let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
+        render_ctx.paint_front_placed(painter, content_rect, content_rect, uv);
     }
 }
 
@@ -542,7 +541,7 @@ impl ProgressiveState {
                     .as_ref()
                     .is_some_and(|f| f.quality == RenderedQuality::Summary(level))
             {
-                return self.output(PaintPlan::Exact, false);
+                return self.output(self.plan_for_front(req.data_sig, &req), false);
             }
             let summary_work = req.renderer.progressive_visible_work(
                 yinhe_wgpu::ProgressiveLayer::Summary(level),
@@ -566,7 +565,7 @@ impl ProgressiveState {
                 .as_ref()
                 .is_some_and(|f| f.quality == RenderedQuality::Raw)
         {
-            return self.output(PaintPlan::Exact, false);
+            return self.output(self.plan_for_front(req.data_sig, &req), false);
         }
 
         // 没有任何可用的当前画面：判断原始层工作量，决定直接画还是概览/可见分批。
@@ -659,14 +658,20 @@ impl ProgressiveState {
         if front.data_sig != data_sig {
             return PaintPlan::Blank;
         }
-        if front.scene.eq_bits(scene) {
-            return PaintPlan::Exact;
-        }
         let current = ViewParams::from_uniforms(req.uniforms);
+        if front.scene.eq_bits(scene) {
+            return PaintPlan::Preview(TexturePlacement::identity(&current, front.uv_max));
+        }
         match texture_placement(&front.scene.view, &current, front.uv_max) {
-            Some(p) => PaintPlan::Placed(p),
+            Some(p) => PaintPlan::Preview(p),
             None => PaintPlan::Blank,
         }
+    }
+
+    /// 以当前视口计算前缓冲的合成计划（更新 front 快照后调用）。
+    fn plan_for_front(&self, data_sig: u64, req: &FrameRequest<'_>) -> PaintPlan {
+        let current_scene = SceneKey::new(req.uniforms);
+        self.paint_for_current(data_sig, &current_scene, req)
     }
 
     /// 消费已完成回调、更新帧预算。只用一个在途提交，保证 GPU 队列不积累。
@@ -691,22 +696,29 @@ impl ProgressiveState {
         }
     }
 
-    fn update_budget(&mut self, _chunks: u64, elapsed_ns: u64, frame_gap_ns: u64) {
+    fn update_budget(&mut self, chunks: u64, elapsed_ns: u64, frame_gap_ns: u64) {
         let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
-        // 一帧内完成且帧间隔没有明显变长：还有余量，小步增加。
-        let frame_ok = frame_gap_ns <= FRAME_BUDGET_NS + FRAME_BUDGET_NS / 2;
-        let completed_within_gap = elapsed_ns <= frame_gap_ns.saturating_add(1_000_000);
-        let span = elapsed_ns.max(frame_gap_ns).max(1);
-        let ratio = if frame_ok && completed_within_gap {
+        // 严格以 60 Hz 帧预算为界：任何超过 16.67 ms 的帧间隔都不得再增加
+        // 工作量，避免已经掉到 40 FPS 仍继续加压。
+        let frame_gap = frame_gap_ns.max(1);
+        let elapsed = elapsed_ns.max(1);
+        let frame_ok = frame_gap <= FRAME_BUDGET_NS && elapsed <= FRAME_BUDGET_NS;
+        if frame_ok {
             // 保守放大：一次最多 +25%，避免把下一个批次推到掉帧区。
-            1.25
+            self.chunk_budget =
+                (self.chunk_budget * 1.25).clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
         } else {
-            (target_ns as f64 / span as f64).clamp(0.25, 1.0)
-        };
-        self.chunk_budget = (self.chunk_budget * ratio).clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
+            // 超预算时用实际提交的 chunk 数估算单批真实吞吐：同一批里音符
+            // 密度/过绘不同，chunk 数相同也可能耗时不同，因此按本批实测反推。
+            let span = elapsed.max(frame_gap);
+            let submitted = chunks.max(1) as f64;
+            let fit = submitted * (target_ns as f64 / span as f64);
+            self.chunk_budget = fit
+                .min(self.chunk_budget)
+                .clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
+        }
         #[cfg(test)]
-        self.budget_updates
-            .push((_chunks, elapsed_ns, frame_gap_ns));
+        self.budget_updates.push((chunks, elapsed_ns, frame_gap_ns));
     }
 
     fn watch_submit(&mut self, render_ctx: &RenderContext, chunks: u64, update_budget: bool) {
@@ -787,8 +799,9 @@ impl ProgressiveState {
                 req.uniforms,
             )
             .total_chunks;
-        self.watch_submit(req.render_ctx, chunks, false);
-        self.output(PaintPlan::Exact, false)
+        self.watch_submit(req.render_ctx, chunks, chunks > 0);
+        let paint = self.plan_for_front(req.data_sig, &req);
+        self.output(paint, false)
     }
 
     fn start_overview_and_detail(
@@ -842,8 +855,13 @@ impl ProgressiveState {
             phase,
         });
         // 概览 + 清屏提交都很轻，但同样登记完成回调，与后续批次共用在途闸门。
-        self.watch_submit(req.render_ctx, 0, false);
-        self.output(PaintPlan::Exact, true)
+        let overview_chunks = req
+            .renderer
+            .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Summary(level), req.uniforms)
+            .total_chunks;
+        self.watch_submit(req.render_ctx, overview_chunks, overview_chunks > 0);
+        let paint = self.plan_for_front(req.data_sig, &req);
+        self.output(paint, true)
     }
 
     /// 摘要概览本身超出帧预算时也拆批：有可复用旧画面时在后缓冲补全，
@@ -859,7 +877,7 @@ impl ProgressiveState {
         on_plane: PaintPlan,
     ) -> FrameOutput {
         let (width, height) = req.render_ctx.actual_size();
-        let keep_preview = matches!(on_plane, PaintPlan::Exact | PaintPlan::Placed(_))
+        let keep_preview = matches!(on_plane, PaintPlan::Preview(_))
             && self
                 .front
                 .as_ref()
@@ -900,7 +918,7 @@ impl ProgressiveState {
             selected_phase,
             phase,
         });
-        let paint = if visible { PaintPlan::Exact } else { on_plane };
+        let paint = self.plan_for_front(req.data_sig, &req);
         self.output(paint, true)
     }
 
@@ -915,7 +933,7 @@ impl ProgressiveState {
         on_plane: PaintPlan,
     ) -> FrameOutput {
         let (width, height) = req.render_ctx.actual_size();
-        let keep_preview = matches!(on_plane, PaintPlan::Exact | PaintPlan::Placed(_))
+        let keep_preview = matches!(on_plane, PaintPlan::Preview(_))
             && self
                 .front
                 .as_ref()
@@ -956,7 +974,7 @@ impl ProgressiveState {
             selected_phase,
             phase,
         });
-        let paint = if visible { PaintPlan::Exact } else { on_plane };
+        let paint = self.plan_for_front(req.data_sig, &req);
         self.output(paint, true)
     }
 
@@ -1135,16 +1153,15 @@ mod tests {
     }
 
     #[test]
-    fn clamped_texture_falls_back_to_clipped_placement() {
+    fn cover_uv_uses_uv_max_without_separate_fallback_path() {
         let old = uniforms(0, 0.1, 10.0, 120.0, 12.0, 0);
         let new = uniforms(0, 0.1, 60.0, 120.0, 12.0, 0);
         let mut p = placement(&old, &new);
         assert!(p.cover_uv().is_some());
         p.uv_max_x = 0.75;
-        assert!(
-            p.cover_uv().is_none(),
-            "设备上限裁剪后的纹理不能直接靠采样器钳到有效边缘"
-        );
+        let ((u0, _), (u1, _)) = p.cover_uv().expect("有效预览纹理统一走边缘钳制合成");
+        assert!((u0 - 50.0 / 800.0 * 0.75).abs() < 1e-4);
+        assert!((u1 - 850.0 / 800.0 * 0.75).abs() < 1e-4);
     }
 
     #[test]
@@ -1212,16 +1229,32 @@ mod tests {
     fn budget_controller_grows_within_frame_and_shrinks_on_overrun() {
         let mut state = ProgressiveState::default();
         let start = state.chunk_budget;
-        // 一帧内完成、帧间隔正常：保守增长 25%。
+        // 一帧内完成、帧间隔未超 60 Hz 预算：保守增长 25%。
         state.update_budget(100, FRAME_BUDGET_NS, FRAME_BUDGET_NS);
         assert!((state.chunk_budget - start * 1.25).abs() < 1.0);
-        // 远超一帧（200ms）才完成：按目标帧时间等比例收缩。
+        // 20ms/24ms 已掉到 60 FPS 以下（旧实现 25ms 内仍会增长）：必须收缩。
+        for gap_ms in [20.0_f64, 24.0] {
+            let mut state = ProgressiveState::default();
+            let before = state.chunk_budget;
+            let gap_ns = (gap_ms * 1_000_000.0) as u64;
+            let chunks = 100u64;
+            state.update_budget(chunks, gap_ns, gap_ns);
+            assert!(
+                state.chunk_budget < before,
+                "{gap_ms}ms 超 60Hz 预算时不得继续加压"
+            );
+            let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
+            let expected = (chunks as f64) * (target_ns as f64 / gap_ns as f64);
+            assert!((state.chunk_budget - expected).abs() < 1.0);
+        }
+        // 远超一帧（200ms）才完成：按实际提交 chunk 数估算吞吐并收缩。
         let before = state.chunk_budget;
         let slow = FRAME_BUDGET_NS * 12;
         state.update_budget(100, slow, slow);
         assert!(state.chunk_budget < before);
-        // 收缩比例下限 0.25，避免单次离群样本把批次压到不可用。
-        assert!((state.chunk_budget - before * 0.25).abs() < 1.0);
+        let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
+        let expected = 100.0 * (target_ns as f64 / slow as f64);
+        assert!((state.chunk_budget - expected).abs() < 1.0);
         assert_eq!(state.budget_updates.len(), 2);
         // 被限制的比例不会让控制量降到 1 以下。
         state.update_budget(100, u64::MAX / 2, u64::MAX / 2);

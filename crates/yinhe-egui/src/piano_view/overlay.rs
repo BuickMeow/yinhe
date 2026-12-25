@@ -142,10 +142,7 @@ pub(crate) fn draw_overlays(
                     true,
                 );
             }
-            PaintPlan::Exact => {
-                render_ctx.paint_texture_only(pw, ph, painter, content_rect);
-            }
-            PaintPlan::Placed(placement) => {
+            PaintPlan::Preview(placement) => {
                 placement.paint(render_ctx, painter, content_rect);
             }
             PaintPlan::Blank => {}
