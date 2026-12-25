@@ -4336,7 +4336,9 @@ fn progressive_raw_batches_match_single_dispatch_pixels() {
 /// 摘要档位预算选择与渐进可见工作基本断言（真实上传摘要 + 强制档位绘制）。
 #[test]
 fn progressive_summary_level_budget_and_visible_work() {
-    use crate::{KeyChunkRange, ProgressiveLayer, ProgressiveWork};
+    use crate::{
+        KeyChunkRange, ProgressiveCursor, ProgressiveLayer, ProgressivePhase, ProgressiveWork,
+    };
     let Some((device, queue)) = headless_device() else {
         return;
     };
@@ -4499,4 +4501,55 @@ fn progressive_summary_level_budget_and_visible_work() {
     );
     let pixels = count_nonblack_pixels(&device, &queue, &target, pw, ph);
     assert!(pixels > 0, "强制摘要档应画出可见像素");
+
+    // 渐进摘要批次与强制整帧摘要必须逐像素一致，且收尾回写摘要档位。
+    let target_prog = device.create_texture(&TextureDescriptor {
+        label: Some("summary_progressive_target"),
+        size: Extent3d {
+            width: pw,
+            height: ph,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view_prog = target_prog.create_view(&Default::default());
+    renderer.clear_progressive_target(&view_prog, pw, ph);
+    let mut cursor = ProgressiveCursor::default();
+    loop {
+        let batch = summary0.next_batch(&mut cursor, 1);
+        let done = cursor.is_finished(&summary0);
+        assert!(
+            renderer.render_progressive_batch_phase(
+                &view_prog,
+                pw,
+                ph,
+                &uniforms,
+                ProgressiveLayer::Summary(0),
+                &batch,
+                ProgressivePhase::Both,
+                done,
+            ),
+            "摘要渐进批次应成功: {batch:?}"
+        );
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        renderer.lod_block(),
+        Some(crate::pianoroll::SUMMARY_BLOCK_TICKS[0])
+    );
+    let forced_pixels = read_target_rgba(&device, &queue, &target, pw, ph);
+    let progressive_pixels = read_target_rgba(&device, &queue, &target_prog, pw, ph);
+    let diff = forced_pixels
+        .iter()
+        .zip(progressive_pixels.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(diff, 0, "渐进摘要批次与强制摘要整帧应 0 字节差");
 }

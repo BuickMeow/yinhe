@@ -1269,6 +1269,32 @@ impl InstanceRenderer {
         phase: ProgressivePhase,
         finish: bool,
     ) -> bool {
+        self.render_progressive_batch_phase(
+            target,
+            width,
+            height,
+            uniforms,
+            ProgressiveLayer::Raw,
+            segments,
+            phase,
+            finish,
+        )
+    }
+
+    /// 渐进分批绘制通用入口：指定摘要/原始层、选中阶段与是否收尾。
+    /// 目标保留已有内容（LoadOp::Load），收尾时追加 ghost Note 层。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    pub fn render_progressive_batch_phase(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        uniforms: &Uniforms,
+        layer: ProgressiveLayer,
+        segments: &[KeyChunkRange],
+        phase: ProgressivePhase,
+        finish: bool,
+    ) -> bool {
         if segments.is_empty() && !finish {
             return true;
         }
@@ -1286,7 +1312,7 @@ impl InstanceRenderer {
             let dispatched = self.cull.dispatch_progressive_batch(
                 &mut enc,
                 &self.queue,
-                ProgressiveLayer::Raw,
+                layer,
                 segments,
                 uniforms,
             );
@@ -1313,7 +1339,7 @@ impl InstanceRenderer {
                 &self.render.note_pipeline,
                 &self.render.bind_group,
                 &self.render.index_buffer,
-                ProgressiveLayer::Raw,
+                layer,
                 segments,
                 phase,
             );
@@ -1340,10 +1366,15 @@ impl InstanceRenderer {
         if has_work {
             self.cull.workspace().frame_submitted(&self.queue);
         }
-        // 分批补全期间前缓冲仍是概览档，状态栏保持概览档位；完成（并交换前缓冲）
-        // 才切回原始层 None。清空/分批写入不改变正在展示的 LOD 档位。
+        // 分批补全期间不改变正在展示的 LOD 档位；完成（并交换前缓冲）后按本层
+        // 类型回写：原始层为 None，摘要层为对应块宽。
         if finish {
-            self.last_lod_block = None;
+            self.last_lod_block = match layer {
+                ProgressiveLayer::Raw => None,
+                ProgressiveLayer::Summary(level) => {
+                    crate::pianoroll::SUMMARY_BLOCK_TICKS.get(level).copied()
+                }
+            };
         }
         self.last_draw_calls = calls;
         self.last_draw_entries = entries;

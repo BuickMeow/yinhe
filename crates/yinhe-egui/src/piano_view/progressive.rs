@@ -269,6 +269,8 @@ fn texture_placement(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RenderedQuality {
     Raw,
+    /// 原始层或摘要层可见渐进补全中（前缓冲仅含已画批次，不能当完整缓存）。
+    Partial,
     Summary(usize),
 }
 
@@ -286,8 +288,12 @@ struct DetailFill {
     data_sig: u64,
     scene: SceneKey,
     uniforms: Uniforms,
+    /// 本批补全哪一层：原始层或指定摘要档。
+    layer: yinhe_wgpu::ProgressiveLayer,
     work: yinhe_wgpu::ProgressiveWork,
     cursor: yinhe_wgpu::ProgressiveCursor,
+    /// true = 直接分批绘制到前缓冲（无隐藏概览可用时）；false = 后缓冲完成后交换。
+    visible: bool,
     /// 存在选中轨道时先画全部未选中、再画全部选中，保持跨批选中置顶。
     selected_phase: bool,
     phase: yinhe_wgpu::ProgressivePhase,
@@ -500,13 +506,6 @@ impl ProgressiveState {
         {
             self.front = None;
         }
-        if self
-            .front
-            .as_ref()
-            .is_some_and(|f| f.content_sig != req.content_sig)
-        {
-            self.detail = None;
-        }
         if self.detail.as_ref().is_some_and(|d| {
             d.content_sig != req.content_sig
                 || d.data_sig != req.data_sig
@@ -560,51 +559,87 @@ impl ProgressiveState {
             return self.advance_detail(req, scene, uv_max);
         }
 
-        // 没有任何可用的当前画面：先判断原始层工作量，决定直接画还是概览+分批。
+        // 没有任何可用的当前画面：先判断原始层工作量，决定直接画还是概览/可见分批。
         let raw_work = req
             .renderer
             .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
-        let raw_fits = raw_work.total_chunks == 0
-            || (raw_work.total_chunks as f64) <= self.chunk_budget
-            || !req.lod_enabled
-            || !req.renderer.summary_ready();
+        let raw_fits =
+            raw_work.total_chunks == 0 || (raw_work.total_chunks as f64) <= self.chunk_budget;
 
         if raw_fits {
             if busy {
                 return self.output(on_plane, true);
             }
-            // 原始层本身在预算内，或没有可用的摘要概览：沿用整帧绘制。
+            // 原始层本身在预算内：沿用整帧绘制。
             return self.draw_full_to_front(req, scene, uv_max, false, 0);
         }
 
-        // 昂贵原始层：先画一张预算允许的摘要概览，再在后台纹理上分批补全。
-        let overview_level = req
-            .renderer
-            .pick_progressive_overview_level(req.uniforms, self.budget_chunks());
-        let Some(level) = overview_level else {
-            if busy {
-                return self.output(on_plane, true);
-            }
-            return self.draw_full_to_front(req, scene, uv_max, false, 0);
+        // 只有 LOD 开启且存在已就绪摘要时，才把摘要当作过渡概览；关闭 LOD
+        // 不阻止原始层分批补全（两者语义解耦）。
+        let overview_level = if req.lod_enabled {
+            req.renderer
+                .pick_progressive_overview_level(req.uniforms, self.budget_chunks())
+        } else {
+            None
         };
 
-        if motion && !front_exact {
+        if let Some(level) = overview_level {
             let overview_work = req.renderer.progressive_visible_work(
                 yinhe_wgpu::ProgressiveLayer::Summary(level),
                 req.uniforms,
             );
-            // 连最粗概览都超出预算且旧画面可贴合：先用旧画面跟手滑动，等停下再补概览。
-            if (overview_work.total_chunks as f64) > self.chunk_budget
+            if motion
+                && !front_exact
+                && (overview_work.total_chunks as f64) > self.chunk_budget
                 && matches!(on_plane, PaintPlan::Placed(_))
             {
+                // 连最粗概览都超出预算且旧画面可贴合：先用旧画面跟手滑动，等停下再补。
                 return self.output(on_plane, true);
             }
+            if busy {
+                return self.output(on_plane, true);
+            }
+            // 当前视图已有一张完整摘要概览：直接开始补全原始层，不再重画概览。
+            if front_exact
+                && !motion
+                && self
+                    .front
+                    .as_ref()
+                    .is_some_and(|f| f.quality == RenderedQuality::Summary(level))
+            {
+                return self.start_raw_detail_from_overview(req, scene, raw_work);
+            }
+            let overview_fits = overview_work.total_chunks == 0
+                || (overview_work.total_chunks as f64) <= self.chunk_budget;
+            if overview_fits {
+                return self.start_overview_and_detail(req, scene, uv_max, level, raw_work, motion);
+            }
+            if motion && matches!(on_plane, PaintPlan::Placed(_)) {
+                return self.output(on_plane, true);
+            }
+            return self.start_summary_detail(req, scene, uv_max, level, overview_work, on_plane);
         }
 
+        // 无摘要可作概览（LOD 关闭或摘要未就绪）：原始层可见渐进补全。
+        // 仅幽灵/选区样式变化时沿用整帧更新，避免样式变化每帧清空重画原始层。
+        let style_only = self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.data_sig == req.data_sig && f.content_sig != req.content_sig);
+        if style_only {
+            if busy {
+                return self.output(on_plane, true);
+            }
+            return self.draw_full_to_front(req, scene, uv_max, false, 0);
+        }
+        // 移动期间先用可贴合的旧纹理跟手；停下后再把当前视口的原始层分批补齐。
+        if motion && matches!(on_plane, PaintPlan::Placed(_)) {
+            return self.output(on_plane, true);
+        }
         if busy {
             return self.output(on_plane, true);
         }
-        self.start_overview_and_detail(req, scene, uv_max, level, raw_work, motion)
+        self.start_visible_detail(req, scene, uv_max, raw_work)
     }
 
     fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
@@ -750,7 +785,9 @@ impl ProgressiveState {
             .renderer
             .progressive_visible_work(
                 match quality {
-                    RenderedQuality::Raw => yinhe_wgpu::ProgressiveLayer::Raw,
+                    RenderedQuality::Raw | RenderedQuality::Partial => {
+                        yinhe_wgpu::ProgressiveLayer::Raw
+                    }
                     RenderedQuality::Summary(i) => yinhe_wgpu::ProgressiveLayer::Summary(i),
                 },
                 req.uniforms,
@@ -809,13 +846,145 @@ impl ProgressiveState {
             data_sig: req.data_sig,
             scene,
             uniforms: *req.uniforms,
+            layer: yinhe_wgpu::ProgressiveLayer::Raw,
             work: raw_work,
             cursor: yinhe_wgpu::ProgressiveCursor::default(),
+            visible: false,
             selected_phase,
             phase,
         });
         // 概览 + 清屏提交都很轻，但同样登记完成回调，与后续批次共用在途闸门。
         self.watch_submit(req.render_ctx, 0, false);
+        self.output(PaintPlan::Exact, true)
+    }
+
+    /// 当前前缓冲已经是当前视图的完整摘要概览：直接清后缓冲并开始原始层分批。
+    fn start_raw_detail_from_overview(
+        &mut self,
+        req: FrameRequest<'_>,
+        scene: SceneKey,
+        raw_work: yinhe_wgpu::ProgressiveWork,
+    ) -> FrameOutput {
+        let (width, height) = req.render_ctx.actual_size();
+        let back_view = req.render_ctx.ensure_back_view();
+        req.renderer
+            .clear_progressive_target(&back_view, width, height);
+        let selected_phase = req.renderer.progressive_has_selected_tracks();
+        let phase = if selected_phase {
+            yinhe_wgpu::ProgressivePhase::UnselectedOnly
+        } else {
+            yinhe_wgpu::ProgressivePhase::Both
+        };
+        self.detail = Some(DetailFill {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            uniforms: *req.uniforms,
+            layer: yinhe_wgpu::ProgressiveLayer::Raw,
+            work: raw_work,
+            cursor: yinhe_wgpu::ProgressiveCursor::default(),
+            visible: false,
+            selected_phase,
+            phase,
+        });
+        self.output(PaintPlan::Exact, true)
+    }
+
+    /// 摘要概览本身超出帧预算时也拆批：有可复用旧画面时在后缓冲补全，
+    /// 否则直接分帧填到前缓冲，避免一次提交超大摘要整帧。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    fn start_summary_detail(
+        &mut self,
+        req: FrameRequest<'_>,
+        scene: SceneKey,
+        uv_max: (f32, f32),
+        level: usize,
+        overview_work: yinhe_wgpu::ProgressiveWork,
+        on_plane: PaintPlan,
+    ) -> FrameOutput {
+        let (width, height) = req.render_ctx.actual_size();
+        let keep_preview = !matches!(on_plane, PaintPlan::Blank)
+            && self
+                .front
+                .as_ref()
+                .is_some_and(|f| f.data_sig == req.data_sig);
+        let visible = !keep_preview;
+        if visible {
+            let front_view = req.render_ctx.preview_view().clone();
+            req.renderer
+                .clear_progressive_target(&front_view, width, height);
+            self.front = Some(FrontInfo {
+                content_sig: req.content_sig,
+                data_sig: req.data_sig,
+                scene,
+                quality: RenderedQuality::Partial,
+                uv_max,
+            });
+        } else {
+            let back_view = req.render_ctx.ensure_back_view();
+            req.renderer
+                .clear_progressive_target(&back_view, width, height);
+        }
+        let selected_phase = req.renderer.progressive_has_selected_tracks();
+        let phase = if selected_phase {
+            yinhe_wgpu::ProgressivePhase::UnselectedOnly
+        } else {
+            yinhe_wgpu::ProgressivePhase::Both
+        };
+        self.detail = Some(DetailFill {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            uniforms: *req.uniforms,
+            layer: yinhe_wgpu::ProgressiveLayer::Summary(level),
+            work: overview_work,
+            cursor: yinhe_wgpu::ProgressiveCursor::default(),
+            visible,
+            selected_phase,
+            phase,
+        });
+        let paint = if visible { PaintPlan::Exact } else { on_plane };
+        self.output(paint, true)
+    }
+
+    /// 无摘要概览可用时（关闭 LOD / 摘要未就绪）：清空前缓冲后把原始层
+    /// 批次逐帧叠加到可见前缓冲，用户逐帧看到音符补全。
+    fn start_visible_detail(
+        &mut self,
+        req: FrameRequest<'_>,
+        scene: SceneKey,
+        uv_max: (f32, f32),
+        raw_work: yinhe_wgpu::ProgressiveWork,
+    ) -> FrameOutput {
+        let (width, height) = req.render_ctx.actual_size();
+        let front_view = req.render_ctx.preview_view().clone();
+        req.renderer
+            .clear_progressive_target(&front_view, width, height);
+        self.front = Some(FrontInfo {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            quality: RenderedQuality::Partial,
+            uv_max,
+        });
+        let selected_phase = req.renderer.progressive_has_selected_tracks();
+        let phase = if selected_phase {
+            yinhe_wgpu::ProgressivePhase::UnselectedOnly
+        } else {
+            yinhe_wgpu::ProgressivePhase::Both
+        };
+        self.detail = Some(DetailFill {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            uniforms: *req.uniforms,
+            layer: yinhe_wgpu::ProgressiveLayer::Raw,
+            work: raw_work,
+            cursor: yinhe_wgpu::ProgressiveCursor::default(),
+            visible: true,
+            selected_phase,
+            phase,
+        });
         self.output(PaintPlan::Exact, true)
     }
 
@@ -831,6 +1000,8 @@ impl ProgressiveState {
             return self.output(PaintPlan::Blank, true);
         };
         let selected_phase = detail.selected_phase;
+        let visible = detail.visible;
+        let layer = detail.layer;
         let phase = detail.phase;
         let segments = detail.work.next_batch(&mut detail.cursor, budget);
         let cursor_done = detail.cursor.is_finished(&detail.work);
@@ -842,9 +1013,20 @@ impl ProgressiveState {
         let data_sig = detail.data_sig;
         let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
 
-        let back_view = req.render_ctx.ensure_back_view();
-        let ok = req.renderer.render_progressive_batch_raw_phase(
-            &back_view, width, height, &uniforms, &segments, phase, finish,
+        let target_view = if visible {
+            req.render_ctx.preview_view().clone()
+        } else {
+            req.render_ctx.ensure_back_view()
+        };
+        let ok = req.renderer.render_progressive_batch_phase(
+            &target_view,
+            width,
+            height,
+            &uniforms,
+            layer,
+            &segments,
+            phase,
+            finish,
         );
         if !ok {
             self.detail = None;
@@ -854,17 +1036,24 @@ impl ProgressiveState {
             };
         }
         if finish {
-            req.render_ctx.swap_front_back();
+            if !visible {
+                req.render_ctx.swap_front_back();
+            }
+            let quality = match layer {
+                yinhe_wgpu::ProgressiveLayer::Raw => RenderedQuality::Raw,
+                yinhe_wgpu::ProgressiveLayer::Summary(level) => RenderedQuality::Summary(level),
+            };
             self.front = Some(FrontInfo {
                 content_sig,
                 data_sig,
                 scene,
-                quality: RenderedQuality::Raw,
+                quality,
                 uv_max,
             });
             self.detail = None;
             self.watch_submit(req.render_ctx, chunks, chunks > 0);
-            return self.output(PaintPlan::Exact, false);
+            let repaint = matches!(layer, yinhe_wgpu::ProgressiveLayer::Summary(_));
+            return self.output(PaintPlan::Exact, repaint);
         }
         if switch_to_selected && let Some(detail) = self.detail.as_mut() {
             detail.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
