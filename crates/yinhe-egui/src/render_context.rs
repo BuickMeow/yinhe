@@ -74,12 +74,48 @@ fn texture_byte_size(format: wgpu::TextureFormat, width: u32, height: u32, sampl
         .saturating_mul(samples.max(1) as u64)
 }
 
-/// Manages the wgpu device/queue shared with eframe, and an offscreen render target.
-pub struct RenderContext {
-    wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
+/// 一个离屏渲染目标：纹理、视图、注册到 egui 的 texture id 及追踪的字节数。
+struct RenderTarget {
+    /// 持有纹理以防底层资源被提前释放；仅视图不足以表达所有权。
+    #[allow(dead_code)]
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     texture_id: egui::TextureId,
+    size_bytes: u64,
+}
+
+/// 计算单轴 UV 上限：请求尺寸超过实际纹理尺寸时钳到 1.0，避免采样越界。
+fn axis_uv_max(requested: u32, actual: u32) -> f32 {
+    // 与旧逻辑 `(requested / actual).min(1.0)` 等价：actual == 0 时
+    // inf/NaN 经 `min(1.0)` 结果均为 1.0。
+    if actual == 0 {
+        return 1.0;
+    }
+    (requested as f32 / actual as f32).min(1.0)
+}
+
+/// 根据请求显示尺寸与纹理实际尺寸计算 UV 上限。
+fn preview_uv_max(
+    requested_width: u32,
+    requested_height: u32,
+    actual_width: u32,
+    actual_height: u32,
+) -> egui::Pos2 {
+    egui::pos2(
+        axis_uv_max(requested_width, actual_width),
+        axis_uv_max(requested_height, actual_height),
+    )
+}
+
+/// Manages the wgpu device/queue shared with eframe, and an offscreen render target.
+pub struct RenderContext {
+    wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
+    /// 当前显示/渲染的目标。
+    front: RenderTarget,
+    /// 可选第二目标（双缓冲 back），按需通过 `ensure_back_view` 创建。
+    back: Option<RenderTarget>,
+    /// 每次实际重建目标（`recreate_target`）递增；尺寸未变和 front/back 交换不递增。
+    target_generation: u64,
     width: u32,
     height: u32,
     /// True when the offscreen texture has been recreated and needs a full
@@ -89,8 +125,6 @@ pub struct RenderContext {
     /// Set to true by the device-lost callback. When true, GPU operations are
     /// skipped to avoid blocking the main thread on a lost device.
     device_lost: Arc<AtomicBool>,
-    /// Tracked GPU byte size for `texture` so it can be subtracted on recreate.
-    texture_size_bytes: u64,
 }
 
 impl RenderContext {
@@ -116,7 +150,7 @@ impl RenderContext {
         // 共享的 device-lost 回调（同一 device 只注册一次，见 `DEVICE_LOST`）。
         let device_lost = shared_device_lost(device);
 
-        let (texture, view, texture_id, texture_size_bytes) = Self::create_target(
+        let front = Self::create_target(
             device,
             &mut wgpu_state.renderer.write(),
             format,
@@ -126,14 +160,13 @@ impl RenderContext {
 
         Self {
             wgpu_state,
-            texture,
-            view,
-            texture_id,
+            front,
+            back: None,
+            target_generation: 1,
             width,
             height,
             needs_render: true, // fresh texture, needs first render
             device_lost,
-            texture_size_bytes,
         }
     }
 
@@ -153,7 +186,7 @@ impl RenderContext {
         // 共享的 device-lost 回调（同一 device 只注册一次，见 `DEVICE_LOST`）。
         let device_lost = shared_device_lost(device);
 
-        let (texture, view, texture_id, texture_size_bytes) = Self::create_target(
+        let front = Self::create_target(
             device,
             &mut wgpu_state.renderer.write(),
             format,
@@ -163,14 +196,13 @@ impl RenderContext {
 
         Self {
             wgpu_state,
-            texture,
-            view,
-            texture_id,
+            front,
+            back: None,
+            target_generation: 1,
             width,
             height,
             needs_render: true,
             device_lost,
-            texture_size_bytes,
         }
     }
 
@@ -186,7 +218,7 @@ impl RenderContext {
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView, egui::TextureId, u64) {
+    ) -> RenderTarget {
         yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Gpu, || {
             // GPU 纹理尺寸硬上限（如 8192）：超限 create_texture 校验失败会 panic。
             // 视口纹理超限时降级为上限尺寸（内容完整显示，仅分辨率降低）。
@@ -228,7 +260,12 @@ impl RenderContext {
             let texture_id =
                 egui_renderer.register_native_texture(device, &view, wgpu::FilterMode::Nearest);
             yinhe_memtrace::add_gpu_resource(size_bytes);
-            (texture, view, texture_id, size_bytes)
+            RenderTarget {
+                texture,
+                view,
+                texture_id,
+                size_bytes,
+            }
         })
     }
 
@@ -243,21 +280,23 @@ impl RenderContext {
             let format = self.wgpu_state.target_format;
             let device = &self.wgpu_state.device;
             let mut egui_renderer = self.wgpu_state.renderer.write();
-            egui_renderer.free_texture(&self.texture_id);
+            egui_renderer.free_texture(&self.front.texture_id);
+            let mut old_size_bytes = self.front.size_bytes;
+            if let Some(back) = self.back.take() {
+                egui_renderer.free_texture(&back.texture_id);
+                old_size_bytes = old_size_bytes.saturating_add(back.size_bytes);
+            }
 
-            // The old texture is about to be dropped; subtract its tracked size
-            // before the new one is created.
-            yinhe_memtrace::sub_gpu_resource(self.texture_size_bytes);
+            // The old textures are about to be dropped; subtract their tracked
+            // size before the new one is created.
+            yinhe_memtrace::sub_gpu_resource(old_size_bytes);
 
-            let (texture, view, texture_id, texture_size_bytes) =
-                Self::create_target(device, &mut egui_renderer, format, width, height);
-            self.texture = texture;
-            self.view = view;
-            self.texture_id = texture_id;
-            self.texture_size_bytes = texture_size_bytes;
+            self.front = Self::create_target(device, &mut egui_renderer, format, width, height);
+            self.back = None;
             self.width = width;
             self.height = height;
             self.needs_render = true; // fresh texture, must re-render
+            self.target_generation = self.target_generation.wrapping_add(1);
         });
     }
 
@@ -288,8 +327,58 @@ impl RenderContext {
         (self.width, self.height)
     }
 
+    /// 目标代次：每次实际重建纹理（`recreate_target`）递增；尺寸未变和
+    /// front/back 交换不递增。
+    pub fn target_generation(&self) -> u64 {
+        self.target_generation
+    }
+
+    /// 确保 `back` 目标存在（按当前 `width`/`height`/格式创建并注册 egui 纹理，
+    /// 计入 memtrace），返回其视图的克隆。
+    ///
+    /// `device_lost` 时无法安全创建新纹理，回退返回当前 `front` 的视图克隆，
+    /// 调用方不应在设备丢失后使用该结果做渲染；此时 `swap_front_back` 也是 no-op。
+    pub fn ensure_back_view(&mut self) -> wgpu::TextureView {
+        if self.device_lost.load(Ordering::Relaxed) {
+            return self.front.view.clone();
+        }
+        if let Some(back) = &self.back {
+            return back.view.clone();
+        }
+
+        let format = self.wgpu_state.target_format;
+        let device = &self.wgpu_state.device;
+        let mut egui_renderer = self.wgpu_state.renderer.write();
+        let back = Self::create_target(device, &mut egui_renderer, format, self.width, self.height);
+        let view = back.view.clone();
+        self.back = Some(back);
+        view
+    }
+
+    /// 确保 `back` 存在后交换 `front`/`back`（纹理、view、texture_id、size_bytes
+    /// 全部交换）。`device_lost` 或无 `back` 时 no-op。
+    ///
+    /// swap 不改变 `target_generation`（两个目标同尺寸、同格式），也不改变
+    /// `needs_render`，由调用方决定交换后的缓冲是否需要重新渲染。
+    ///
+    /// 注意：任何持有 `preview_view()` 克隆的外部线程（例如 `render_thread`）
+    /// 必须在 swap 后重新获取并更新目标，否则会继续写入旧的 front 纹理。
+    pub fn swap_front_back(&mut self) {
+        if self.device_lost.load(Ordering::Relaxed) {
+            return;
+        }
+        self.ensure_back_view();
+        if self.device_lost.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(next_front) = self.back.take() else {
+            return;
+        };
+        self.back = Some(std::mem::replace(&mut self.front, next_front));
+    }
+
     pub fn preview_texture_id(&self) -> egui::TextureId {
-        self.texture_id
+        self.front.texture_id
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -317,8 +406,12 @@ impl RenderContext {
         }
     }
 
+    /// 当前 `front` 目标的视图。
+    ///
+    /// 外部渲染线程若持有该视图的克隆，必须在 `swap_front_back` 后重新获取
+    /// 并更新目标。
     pub fn preview_view(&self) -> &wgpu::TextureView {
-        &self.view
+        &self.front.view
     }
 
     /// Render to the offscreen texture and paint it into egui.
@@ -352,10 +445,7 @@ impl RenderContext {
             return;
         }
 
-        let uv_max = egui::pos2(
-            (width as f32 / self.width as f32).min(1.0),
-            (height as f32 / self.height as f32).min(1.0),
-        );
+        let uv_max = preview_uv_max(width, height, self.width, self.height);
 
         let do_render = self.needs_render || content_changed;
 
@@ -369,9 +459,8 @@ impl RenderContext {
             self.needs_render = false;
         }
 
-        let texture_id = self.preview_texture_id();
         painter.image(
-            texture_id,
+            self.preview_texture_id(),
             rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), uv_max),
             egui::Color32::WHITE,
@@ -389,16 +478,27 @@ impl RenderContext {
         painter: &egui::Painter,
         rect: egui::Rect,
     ) {
-        let uv_max = egui::pos2(
-            (width as f32 / self.width as f32).min(1.0),
-            (height as f32 / self.height as f32).min(1.0),
-        );
+        let uv_max = preview_uv_max(width, height, self.width, self.height);
+        let uv_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), uv_max);
+        self.paint_front_placed(painter, painter.clip_rect(), rect, uv_rect);
+    }
 
-        let texture_id = self.preview_texture_id();
-        painter.image(
-            texture_id,
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), uv_max),
+    /// 在当前 `front` 上按指定目标矩形和 UV 矩形绘制，并裁剪到 `clip_rect`。
+    ///
+    /// `uv_rect` 可为完整或部分 UV（如 `0..uv_max`），由调用方决定；实际裁剪
+    /// 区域为 `clip_rect` 与 `painter.clip_rect()` 的交集。
+    pub fn paint_front_placed(
+        &self,
+        painter: &egui::Painter,
+        clip_rect: egui::Rect,
+        dest_rect: egui::Rect,
+        uv_rect: egui::Rect,
+    ) {
+        let clip_rect = clip_rect.intersect(painter.clip_rect());
+        painter.with_clip_rect(clip_rect).image(
+            self.preview_texture_id(),
+            dest_rect,
+            uv_rect,
             egui::Color32::WHITE,
         );
     }
@@ -442,5 +542,23 @@ mod tests {
     fn texture_byte_size_rg16() {
         let size = texture_byte_size(wgpu::TextureFormat::Rg16Float, 100, 100, 1);
         assert_eq!(size, 100 * 100 * 4);
+    }
+
+    #[test]
+    fn axis_uv_max_edges() {
+        assert_eq!(axis_uv_max(50, 100), 0.5);
+        assert_eq!(axis_uv_max(100, 100), 1.0);
+        assert_eq!(axis_uv_max(200, 100), 1.0);
+        assert_eq!(axis_uv_max(0, 100), 0.0);
+        assert_eq!(axis_uv_max(0, 0), 1.0);
+        assert_eq!(axis_uv_max(100, 0), 1.0);
+    }
+
+    #[test]
+    fn preview_uv_max_matches_legacy_formula() {
+        let max = preview_uv_max(50, 200, 100, 100);
+        assert_eq!(max, egui::pos2(0.5, 1.0));
+        let full = preview_uv_max(100, 100, 100, 100);
+        assert_eq!(full, egui::pos2(1.0, 1.0));
     }
 }

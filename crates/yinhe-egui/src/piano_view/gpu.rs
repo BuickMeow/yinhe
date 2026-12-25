@@ -11,6 +11,15 @@ use yinhe_core::YinModel;
 use yinhe_types::{HiddenFilter, KEY_COUNT, PianoRollView};
 
 use super::gpu_upload;
+use super::progressive::{ContentSignature, FrameRequest, PaintPlan, ProgressiveState};
+
+/// GPU 准备阶段的输出：含覆盖层本帧的绘制计划。
+pub(crate) struct GpuPrepared {
+    pub cull_ready: bool,
+    pub theme: yinhe_theme::GpuTheme,
+    pub paint: PaintPlan,
+    pub repaint: bool,
+}
 
 /// 构建 PR ghost 层实例：拖拽/铅笔预览 + 右键擦除预览 + 力度悬停高亮。
 ///
@@ -62,8 +71,8 @@ fn build_pr_ghost_layer(
 pub(crate) fn upload_and_prepare(
     pianoroll: &mut yinhe_wgpu::InstanceRenderer,
     note_cache: &mut yinhe_wgpu::NoteLayerCache,
-    // 兼容任务要求的 `render_ctx` 形参（本段不直接使用，仅透传占位）。
-    _render_ctx: &mut crate::render_context::RenderContext,
+    render_ctx: &mut crate::render_context::RenderContext,
+    progressive: &mut ProgressiveState,
     render_thread: Option<&yinhe_wgpu::RenderThreadHandle>,
     view: &PianoRollView,
     midi: Option<&dyn yinhe_types::NoteSource>,
@@ -75,6 +84,7 @@ pub(crate) fn upload_and_prepare(
     hidden_notes: &dyn HiddenFilter,
     track_colors: &[[f32; 4]],
     revision: u64,
+    doc_id: u64,
     note_revisions: &[u64; KEY_COUNT],
     pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
     upload_sync: &mut gpu_upload::UploadSyncState,
@@ -90,6 +100,8 @@ pub(crate) fn upload_and_prepare(
     exclude_mask: u32,
     w: u32,
     h: u32,
+    pw: u32,
+    ph: u32,
     min_border_width: f32,
     note_outline: bool,
     velocity_fill_mode: u32,
@@ -100,7 +112,7 @@ pub(crate) fn upload_and_prepare(
     note_label_atlas: Option<Arc<yinhe_wgpu::NoteLabelAtlas>>,
     perf_on: bool,
     t_prepare_end: &mut Option<Instant>,
-) -> (bool, yinhe_theme::GpuTheme) {
+) -> GpuPrepared {
     // 当前编辑轨必须置顶：track_selected 可能为空（例如只切了主音轨），
     // 渲染排序用集合额外并入主音轨，不改文档里的真实选择集。
     let mut z_selected = track_selected.clone();
@@ -114,6 +126,7 @@ pub(crate) fn upload_and_prepare(
     // 与 GPU cull 无关（AM 面板无论哪条路径都可能走摘要），放在 cull 分支外。
     // track_visible hash 每帧只算一次，AM 摘要与下方 GPU 上传共用。
     let tv_hash = yinhe_wgpu::hash_bools(track_visible);
+    let hidden_hash = yinhe_wgpu::hash_hidden(hidden_notes);
     if need_velocity_summary && midi_arc.is_some() {
         let ppu = view.base.pixels_per_tick;
         let (tick_lo, tick_hi) = view.visible_tick_range(w as f32);
@@ -144,7 +157,7 @@ pub(crate) fn upload_and_prepare(
             track_selected: &z_selected,
             hidden_notes,
             tv_hash,
-            hidden_hash: yinhe_wgpu::hash_hidden(hidden_notes),
+            hidden_hash,
             sync: upload_sync,
             cancel: None,
             pending_note_deltas: Some(pending_note_deltas),
@@ -182,6 +195,8 @@ pub(crate) fn upload_and_prepare(
         && !(lod_enabled
             && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick as f32).is_some());
 
+    let mut paint = PaintPlan::LegacyDraw;
+    let mut repaint = false;
     if cull_ready {
         // GPU cull path: upload ghost layer (GPU cull handles notes)
         let mut job = yinhe_wgpu::build_render_job(
@@ -215,8 +230,108 @@ pub(crate) fn upload_and_prepare(
                 velocity_hover,
             );
         });
-    } else if let Some(rt) = render_thread {
+
+        // 数据层指纹：只包含会改变音符几何/显隐的数据；幽灵预览、选区高亮、
+        // 轨道配色等样式变化只进完整指纹，不使旧几何立即失效。
+        let mut data = ContentSignature::new();
+        data.u64(doc_id);
+        data.u64(revision);
+        for &r in note_revisions {
+            data.u64(r);
+        }
+        data.u64(tv_hash);
+        data.u64(hidden_hash);
+        data.bool(lod_enabled);
+        let data_sig = data.finish();
+
+        // 内容指纹：除视口平移/缩放外，一切会改变纹理像素的输入都必须进入，
+        // 确保内容变化时不会把旧画面当预览贴在当前视口上。
+        let mut sig = ContentSignature::new();
+        sig.u64(doc_id);
+        sig.u64(revision);
+        for &r in note_revisions {
+            sig.u64(r);
+        }
+        sig.u64(tv_hash);
+        sig.u64(hidden_hash);
+        sig.u64(selected.state_hash());
+        let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
+        z_sorted.sort_unstable();
+        sig.u64(z_sorted.len() as u64);
+        for t in z_sorted {
+            sig.u32(u32::from(t));
+        }
+        sig.u64(track_colors.len() as u64);
+        for color in track_colors {
+            for &c in color {
+                sig.f32(c);
+            }
+        }
+        sig.u32(exclude_mask);
+        sig.u64(exclude_table.len() as u64);
+        for pair in exclude_table {
+            sig.u32(pair[0]);
+            sig.u32(pair[1]);
+        }
+        for rect in &job.selection.rects {
+            for &v in rect {
+                sig.u32(v);
+            }
+        }
+        sig.bool(lod_enabled);
+        sig.uniforms_content(&job.uniforms);
+        sig.u64(
+            note_label_atlas
+                .as_ref()
+                .map(|a| Arc::as_ptr(a) as usize as u64)
+                .unwrap_or(0),
+        );
+        sig.u64(ghost_notes.len() as u64);
+        for &(s, e, k, t, v) in ghost_notes {
+            sig.u32(s);
+            sig.u32(e);
+            sig.u32(u32::from(k));
+            sig.u32(u32::from(t));
+            sig.u32(u32::from(v));
+        }
+        sig.bool(ghost_selected);
+        sig.u64(erase_preview.len() as u64);
+        for &(s, e, k, t) in erase_preview {
+            sig.u32(s);
+            sig.u32(e);
+            sig.u32(u32::from(k));
+            sig.u32(u32::from(t));
+        }
+        if let Some(h) = velocity_hover {
+            sig.bool(true);
+            sig.u32(h.id);
+            sig.u32(u32::from(h.track));
+            sig.u32(u32::from(h.key));
+            sig.u32(h.start_tick);
+            sig.u32(h.end_tick);
+            sig.u32(u32::from(h.velocity));
+        } else {
+            sig.bool(false);
+        }
+        let out = progressive.frame(FrameRequest {
+            render_ctx,
+            renderer: pianoroll,
+            uniforms: &job.uniforms,
+            content_sig: sig.finish(),
+            data_sig,
+            requested_physical: (pw, ph),
+            lod_enabled,
+        });
+        paint = out.paint;
+        repaint = out.repaint;
+    } else {
+        progressive.invalidate_texture();
+    }
+
+    if !cull_ready && let Some(rt) = render_thread {
         // Async path (no cull): build instances on this thread, send to render thread
+        let (aw, ah) = render_ctx.actual_size();
+        rt.update_target(render_ctx.preview_view().clone(), aw, ah);
         let mut job = yinhe_wgpu::build_render_job(
             w,
             h,
@@ -244,7 +359,7 @@ pub(crate) fn upload_and_prepare(
                 track_visible,
                 track_selected: &z_selected,
                 hidden_notes,
-                hidden_hash: yinhe_wgpu::hash_hidden(hidden_notes),
+                hidden_hash,
                 selection: Some(selected),
                 note_revisions,
                 lod_enabled,
@@ -297,5 +412,10 @@ pub(crate) fn upload_and_prepare(
     // ── Perf probe (only when YIN_PERF=1) ──
     *t_prepare_end = if perf_on { Some(Instant::now()) } else { None };
 
-    (cull_ready, theme)
+    GpuPrepared {
+        cull_ready,
+        theme,
+        paint,
+        repaint,
+    }
 }

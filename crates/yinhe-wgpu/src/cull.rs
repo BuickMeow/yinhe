@@ -11,6 +11,7 @@
 //! - `tests.rs`：集成测试（headless wgpu device）。
 
 mod bucket;
+mod progressive;
 mod raw;
 mod shared;
 mod state;
@@ -24,6 +25,9 @@ pub(crate) mod tests;
 mod bench;
 
 pub(crate) use bucket::KeyBucketIndex;
+pub use progressive::{
+    KeyChunkRange, ProgressiveCursor, ProgressiveLayer, ProgressivePhase, ProgressiveWork,
+};
 pub(crate) use state::CullState;
 pub use state::{GpuEditStats, IncrementalKeyEdit};
 

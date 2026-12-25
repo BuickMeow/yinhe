@@ -110,6 +110,20 @@ impl RawLayer {
         self.frame_chunk_counts[key_index(key)]
     }
 
+    /// 该 key 在 tick 范围 `[tick_start, tick_end]` 内可见的 chunk 范围
+    /// `[c_lo, c_hi)`；无可见 chunk 返回 None。
+    pub(crate) fn visible_chunk_range(
+        &self,
+        key: u8,
+        tick_start: u32,
+        tick_end: u32,
+    ) -> Option<(u32, u32)> {
+        self.bucket_indexes
+            .get(key as usize)?
+            .as_ref()?
+            .visible_chunk_range(tick_start, tick_end)
+    }
+
     pub(crate) fn draw_args_cpu(&self, key: impl TryInto<usize>) -> &[(u32, u32)] {
         &self.per_key_draw_args_cpu[key_index(key)]
     }

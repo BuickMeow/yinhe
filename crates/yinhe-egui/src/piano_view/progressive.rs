@@ -1,0 +1,1042 @@
+//! PR GPU Cull 渐进式渲染调度（实验原型）。
+//!
+//! 目标：把「实时交互」放在「完整渲染」之前。当前实现聚焦 GPU Cull 路径：
+//! - 双缓冲离屏纹理：前缓冲始终展示一张完整、可用的画面；后缓冲逐步补全原始层。
+//! - 视图变化/数据变化时先画最轻的已就绪摘要概览，再按帧预算分批补全原始音符。
+//! - 同一时刻最多只允许一个渐进提交在 GPU 在途；忙时复用前缓冲做平移/缩放，
+//!   避免一次性提交大任务把呈现队列堵死。
+//! - 只在「视口或内容变化」时工作；纯平移/缩放不会重新上传音符数据。
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use yinhe_wgpu::{SUMMARY_BLOCK_TICKS, Uniforms};
+
+use crate::render_context::RenderContext;
+
+/// 60 Hz 帧预算（纳秒）。
+const FRAME_BUDGET_NS: u64 = 16_667_000;
+/// 预留给 egui 合成与呈现的安全时间（纳秒）。
+const PRESENT_RESERVE_NS: u64 = 4_000_000;
+/// 首次保守的候选 chunk 数（1 chunk = 256 个候选音符）；随后完全按实测 GPU
+/// 完成耗时自适应，不是固定的数据规模阈值。
+const INITIAL_CHUNK_BUDGET: f64 = 256.0;
+/// 预算控制器的上下限，仅用于避免单帧估计跳变造成极端提交。
+const MIN_CHUNK_BUDGET: f64 = 1.0;
+const MAX_CHUNK_BUDGET: f64 = 1_000_000.0;
+
+/// 当前帧由 GPU Cull 路径返回给覆盖层的绘制计划。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PaintPlan {
+    /// 沿用旧路径：由覆盖层调用 `RenderContext::paint` 同步绘制并显示。
+    LegacyDraw,
+    /// 前缓冲与当前视口/内容完全一致，直接显示。
+    Exact,
+    /// 前缓冲来自兼容的旧视口，按平移/缩放结果临时贴合当前视口显示。
+    Placed(TexturePlacement),
+    /// 没有可用内容（切换文档/内容失效且 GPU 仍忙）：本帧不画旧内容。
+    Blank,
+}
+
+/// 旧纹理逻辑矩形到当前内容区局部坐标的仿射变换（轴对齐）。
+///
+/// 坐标单位为 egui 逻辑点，原点为内容区左上角。音符在两组视图参数下都是
+/// 时间与音高的线性函数，因此平移、缩放视口时旧画面可以临时精确贴合。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TexturePlacement {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub size_x: f32,
+    pub size_y: f32,
+    pub uv_max_x: f32,
+    pub uv_max_y: f32,
+}
+
+impl TexturePlacement {
+    pub(crate) fn paint(
+        &self,
+        render_ctx: &RenderContext,
+        painter: &egui::Painter,
+        content_rect: egui::Rect,
+    ) {
+        let dest = egui::Rect::from_min_size(
+            content_rect.min + egui::vec2(self.min_x, self.min_y),
+            egui::vec2(self.size_x, self.size_y),
+        );
+        let uv = egui::Rect::from_min_max(
+            egui::pos2(0.0, 0.0),
+            egui::pos2(self.uv_max_x, self.uv_max_y),
+        );
+        render_ctx.paint_front_placed(painter, content_rect, dest, uv);
+    }
+}
+
+/// 影响一张纹理像素映射的视口参数（来自 GPU uniforms）。
+#[derive(Clone, Copy, Debug)]
+struct ViewParams {
+    width: f32,
+    height: f32,
+    scroll_x: f32,
+    scroll_y: f32,
+    pixels_per_tick: f32,
+    key_height: f32,
+    keyboard_width: f32,
+    tick_origin: u32,
+    orientation: u32,
+    mode: u32,
+    key_count: u32,
+    key_offset: u32,
+    row_count: u32,
+    layout_hash: u32,
+}
+
+impl ViewParams {
+    fn from_uniforms(u: &Uniforms) -> Self {
+        Self {
+            width: u.width,
+            height: u.height,
+            scroll_x: u.scroll_x,
+            scroll_y: u.scroll_y,
+            pixels_per_tick: u.pixels_per_tick,
+            key_height: u.key_height,
+            keyboard_width: u.keyboard_width,
+            tick_origin: u.tick_origin,
+            orientation: u.orientation,
+            mode: u.mode,
+            key_count: u.key_count,
+            key_offset: u.key_offset,
+            row_count: u.row_count,
+            layout_hash: u.layout_hash,
+        }
+    }
+
+    fn bits_eq(&self, o: &Self) -> bool {
+        self.width.to_bits() == o.width.to_bits()
+            && self.height.to_bits() == o.height.to_bits()
+            && self.scroll_x.to_bits() == o.scroll_x.to_bits()
+            && self.scroll_y.to_bits() == o.scroll_y.to_bits()
+            && self.pixels_per_tick.to_bits() == o.pixels_per_tick.to_bits()
+            && self.key_height.to_bits() == o.key_height.to_bits()
+            && self.keyboard_width.to_bits() == o.keyboard_width.to_bits()
+            && self.tick_origin == o.tick_origin
+            && self.orientation == o.orientation
+            && self.mode == o.mode
+            && self.key_count == o.key_count
+            && self.key_offset == o.key_offset
+            && self.row_count == o.row_count
+            && self.layout_hash == o.layout_hash
+    }
+
+    /// 平移/缩放旧纹理只在这组布局身份不变时才线性成立；音高布局折叠、横竖切换
+    /// 会改变行/轴的对应关系，必须重新渲染而不是硬套旧纹理。
+    fn transform_compatible(&self, o: &Self) -> bool {
+        self.orientation == o.orientation
+            && self.mode == o.mode
+            && self.key_count == o.key_count
+            && self.key_offset == o.key_offset
+            && self.row_count == o.row_count
+            && self.layout_hash == o.layout_hash
+            && self.pixels_per_tick.is_finite()
+            && o.pixels_per_tick.is_finite()
+            && self.pixels_per_tick > 0.0
+            && o.pixels_per_tick > 0.0
+            && self.key_height.is_finite()
+            && o.key_height.is_finite()
+            && self.key_height > 0.0
+            && o.key_height > 0.0
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && o.width.is_finite()
+            && o.height.is_finite()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SceneKey {
+    view: ViewParams,
+}
+
+impl SceneKey {
+    fn new(u: &Uniforms) -> Self {
+        Self {
+            view: ViewParams::from_uniforms(u),
+        }
+    }
+
+    fn eq_bits(&self, o: &Self) -> bool {
+        self.view.bits_eq(&o.view)
+    }
+}
+
+/// 计算旧纹理逻辑矩形到当前视口局部坐标的贴合变换。
+///
+/// `old_uv_max` 是旧纹理物理尺寸被设备上限裁剪后的有效 UV 范围。
+fn texture_placement(
+    old: &ViewParams,
+    new: &ViewParams,
+    old_uv_max: (f32, f32),
+) -> Option<TexturePlacement> {
+    if !old.transform_compatible(new) {
+        return None;
+    }
+    let (ax, bx, ay, by) = if old.orientation == 0 {
+        // 横向：时间沿 X，音高沿 Y。
+        let ax = f64::from(new.pixels_per_tick) / f64::from(old.pixels_per_tick);
+        let bx = f64::from(new.keyboard_width) * (1.0 - ax)
+            + (f64::from(old.tick_origin) - f64::from(new.tick_origin))
+                * f64::from(new.pixels_per_tick)
+            + f64::from(old.scroll_x) * ax
+            - f64::from(new.scroll_x);
+        let ay = f64::from(new.key_height) / f64::from(old.key_height);
+        let by = f64::from(old.scroll_y) * ay - f64::from(new.scroll_y);
+        (ax, bx, ay, by)
+    } else {
+        // 纵向：音高沿 X，时间沿 Y。
+        let ax = f64::from(new.key_height) / f64::from(old.key_height);
+        let bx = f64::from(old.scroll_x) * ax - f64::from(new.scroll_x);
+        let ay = f64::from(new.pixels_per_tick) / f64::from(old.pixels_per_tick);
+        let by = (f64::from(old.tick_origin) - f64::from(new.tick_origin))
+            * f64::from(new.pixels_per_tick)
+            + f64::from(old.scroll_y) * ay
+            - f64::from(new.scroll_y);
+        (ax, bx, ay, by)
+    };
+    let size_x = f64::from(old.width) * ax;
+    let size_y = f64::from(old.height) * ay;
+    if !ax.is_finite()
+        || !ay.is_finite()
+        || !bx.is_finite()
+        || !by.is_finite()
+        || !size_x.is_finite()
+        || !size_y.is_finite()
+        || ax <= 0.0
+        || ay <= 0.0
+    {
+        return None;
+    }
+    Some(TexturePlacement {
+        min_x: bx as f32,
+        min_y: by as f32,
+        size_x: size_x as f32,
+        size_y: size_y as f32,
+        uv_max_x: old_uv_max.0,
+        uv_max_y: old_uv_max.1,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderedQuality {
+    Raw,
+    Summary(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrontInfo {
+    content_sig: u64,
+    data_sig: u64,
+    scene: SceneKey,
+    quality: RenderedQuality,
+    uv_max: (f32, f32),
+}
+
+struct DetailFill {
+    content_sig: u64,
+    data_sig: u64,
+    scene: SceneKey,
+    uniforms: Uniforms,
+    work: yinhe_wgpu::ProgressiveWork,
+    cursor: yinhe_wgpu::ProgressiveCursor,
+    /// 存在选中轨道时先画全部未选中、再画全部选中，保持跨批选中置顶。
+    selected_phase: bool,
+    phase: yinhe_wgpu::ProgressivePhase,
+}
+
+struct InFlight {
+    done: Arc<AtomicBool>,
+    started: Instant,
+    chunks: u64,
+    update_budget: bool,
+}
+
+/// 每帧传给渐进调度器的输入。
+pub(crate) struct FrameRequest<'a> {
+    pub render_ctx: &'a mut RenderContext,
+    pub renderer: &'a mut yinhe_wgpu::InstanceRenderer,
+    pub uniforms: &'a Uniforms,
+    /// 完整内容指纹（含选区/幽灵/配色等所有像素输入）。
+    pub content_sig: u64,
+    /// 数据层指纹（文档/音符修订/显隐）；只有它变化才会让旧音符几何失效。
+    /// 仅幽灵预览、选区高亮等样式变化时，旧画面仍可作为等待 GPU 时的一帧预览。
+    pub data_sig: u64,
+    /// 请求的物理纹理尺寸（纹理被设备上限裁剪前）。
+    pub requested_physical: (u32, u32),
+    pub lod_enabled: bool,
+}
+
+/// 每帧调度结果。
+pub(crate) struct FrameOutput {
+    pub paint: PaintPlan,
+    pub repaint: bool,
+}
+
+/// 内容指纹累加器：用于区分「视口变化」与「数据/样式变化」。
+pub(crate) struct ContentSignature(u64);
+
+impl ContentSignature {
+    pub(crate) fn new() -> Self {
+        // FNV-1a 64 初值；跨帧稳定即可，不需要密码学强度。
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        for b in v.to_le_bytes() {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    pub(crate) fn u64(&mut self, v: u64) {
+        self.write_u64(v);
+    }
+
+    pub(crate) fn u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    pub(crate) fn bool(&mut self, v: bool) {
+        self.write_u64(u64::from(v));
+    }
+
+    pub(crate) fn f32(&mut self, v: f32) {
+        self.write_u64(u64::from(v.to_bits()));
+    }
+
+    pub(crate) fn f32_slice(&mut self, values: &[f32]) {
+        self.write_u64(values.len() as u64);
+        for &v in values {
+            self.f32(v);
+        }
+    }
+
+    /// 把影响音符外观/数据的 uniform 字段写进指纹；视口变换字段（位置、缩放、
+    /// 尺寸、滚动、原点）由 SceneKey 单独处理，不混入内容指纹。
+    pub(crate) fn uniforms_content(&mut self, u: &Uniforms) {
+        self.u32(u.mode);
+        self.f32(u.min_border_width);
+        self.u32(u.track_count);
+        self.u32(u.sel_rect_count);
+        self.u32(u.note_outline);
+        self.f32(u.lane_height);
+        self.f32(u.value_zoom);
+        self.f32(u.value_scroll);
+        self.u32(u.filter_key);
+        self.u32(u.filter_track);
+        self.u32(u.filter_velocity);
+        self.u32(u.filter_gate_lo);
+        self.u32(u.filter_gate_hi);
+        self.u32(u.filter_flags);
+        self.u32(u.exclude_mask);
+        self.u32(u.dark_theme);
+        self.f32(u.ghost_dx);
+        self.f32(u.ghost_dy);
+        self.u32(u.key_count);
+        self.u32(u.key_offset);
+        self.u32(u.row_count);
+        self.u32(u.layout_hash);
+        self.u32(u.note_label_enabled);
+        self.u32(u.velocity_fill_mode);
+        self.f32(u.velocity_marker_radius);
+        self.f32(u.velocity_line_width);
+        self.f32(u.unfilled_factor);
+        for row in u.row_map {
+            for v in row {
+                self.u32(v);
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+/// 渐进式 GPU Cull 调度器（随 PR 渲染宿主常驻）。
+pub(crate) struct ProgressiveState {
+    front: Option<FrontInfo>,
+    detail: Option<DetailFill>,
+    in_flight: Option<InFlight>,
+    chunk_budget: f64,
+    target_generation: u64,
+    prev_scene: Option<SceneKey>,
+    last_frame_start: Option<Instant>,
+    #[cfg(test)]
+    budget_updates: Vec<(u64, u64, u64)>,
+}
+
+impl Default for ProgressiveState {
+    fn default() -> Self {
+        Self {
+            front: None,
+            detail: None,
+            in_flight: None,
+            chunk_budget: INITIAL_CHUNK_BUDGET,
+            target_generation: 0,
+            prev_scene: None,
+            last_frame_start: None,
+            #[cfg(test)]
+            budget_updates: Vec::new(),
+        }
+    }
+}
+
+impl ProgressiveState {
+    pub(crate) fn reset(&mut self) {
+        let start = self.last_frame_start;
+        *self = Self::default();
+        self.last_frame_start = start;
+    }
+
+    /// 纹理被其它渲染路径（CPU/render_thread）改写后调用，丢弃旧快照。
+    /// 保留预算估计，避免切换路径时重新学一遍。
+    pub(crate) fn invalidate_texture(&mut self) {
+        self.front = None;
+        self.detail = None;
+        self.in_flight = None;
+        self.prev_scene = None;
+    }
+
+    /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
+    pub(crate) fn frame(&mut self, req: FrameRequest<'_>) -> FrameOutput {
+        // 先轮询设备，让完成回调推进；只在 GPU Cull 间接绘制路径启用。
+        let now = Instant::now();
+        let frame_gap = self
+            .last_frame_start
+            .map(|last| now.saturating_duration_since(last));
+        self.last_frame_start = Some(now);
+        let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
+        self.finish_in_flight(frame_gap);
+
+        if !req.renderer.supports_progressive_batches() {
+            self.invalidate_texture();
+            return FrameOutput {
+                paint: PaintPlan::LegacyDraw,
+                repaint: false,
+            };
+        }
+
+        let target_generation = req.render_ctx.target_generation();
+        if self.target_generation != target_generation {
+            self.target_generation = target_generation;
+            self.front = None;
+            self.detail = None;
+            self.prev_scene = None;
+        }
+
+        let (actual_w, actual_h) = req.render_ctx.actual_size();
+        if actual_w == 0 || actual_h == 0 {
+            return FrameOutput {
+                paint: PaintPlan::Blank,
+                repaint: false,
+            };
+        }
+        let uv_max = (
+            (req.requested_physical.0 as f32 / actual_w as f32).min(1.0),
+            (req.requested_physical.1 as f32 / actual_h as f32).min(1.0),
+        );
+
+        let scene = SceneKey::new(req.uniforms);
+        let motion = self.prev_scene.is_some_and(|p| !p.eq_bits(&scene));
+        self.prev_scene = Some(scene);
+
+        // 数据变化（编辑/显隐/切文档/LOD 开关）后旧音符几何立即失效，绝不允许
+        // 把旧内容贴到新视口上；只有幽灵/选区等样式变化时保留旧画面作忙时兜底。
+        if self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.content_sig != req.content_sig && f.data_sig != req.data_sig)
+        {
+            self.front = None;
+        }
+        if self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.content_sig != req.content_sig)
+        {
+            self.detail = None;
+        }
+        if self.detail.as_ref().is_some_and(|d| {
+            d.content_sig != req.content_sig
+                || d.data_sig != req.data_sig
+                || !d.scene.eq_bits(&scene)
+        }) {
+            self.detail = None;
+        }
+
+        let busy = self.in_flight.is_some();
+        let front_exact = self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.content_sig == req.content_sig && f.scene.eq_bits(&scene));
+        let on_plane = self.paint_for_current(req.data_sig, &scene, &req);
+
+        // 自然选择是摘要档：不需要原始层渐进填充，直接渲染该摘要档并缓存。
+        let natural_summary = natural_summary_level(req.renderer, req.uniforms, req.lod_enabled);
+        if let Some(level) = natural_summary {
+            self.detail = None;
+            if front_exact
+                && self
+                    .front
+                    .as_ref()
+                    .is_some_and(|f| f.quality == RenderedQuality::Summary(level))
+            {
+                return self.output(PaintPlan::Exact, false);
+            }
+            if busy {
+                return self.output(on_plane, true);
+            }
+            return self.draw_full_to_front(req, scene, uv_max, true, level);
+        }
+
+        // 自然选择是原始层。
+        if front_exact
+            && self.detail.is_none()
+            && self
+                .front
+                .as_ref()
+                .is_some_and(|f| f.quality == RenderedQuality::Raw)
+        {
+            return self.output(PaintPlan::Exact, false);
+        }
+
+        // 正在分批补全当前视口的原始层：推进一批。
+        if self.detail.is_some() {
+            if busy {
+                // GPU 上还有一批没完成：先展示概览/可贴合的旧画面，不排队堆 GPU 工作。
+                return self.output(on_plane, true);
+            }
+            return self.advance_detail(req, scene, uv_max);
+        }
+
+        // 没有任何可用的当前画面：先判断原始层工作量，决定直接画还是概览+分批。
+        let raw_work = req
+            .renderer
+            .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
+        let raw_fits = raw_work.total_chunks == 0
+            || (raw_work.total_chunks as f64) <= self.chunk_budget
+            || !req.lod_enabled
+            || !req.renderer.summary_ready();
+
+        if raw_fits {
+            if busy {
+                return self.output(on_plane, true);
+            }
+            // 原始层本身在预算内，或没有可用的摘要概览：沿用整帧绘制。
+            return self.draw_full_to_front(req, scene, uv_max, false, 0);
+        }
+
+        // 昂贵原始层：先画一张预算允许的摘要概览，再在后台纹理上分批补全。
+        let overview_level = req
+            .renderer
+            .pick_progressive_overview_level(req.uniforms, self.budget_chunks());
+        let Some(level) = overview_level else {
+            if busy {
+                return self.output(on_plane, true);
+            }
+            return self.draw_full_to_front(req, scene, uv_max, false, 0);
+        };
+
+        if motion && !front_exact {
+            let overview_work = req.renderer.progressive_visible_work(
+                yinhe_wgpu::ProgressiveLayer::Summary(level),
+                req.uniforms,
+            );
+            // 连最粗概览都超出预算且旧画面可贴合：先用旧画面跟手滑动，等停下再补概览。
+            if (overview_work.total_chunks as f64) > self.chunk_budget
+                && matches!(on_plane, PaintPlan::Placed(_))
+            {
+                return self.output(on_plane, true);
+            }
+        }
+
+        if busy {
+            return self.output(on_plane, true);
+        }
+        self.start_overview_and_detail(req, scene, uv_max, level, raw_work, motion)
+    }
+
+    fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
+        FrameOutput { paint, repaint }
+    }
+
+    fn budget_chunks(&self) -> u64 {
+        self.chunk_budget
+            .round()
+            .clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET) as u64
+    }
+
+    fn paint_for_current(
+        &self,
+        data_sig: u64,
+        scene: &SceneKey,
+        req: &FrameRequest<'_>,
+    ) -> PaintPlan {
+        let Some(front) = self.front else {
+            return PaintPlan::Blank;
+        };
+        // 数据层失效时绝不显示旧几何；只有样式指纹不同的旧画面可作为过渡。
+        if front.data_sig != data_sig {
+            return PaintPlan::Blank;
+        }
+        if front.scene.eq_bits(scene) {
+            return PaintPlan::Exact;
+        }
+        let current = ViewParams::from_uniforms(req.uniforms);
+        match texture_placement(&front.scene.view, &current, front.uv_max) {
+            Some(p) => PaintPlan::Placed(p),
+            None => PaintPlan::Blank,
+        }
+    }
+
+    /// 消费已完成回调、更新帧预算。只用一个在途提交，保证 GPU 队列不积累。
+    fn finish_in_flight(&mut self, frame_gap: Option<Duration>) {
+        let Some(f) = self.in_flight.as_ref() else {
+            return;
+        };
+        if !f.done.load(Ordering::Acquire) {
+            return;
+        }
+        // 回调在 device.poll 时触发，不能用它的触发时刻精确当 GPU 耗时；
+        // 改用「提交到本帧的墙钟间隔」与「帧间隔是否仍接近 60Hz」共同判断。
+        let elapsed = f.started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let gap = frame_gap
+            .map(|g| g.as_nanos().min(u64::MAX as u128) as u64)
+            .unwrap_or(FRAME_BUDGET_NS);
+        let chunks = f.chunks;
+        let update = f.update_budget;
+        self.in_flight = None;
+        if update && elapsed > 0 && chunks > 0 {
+            self.update_budget(chunks, elapsed, gap);
+        }
+    }
+
+    fn update_budget(&mut self, chunks: u64, elapsed_ns: u64, frame_gap_ns: u64) {
+        let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
+        // 一帧内完成且帧间隔没有明显变长：还有余量，小步增加。
+        let frame_ok = frame_gap_ns <= FRAME_BUDGET_NS + FRAME_BUDGET_NS / 2;
+        let completed_within_gap = elapsed_ns <= frame_gap_ns.saturating_add(1_000_000);
+        let span = elapsed_ns.max(frame_gap_ns).max(1);
+        let ratio = if frame_ok && completed_within_gap {
+            // 保守放大：一次最多 +25%，避免把下一个批次推到掉帧区。
+            1.25
+        } else {
+            (target_ns as f64 / span as f64).clamp(0.25, 1.0)
+        };
+        self.chunk_budget = (self.chunk_budget * ratio).clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
+        #[cfg(test)]
+        self.budget_updates.push((chunks, elapsed_ns, frame_gap_ns));
+    }
+
+    fn watch_submit(&mut self, render_ctx: &RenderContext, chunks: u64, update_budget: bool) {
+        let done = Arc::new(AtomicBool::new(false));
+        let done2 = Arc::clone(&done);
+        render_ctx
+            .queue()
+            .on_submitted_work_done(move || done2.store(true, Ordering::Release));
+        self.in_flight = Some(InFlight {
+            done,
+            started: Instant::now(),
+            chunks,
+            update_budget,
+        });
+    }
+
+    /// 把整帧画进前缓冲并记录快照。`force_summary` 为 Some 时使用指定摘要档；
+    /// 否则走渲染器自然选择（摘要或原始层）。
+    fn draw_full_to_front(
+        &mut self,
+        req: FrameRequest<'_>,
+        scene: SceneKey,
+        uv_max: (f32, f32),
+        force_summary: bool,
+        level: usize,
+    ) -> FrameOutput {
+        let (width, height) = req.render_ctx.actual_size();
+        let target = req.render_ctx.preview_view().clone();
+        let ok = if force_summary {
+            req.renderer
+                .draw_summary_forced(&target, width, height, level)
+        } else {
+            let mut enc =
+                req.render_ctx
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("progressive_full_frame"),
+                    });
+            req.renderer.draw(&mut enc, &target, width, height);
+            true
+        };
+        if !ok {
+            self.front = None;
+            self.detail = None;
+            return FrameOutput {
+                paint: PaintPlan::LegacyDraw,
+                repaint: false,
+            };
+        }
+        let quality = if force_summary {
+            RenderedQuality::Summary(level)
+        } else {
+            match req.renderer.lod_block() {
+                Some(block) => match SUMMARY_BLOCK_TICKS.iter().position(|&b| b == block) {
+                    Some(i) => RenderedQuality::Summary(i),
+                    None => RenderedQuality::Raw,
+                },
+                None => RenderedQuality::Raw,
+            }
+        };
+        self.front = Some(FrontInfo {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            quality,
+            uv_max,
+        });
+        self.detail = None;
+        let chunks = req
+            .renderer
+            .progressive_visible_work(
+                match quality {
+                    RenderedQuality::Raw => yinhe_wgpu::ProgressiveLayer::Raw,
+                    RenderedQuality::Summary(i) => yinhe_wgpu::ProgressiveLayer::Summary(i),
+                },
+                req.uniforms,
+            )
+            .total_chunks;
+        self.watch_submit(req.render_ctx, chunks, false);
+        self.output(PaintPlan::Exact, false)
+    }
+
+    fn start_overview_and_detail(
+        &mut self,
+        req: FrameRequest<'_>,
+        scene: SceneKey,
+        uv_max: (f32, f32),
+        level: usize,
+        raw_work: yinhe_wgpu::ProgressiveWork,
+        motion: bool,
+    ) -> FrameOutput {
+        let (width, height) = req.render_ctx.actual_size();
+        let back_view = req.render_ctx.ensure_back_view();
+        if !req
+            .renderer
+            .draw_summary_forced(&back_view, width, height, level)
+        {
+            return self.draw_full_to_front(req, scene, uv_max, false, 0);
+        }
+        req.render_ctx.swap_front_back();
+        self.front = Some(FrontInfo {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            quality: RenderedQuality::Summary(level),
+            uv_max,
+        });
+        self.detail = None;
+
+        if motion {
+            // 移动期间只维护概览；停下后再分批补全，避免每帧重启原始层进度。
+            let overview_chunks = raw_work.total_chunks.min(self.budget_chunks());
+            self.watch_submit(req.render_ctx, overview_chunks, false);
+            return self.output(PaintPlan::Exact, true);
+        }
+
+        // 把刚换到后缓冲的旧前缓冲清空并画静态层，作为原始层渐进补全目标。
+        let back_view = req.render_ctx.ensure_back_view();
+        req.renderer
+            .clear_progressive_target(&back_view, width, height);
+        let selected_phase = req.renderer.progressive_has_selected_tracks();
+        let phase = if selected_phase {
+            yinhe_wgpu::ProgressivePhase::UnselectedOnly
+        } else {
+            yinhe_wgpu::ProgressivePhase::Both
+        };
+        self.detail = Some(DetailFill {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            uniforms: *req.uniforms,
+            work: raw_work,
+            cursor: yinhe_wgpu::ProgressiveCursor::default(),
+            selected_phase,
+            phase,
+        });
+        // 概览 + 清屏提交都很轻，但同样登记完成回调，与后续批次共用在途闸门。
+        self.watch_submit(req.render_ctx, 0, false);
+        self.output(PaintPlan::Exact, true)
+    }
+
+    fn advance_detail(
+        &mut self,
+        req: FrameRequest<'_>,
+        scene: SceneKey,
+        uv_max: (f32, f32),
+    ) -> FrameOutput {
+        let (width, height) = req.render_ctx.actual_size();
+        let budget = self.budget_chunks();
+        let Some(detail) = self.detail.as_mut() else {
+            return self.output(PaintPlan::Blank, true);
+        };
+        let selected_phase = detail.selected_phase;
+        let phase = detail.phase;
+        let segments = detail.work.next_batch(&mut detail.cursor, budget);
+        let cursor_done = detail.cursor.is_finished(&detail.work);
+        let switch_to_selected =
+            cursor_done && selected_phase && phase == yinhe_wgpu::ProgressivePhase::UnselectedOnly;
+        let finish = cursor_done && !switch_to_selected;
+        let uniforms = detail.uniforms;
+        let content_sig = detail.content_sig;
+        let data_sig = detail.data_sig;
+        let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
+
+        let back_view = req.render_ctx.ensure_back_view();
+        let ok = req.renderer.render_progressive_batch_raw_phase(
+            &back_view, width, height, &uniforms, &segments, phase, finish,
+        );
+        if !ok {
+            self.detail = None;
+            return FrameOutput {
+                paint: PaintPlan::LegacyDraw,
+                repaint: false,
+            };
+        }
+        if finish {
+            req.render_ctx.swap_front_back();
+            self.front = Some(FrontInfo {
+                content_sig,
+                data_sig,
+                scene,
+                quality: RenderedQuality::Raw,
+                uv_max,
+            });
+            self.detail = None;
+            self.watch_submit(req.render_ctx, chunks, chunks > 0);
+            return self.output(PaintPlan::Exact, false);
+        }
+        if switch_to_selected && let Some(detail) = self.detail.as_mut() {
+            detail.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
+            detail.cursor = yinhe_wgpu::ProgressiveCursor::default();
+        }
+        self.watch_submit(req.render_ctx, chunks, chunks > 0);
+        let on_plane = self.paint_for_current(data_sig, &scene, &req);
+        self.output(on_plane, true)
+    }
+}
+
+fn natural_summary_level(
+    renderer: &yinhe_wgpu::InstanceRenderer,
+    uniforms: &Uniforms,
+    lod_enabled: bool,
+) -> Option<usize> {
+    if !lod_enabled {
+        return None;
+    }
+    let best = yinhe_wgpu::select_summary_level(uniforms.pixels_per_tick)?;
+    (best..SUMMARY_BLOCK_TICKS.len()).find(|&level| renderer.summary_level_ready(level))
+}
+
+/// 供 GPU 上传侧读取的视口参数（避免上层再计算一遍）。
+pub(crate) fn view_transform_compatible(old: &Uniforms, new: &Uniforms) -> bool {
+    ViewParams::from_uniforms(old).transform_compatible(&ViewParams::from_uniforms(new))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uniforms(
+        orientation: u32,
+        ppu: f32,
+        scroll_x: f32,
+        scroll_y: f32,
+        key_height: f32,
+        tick_origin: u32,
+    ) -> Uniforms {
+        Uniforms {
+            width: 800.0,
+            height: 600.0,
+            scroll_x,
+            scroll_y,
+            pixels_per_tick: ppu,
+            key_height,
+            keyboard_width: 60.0,
+            tick_origin,
+            orientation,
+            mode: 1,
+            key_count: 128,
+            key_offset: 0,
+            row_count: 128,
+            ..Default::default()
+        }
+    }
+
+    fn placement(old: &Uniforms, new: &Uniforms) -> TexturePlacement {
+        texture_placement(
+            &ViewParams::from_uniforms(old),
+            &ViewParams::from_uniforms(new),
+            (1.0, 1.0),
+        )
+        .expect("compatible layout")
+    }
+
+    #[test]
+    fn identity_view_maps_texture_to_itself() {
+        let u = uniforms(0, 0.1, 0.0, 120.0, 12.0, 0);
+        let p = placement(&u, &u);
+        assert!((p.min_x).abs() < 1e-4);
+        assert!((p.min_y).abs() < 1e-4);
+        assert!((p.size_x - 800.0).abs() < 1e-3);
+        assert!((p.size_y - 600.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn horizontal_pan_shifts_texture_without_rescaling() {
+        let old = uniforms(0, 0.1, 10.0, 120.0, 12.0, 0);
+        let new = uniforms(0, 0.1, 60.0, 120.0, 12.0, 0);
+        let p = placement(&old, &new);
+        // 视口右移 50px：旧内容向左贴 50px。
+        assert!((p.min_x + 50.0).abs() < 1e-3);
+        assert!((p.min_y).abs() < 1e-3);
+        assert!((p.size_x - 800.0).abs() < 1e-3);
+        assert!((p.size_y - 600.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn horizontal_zoom_scales_around_anchor_with_origin_switch() {
+        // 模拟 split_time_scroll 切换整数原点：old 0.1ppu/scroll 0 → new 0.2ppu/scroll 100
+        // 即新视口原点 tick=500、相对滚动 0，tick=0 的屏幕位置从 60 变到 -40。
+        let old = uniforms(0, 0.1, 0.0, 0.0, 12.0, 0);
+        let new = uniforms(0, 0.2, 0.0, 0.0, 12.0, 500);
+        let p = placement(&old, &new);
+        assert!((p.min_x - (-60.0 - 100.0)).abs() < 1e-2);
+        assert!((p.size_x - 1600.0).abs() < 1e-2);
+        // 新旧 y 映射均无偏移。
+        assert!(p.min_y.abs() < 1e-3);
+    }
+
+    #[test]
+    fn vertical_axes_swap_roles() {
+        let old = uniforms(1, 0.1, 20.0, 30.0, 12.0, 0);
+        let new = uniforms(1, 0.2, 44.0, 30.0, 18.0, 100);
+        let p = placement(&old, &new);
+        // pitch x：old.x = row*12-20；new.x = row*18-44 = 1.5*old.x + 1.5*20 - 44
+        assert!((p.min_x - (30.0 - 44.0)).abs() < 1e-3);
+        assert!((p.size_x - 1200.0).abs() < 1e-3);
+        // time y：old.y = tick*0.1 - 30；new.y = (tick-100)*0.2 - 30 = 2*old.y + 2*30 - 20 - 30
+        assert!((p.min_y - (60.0 - 20.0 - 30.0)).abs() < 1.0);
+        assert!((p.size_y - 1200.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn incompatible_layout_or_orientation_is_rejected() {
+        let old = uniforms(0, 0.1, 0.0, 0.0, 12.0, 0);
+        let mut vertical = old;
+        vertical.orientation = 1;
+        assert!(
+            texture_placement(
+                &ViewParams::from_uniforms(&old),
+                &ViewParams::from_uniforms(&vertical),
+                (1.0, 1.0)
+            )
+            .is_none()
+        );
+        let mut folded = old;
+        folded.layout_hash ^= 1;
+        assert!(
+            texture_placement(
+                &ViewParams::from_uniforms(&old),
+                &ViewParams::from_uniforms(&folded),
+                (1.0, 1.0)
+            )
+            .is_none()
+        );
+        let mut bad_ppu = old;
+        bad_ppu.pixels_per_tick = 0.0;
+        assert!(
+            texture_placement(
+                &ViewParams::from_uniforms(&old),
+                &ViewParams::from_uniforms(&bad_ppu),
+                (1.0, 1.0)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn budget_controller_grows_within_frame_and_shrinks_on_overrun() {
+        let mut state = ProgressiveState::default();
+        let start = state.chunk_budget;
+        // 一帧内完成、帧间隔正常：保守增长 25%。
+        state.update_budget(100, FRAME_BUDGET_NS, FRAME_BUDGET_NS);
+        assert!((state.chunk_budget - start * 1.25).abs() < 1.0);
+        // 远超一帧（200ms）才完成：按目标帧时间等比例收缩。
+        let before = state.chunk_budget;
+        let slow = FRAME_BUDGET_NS * 12;
+        state.update_budget(100, slow, slow);
+        assert!(state.chunk_budget < before);
+        // 收缩比例下限 0.25，避免单次离群样本把批次压到不可用。
+        assert!((state.chunk_budget - before * 0.25).abs() < 1.0);
+        assert_eq!(state.budget_updates.len(), 2);
+        // 被限制的比例不会让控制量降到 1 以下。
+        state.update_budget(100, u64::MAX / 2, u64::MAX / 2);
+        assert!(state.chunk_budget >= MIN_CHUNK_BUDGET);
+    }
+
+    #[test]
+    fn content_signature_changes_when_appearance_changes_but_not_on_pan() {
+        let base = uniforms(0, 0.1, 0.0, 100.0, 12.0, 0);
+        let mut a = ContentSignature::new();
+        a.uniforms_content(&base);
+        let mut b = ContentSignature::new();
+        let mut panned = base;
+        panned.scroll_x = 55.0;
+        panned.scroll_y = 210.0;
+        panned.pixels_per_tick = 0.25;
+        panned.tick_origin = 777;
+        b.uniforms_content(&panned);
+        let base_hash = a.finish();
+        assert_eq!(base_hash, b.finish(), "纯视口平移/缩放不改变内容指纹");
+
+        let mut c = ContentSignature::new();
+        let mut changed = base;
+        changed.note_outline = 1 - base.note_outline;
+        c.uniforms_content(&changed);
+        let mut d = ContentSignature::new();
+        d.uniforms_content(&base);
+        assert_ne!(d.finish(), c.finish());
+    }
+
+    #[test]
+    fn signature_accumulates_extra_content_fields() {
+        let mut a = ContentSignature::new();
+        a.u64(7);
+        a.f32_slice(&[1.0, 2.0, 3.0]);
+        let mut b = ContentSignature::new();
+        b.u64(7);
+        b.f32_slice(&[1.0, 2.0, 4.0]);
+        assert_ne!(a.finish(), b.finish());
+    }
+
+    #[test]
+    fn view_compatibility_ignores_window_size_but_keeps_layout_identity() {
+        let old = uniforms(0, 0.1, 0.0, 0.0, 12.0, 0);
+        let mut resized = old;
+        resized.width = 1024.0;
+        resized.height = 700.0;
+        assert!(view_transform_compatible(&old, &resized));
+        let mut swapped = old;
+        swapped.orientation = 1;
+        assert!(!view_transform_compatible(&old, &swapped));
+    }
+}

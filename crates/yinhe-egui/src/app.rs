@@ -308,6 +308,7 @@ impl App {
                 pr_cache: yinhe_wgpu::NoteLayerCache::new(2),
                 render_thread: None,
                 upload_sync: Default::default(),
+                pr_progressive: Default::default(),
 
                 arr_ctx: arr_render_ctx,
                 arr_renderer: yinhe_wgpu::InstanceRenderer::new(device, queue, format),

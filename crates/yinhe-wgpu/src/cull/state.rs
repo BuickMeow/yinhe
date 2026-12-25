@@ -10,6 +10,7 @@ use crate::resource::GpuBudgetError;
 mod dispatch;
 mod draw;
 pub(crate) mod edit;
+mod progressive;
 use crate::vertex::{NoteInstance, Uniforms};
 pub use edit::{GpuEditStats, IncrementalKeyEdit};
 

@@ -20,7 +20,7 @@ use yinhe_types::KEY_COUNT;
 use crate::automation::{
     VelocityRequest, VelocitySnapshot, VelocitySummaryManager, VelocityViewWindow,
 };
-use crate::cull::CullState;
+use crate::cull::{CullState, KeyChunkRange, ProgressiveLayer, ProgressivePhase, ProgressiveWork};
 use crate::layer::{AnyLayer, LayerKind};
 use crate::pipeline::RenderPipelineState;
 use crate::resource::TrackedBuffer;
@@ -1092,6 +1092,262 @@ impl InstanceRenderer {
             .unwrap_or(hi)
             .min(last);
         (pad_lo, pad_hi)
+    }
+
+    /// 当前设备/路径是否支持渐进分批绘制（至少要求 indirect 路径；
+    /// 调用方应先确认 `cull_ready`）。
+    pub fn supports_progressive_batches(&self) -> bool {
+        self.cull.use_indirect()
+    }
+
+    /// 某个层按当前 cached_uniforms 的可见 key 范围生成的渐进工作；
+    /// 尚未上传 uniforms 时返回空工作。
+    pub fn progressive_visible_work(
+        &self,
+        layer: ProgressiveLayer,
+        uniforms: &Uniforms,
+    ) -> ProgressiveWork {
+        if self.cached_uniforms.is_none() {
+            return ProgressiveWork::default();
+        }
+        let (key_lo, key_hi) = self.visible_key_range();
+        self.cull.visible_work(layer, key_lo, key_hi, uniforms)
+    }
+
+    /// 在已就绪摘要档位中，按当前可见 key 范围选择可见 chunk 总数不超过
+    /// `budget_chunks` 的最细档；都不满足时回退到最粗的已就绪档。
+    pub fn pick_progressive_overview_level(
+        &self,
+        uniforms: &Uniforms,
+        budget_chunks: u64,
+    ) -> Option<usize> {
+        let (key_lo, key_hi) = self.visible_key_range();
+        self.cull
+            .pick_summary_level_within_budget(key_lo, key_hi, uniforms, budget_chunks)
+    }
+
+    /// 是否启用 LOD 摘要层。
+    pub fn lod_enabled(&self) -> bool {
+        self.lod_enabled
+    }
+
+    /// 清空 target 并绘制静态层（decor/velocity/curve/curveOverlay），
+    /// 不画音符/ghost，不占用或提交 cull 工作区。
+    pub fn clear_progressive_target(&mut self, target: &TextureView, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor::default());
+        {
+            let mut pass = crate::util::begin_pianoroll_pass_clear(
+                &mut enc,
+                target,
+                &self.render.pipeline,
+                &self.render.bind_group,
+                width,
+                height,
+                true,
+            );
+            let _ = self.draw_static_layers(&mut pass);
+        }
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// 强制按指定摘要档位完成一次完整绘制：清目标 + 静态层 + 摘要 cull/
+    /// 音符 + ghost Note 层。档位未就绪、设备不支持 indirect 或 dispatch
+    /// 失败时返回 false 且不提交半成品。
+    pub fn draw_summary_forced(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        level: usize,
+    ) -> bool {
+        if width == 0 || height == 0 {
+            return false;
+        }
+        if !self.cull.use_indirect() || !self.cull.summary_level_ready(level) {
+            return false;
+        }
+        let Some(lod_block) = self.cull.summary_blocks().get(level).copied() else {
+            return false;
+        };
+        let (key_lo, key_hi) = self.visible_key_range();
+        let uniforms = self.cached_uniforms.unwrap_or_default();
+        self.cull.invalidate_dispatch_cache();
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor::default());
+        let executed =
+            self.cull
+                .dispatch_summary(&mut enc, &self.queue, key_lo, key_hi, level, &uniforms);
+        if !executed {
+            return false;
+        }
+        self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
+        self.upload_stats.args_calls += 1;
+        let mut calls = 0u32;
+        let mut entries = 0u32;
+        let mut pass = crate::util::begin_pianoroll_pass_clear(
+            &mut enc,
+            target,
+            &self.render.pipeline,
+            &self.render.bind_group,
+            width,
+            height,
+            true,
+        );
+        let (c, e) = self.draw_static_layers(&mut pass);
+        calls += c;
+        entries += e;
+        let (c, e) = self.cull.draw_summary_indirect(
+            &mut pass,
+            &self.render.note_pipeline,
+            &self.render.bind_group,
+            &self.render.index_buffer,
+            key_lo,
+            key_hi,
+            level,
+            &uniforms,
+        );
+        calls += c;
+        entries += e;
+        if let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note) {
+            pass.set_pipeline(&self.render.note_direct_pipeline);
+            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+            calls += n;
+            entries += n;
+        }
+        drop(pass);
+        self.queue.submit([enc.finish()]);
+        self.cull.workspace().frame_submitted(&self.queue);
+        self.last_lod_block = Some(lod_block);
+        self.last_draw_calls = calls;
+        self.last_draw_entries = entries;
+        true
+    }
+
+    /// 选中轨道两阶段渐进所需：当前是否存在需要置顶的选中轨道。
+    pub fn progressive_has_selected_tracks(&self) -> bool {
+        self.cull.has_selected_tracks()
+    }
+
+    /// 向保留内容的 target 叠加一批原始层 cull 结果；`finish` 为 true 时在
+    /// 本批之后追加 ghost Note 层。默认同时绘制未选中与选中分区。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    pub fn render_progressive_batch_raw(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        uniforms: &Uniforms,
+        segments: &[KeyChunkRange],
+        finish: bool,
+    ) -> bool {
+        self.render_progressive_batch_raw_phase(
+            target,
+            width,
+            height,
+            uniforms,
+            segments,
+            ProgressivePhase::Both,
+            finish,
+        )
+    }
+
+    /// 同上，但可指定本批只画未选中/只画选中分区，用于跨帧保持选中置顶。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    pub fn render_progressive_batch_raw_phase(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        uniforms: &Uniforms,
+        segments: &[KeyChunkRange],
+        phase: ProgressivePhase,
+        finish: bool,
+    ) -> bool {
+        if segments.is_empty() && !finish {
+            return true;
+        }
+        if width == 0 || height == 0 {
+            return false;
+        }
+        if !self.cull.use_indirect() {
+            return false;
+        }
+        let has_work = !segments.is_empty();
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor::default());
+        if has_work {
+            let dispatched = self.cull.dispatch_progressive_batch(
+                &mut enc,
+                &self.queue,
+                ProgressiveLayer::Raw,
+                segments,
+                uniforms,
+            );
+            if !dispatched {
+                return false;
+            }
+            self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
+            self.upload_stats.args_calls += 1;
+        }
+        let mut calls = 0u32;
+        let mut entries = 0u32;
+        if has_work {
+            let mut pass = crate::util::begin_pianoroll_pass_clear(
+                &mut enc,
+                target,
+                &self.render.pipeline,
+                &self.render.bind_group,
+                width,
+                height,
+                false,
+            );
+            let (c, e) = self.cull.draw_progressive_batch_indirect(
+                &mut pass,
+                &self.render.note_pipeline,
+                &self.render.bind_group,
+                &self.render.index_buffer,
+                ProgressiveLayer::Raw,
+                segments,
+                phase,
+            );
+            calls += c;
+            entries += e;
+            drop(pass);
+        }
+        if finish && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note) {
+            let mut pass = crate::util::begin_pianoroll_pass_clear(
+                &mut enc,
+                target,
+                &self.render.pipeline,
+                &self.render.bind_group,
+                width,
+                height,
+                false,
+            );
+            pass.set_pipeline(&self.render.note_direct_pipeline);
+            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+            calls += n;
+            entries += n;
+        }
+        self.queue.submit([enc.finish()]);
+        if has_work {
+            self.cull.workspace().frame_submitted(&self.queue);
+        }
+        // 分批补全期间前缓冲仍是概览档，状态栏保持概览档位；完成（并交换前缓冲）
+        // 才切回原始层 None。清空/分批写入不改变正在展示的 LOD 档位。
+        if finish {
+            self.last_lod_block = None;
+        }
+        self.last_draw_calls = calls;
+        self.last_draw_entries = entries;
+        true
     }
 
     /// GPU compute cull draw: dispatch cull pass, then draw layers.

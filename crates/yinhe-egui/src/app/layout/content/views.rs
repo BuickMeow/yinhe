@@ -661,6 +661,7 @@ impl App {
                     &mut doc.edit.playback,
                     doc.edit.pr_clip_mode,
                     &mut self.gpu.upload_sync,
+                    &mut self.gpu.pr_progressive,
                     Some(doc.data.model.as_ref()),
                     Some(&doc.data.model),
                     &mut doc.edit.selected,

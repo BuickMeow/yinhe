@@ -150,6 +150,20 @@ impl SummaryLevel {
         self.frame_chunks[key as usize]
     }
 
+    /// 该 key 在 tick 范围 `[tick_start, tick_end]` 内可见的摘要 chunk 范围
+    /// `[c_lo, c_hi)`；无可见 chunk 返回 None。
+    pub(crate) fn visible_chunk_range(
+        &self,
+        key: u8,
+        tick_start: u32,
+        tick_end: u32,
+    ) -> Option<(u32, u32)> {
+        self.bucket_indexes
+            .get(key as usize)?
+            .as_ref()?
+            .visible_chunk_range(tick_start, tick_end)
+    }
+
     pub(crate) fn all_bind_group(&self, key: u8) -> Option<&BindGroup> {
         self.per_key_all_bind_groups.get(key as usize)?.as_ref()
     }

@@ -4025,3 +4025,478 @@ fn local_workspace_compaction_cross_chunk_and_selection_counts() {
     assert_eq!(u_sel, 0, "组内有选中轨时未选组不应再输出同几何重音");
     assert_eq!(s_sel, 2, "每组选中轨只保留最上层实例");
 }
+
+/// 读回整张目标纹理为紧凑 RGBA 像素数组（用于逐像素/逐字节对照）。
+fn read_target_rgba(
+    device: &Device,
+    queue: &Queue,
+    target: &Texture,
+    width: u32,
+    height: u32,
+) -> Vec<[u8; 4]> {
+    let bytes_per_row = width * 4;
+    let aligned_row = bytes_per_row.div_ceil(256) * 256;
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("progressive_pixel_readback"),
+        size: u64::from(aligned_row) * u64::from(height),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        TexelCopyTextureInfo {
+            texture: target,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(aligned_row),
+                rows_per_image: Some(height),
+            },
+        },
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done2 = done.clone();
+    buffer.slice(..).map_async(MapMode::Read, move |_| {
+        done2.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    device
+        .poll(PollType::wait_indefinitely())
+        .expect("poll failed");
+    assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    let mapped = buffer.slice(..).get_mapped_range().expect("readback map");
+    let mut out = Vec::with_capacity((width * height) as usize);
+    for row in 0..height {
+        let start = row as usize * aligned_row as usize;
+        let row_data = &mapped[start..start + bytes_per_row as usize];
+        for px in row_data.as_chunks::<4>().0 {
+            out.push(*px);
+        }
+    }
+    drop(mapped);
+    buffer.unmap();
+    out
+}
+
+/// 渐进分批绘制对照：小模型（2 key，其中 key60 跨 5 个 chunk 且触发压紧
+/// 管线）先 clear 目标，再按 1/3/7 chunk 预算逐批叠加，最后 finish 画 ghost；
+/// 与普通 `draw` 原始层单次 dispatch 的像素/字节必须完全一致。
+#[test]
+fn progressive_raw_batches_match_single_dispatch_pixels() {
+    use crate::{KeyChunkRange, ProgressiveCursor, ProgressiveLayer, ProgressivePhase};
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (pw, ph) = (800u32, 400u32);
+    let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
+    if !renderer.supports_progressive_batches() {
+        eprintln!("adapter 不支持 indirect 渐进分批，跳过");
+        return;
+    }
+    let uniforms = Uniforms {
+        width: pw as f32,
+        height: ph as f32,
+        scroll_x: 0.0,
+        scroll_y: 1000.0,
+        pixels_per_tick: 0.1,
+        key_height: 20.0,
+        keyboard_width: 60.0,
+        mode: 1,
+        track_count: 2,
+        ..Default::default()
+    };
+
+    // key60：1031 个音符 = 5 个 chunk；开头 3 个同几何音符触发压紧管线，
+    // 但其全在 chunk 0 内，不跨 chunk 边界（跨批压紧语义保持一致）。
+    // 开头还有一条选中轨的长音跨多个 chunk，覆盖后面批次的未选中音符：
+    // 两阶段分批（先全部未选中、再全部选中）必须与整帧选中置顶像素一致。
+    let mut notes60 = Vec::with_capacity(1031);
+    notes60.push(NoteInstance {
+        start_tick: 0,
+        end_tick: 10_000,
+        packed: NoteInstance::pack(60, 1, 100),
+    });
+    for _ in 0..3 {
+        notes60.push(NoteInstance {
+            start_tick: 0,
+            end_tick: 3,
+            packed: NoteInstance::pack(60, 0, 100),
+        });
+    }
+    for i in 1..1027u32 {
+        // 让 index 255 与 256 同几何：跨 chunk 0/1，且被 1/3/7 分批切到不同批，
+        // 验证压紧链在批边界处（音符不透明覆盖）仍与整帧像素一致。
+        let start = if i == 253 { 252 * 7 } else { i * 7 };
+        notes60.push(NoteInstance {
+            start_tick: start,
+            end_tick: start + 3,
+            packed: NoteInstance::pack(60, 0, 80 + (i % 40) as u8),
+        });
+    }
+    // key62：20 个音符 = 1 个 chunk。
+    let notes62: Vec<NoteInstance> = (0..20u32)
+        .map(|i| {
+            let start = 100 + i * 180;
+            NoteInstance {
+                start_tick: start,
+                end_tick: start + 120,
+                packed: NoteInstance::pack(62, (i % 2) as u16, 100),
+            }
+        })
+        .collect();
+    // ghost Note 层：验证 finish=true 追加的 LoadOp::Load pass。
+    let ghost_notes = [NoteInstance {
+        start_tick: 200,
+        end_tick: 900,
+        packed: NoteInstance::pack(64, 0, 100),
+    }];
+
+    let colors = [[0.2f32, 0.7, 1.0, 1.0], [1.0, 0.4, 0.2, 1.0]];
+    let selected: std::collections::HashSet<u16> = [1u16].into_iter().collect();
+    renderer.upload_track_colors(&colors);
+    renderer.upload_selection(&crate::vertex::SelectionUniform {
+        rects: [[0; 4]; crate::vertex::MAX_SEL_RECTS * 2],
+    });
+    renderer.upload_track_selected(&selected);
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |out| out.extend(ghost_notes.iter().copied()));
+    assert!(renderer.try_incremental_key_upload(60, &notes60, 1));
+    assert!(renderer.try_incremental_key_upload(62, &notes62, 1));
+    renderer.upload_uniforms(uniforms);
+    assert!(
+        renderer.cull.raw().compact_key(60),
+        "key60 应触发压紧管线以覆盖 compact prepass/main"
+    );
+
+    let work = renderer.progressive_visible_work(ProgressiveLayer::Raw, &uniforms);
+    assert_eq!(
+        work.ranges,
+        vec![
+            KeyChunkRange {
+                key: 60,
+                c_lo: 0,
+                chunks: 5
+            },
+            KeyChunkRange {
+                key: 62,
+                c_lo: 0,
+                chunks: 1
+            }
+        ]
+    );
+    assert_eq!(work.total_chunks, 6);
+
+    let make_target = |label: &str| {
+        device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: pw,
+                height: ph,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let target_prog = make_target("progressive_target");
+    let view_prog = target_prog.create_view(&Default::default());
+    renderer.clear_progressive_target(&view_prog, pw, ph);
+
+    let mut budgets = [1u64, 3, 7].into_iter().cycle();
+    let mut phase_batches: Vec<(ProgressivePhase, Vec<KeyChunkRange>)> = Vec::new();
+    for phase in [
+        ProgressivePhase::UnselectedOnly,
+        ProgressivePhase::SelectedOnly,
+    ] {
+        let mut cursor = ProgressiveCursor::default();
+        loop {
+            let budget = budgets.next().expect("budget cycle");
+            let batch = work.next_batch(&mut cursor, budget);
+            let phase_done = cursor.is_finished(&work);
+            if batch.is_empty() && !phase_done {
+                panic!("游标未完成却返回空批");
+            }
+            let finish = phase == ProgressivePhase::SelectedOnly && phase_done;
+            assert!(
+                renderer.render_progressive_batch_raw_phase(
+                    &view_prog, pw, ph, &uniforms, &batch, phase, finish,
+                ),
+                "渐进批次应成功: {phase:?} {batch:?}"
+            );
+            phase_batches.push((phase, batch));
+            if phase_done {
+                break;
+            }
+            assert!(phase_batches.len() < 32, "预算分批未收敛");
+        }
+    }
+    let unselected_batches: Vec<&Vec<KeyChunkRange>> = phase_batches
+        .iter()
+        .filter(|(p, _)| *p == ProgressivePhase::UnselectedOnly)
+        .map(|(_, b)| b)
+        .collect();
+    assert_eq!(
+        unselected_batches,
+        vec![
+            &vec![KeyChunkRange {
+                key: 60,
+                c_lo: 0,
+                chunks: 1
+            }],
+            &vec![KeyChunkRange {
+                key: 60,
+                c_lo: 1,
+                chunks: 3
+            }],
+            &vec![
+                KeyChunkRange {
+                    key: 60,
+                    c_lo: 4,
+                    chunks: 1
+                },
+                KeyChunkRange {
+                    key: 62,
+                    c_lo: 0,
+                    chunks: 1
+                }
+            ],
+        ],
+        "1/3/7 预算应拆成 3 批并覆盖跨 key 打包"
+    );
+    assert!(
+        phase_batches
+            .iter()
+            .any(|(p, _)| *p == ProgressivePhase::SelectedOnly),
+        "存在选中轨道时必须补一遍选中批次"
+    );
+    // 空 segments 且 finish=false 直接成功；空 segments 且 finish=true 只画 ghost。
+    assert!(renderer.render_progressive_batch_raw(&view_prog, pw, ph, &uniforms, &[], false));
+
+    let progressive_pixels = read_target_rgba(&device, &queue, &target_prog, pw, ph);
+    let bright = progressive_pixels
+        .iter()
+        .filter(|px| px[0] > 8 || px[1] > 8 || px[2] > 8)
+        .count();
+    assert!(bright > 100, "渐进批次应画出可见像素，实际 {bright}");
+
+    let target_normal = make_target("normal_target");
+    let view_normal = target_normal.create_view(&Default::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &view_normal, pw, ph);
+    queue.submit([enc.finish()]);
+    let normal_pixels = read_target_rgba(&device, &queue, &target_normal, pw, ph);
+
+    let mut pixel_diff = 0usize;
+    let mut byte_diff = 0usize;
+    let mut min_x = pw;
+    let mut max_x = 0u32;
+    let mut min_y = ph;
+    let mut max_y = 0u32;
+    for (idx, (a, b)) in progressive_pixels
+        .iter()
+        .zip(normal_pixels.iter())
+        .enumerate()
+    {
+        if a != b {
+            pixel_diff += 1;
+            let x = idx as u32 % pw;
+            let y = idx as u32 / pw;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            if pixel_diff <= 8 {
+                eprintln!("diff at ({x},{y}): progressive={a:?} normal={b:?}");
+            }
+        }
+        byte_diff += a.iter().zip(b.iter()).filter(|(x, y)| x != y).count();
+    }
+    if pixel_diff > 0 {
+        eprintln!("diff bbox x=[{min_x},{max_x}] y=[{min_y},{max_y}]");
+    }
+    assert_eq!(pixel_diff, 0, "渐进分批与普通 draw 应 0 像素差");
+    assert_eq!(byte_diff, 0, "渐进分批与普通 draw 应 0 字节差");
+}
+
+/// 摘要档位预算选择与渐进可见工作基本断言（真实上传摘要 + 强制档位绘制）。
+#[test]
+fn progressive_summary_level_budget_and_visible_work() {
+    use crate::{KeyChunkRange, ProgressiveLayer, ProgressiveWork};
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (pw, ph) = (800u32, 400u32);
+    let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
+    if !renderer.supports_progressive_batches() {
+        eprintln!("adapter 不支持 indirect 渐进分批，跳过");
+        return;
+    }
+    let uniforms = Uniforms {
+        width: pw as f32,
+        height: ph as f32,
+        scroll_x: 0.0,
+        scroll_y: 1000.0,
+        pixels_per_tick: 0.1,
+        key_height: 20.0,
+        keyboard_width: 60.0,
+        mode: 1,
+        track_count: 2,
+        ..Default::default()
+    };
+    assert!(renderer.lod_enabled());
+    assert!(
+        renderer
+            .progressive_visible_work(ProgressiveLayer::Raw, &uniforms)
+            .is_empty(),
+        "未上传 cached_uniforms 时可见工作应为空"
+    );
+    assert_eq!(
+        renderer.pick_progressive_overview_level(&uniforms, 100),
+        None
+    );
+
+    let raw60: Vec<NoteInstance> = (0..600u32)
+        .map(|i| {
+            let start = i * 10;
+            NoteInstance {
+                start_tick: start,
+                end_tick: start + 5,
+                packed: NoteInstance::pack(60, 0, 100),
+            }
+        })
+        .collect();
+    let raw62: Vec<NoteInstance> = (0..20u32)
+        .map(|i| {
+            let start = i * 50;
+            NoteInstance {
+                start_tick: start,
+                end_tick: start + 40,
+                packed: NoteInstance::pack(62, 0, 100),
+            }
+        })
+        .collect();
+    assert!(renderer.try_incremental_key_upload(60, &raw60, 1));
+    assert!(renderer.try_incremental_key_upload(62, &raw62, 1));
+
+    let make_summary = |key: u8, count: u32| -> Vec<NoteInstance> {
+        (0..count)
+            .map(|i| {
+                let start = i * 1000 / count.max(1);
+                NoteInstance {
+                    start_tick: start,
+                    end_tick: start + 500,
+                    packed: NoteInstance::pack(key, 0, 100),
+                }
+            })
+            .collect()
+    };
+    let coarse60 = make_summary(60, 4);
+    let coarse62 = make_summary(62, 4);
+    let fine60 = make_summary(60, 600);
+    let fine62 = make_summary(62, 300);
+    for level in [0usize, 2] {
+        let (n60, n62) = if level == 0 {
+            (&coarse60, &coarse62)
+        } else {
+            (&fine60, &fine62)
+        };
+        assert!(renderer.stream_upload_key_summary(level, 60, n60));
+        assert!(renderer.stream_upload_key_summary(level, 62, n62));
+    }
+    assert!(!renderer.summary_level_ready(1));
+    renderer.upload_track_colors(&[[0.2f32, 0.7, 1.0, 1.0], [1.0, 0.4, 0.2, 1.0]]);
+    renderer.upload_selection(&crate::vertex::SelectionUniform {
+        rects: [[0; 4]; crate::vertex::MAX_SEL_RECTS * 2],
+    });
+    renderer.upload_uniforms(uniforms);
+
+    let raw_work = renderer.progressive_visible_work(ProgressiveLayer::Raw, &uniforms);
+    assert_eq!(
+        raw_work.ranges,
+        vec![
+            KeyChunkRange {
+                key: 60,
+                c_lo: 0,
+                chunks: 3
+            },
+            KeyChunkRange {
+                key: 62,
+                c_lo: 0,
+                chunks: 1
+            }
+        ]
+    );
+    assert_eq!(raw_work.total_chunks, 4);
+    assert!(
+        raw_work
+            .ranges
+            .windows(2)
+            .all(|window| window[0].key < window[1].key),
+        "ranges 必须按 key 升序且唯一"
+    );
+    let summary0 = renderer.progressive_visible_work(ProgressiveLayer::Summary(0), &uniforms);
+    let summary2 = renderer.progressive_visible_work(ProgressiveLayer::Summary(2), &uniforms);
+    assert_eq!(summary0.total_chunks, 2);
+    assert_eq!(summary2.total_chunks, 5);
+    assert_eq!(
+        renderer.progressive_visible_work(ProgressiveLayer::Summary(1), &uniforms),
+        ProgressiveWork::default()
+    );
+    assert_eq!(
+        renderer.pick_progressive_overview_level(&uniforms, 2),
+        Some(0),
+        "最细满足预算的就绪档"
+    );
+    assert_eq!(
+        renderer.pick_progressive_overview_level(&uniforms, 5),
+        Some(2)
+    );
+    assert_eq!(
+        renderer.pick_progressive_overview_level(&uniforms, 0),
+        Some(0),
+        "都不满足预算时回退最粗就绪档"
+    );
+
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("summary_forced_target"),
+        size: Extent3d {
+            width: pw,
+            height: ph,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    assert!(
+        !renderer.draw_summary_forced(&view, pw, ph, 1),
+        "未就绪档位必须返回 false"
+    );
+    assert!(renderer.draw_summary_forced(&view, pw, ph, 0));
+    assert_eq!(
+        renderer.lod_block(),
+        Some(crate::pianoroll::SUMMARY_BLOCK_TICKS[0])
+    );
+    let pixels = count_nonblack_pixels(&device, &queue, &target, pw, ph);
+    assert!(pixels > 0, "强制摘要档应画出可见像素");
+}

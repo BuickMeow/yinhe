@@ -27,6 +27,7 @@ mod overlay;
 mod panels;
 mod pencil;
 mod perf;
+pub(crate) mod progressive;
 mod quick_erase;
 mod region_objects;
 mod region_tool;
@@ -72,6 +73,7 @@ pub fn show(
     playback: &mut yinhe_editor_core::PlaybackState,
     clip_mode: bool,
     upload_sync: &mut crate::piano_view::gpu_upload::UploadSyncState,
+    progressive: &mut progressive::ProgressiveState,
     midi: Option<&dyn yinhe_types::NoteSource>,
     midi_arc: Option<&std::sync::Arc<yinhe_core::YinModel>>,
     selected: &mut yinhe_core::Selection,
@@ -468,10 +470,11 @@ pub fn show(
         .flatten();
     let mut t_prepare_end = None;
     let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
-    let (cull_ready, theme) = gpu::upload_and_prepare(
+    let prepared = gpu::upload_and_prepare(
         pianoroll,
         note_cache,
         render_ctx,
+        progressive,
         render_thread,
         view,
         midi,
@@ -483,6 +486,7 @@ pub fn show(
         &hidden_notes,
         track_colors,
         revision,
+        doc_id,
         note_revisions,
         pending_note_deltas,
         upload_sync,
@@ -494,6 +498,8 @@ pub fn show(
         exclude_mask,
         w,
         h,
+        pw,
+        ph,
         min_border_width,
         note_outline,
         velocity_fill_mode,
@@ -505,6 +511,11 @@ pub fn show(
         perf_on,
         &mut t_prepare_end,
     );
+    let cull_ready = prepared.cull_ready;
+    let theme = prepared.theme;
+    if prepared.repaint {
+        ui.ctx().request_repaint();
+    }
 
     if pianoroll.velocity_summary_gen() != velocity_summary_gen_before {
         // 后台摘要完成后主动刷新，避免静止时 AM 等不到下一帧。
@@ -582,6 +593,7 @@ pub fn show(
         pianoroll,
         pw,
         ph,
+        &prepared.paint,
         &playing_keys,
         track_colors,
         feedback.velocity_ghost_notes,

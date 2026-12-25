@@ -10,6 +10,7 @@
 use yinhe_wgpu::{InstanceRenderer, NoteLayerCache, RenderThreadHandle};
 
 use crate::piano_view::gpu_upload::UploadSyncState;
+use crate::piano_view::progressive::ProgressiveState;
 use crate::render_context::RenderContext;
 
 pub(crate) struct RenderHost {
@@ -21,6 +22,8 @@ pub(crate) struct RenderHost {
     pub render_thread: Option<RenderThreadHandle>,
     /// 上传同步状态：已写入 mask 与已完成版本分开记录。
     pub upload_sync: UploadSyncState,
+    /// GPU Cull 渐进式渲染调度（双缓冲纹理 + 分批补全 + 帧预算）。
+    pub pr_progressive: ProgressiveState,
 
     // ── AR ──
     pub arr_ctx: RenderContext,
@@ -43,5 +46,6 @@ impl RenderHost {
         self.float_arr_renderer.clear_cull();
         self.pr_cache = NoteLayerCache::new(2);
         self.upload_sync = UploadSyncState::default();
+        self.pr_progressive.reset();
     }
 }

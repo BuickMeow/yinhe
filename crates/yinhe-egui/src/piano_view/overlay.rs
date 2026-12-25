@@ -61,6 +61,7 @@ pub(crate) fn draw_overlays(
     pianoroll: &mut yinhe_wgpu::InstanceRenderer,
     pw: u32,
     ph: u32,
+    paint_plan: &super::progressive::PaintPlan,
     playing_keys: &[Option<u16>; yinhe_types::KEY_COUNT],
     track_colors: &[[f32; 4]],
     velocity_ghost_notes: &[super::types::VelocityGhostNote],
@@ -128,15 +129,27 @@ pub(crate) fn draw_overlays(
     // Paint wgpu content into the content_rect (notes only — grid moved to egui)
     // render_ctx::paint
     if cull_ready {
-        render_ctx.paint(
-            pianoroll,
-            pw,
-            ph,
-            "pianoroll_frame",
-            painter,
-            content_rect,
-            true,
-        );
+        use super::progressive::PaintPlan;
+        match paint_plan {
+            PaintPlan::LegacyDraw => {
+                render_ctx.paint(
+                    pianoroll,
+                    pw,
+                    ph,
+                    "pianoroll_frame",
+                    painter,
+                    content_rect,
+                    true,
+                );
+            }
+            PaintPlan::Exact => {
+                render_ctx.paint_texture_only(pw, ph, painter, content_rect);
+            }
+            PaintPlan::Placed(placement) => {
+                placement.paint(render_ctx, painter, content_rect);
+            }
+            PaintPlan::Blank => {}
+        }
     } else {
         render_ctx.paint_texture_only(pw, ph, painter, content_rect);
     }
