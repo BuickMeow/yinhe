@@ -149,11 +149,8 @@ impl App {
             return;
         }
 
-        for msg in &raw {
-            let Some(ev) = yinhe_midi_io::parse_event(msg) else {
-                continue;
-            };
-            match ev {
+        for item in raw {
+            match item.event {
                 MidiEvent::NoteOn { key, velocity, .. } => {
                     // 写入路径：录音优先（实时），否则步进输入（逐键写入）
                     if self.audio.midi_recording.is_some() {

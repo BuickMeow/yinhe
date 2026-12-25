@@ -7819,6 +7819,7 @@ name = "yinhe-midi-io"
 version = "0.1.0"
 dependencies = [
  "midir",
+ "rtrb",
  "thiserror 2.0.21",
 ]
 

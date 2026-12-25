@@ -1,9 +1,10 @@
 //! MIDI 设备输入（midir 封装）。
 //!
 //! - 枚举系统 MIDI 输入端口（macOS: CoreMIDI / Windows: winmm / Linux: ALSA / Android: NDK）。
-//! - 打开端口后由 midir 回调线程把原始字节推入内部缓冲，
-//!   UI 线程每帧 drain() 消费，不阻塞回调线程。
-//! - 事件解析见 events（纯函数，可单测）。
+//! - 打开端口后由 midir 回调线程解析消息并推入无锁环形队列，
+//!   UI/MIDI 消费方按需 drain()，不阻塞回调线程。
+//! - 事件解析见 events（纯函数，可单测）；每条事件保留原始时间戳与换算后的
+//!   `Instant`，录音落点不再依赖 UI 帧率。
 
 mod error;
 pub mod events;
@@ -12,8 +13,23 @@ pub use error::MidiIoError;
 pub use events::{MidiEvent, parse_event};
 
 use midir::{MidiInput, MidiInputConnection};
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// 输入队列容量。物理键盘/控制器按帧批量消费，留出足够突发余量；
+/// 队列满时丢弃新事件并计数（绝不阻塞 CoreMIDI 回调）。
+const QUEUE_CAPACITY: usize = 8192;
+
+/// 一条带时间戳的 MIDI 输入事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimedMidiEvent {
+    /// 后端原始时间戳（微秒）。midir 文档保证各后端使用微秒。
+    pub timestamp_us: u64,
+    /// 由流内首条事件锚定的单调 `Instant`，用于录音等相对时间计算。
+    pub instant: Instant,
+    pub event: MidiEvent,
+}
 
 /// 枚举系统全部 MIDI 输入端口名（按系统顺序）。
 pub fn list_input_ports() -> Result<Vec<String>, MidiIoError> {
@@ -27,11 +43,12 @@ pub fn list_input_ports() -> Result<Vec<String>, MidiIoError> {
 
 /// 已打开的 MIDI 输入流。
 ///
-/// midir 回调线程把原始消息推入内部缓冲；UI 线程每帧调用 drain 取走。
+/// midir 回调线程把已解析消息推入内部无锁队列；消费方调用 `drain` 取走。
 /// Drop 时自动断开端口。
 pub struct MidiInputStream {
     _conn: MidiInputConnection<()>,
-    buffer: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    consumer: rtrb::Consumer<TimedMidiEvent>,
+    dropped: Arc<AtomicU64>,
 }
 
 impl MidiInputStream {
@@ -46,25 +63,154 @@ impl MidiInputStream {
             .find(|p| input.port_name(p).as_deref() == Ok(name))
             .ok_or_else(|| MidiIoError::PortNotFound(name.to_string()))?;
         let port_name = input.port_name(port)?;
-        let buffer: Arc<Mutex<VecDeque<Vec<u8>>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let cb_buffer = Arc::clone(&buffer);
-        let callback = move |_ts: u64, data: &[u8], _: &mut ()| {
-            if let Ok(mut buf) = cb_buffer.lock() {
-                buf.push_back(data.to_vec());
+        let (mut producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let cb_dropped = Arc::clone(&dropped);
+        let mut anchor: Option<(u64, Instant)> = None;
+        let callback = move |timestamp_us: u64, data: &[u8], _: &mut ()| {
+            let Some(event) = parse_event(data) else {
+                return;
+            };
+            // 后端时间戳只用于同流内相对时序：首条事件锚定到当前 Instant，
+            // 后续按微秒差平移。这样即使 UI 掉帧、批量 drain，事件间隔仍保留。
+            let now = Instant::now();
+            let event_instant = match anchor {
+                Some((base_ts, base_at)) if timestamp_us >= base_ts => {
+                    base_at + Duration::from_micros(timestamp_us - base_ts)
+                }
+                Some(_) => now,
+                None => {
+                    anchor = Some((timestamp_us, now));
+                    now
+                }
+            };
+            if producer
+                .push(TimedMidiEvent {
+                    timestamp_us,
+                    instant: event_instant,
+                    event,
+                })
+                .is_err()
+            {
+                cb_dropped.fetch_add(1, Ordering::Relaxed);
             }
         };
         let conn = input.connect(port, &port_name, callback, ())?;
         Ok(Self {
             _conn: conn,
-            buffer,
+            consumer,
+            dropped,
         })
     }
 
-    /// 取出缓冲中全部原始消息（清空缓冲）。
-    pub fn drain(&self) -> Vec<Vec<u8>> {
-        match self.buffer.lock() {
-            Ok(mut buf) => buf.drain(..).collect(),
-            Err(_) => Vec::new(),
+    /// 取出队列中全部事件（按到达顺序）。
+    pub fn drain(&mut self) -> Vec<TimedMidiEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.consumer.pop() {
+            out.push(ev);
         }
+        out
+    }
+
+    /// 队列满导致丢弃的事件数（累计）。
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use midir::MidiOutput;
+    use midir::os::unix::VirtualOutput;
+    use std::sync::atomic::AtomicUsize;
+    use std::thread;
+
+    static NEXT_PORT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn virtual_source_preserves_order_and_timestamps_for_channel_messages() {
+        let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("yinhe-midi-io-test-{}-{id}", std::process::id());
+        let output = MidiOutput::new("yinhe-midi-io-test-out").expect("创建 MIDI 输出");
+        let mut conn = output.create_virtual(&name).expect("创建虚拟 MIDI 源");
+
+        let mut input = None;
+        for _ in 0..200 {
+            if let Ok(stream) = MidiInputStream::open(&name) {
+                input = Some(stream);
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mut input = input.expect("虚拟源应能被 MidiInputStream 发现");
+
+        let sent: [&[u8]; 7] = [
+            &[0x90, 60, 100],
+            &[0xB1, 64, 127],
+            &[0xE2, 0x00, 0x60],
+            &[0xC3, 42],
+            &[0xD4, 33],
+            &[0xA5, 67, 77],
+            &[0x80, 60, 0],
+        ];
+        for msg in sent {
+            conn.send(msg).expect("发送 MIDI");
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got: Vec<TimedMidiEvent> = Vec::new();
+        while got.len() < sent.len() && Instant::now() < deadline {
+            got.extend(input.drain());
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(got.len(), sent.len(), "全部 7 条消息都必须收到，不能丢");
+
+        let expected = vec![
+            MidiEvent::NoteOn {
+                channel: 0,
+                key: 60,
+                velocity: 100,
+            },
+            MidiEvent::ControlChange {
+                channel: 1,
+                controller: 64,
+                value: 127,
+            },
+            MidiEvent::PitchBend {
+                channel: 2,
+                value: 0x3000,
+            },
+            MidiEvent::ProgramChange {
+                channel: 3,
+                program: 42,
+            },
+            MidiEvent::ChannelPressure {
+                channel: 4,
+                value: 33,
+            },
+            MidiEvent::PolyphonicPressure {
+                channel: 5,
+                key: 67,
+                value: 77,
+            },
+            MidiEvent::NoteOff {
+                channel: 0,
+                key: 60,
+            },
+        ];
+        let events: Vec<MidiEvent> = got.iter().map(|e| e.event.clone()).collect();
+        assert_eq!(events, expected);
+        assert!(
+            got.windows(2)
+                .all(|w| w[0].timestamp_us <= w[1].timestamp_us),
+            "时间戳不应倒退: {:?}",
+            got.iter().map(|e| e.timestamp_us).collect::<Vec<_>>()
+        );
+        assert!(
+            got.windows(2).all(|w| w[0].instant <= w[1].instant),
+            "Instant 映射不应倒退"
+        );
+        assert_eq!(input.dropped(), 0, "低速率测试不应触发队列丢弃");
     }
 }
