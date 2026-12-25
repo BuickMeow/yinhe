@@ -574,6 +574,8 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
     final_u.pixels_per_tick = 0.07;
     final_u.scroll_x = 5.0;
     final_u.scroll_y = 620.0;
+    // 让共享时间片被其他画布占满，迫使最终视口走原地渐进而非快速整帧。
+    budget.record_gpu(crate::paint_budget::CanvasKind::Ar, 12.66);
     let final_scene = SceneKey::new(&final_u);
     let mut saw_final_detail = false;
     let mut settled = false;
@@ -686,4 +688,22 @@ fn incremental_start_draws_first_batch_without_blank_frame() {
         bright > 0,
         "启动渐进的当帧必须已绘制首批音符，而不是只清空纹理留下空白帧"
     );
+}
+
+#[test]
+fn full_render_fits_uses_measured_gpu_time_and_shared_headroom() {
+    use crate::paint_budget::{CanvasKind, SharedFrameBudget};
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    budget.begin_frame();
+    // 无 GPU 样本时回退 chunk 预算（默认 256）。
+    assert!(state.full_render_fits(256, &budget));
+    assert!(!state.full_render_fits(257, &budget));
+    // 实测每个 chunk 0.005ms：2700 chunks 预测 13.5ms，超过 12.67ms 时间片。
+    state.gpu_ms_per_chunk = 0.005;
+    assert!(!state.full_render_fits(2700, &budget));
+    // 其他画布占 4ms 后余量 8.67ms：1700 chunks=8.5ms 可整帧，1800=9ms 不可。
+    budget.record_gpu(CanvasKind::Ar, 4.0);
+    assert!(state.full_render_fits(1700, &budget));
+    assert!(!state.full_render_fits(1800, &budget));
 }

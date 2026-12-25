@@ -88,6 +88,8 @@ struct InFlight {
     gpu_timed: bool,
     /// 该提交的真实 GPU 耗时已经喂给预算（避免完成回调重复反馈）。
     timing_applied: bool,
+    /// 该提交是否为整帧绘制（用于统计完整绘制真实 GPU 耗时分布）。
+    full_frame: bool,
     waited_frames: u32,
 }
 
@@ -99,6 +101,7 @@ struct TimedFallback {
     gap_ns: u64,
     waited_frames: u32,
     update_budget: bool,
+    full_frame: bool,
 }
 
 /// 每帧传给渐进调度器的输入。
@@ -141,6 +144,26 @@ pub(crate) struct ProgressivePerfSnapshot {
     pub gpu_idle_ms_sum: f64,
     pub gpu_idle_count: u32,
     pub in_flight_waits: u32,
+    /// 渐进任务启动次数（每次清屏已与首批合并为一次提交）。
+    pub progressive_starts: u64,
+    /// 仅清屏、未绘制首批的提交数（合并后应为 0）。
+    pub clear_only_frames: u64,
+    /// 显示不完整渐进画面的帧数。
+    pub partial_frames: u64,
+    /// 非当前精确视口画面（旧画面/渐进中）的预览年龄累计。
+    pub preview_age_ms_sum: f64,
+    pub preview_age_ms_max: f64,
+    pub preview_age_count: u64,
+    /// 完整绘制真实 GPU 耗时分布（最近窗口样本）。
+    pub full_gpu_ms_sum: f64,
+    pub full_gpu_ms_count: u64,
+    pub full_gpu_ms_p50: f32,
+    pub full_gpu_ms_p95: f32,
+    pub full_gpu_ms_p99: f32,
+    pub full_gpu_ms_max: f32,
+    /// 基于每 chunk 实测耗时预测的完整绘制耗时。
+    pub estimated_gpu_ms_sum: f64,
+    pub estimated_gpu_count: u64,
 }
 
 /// 渐进式 GPU Cull 调度器（随 PR 渲染宿主常驻）。
@@ -172,7 +195,33 @@ pub(crate) struct ProgressiveState {
     perf_gpu_render_ms_sum: f64,
     perf_texture_updates: u64,
     perf_in_flight_waits: u32,
+    perf_progressive_starts: u64,
+    perf_clear_only_frames: u64,
+    perf_partial_frames: u64,
+    perf_preview_age_ms_sum: f64,
+    perf_preview_age_ms_max: f64,
+    perf_preview_age_count: u64,
+    perf_full_gpu_ms_sum: f64,
+    perf_full_gpu_samples: [f32; 64],
+    perf_full_gpu_len: usize,
+    perf_full_gpu_next: usize,
+    perf_full_gpu_count: u64,
+    perf_estimated_gpu_ms_sum: f64,
+    perf_estimated_gpu_count: u64,
+    /// 当前纹理最近一次完整绘制或渐进启动的时刻（旧画面预览年龄起点）。
+    front_changed_at: Option<Instant>,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
+    diag_progressive_starts: u64,
+    diag_clear_only_frames: u64,
+    diag_partial_frames: u64,
+    diag_preview_age_ms_sum: f64,
+    diag_preview_age_ms_max: f64,
+    diag_preview_age_count: u64,
+    diag_full_gpu_ms_sum: f64,
+    diag_full_gpu_ms_max: f64,
+    diag_full_gpu_ms_count: u64,
+    diag_estimated_gpu_ms_sum: f64,
+    diag_estimated_gpu_count: u64,
     diag_frames: u32,
     diag_budget_sum: f64,
     diag_budget_min: f64,
@@ -209,6 +258,31 @@ impl Default for ProgressiveState {
             perf_gpu_render_ms_sum: 0.0,
             perf_texture_updates: 0,
             perf_in_flight_waits: 0,
+            perf_progressive_starts: 0,
+            perf_clear_only_frames: 0,
+            perf_partial_frames: 0,
+            perf_preview_age_ms_sum: 0.0,
+            perf_preview_age_ms_max: 0.0,
+            perf_preview_age_count: 0,
+            perf_full_gpu_ms_sum: 0.0,
+            perf_full_gpu_samples: [0.0; 64],
+            perf_full_gpu_len: 0,
+            perf_full_gpu_next: 0,
+            perf_full_gpu_count: 0,
+            perf_estimated_gpu_ms_sum: 0.0,
+            perf_estimated_gpu_count: 0,
+            front_changed_at: None,
+            diag_progressive_starts: 0,
+            diag_clear_only_frames: 0,
+            diag_partial_frames: 0,
+            diag_preview_age_ms_sum: 0.0,
+            diag_preview_age_ms_max: 0.0,
+            diag_preview_age_count: 0,
+            diag_full_gpu_ms_sum: 0.0,
+            diag_full_gpu_ms_max: 0.0,
+            diag_full_gpu_ms_count: 0,
+            diag_estimated_gpu_ms_sum: 0.0,
+            diag_estimated_gpu_count: 0,
             diag_frames: 0,
             diag_budget_sum: 0.0,
             diag_budget_min: f64::INFINITY,
@@ -261,6 +335,17 @@ fn tick_spans_overlap(a: &Uniforms, b: &Uniforms) -> bool {
 impl ProgressiveState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn perf_snapshot(&self) -> ProgressivePerfSnapshot {
+        let len = self.perf_full_gpu_len.min(self.perf_full_gpu_samples.len());
+        let mut samples: Vec<f32> = self.perf_full_gpu_samples[..len].to_vec();
+        samples.sort_by(|a, b| a.total_cmp(b));
+        let q = |q: f64| -> f32 {
+            if samples.is_empty() {
+                0.0
+            } else {
+                let idx = ((samples.len() - 1) as f64 * q).round() as usize;
+                samples[idx.min(samples.len() - 1)]
+            }
+        };
         ProgressivePerfSnapshot {
             gpu_ready: self.perf_gpu_ready,
             gpu_invalid: self.perf_gpu_invalid,
@@ -272,11 +357,128 @@ impl ProgressiveState {
             gpu_idle_ms_sum: self.diag_gpu_idle_ms_sum,
             gpu_idle_count: self.diag_gpu_idle_count,
             in_flight_waits: self.perf_in_flight_waits,
+            progressive_starts: self.perf_progressive_starts,
+            clear_only_frames: self.perf_clear_only_frames,
+            partial_frames: self.perf_partial_frames,
+            preview_age_ms_sum: self.perf_preview_age_ms_sum,
+            preview_age_ms_max: self.perf_preview_age_ms_max,
+            preview_age_count: self.perf_preview_age_count,
+            full_gpu_ms_sum: self.perf_full_gpu_ms_sum,
+            full_gpu_ms_count: self.perf_full_gpu_count,
+            full_gpu_ms_p50: q(0.50),
+            full_gpu_ms_p95: q(0.95),
+            full_gpu_ms_p99: q(0.99),
+            full_gpu_ms_max: q(1.0),
+            estimated_gpu_ms_sum: self.perf_estimated_gpu_ms_sum,
+            estimated_gpu_count: self.perf_estimated_gpu_count,
         }
+    }
+
+    /// 基准在预热结束后重置测量窗口（不影响预算/调度状态）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn reset_perf_window(&mut self) {
+        self.perf_gpu_ready = 0;
+        self.perf_gpu_invalid = 0;
+        self.perf_gpu_total_ms_sum = 0.0;
+        self.perf_gpu_compute_ms_sum = 0.0;
+        self.perf_gpu_render_ms_sum = 0.0;
+        self.perf_texture_updates = 0;
+        self.perf_in_flight_waits = 0;
+        self.perf_progressive_starts = 0;
+        self.perf_clear_only_frames = 0;
+        self.perf_partial_frames = 0;
+        self.perf_preview_age_ms_sum = 0.0;
+        self.perf_preview_age_ms_max = 0.0;
+        self.perf_preview_age_count = 0;
+        self.perf_full_gpu_ms_sum = 0.0;
+        self.perf_full_gpu_samples = [0.0; 64];
+        self.perf_full_gpu_len = 0;
+        self.perf_full_gpu_next = 0;
+        self.perf_full_gpu_count = 0;
+        self.perf_estimated_gpu_ms_sum = 0.0;
+        self.perf_estimated_gpu_count = 0;
+        self.diag_full_redraws = 0;
+        self.diag_gpu_idle_ms_sum = 0.0;
+        self.diag_gpu_idle_count = 0;
+        self.diag_progressive_starts = 0;
+        self.diag_clear_only_frames = 0;
+        self.diag_partial_frames = 0;
+        self.diag_preview_age_ms_sum = 0.0;
+        self.diag_preview_age_ms_max = 0.0;
+        self.diag_preview_age_count = 0;
+        self.diag_full_gpu_ms_sum = 0.0;
+        self.diag_full_gpu_ms_max = 0.0;
+        self.diag_full_gpu_ms_count = 0;
+        self.diag_estimated_gpu_ms_sum = 0.0;
+        self.diag_estimated_gpu_count = 0;
+        self.diag_frames = 0;
+        self.diag_budget_sum = 0.0;
+        self.diag_budget_min = f64::INFINITY;
+        self.front_changed_at = Some(Instant::now());
     }
 
     pub(super) fn note_texture_update(&mut self) {
         self.perf_texture_updates = self.perf_texture_updates.saturating_add(1);
+    }
+
+    pub(super) fn note_progressive_start(&mut self) {
+        self.perf_progressive_starts = self.perf_progressive_starts.saturating_add(1);
+        self.diag_progressive_starts = self.diag_progressive_starts.saturating_add(1);
+    }
+
+    pub(super) fn note_clear_only_frame(&mut self) {
+        self.perf_clear_only_frames = self.perf_clear_only_frames.saturating_add(1);
+        self.diag_clear_only_frames = self.diag_clear_only_frames.saturating_add(1);
+    }
+
+    pub(super) fn note_partial_frame(&mut self) {
+        self.perf_partial_frames = self.perf_partial_frames.saturating_add(1);
+        self.diag_partial_frames = self.diag_partial_frames.saturating_add(1);
+    }
+
+    pub(super) fn note_preview_age(&mut self, age_ms: f64) {
+        if !age_ms.is_finite() || age_ms < 0.0 {
+            return;
+        }
+        self.perf_preview_age_ms_sum += age_ms;
+        self.perf_preview_age_ms_max = self.perf_preview_age_ms_max.max(age_ms);
+        self.perf_preview_age_count = self.perf_preview_age_count.saturating_add(1);
+        self.diag_preview_age_ms_sum += age_ms;
+        self.diag_preview_age_ms_max = self.diag_preview_age_ms_max.max(age_ms);
+        self.diag_preview_age_count = self.diag_preview_age_count.saturating_add(1);
+    }
+
+    pub(super) fn record_full_gpu_ms(&mut self, ms: f64) {
+        if !ms.is_finite() || ms < 0.0 {
+            return;
+        }
+        let slot = self
+            .perf_full_gpu_samples
+            .get_mut(self.perf_full_gpu_next)
+            .map(|v| {
+                *v = ms as f32;
+            });
+        if slot.is_some() {
+            let cap = self.perf_full_gpu_samples.len();
+            self.perf_full_gpu_next = (self.perf_full_gpu_next + 1) % cap;
+            self.perf_full_gpu_len = (self.perf_full_gpu_len + 1).min(cap);
+        }
+        self.perf_full_gpu_ms_sum += ms;
+        self.perf_full_gpu_count = self.perf_full_gpu_count.saturating_add(1);
+        self.diag_full_gpu_ms_sum += ms;
+        self.diag_full_gpu_ms_max = self.diag_full_gpu_ms_max.max(ms);
+        self.diag_full_gpu_ms_count = self.diag_full_gpu_ms_count.saturating_add(1);
+    }
+
+    pub(super) fn record_estimated_work(&mut self, chunks: u64) {
+        if chunks == 0 || !self.gpu_ms_per_chunk.is_finite() || self.gpu_ms_per_chunk <= 0.0 {
+            return;
+        }
+        let ms = chunks as f64 * self.gpu_ms_per_chunk;
+        self.perf_estimated_gpu_ms_sum += ms;
+        self.perf_estimated_gpu_count = self.perf_estimated_gpu_count.saturating_add(1);
+        self.diag_estimated_gpu_ms_sum += ms;
+        self.diag_estimated_gpu_count = self.diag_estimated_gpu_count.saturating_add(1);
     }
 }
 

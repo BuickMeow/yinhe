@@ -54,6 +54,7 @@ impl ProgressiveState {
             quality,
             uv_max,
         });
+        self.front_changed_at = Some(Instant::now());
         self.detail = None;
         let chunks = req
             .renderer
@@ -68,7 +69,7 @@ impl ProgressiveState {
             )
             .total_chunks;
         let gpu_timed = req.renderer.last_submit_gpu_timed();
-        self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
+        self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed, true);
         let paint = self.plan_for_front(req.data_sig, &req);
         self.output(paint, false)
     }
@@ -108,6 +109,8 @@ impl ProgressiveState {
             selected_phase,
             phase,
         });
+        self.front_changed_at = Some(Instant::now());
+        self.note_progressive_start();
         self.render_detail_batch(req, true)
     }
 
@@ -208,6 +211,8 @@ impl ProgressiveState {
         }
         if !segments.is_empty() {
             self.note_texture_update();
+        } else if clear_target {
+            self.note_clear_only_frame();
         }
         if finish {
             let quality = match layer {
@@ -222,8 +227,9 @@ impl ProgressiveState {
                 uv_max: anchor_uv_max,
             });
             self.detail = None;
+            self.front_changed_at = Some(Instant::now());
             let gpu_timed = req.renderer.last_submit_gpu_timed();
-            self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
+            self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed, false);
             let current_scene = SceneKey::new(req.uniforms);
             let paint = self.paint_for_current(data_sig, &current_scene, &req);
             let scene_moved = !anchor_scene.eq_bits(&current_scene);
@@ -236,7 +242,7 @@ impl ProgressiveState {
         }
         self.detail = Some(detail);
         let gpu_timed = req.renderer.last_submit_gpu_timed();
-        self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
+        self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed, false);
         let current_scene = SceneKey::new(req.uniforms);
         let on_plane = self.paint_for_current(data_sig, &current_scene, &req);
         self.output(on_plane, true)

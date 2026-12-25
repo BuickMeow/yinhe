@@ -33,6 +33,7 @@ impl ProgressiveState {
         let waited_frames = f.waited_frames;
         let gpu_timed = f.gpu_timed;
         let timing_applied = f.timing_applied;
+        let full_frame = f.full_frame;
         let done_at = f.done_at.lock().ok().and_then(|mut guard| guard.take());
         if let Some(at) = done_at {
             self.last_gpu_done_at = Some(at);
@@ -50,6 +51,7 @@ impl ProgressiveState {
                     gap_ns,
                     waited_frames,
                     update_budget: update,
+                    full_frame,
                 });
             }
             return;
@@ -67,6 +69,7 @@ impl ProgressiveState {
         paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     ) {
         let supported = renderer.supports_gpu_timestamps();
+        let mut full_gpu_ms: Option<f64> = None;
         match renderer.poll_gpu_timing() {
             GpuTimingPoll::Ready(timing) => {
                 self.gpu_timing_confirmed = true;
@@ -82,6 +85,9 @@ impl ProgressiveState {
                     .filter(|f| f.gpu_timed && !f.timing_applied);
                 if let Some(f) = matched_inflight {
                     f.timing_applied = true;
+                    if f.full_frame {
+                        full_gpu_ms = Some(timing.total_ms);
+                    }
                     let chunks = f.chunks.max(timing.chunks);
                     if f.update_budget && chunks > 0 {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
@@ -92,6 +98,9 @@ impl ProgressiveState {
                     paint_budget.record_gpu(crate::paint_budget::CanvasKind::Pr, timing.total_ms);
                 } else if let Some(fb) = self.timed_fallbacks.first().copied() {
                     self.timed_fallbacks.remove(0);
+                    if fb.full_frame {
+                        full_gpu_ms = Some(timing.total_ms);
+                    }
                     let chunks = fb.chunks.max(timing.chunks);
                     if fb.update_budget && chunks > 0 {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
@@ -132,6 +141,9 @@ impl ProgressiveState {
                 self.gpu_timing_enabled = supported && self.gpu_timing_confirmed;
             }
         }
+        if let Some(ms) = full_gpu_ms {
+            self.record_full_gpu_ms(ms);
+        }
     }
 
     pub(super) fn apply_completion_feedback(&mut self, fb: TimedFallback) {
@@ -151,6 +163,7 @@ impl ProgressiveState {
         chunks: u64,
         update_budget: bool,
         gpu_timed: bool,
+        full_frame: bool,
     ) {
         if let Some(done) = self.last_gpu_done_at.take() {
             let idle_ms = Instant::now().saturating_duration_since(done).as_secs_f64() * 1000.0;
@@ -176,6 +189,7 @@ impl ProgressiveState {
             update_budget,
             gpu_timed,
             timing_applied: false,
+            full_frame,
             waited_frames: 0,
         });
     }

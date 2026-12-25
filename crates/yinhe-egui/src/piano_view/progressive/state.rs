@@ -16,6 +16,7 @@ impl ProgressiveState {
         self.detail = None;
         self.in_flight = None;
         self.prev_scene = None;
+        self.front_changed_at = None;
     }
 
     /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
@@ -52,6 +53,7 @@ impl ProgressiveState {
             self.front = None;
             self.detail = None;
             self.prev_scene = None;
+            self.front_changed_at = None;
         }
 
         let (actual_w, actual_h) = req.render_ctx.actual_size();
@@ -127,8 +129,8 @@ impl ProgressiveState {
                 yinhe_wgpu::ProgressiveLayer::Summary(level),
                 req.uniforms,
             );
-            let fits = summary_work.total_chunks == 0
-                || (summary_work.total_chunks as f64) <= self.budget_chunks() as f64;
+            self.record_estimated_work(summary_work.total_chunks);
+            let fits = self.full_render_fits(summary_work.total_chunks, req.paint_budget);
             if busy {
                 return self.output(on_plane, true);
             }
@@ -151,8 +153,8 @@ impl ProgressiveState {
         let raw_work = req
             .renderer
             .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
-        let raw_fits = raw_work.total_chunks == 0
-            || (raw_work.total_chunks as f64) <= self.budget_chunks() as f64;
+        self.record_estimated_work(raw_work.total_chunks);
+        let raw_fits = self.full_render_fits(raw_work.total_chunks, req.paint_budget);
 
         if raw_fits {
             if busy {
@@ -178,12 +180,47 @@ impl ProgressiveState {
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
+        if let PaintPlan::Preview(_) = paint
+            && let Some(front) = self.front
+        {
+            let partial = self.detail.is_some() || front.quality == RenderedQuality::Partial;
+            if partial {
+                self.note_partial_frame();
+            }
+            let scene_exact = self
+                .prev_scene
+                .is_some_and(|scene| front.scene.eq_bits(&scene));
+            if (partial || !scene_exact)
+                && let Some(at) = self.front_changed_at
+            {
+                let age_ms = Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
+                self.note_preview_age(age_ms);
+            }
+        }
         self.record_diag();
         FrameOutput { paint, repaint }
     }
 
     pub(super) fn budget_chunks(&self) -> u64 {
         self.budget.budget_chunks().min(self.shared_chunk_cap)
+    }
+
+    /// 整帧绘制是否适合本帧时间片：有实测每 chunk 耗时后直接预测整帧 GPU
+    /// 耗时，与共享预算余量比较；无 GPU 样本时回退到 chunk 预算。
+    pub(super) fn full_render_fits(
+        &self,
+        chunks: u64,
+        paint_budget: &crate::paint_budget::SharedFrameBudget,
+    ) -> bool {
+        if chunks == 0 {
+            return true;
+        }
+        if self.gpu_ms_per_chunk.is_finite() && self.gpu_ms_per_chunk > 0.0 {
+            let estimated_ms = chunks as f64 * self.gpu_ms_per_chunk;
+            estimated_ms <= paint_budget.available_ms(crate::paint_budget::CanvasKind::Pr)
+        } else {
+            (chunks as f64) <= self.budget_chunks() as f64
+        }
     }
 
     pub(super) fn paint_for_current(

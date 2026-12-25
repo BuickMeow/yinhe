@@ -406,8 +406,23 @@ impl Stats {
         } else {
             0.0
         };
+        let preview_age_avg = if pr.preview_age_count > 0 {
+            pr.preview_age_ms_sum / pr.preview_age_count as f64
+        } else {
+            0.0
+        };
+        let estimated_gpu_avg = if pr.estimated_gpu_count > 0 {
+            pr.estimated_gpu_ms_sum / pr.estimated_gpu_count as f64
+        } else {
+            0.0
+        };
+        let full_gpu_avg = if pr.full_gpu_count > 0 {
+            pr.full_gpu_ms_sum / pr.full_gpu_count as f64
+        } else {
+            0.0
+        };
         println!(
-            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
+            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
             self.frames,
             self.percentile(0.50),
             self.percentile(0.95),
@@ -422,6 +437,20 @@ impl Stats {
             updates_per_s,
             updates_per_frame,
             full_redraws,
+            pr.progressive_starts,
+            pr.clear_only_frames,
+            pr.partial_frames,
+            preview_age_avg,
+            pr.preview_age_max,
+            pr.preview_age_count,
+            full_gpu_avg,
+            pr.full_gpu_p50,
+            pr.full_gpu_p95,
+            pr.full_gpu_p99,
+            pr.full_gpu_max,
+            pr.full_gpu_count,
+            estimated_gpu_avg,
+            pr.estimated_gpu_count,
             gpu_idle_avg,
             pr.idle_count,
             pr.inflight_waits,
@@ -448,6 +477,20 @@ struct PrDiff {
     idle_ms_sum: f64,
     idle_count: u32,
     inflight_waits: u32,
+    progressive_starts: u64,
+    clear_only_frames: u64,
+    partial_frames: u64,
+    preview_age_ms_sum: f64,
+    preview_age_max: f64,
+    preview_age_count: u64,
+    full_gpu_ms_sum: f64,
+    full_gpu_count: u64,
+    full_gpu_p50: f32,
+    full_gpu_p95: f32,
+    full_gpu_p99: f32,
+    full_gpu_max: f32,
+    estimated_gpu_ms_sum: f64,
+    estimated_gpu_count: u64,
 }
 
 fn diff_progressive(a: ProgressivePerfSnapshot, b: ProgressivePerfSnapshot) -> PrDiff {
@@ -462,6 +505,20 @@ fn diff_progressive(a: ProgressivePerfSnapshot, b: ProgressivePerfSnapshot) -> P
         idle_ms_sum: (b.gpu_idle_ms_sum - a.gpu_idle_ms_sum).max(0.0),
         idle_count: b.gpu_idle_count.saturating_sub(a.gpu_idle_count),
         inflight_waits: b.in_flight_waits.saturating_sub(a.in_flight_waits),
+        progressive_starts: b.progressive_starts.saturating_sub(a.progressive_starts),
+        clear_only_frames: b.clear_only_frames.saturating_sub(a.clear_only_frames),
+        partial_frames: b.partial_frames.saturating_sub(a.partial_frames),
+        preview_age_ms_sum: (b.preview_age_ms_sum - a.preview_age_ms_sum).max(0.0),
+        preview_age_max: b.preview_age_ms_max,
+        preview_age_count: b.preview_age_count.saturating_sub(a.preview_age_count),
+        full_gpu_ms_sum: (b.full_gpu_ms_sum - a.full_gpu_ms_sum).max(0.0),
+        full_gpu_count: b.full_gpu_ms_count.saturating_sub(a.full_gpu_ms_count),
+        full_gpu_p50: b.full_gpu_ms_p50,
+        full_gpu_p95: b.full_gpu_ms_p95,
+        full_gpu_p99: b.full_gpu_ms_p99,
+        full_gpu_max: b.full_gpu_ms_max,
+        estimated_gpu_ms_sum: (b.estimated_gpu_ms_sum - a.estimated_gpu_ms_sum).max(0.0),
+        estimated_gpu_count: b.estimated_gpu_count.saturating_sub(a.estimated_gpu_count),
     }
 }
 
@@ -563,6 +620,10 @@ impl PrDriver {
 
     fn snapshot(&self) -> ProgressivePerfSnapshot {
         self.state.perf_snapshot()
+    }
+
+    fn reset_perf_window(&mut self) {
+        self.state.reset_perf_window();
     }
 }
 
@@ -738,6 +799,9 @@ fn run_scenario(
         }
         if frame_idx == warmup {
             record_started = Some(Instant::now());
+            if let Some(pr) = pr_driver.as_mut() {
+                pr.reset_perf_window();
+            }
             pr_start = pr_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
         }
         let frame_start = Instant::now();

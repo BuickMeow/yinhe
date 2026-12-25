@@ -87,8 +87,13 @@ impl BudgetController {
         let target_ms = Self::target_batch_ns() as f64 / 1_000_000.0;
         let submitted = chunks.max(1) as f64;
         if gpu_ms <= target_ms {
-            let grown = self.chunk_budget.max(submitted * 1.25);
-            self.chunk_budget = grown.clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
+            // 按实测吞吐直接放大到本帧时间片可容纳的 chunk 数；旧实现每批
+            // 只放大 1.25 倍，足够轻的完整绘制也可能被预算误判拆成多帧。
+            let affordable = submitted * (target_ms / gpu_ms);
+            self.chunk_budget = self
+                .chunk_budget
+                .max(affordable)
+                .clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
         } else {
             let fit = submitted * (target_ms / gpu_ms);
             self.chunk_budget = fit
@@ -203,10 +208,10 @@ mod tests {
         // 真实 GPU 只花 2ms：即使 UI 帧间隔很长也不该收缩，预算应增长。
         c.on_gpu_batch_time(256, 2.0);
         assert!(c.budget_chunks() > 256);
-        // 真实 GPU 超预算：按实测耗时比例收缩。
-        let before = c.chunk_budget();
+        // 真实 GPU 超预算：按实测每 chunk 耗时反推可承受量（320 chunks 用 2×
+        // 时间片 → 本帧只能承担 160 chunks）。
         c.on_gpu_batch_time(320, target_ms * 2.0);
-        assert!((c.chunk_budget() - before * 0.5).abs() < 1.0);
+        assert!((c.chunk_budget() - 160.0).abs() < 1.0);
         // 非法/零耗时忽略，不破坏预算。
         let hold = c.chunk_budget();
         c.on_gpu_batch_time(100, 0.0);
