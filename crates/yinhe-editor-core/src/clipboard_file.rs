@@ -38,6 +38,8 @@ use crate::clipboard::{
 const MAGIC: &[u8; 4] = b"YHCL";
 const VERSION: u8 = 2;
 const VERSION_LEGACY_NO_PPQ: u8 = 1;
+/// v3：音符段尾部追加区域对象 JSON 段（仅在包含区域时写出，保证无区域剪贴板仍是 v2）。
+const VERSION_WITH_REGIONS: u8 = 3;
 const KIND_NOTES: u8 = 0;
 const KIND_AUTOMATION: u8 = 1;
 const NOTE_ENTRY_SIZE: u64 = 12;
@@ -98,9 +100,15 @@ pub fn cleanup_stale(max_age: Duration) {
 /// 快照来源走流式遍历，不在内存里物化全量数据。
 pub fn write_notes(path: &Path, clipboard: &NotesClipboard) -> io::Result<()> {
     create_parent(path)?;
+    let has_regions = clipboard.has_regions();
+    let version = if has_regions {
+        VERSION_WITH_REGIONS
+    } else {
+        VERSION
+    };
     let mut w = BufWriter::new(File::create(path)?);
     w.write_all(MAGIC)?;
-    w.write_all(&[VERSION, KIND_NOTES])?;
+    w.write_all(&[version, KIND_NOTES])?;
     w.write_all(&clipboard.source_ppq.unwrap_or(0).to_le_bytes())?;
     match &clipboard.data {
         NotesClipboardData::Materialized(notes) => {
@@ -123,6 +131,12 @@ pub fn write_notes(path: &Path, clipboard: &NotesClipboard) -> io::Result<()> {
             });
             result?;
         }
+    }
+    if has_regions {
+        let bytes = serde_json::to_vec(clipboard.regions())
+            .map_err(|e| invalid(&format!("region encode failed: {e}")))?;
+        w.write_all(&(bytes.len() as u64).to_le_bytes())?;
+        w.write_all(&bytes)?;
     }
     w.flush()
 }
@@ -160,13 +174,17 @@ pub fn read(path: &Path) -> io::Result<ClipboardContent> {
     }
     let mut version = [0u8; 1];
     r.read_exact(&mut version)?;
-    let legacy_no_ppq = match version[0] {
-        VERSION => false,
-        VERSION_LEGACY_NO_PPQ => true,
+    let (legacy_no_ppq, version_with_regions) = match version[0] {
+        VERSION => (false, false),
+        VERSION_WITH_REGIONS => (false, true),
+        VERSION_LEGACY_NO_PPQ => (true, false),
         _ => return Err(invalid("unsupported version")),
     };
     let mut kind = [0u8; 1];
     r.read_exact(&mut kind)?;
+    if version_with_regions && kind[0] != KIND_NOTES {
+        return Err(invalid("regions only supported for notes clipboard"));
+    }
     let source_ppq = if legacy_no_ppq {
         None
     } else {
@@ -197,9 +215,21 @@ pub fn read(path: &Path) -> io::Result<ClipboardContent> {
                     vb[1],
                 ));
             }
-            Ok(ClipboardContent::Notes(NotesClipboard::from_materialized(
-                notes, source_ppq,
-            )))
+            let regions = if version_with_regions {
+                let len = read_u64(&mut r)?;
+                if len > file_len {
+                    return Err(invalid("region section exceeds file size"));
+                }
+                let mut bytes = vec![0u8; len as usize];
+                r.read_exact(&mut bytes)?;
+                serde_json::from_slice::<Vec<yinhe_types::MirinaeRegion>>(&bytes)
+                    .map_err(|e| invalid(&format!("region decode failed: {e}")))?
+            } else {
+                Vec::new()
+            };
+            Ok(ClipboardContent::Notes(
+                NotesClipboard::from_materialized_with_regions(notes, regions, source_ppq),
+            ))
         }
         KIND_AUTOMATION => {
             let clip_count = read_u32(&mut r)?;
@@ -650,6 +680,55 @@ mod tests {
         bytes.extend_from_slice(&[0, 9, 0]); // Param，未知 device tag 9
         bytes.extend_from_slice(&1u32.to_le_bytes()); // id
         bytes.extend_from_slice(&0u32.to_le_bytes()); // name len
+        fs::write(&path, &bytes).unwrap();
+        assert!(read(&path).is_err());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mixed_notes_and_regions_roundtrip_through_v3_file() {
+        use yinhe_types::{MirinaeRegion, Region, RegionId};
+        let path = temp_path("mixed-regions");
+        let note = Note {
+            id: 0,
+            start_tick: 100,
+            end_tick: 220,
+            velocity: 90,
+            track: 1,
+        };
+        let mut region = MirinaeRegion::new(
+            RegionId(7),
+            1,
+            Region::swept_line((50.0, 60.0), (150.0, 62.0), 120.0),
+            77,
+        );
+        region.mirror_time_axis(400.0);
+        let clipboard = NotesClipboard::from_materialized_with_regions(
+            vec![(note, 60)],
+            vec![region.clone()],
+            Some(480),
+        );
+        write_notes(&path, &clipboard).unwrap();
+        let back = read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        let ClipboardContent::Notes(cb) = back else {
+            panic!("期望混合音符/区域剪贴板");
+        };
+        assert_eq!(cb.source_ppq, Some(480));
+        assert_eq!(cb.collect().len(), 1);
+        assert_eq!(cb.regions().len(), 1);
+        assert_eq!(cb.regions()[0], region, "区域几何/手柄/联动/力度应完整往返");
+    }
+
+    #[test]
+    fn rejects_truncated_region_section() {
+        let path = temp_path("bad-regions");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&[VERSION_WITH_REGIONS, KIND_NOTES]);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes()); // 0 notes
+        bytes.extend_from_slice(&9999u64.to_le_bytes()); // 声明的区域段长度超出文件
         fs::write(&path, &bytes).unwrap();
         assert!(read(&path).is_err());
         let _ = fs::remove_file(&path);

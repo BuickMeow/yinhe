@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use yinhe_core::{ConductorData, Selection, TrackData, YinModel};
-use yinhe_types::{AnchorSelRect, AutomationTarget, Note, SegmentShape};
+use yinhe_types::{AnchorSelRect, AutomationTarget, MirinaeRegion, Note, SegmentShape};
 
 /// 音符剪贴板的数据来源。
 #[derive(Clone)]
@@ -24,33 +24,61 @@ pub enum NotesClipboardData {
     Materialized(Vec<(Note, u8)>),
 }
 
-/// 音符剪贴板。
+/// 音符剪贴板（可同时包含显式选中的 MIRINAE 区域对象）。
 #[derive(Clone)]
 pub struct NotesClipboard {
     pub data: NotesClipboardData,
     /// 复制时源工程的 PPQ；旧版跨实例剪贴板文件没有该字段，记为 `None`。
     pub source_ppq: Option<u32>,
+    /// 显式选中的区域对象快照（独立 RegionId 空间；粘贴时重新分配 ID）。
+    regions: Vec<MirinaeRegion>,
 }
 
 impl NotesClipboard {
-    /// 同实例复制：O(1) 的结构共享快照；源 PPQ 随快照一起固定。
+    /// 同实例复制：音符 O(1) 结构共享快照 + 显式 RegionId 区域克隆；
+    /// 源 PPQ 随快照一起固定。
     pub fn from_snapshot(snapshot: Arc<YinModel>, selection: Selection) -> Self {
         let source_ppq = Some(snapshot.meta.ppq).filter(|&p| p > 0);
+        let regions: Vec<MirinaeRegion> = selection
+            .region_members()
+            .iter()
+            .filter_map(|id| snapshot.region(*id).cloned())
+            .collect();
         Self {
             data: NotesClipboardData::Snapshot {
                 snapshot,
                 selection: Box::new(selection),
             },
             source_ppq,
+            regions,
         }
     }
 
     /// 跨实例加载：已物化的音符列表；源 PPQ 由文件头/Domino 载荷传入。
     pub fn from_materialized(notes: Vec<(Note, u8)>, source_ppq: Option<u32>) -> Self {
+        Self::from_materialized_with_regions(notes, Vec::new(), source_ppq)
+    }
+
+    /// 跨实例加载：同时携带已物化的区域对象快照。
+    pub fn from_materialized_with_regions(
+        notes: Vec<(Note, u8)>,
+        regions: Vec<MirinaeRegion>,
+        source_ppq: Option<u32>,
+    ) -> Self {
         Self {
             data: NotesClipboardData::Materialized(notes),
             source_ppq: source_ppq.filter(|&p| p > 0),
+            regions,
         }
+    }
+
+    /// 剪贴板里的区域对象快照。
+    pub fn regions(&self) -> &[MirinaeRegion] {
+        &self.regions
+    }
+
+    pub fn has_regions(&self) -> bool {
+        !self.regions.is_empty()
     }
 
     /// 收集选中音符（快照从模型查询，物化数据直接克隆）。
@@ -81,10 +109,11 @@ impl NotesClipboard {
     }
 
     pub fn is_empty(&self) -> bool {
-        match &self.data {
+        let notes_empty = match &self.data {
             NotesClipboardData::Snapshot { selection, .. } => selection.is_empty(),
             NotesClipboardData::Materialized(notes) => notes.is_empty(),
-        }
+        };
+        notes_empty && self.regions.is_empty()
     }
 }
 
@@ -239,8 +268,10 @@ pub struct PpqPasteMismatch {
     pub source_ppq: u32,
     pub target_ppq: u32,
     pub kind: ClipboardPasteKind,
-    /// 音符数或自动化锚点数。
+    /// 音符数/对象总数或自动化锚点数。
     pub count: usize,
+    /// 其中 MIRINAE 区域数量（仅 Notes 类内容可能非零）。
+    pub region_count: usize,
     /// 内容最小时钟（音符起点 / 自动化最小 tick）。
     pub min_tick: u32,
     /// 内容最大时钟（音符最大 end_tick / 自动化最大 tick）。
@@ -294,25 +325,51 @@ impl ClipboardContent {
         match self {
             Self::Empty => None,
             Self::Notes(cb) => {
-                let mut count = 0usize;
+                let mut note_count = 0usize;
                 let mut min_start = u32::MAX;
                 let mut max_start = 0u32;
                 let mut max_end = 0u32;
                 let mut has_duration = false;
                 cb.for_each_note(|note, _| {
-                    count += 1;
+                    note_count += 1;
                     min_start = min_start.min(note.start_tick);
                     max_start = max_start.max(note.start_tick);
                     max_end = max_end.max(note.end_tick);
                     has_duration |= note.end_tick > note.start_tick;
                 });
-                if count == 0 {
+                let mut region_count = 0usize;
+                let mut region_min_tick = u32::MAX;
+                let mut region_max_tick = 0u32;
+                let mut region_span = false;
+                for region in cb.regions() {
+                    let Some((min_t, max_t, _, _)) = region.geometry.rough_bounds() else {
+                        continue;
+                    };
+                    if !min_t.is_finite() || !max_t.is_finite() {
+                        continue;
+                    }
+                    region_count += 1;
+                    let lo = min_t.floor().max(0.0).min(f64::from(u32::MAX)) as u32;
+                    let hi = max_t.ceil().max(0.0).min(f64::from(u32::MAX)) as u32;
+                    region_min_tick = region_min_tick.min(lo);
+                    region_max_tick = region_max_tick.max(hi);
+                    region_span |= hi > lo;
+                }
+                if note_count == 0 && region_count == 0 {
                     return None;
                 }
+                let count = note_count + region_count;
+                let min_tick = if note_count > 0 {
+                    min_start.min(region_min_tick)
+                } else {
+                    region_min_tick
+                };
+                let max_tick = max_end.max(region_max_tick);
+                has_duration |= region_span;
                 let affected = match mode {
-                    PasteMode::AtOriginal => min_start > 0 || max_end > 0,
+                    PasteMode::AtOriginal => min_tick > 0 || max_tick > 0,
                     PasteMode::AtCursor | PasteMode::Flipped => {
-                        has_duration || max_start > min_start
+                        has_duration || max_tick > min_tick || max_start > min_start
                     }
                 };
                 affected.then_some(PpqPasteMismatch {
@@ -320,8 +377,9 @@ impl ClipboardContent {
                     target_ppq,
                     kind: ClipboardPasteKind::Notes,
                     count,
-                    min_tick: min_start,
-                    max_tick: max_end,
+                    region_count,
+                    min_tick,
+                    max_tick,
                     has_duration,
                 })
             }
@@ -356,6 +414,7 @@ impl ClipboardContent {
                     target_ppq,
                     kind: ClipboardPasteKind::Automation,
                     count,
+                    region_count: 0,
                     min_tick,
                     max_tick,
                     has_duration: false,
@@ -505,6 +564,7 @@ mod tests {
                 target_ppq: 960,
                 kind: ClipboardPasteKind::Notes,
                 count: 1,
+                region_count: 0,
                 min_tick: 480,
                 max_tick: 480,
                 has_duration: false,
@@ -590,5 +650,34 @@ mod tests {
         let selection = Selection::default();
         let cb = NotesClipboard::from_snapshot(Arc::new(model), selection);
         assert_eq!(cb.source_ppq, Some(960));
+    }
+
+    #[test]
+    fn ppq_mismatch_counts_region_extent_in_shared_time_base() {
+        use super::super::clipboard::{ClipboardPasteKind, PasteMode};
+        use yinhe_types::{MirinaeRegion, Region, RegionId};
+        let note = Note {
+            id: 0,
+            start_tick: 200,
+            end_tick: 300,
+            velocity: 100,
+            track: 0,
+        };
+        let geometry = Region::swept_line((0.0, 60.0), (120.0, 60.0), 240.0);
+        let region = MirinaeRegion::new(RegionId(1), 0, geometry, 100);
+        let cb = ClipboardContent::Notes(NotesClipboard::from_materialized_with_regions(
+            vec![(note, 60)],
+            vec![region],
+            Some(480),
+        ));
+        let m = cb
+            .ppq_paste_mismatch(960, PasteMode::AtCursor)
+            .expect("区域跨度会随 PPQ 改变");
+        assert_eq!(m.kind, ClipboardPasteKind::Notes);
+        assert_eq!(m.count, 2);
+        assert_eq!(m.region_count, 1);
+        assert_eq!(m.min_tick, 0, "混合基准取音符与区域的最早 tick");
+        assert_eq!(m.max_tick, 360, "最大 tick 包含区域右边界");
+        assert!(m.has_duration);
     }
 }

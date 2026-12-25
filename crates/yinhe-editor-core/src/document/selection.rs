@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use yinhe_types::{MAX_KEY, RegionId};
+use yinhe_types::{MAX_KEY, MirinaeRegion, RegionId};
 
 use crate::batch_ops;
-use crate::history::{NoteDelta, UndoAction};
+use crate::history::{NoteDelta, RegionDelta, UndoAction};
 
 use super::Document;
 
@@ -336,24 +336,45 @@ impl Document {
             return None;
         }
 
-        // 第一遍：流式扫源范围（不物化全量；1.64 亿选区下 collect 会多一份 3GB）。
-        let mut src_min_start = u32::MAX;
-        let mut src_max_end = 0u32;
+        // 第一遍：流式扫源范围，音符与区域共享同一时间基准（不物化全量音符；
+        // 1.64 亿选区下 collect 会多一份 3GB）。
+        let mut src_min_tick = f64::INFINITY;
+        let mut src_max_tick = f64::NEG_INFINITY;
         let mut src_min_track = u16::MAX;
         let mut src_count = 0usize;
         clipboard.for_each_note(|note, _| {
-            src_min_start = src_min_start.min(note.start_tick);
-            src_max_end = src_max_end.max(note.end_tick);
+            src_min_tick = src_min_tick.min(f64::from(note.start_tick));
+            src_max_tick = src_max_tick.max(f64::from(note.end_tick));
             src_min_track = src_min_track.min(note.track);
             src_count += 1;
         });
-        if src_count == 0 {
+        let mut region_sources: Vec<&MirinaeRegion> = Vec::new();
+        for region in clipboard.regions() {
+            let Some((min_t, max_t, _, _)) = region.geometry.rough_bounds() else {
+                continue;
+            };
+            if !min_t.is_finite() || !max_t.is_finite() {
+                continue;
+            }
+            src_min_tick = src_min_tick.min(min_t);
+            src_max_tick = src_max_tick.max(max_t);
+            src_min_track = src_min_track.min(region.track);
+            region_sources.push(region);
+        }
+        if (src_count == 0 && region_sources.is_empty())
+            || !src_min_tick.is_finite()
+            || !src_max_tick.is_finite()
+        {
             return None;
         }
-        let span = src_max_end.saturating_sub(src_min_start);
+        let span_f = (src_max_tick - src_min_tick).max(0.0);
+        let span = span_f.ceil().min(f64::from(u32::MAX)) as u32;
 
-        // AtCursor/Flipped 以光标为基准；AtOriginal 保持源坐标。
-        let offset = cursor_tick as i64 - src_min_start as i64;
+        let cursor = cursor_tick.max(0.0);
+        // AtCursor/Flipped 都以混合内容的共同最早/最晚 tick 为基准，
+        // 保证音符与区域粘贴后保持原有相对空间关系。
+        let shift = cursor - src_min_tick;
+        let mirror_axis = cursor + src_max_tick;
 
         // Calculate track offset: first selected track - min source track.
         // If no track is selected, keep original track positions.
@@ -375,100 +396,203 @@ impl Document {
         };
 
         let allow_overlap = self.edit.allow_overlapping_notes;
-        let model = Arc::make_mut(&mut self.data.model);
-        let mut next_id = model.alloc_note_id_range(u32::try_from(src_count).ok()?)?;
+        let track_locked = self.edit.track_locked.clone();
+        let model_before = self.data.model.clone();
+        let selected_before = self.edit.selected.clone();
+        let sel_rect_before = self.edit.sel_rect.clone();
 
-        // 第二遍：一次遍历同时构建「按 key 分组的插入批次」与「undo 的 after」，
-        // 两者内容同源但不共享（insert_batch 会消耗分组表）。
-        let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
-            std::collections::HashMap::new();
-        let mut after: Vec<(yinhe_types::Note, u8)> = Vec::with_capacity(src_count);
-        clipboard.for_each_note(|note, key| {
-            if Some(note.track) == conductor {
-                return;
+        type PastedObjects = (Vec<(yinhe_types::Note, u8)>, Vec<MirinaeRegion>);
+        let outcome: Option<PastedObjects> = (|| {
+            let model = Arc::make_mut(&mut self.data.model);
+            let mut next_note_id = if src_count > 0 {
+                let count = u32::try_from(src_count).ok()?;
+                model.alloc_note_id_range(count)?
+            } else {
+                0
+            };
+
+            // 第二遍：一次遍历同时构建「按 key 分组的插入批次」与「undo 的 after」，
+            // 两者内容同源但不共享（insert_batch 会消耗分组表）。
+            let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
+                std::collections::HashMap::new();
+            let mut after: Vec<(yinhe_types::Note, u8)> = Vec::with_capacity(src_count);
+            if src_count > 0 {
+                clipboard.for_each_note(|note, key| {
+                    if Some(note.track) == conductor {
+                        return;
+                    }
+                    let (new_start, new_end) = match mode {
+                        PasteMode::AtOriginal => (note.start_tick, note.end_tick),
+                        PasteMode::AtCursor => (
+                            (f64::from(note.start_tick) + shift).round().max(0.0) as u32,
+                            (f64::from(note.end_tick) + shift).round().max(0.0) as u32,
+                        ),
+                        PasteMode::Flipped => {
+                            // 时间镜像：与区域共用同一镜像轴；音高/力度/gate 不变。
+                            let gate = note.end_tick.saturating_sub(note.start_tick);
+                            let mirrored = (mirror_axis - f64::from(note.end_tick)).round();
+                            let ns = mirrored.max(0.0) as u32;
+                            (ns, ns.saturating_add(gate))
+                        }
+                    };
+                    let new_track =
+                        (i32::from(note.track) + track_offset).clamp(0, u16::MAX as i32) as u16;
+                    // 兜底：任何情况下都不把音符粘贴到 Conductor（Master）轨。
+                    if Some(new_track) == conductor
+                        || track_locked
+                            .get(new_track as usize)
+                            .copied()
+                            .unwrap_or(false)
+                    {
+                        return;
+                    }
+                    // 目标轨必须存在且能承载音符（Folder/Audio/Master 都不能写入）。
+                    let Some(target_track) = model.tracks.get(new_track as usize) else {
+                        return;
+                    };
+                    if !target_track.can_hold(yinhe_core::TrackContent::Notes) {
+                        return;
+                    }
+                    // 「允许新重叠音符」关闭：粘贴副本与已有音符重叠 → 跳过该副本。
+                    // 检查在批量插入前进行，批次内部互不影响（含剪贴板源音符）。
+                    if !allow_overlap
+                        && batch_ops::has_overlapping_note(
+                            model, new_track, key, new_start, new_end,
+                        )
+                    {
+                        return;
+                    }
+                    let new_note = yinhe_types::Note {
+                        id: next_note_id,
+                        start_tick: new_start,
+                        end_tick: new_end,
+                        velocity: note.velocity,
+                        track: new_track,
+                    };
+                    next_note_id = next_note_id.saturating_add(1);
+                    new_by_key.entry(key).or_default().push(new_note);
+                    after.push((new_note, key));
+                });
             }
-            let (new_start, new_end) = match mode {
-                PasteMode::AtOriginal => (note.start_tick, note.end_tick),
-                PasteMode::AtCursor => (
-                    (note.start_tick as i64 + offset).max(0) as u32,
-                    (note.end_tick as i64 + offset).max(0) as u32,
-                ),
-                PasteMode::Flipped => {
-                    // 时间镜像：新起点 = 光标 + (跨度 - (源终点 - 源最早起点))，
-                    // 音高/力度/gate 不变。
-                    let gate = note.end_tick.saturating_sub(note.start_tick) as i64;
-                    let mirrored = cursor_tick as i64 + span as i64
-                        - (note.end_tick as i64 - src_min_start as i64);
-                    let ns = mirrored.max(0) as u32;
-                    (ns, ns.saturating_add(gate as u32))
+
+            // 区域对象：分配目标文档的新 RegionId，轨道偏移与时间变换与音符共用基准。
+            // 目标轨不可承载区域（非 MIDI / 锁定 / 越界）时跳过该区域。
+            let mut region_after: Vec<MirinaeRegion> = Vec::with_capacity(region_sources.len());
+            for source in &region_sources {
+                let new_track =
+                    (i32::from(source.track) + track_offset).clamp(0, u16::MAX as i32) as u16;
+                if Some(new_track) == conductor
+                    || track_locked
+                        .get(new_track as usize)
+                        .copied()
+                        .unwrap_or(false)
+                {
+                    continue;
                 }
-            };
-            let new_track = (note.track as i32 + track_offset).clamp(0, u16::MAX as i32) as u16;
-            // 兜底：任何情况下都不把音符粘贴到 Conductor（Master）轨。
-            if Some(new_track) == conductor {
-                return;
+                let Some(target_track) = model.tracks.get(new_track as usize) else {
+                    continue;
+                };
+                if target_track.kind != yinhe_core::TrackKind::Midi {
+                    continue;
+                }
+                let new_id = model.alloc_region_id()?;
+                let mut copy = (*source).clone();
+                copy.id = new_id;
+                copy.track = new_track;
+                match mode {
+                    PasteMode::AtOriginal => {}
+                    PasteMode::AtCursor => copy.translate(shift, 0.0),
+                    PasteMode::Flipped => copy.mirror_time_axis(mirror_axis),
+                }
+                region_after.push(copy);
             }
-            // 目标轨必须存在且能承载音符（Folder/Audio/Master 都不能写入）。
-            let Some(target_track) = model.tracks.get(new_track as usize) else {
-                return;
-            };
-            if !target_track.can_hold(yinhe_core::TrackContent::Notes) {
-                return;
+            if new_by_key.is_empty() && region_after.is_empty() {
+                return None;
             }
-            // 「允许新重叠音符」关闭：粘贴副本与已有音符重叠 → 跳过该副本。
-            // 检查在批量插入前进行，批次内部互不影响（含剪贴板源音符）。
-            if !allow_overlap
-                && batch_ops::has_overlapping_note(model, new_track, key, new_start, new_end)
-            {
-                return;
-            }
-            let new_note = yinhe_types::Note {
-                id: {
-                    let id = next_id;
-                    next_id = next_id.saturating_add(1);
-                    id
-                },
-                start_tick: new_start,
-                end_tick: new_end,
-                velocity: note.velocity,
-                track: new_track,
-            };
-            new_by_key.entry(key).or_default().push(new_note);
-            after.push((new_note, key));
-        });
 
-        if new_by_key.is_empty() {
+            if !new_by_key.is_empty() {
+                batch_ops::insert_batch(model, new_by_key);
+            }
+            if !region_after.is_empty() {
+                for region in &region_after {
+                    model.regions.insert(region.id, region.clone());
+                }
+                model.sync_next_region_id();
+                model.bump_region_revision();
+            }
+            Some((after, region_after))
+        })();
+
+        let Some((after, region_after)) = outcome else {
+            self.data.model = model_before;
+            self.edit.selected = selected_before;
+            self.edit.sel_rect = sel_rect_before;
             return None;
-        }
+        };
 
-        batch_ops::insert_batch(model, new_by_key);
-
-        // Update selection to cover pasted notes.
+        // Update selection to cover pasted objects (notes by new ID, regions by new RegionId).
         self.edit.selected.clear();
-        let max_end = after.iter().map(|(n, _)| n.end_tick).max().unwrap_or(0);
-        let min_tick = after.iter().map(|(n, _)| n.start_tick).min().unwrap_or(0);
-        let mut track_lo = u16::MAX;
-        let mut track_hi = 0u16;
-        for (n, _) in &after {
-            track_lo = track_lo.min(n.track);
-            track_hi = track_hi.max(n.track);
+        self.edit.sel_rect.clear();
+        if !after.is_empty() {
+            let max_end = after.iter().map(|(n, _)| n.end_tick).max().unwrap_or(0);
+            let min_tick = after.iter().map(|(n, _)| n.start_tick).min().unwrap_or(0);
+            let mut track_lo = u16::MAX;
+            let mut track_hi = 0u16;
+            for (n, _) in &after {
+                track_lo = track_lo.min(n.track);
+                track_hi = track_hi.max(n.track);
+            }
+            self.edit.selected.add_rect_track(
+                min_tick,
+                max_end + 1,
+                0,
+                MAX_KEY,
+                track_lo,
+                track_hi,
+            );
+            // 选区精确跟随粘贴出的副本（新 id），bbox 内的其他音符不纳入。
+            self.edit
+                .selected
+                .set_members(after.iter().map(|(n, _)| n.id));
+            self.edit.sel_rect.push_rect(
+                (f64::from(min_tick), f64::from(max_end) + 1.0, 0, MAX_KEY),
+                false,
+            );
         }
-        self.edit
-            .selected
-            .add_rect_track(min_tick, max_end + 1, 0, MAX_KEY, track_lo, track_hi);
-        // 选区精确跟随粘贴出的副本（新 id），bbox 内的其他音符不纳入。
-        self.edit
-            .selected
-            .set_members(after.iter().map(|(n, _)| n.id));
+        if !region_after.is_empty() {
+            self.edit
+                .selected
+                .set_region_members(region_after.iter().map(|r| r.id));
+        }
 
-        self.data.rebuild_model_dirty();
-        Some((
-            UndoAction::Notes(NoteDelta {
+        let note_action = if after.is_empty() {
+            None
+        } else {
+            Some(UndoAction::Notes(NoteDelta {
                 before: vec![],
                 after,
-            }),
-            span,
-        ))
+            }))
+        };
+        let region_action = if region_after.is_empty() {
+            None
+        } else {
+            Some(UndoAction::Regions(RegionDelta {
+                before: vec![],
+                after: region_after,
+            }))
+        };
+        let action = match (note_action, region_action) {
+            (Some(a), Some(b)) => UndoAction::Composite(vec![a, b]),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return None,
+        };
+
+        self.data.rebuild_model_dirty();
+        if !matches!(action, UndoAction::Notes(_)) {
+            self.data.bump_revision();
+        }
+        Some((action, span))
     }
 }
 #[cfg(test)]
@@ -1143,5 +1267,218 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![r0]
         );
+    }
+
+    fn mixed_source(doc: &mut Document) -> (RegionId, yinhe_core::Selection) {
+        add(doc, 100, 200, 60);
+        let (rid, _) = doc
+            .create_region(
+                0,
+                yinhe_types::Region::swept_line((0.0, 62.0), (120.0, 62.0), 120.0),
+                Vec::new(),
+                90,
+            )
+            .unwrap();
+        let mut selection = yinhe_core::Selection::default();
+        selection.add_rect_track(100, 201, 60, 60, 0, 0);
+        selection.set_region_members([rid]);
+        (rid, selection)
+    }
+
+    #[test]
+    fn mixed_paste_shares_time_base_and_allocates_new_region_id() {
+        use crate::clipboard::PasteMode;
+        let mut doc = make_doc();
+        let (source_region, selection) = mixed_source(&mut doc);
+        let clipboard = clipboard_with(&doc, selection);
+
+        let before = doc.capture_snapshot();
+        let (action, span) = doc
+            .paste_notes(
+                &clipboard,
+                1000.0,
+                &std::collections::HashSet::new(),
+                PasteMode::AtCursor,
+            )
+            .expect("混合粘贴应成功");
+        assert_eq!(span, 240, "跨度按音符与区域共同范围计算");
+        assert!(matches!(action, UndoAction::Composite(_)));
+        let pasted_notes: Vec<_> = doc.data.model.notes[60]
+            .iter()
+            .filter(|n| n.start_tick >= 1000)
+            .collect();
+        assert_eq!(pasted_notes.len(), 1);
+        assert_eq!(
+            (pasted_notes[0].start_tick, pasted_notes[0].end_tick),
+            (1100, 1200),
+            "音符相对共同起点 0 平移 1000"
+        );
+        let copy_id = doc
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .next()
+            .copied()
+            .expect("选区跟随新区域");
+        assert_ne!(copy_id, source_region, "粘贴必须分配新 RegionId");
+        assert!(doc.region(source_region).is_some(), "源区域保留");
+        let copy = doc.region(copy_id).unwrap();
+        assert_eq!(copy.geometry.start_point().unwrap().0, 1000.0);
+        assert_eq!(copy.geometry.rough_bounds().unwrap().1, 1240.0);
+        assert_eq!(doc.edit.selected.region_member_count(), 1);
+        assert!(doc.edit.selected.members_contains(pasted_notes[0].id));
+        assert!(
+            !doc.edit.selected.members_contains(1),
+            "源音符不留在粘贴选区"
+        );
+
+        // 一次撤销同时恢复两类对象。
+        doc.push_undo(action, "paste", before);
+        assert!(doc.undo());
+        assert_eq!(doc.data.model.notes[60].len(), 1);
+        assert!(doc.region(copy_id).is_none());
+        assert!(doc.region(source_region).is_some());
+    }
+
+    #[test]
+    fn mixed_paste_flipped_and_at_original_mirror_shared_axis() {
+        use crate::clipboard::PasteMode;
+        let mut doc = make_doc();
+        let (_source_region, selection) = mixed_source(&mut doc);
+        let clipboard = clipboard_with(&doc, selection);
+
+        let (_action, span) = doc
+            .paste_notes(
+                &clipboard,
+                500.0,
+                &std::collections::HashSet::new(),
+                PasteMode::Flipped,
+            )
+            .expect("翻转粘贴");
+        assert_eq!(span, 240);
+        let note = doc.data.model.notes[60]
+            .iter()
+            .find(|n| n.start_tick >= 500)
+            .expect("音符镜像副本");
+        assert_eq!((note.start_tick, note.end_tick), (540, 640));
+        let flipped_id = doc
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .next()
+            .copied()
+            .expect("区域镜像副本");
+        let region = doc.region(flipped_id).unwrap();
+        let (min_t, max_t, _, _) = region.geometry.rough_bounds().unwrap();
+        assert_eq!((min_t, max_t), (500.0, 740.0), "区域与音符共用镜像轴 740");
+        assert_eq!(region.geometry.start_point().unwrap().0, 740.0);
+
+        // 原位粘贴保持源坐标，但区域仍获得新 ID。
+        let before_count = doc.data.model.regions.len();
+        doc.paste_notes(
+            &clipboard,
+            9999.0,
+            &std::collections::HashSet::new(),
+            PasteMode::AtOriginal,
+        )
+        .expect("原位粘贴");
+        assert_eq!(doc.data.model.regions.len(), before_count + 1);
+        let original_id = doc
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .next()
+            .copied()
+            .unwrap();
+        assert_eq!(
+            doc.region(original_id)
+                .unwrap()
+                .geometry
+                .start_point()
+                .unwrap()
+                .0,
+            0.0
+        );
+        assert_eq!(
+            doc.data.model.notes[60]
+                .iter()
+                .filter(|n| n.start_tick == 100 && n.end_tick == 200)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn mixed_paste_rolls_back_when_region_id_allocation_fails() {
+        use crate::clipboard::PasteMode;
+        let mut doc = make_doc();
+        let (_source_region, selection) = mixed_source(&mut doc);
+        let clipboard = clipboard_with(&doc, selection);
+        Arc::make_mut(&mut doc.data.model).next_region_id = u32::MAX;
+        doc.edit.selected.clear();
+        let next_note_before = doc.data.model.next_note_id;
+        assert!(
+            doc.paste_notes(
+                &clipboard,
+                1000.0,
+                &std::collections::HashSet::new(),
+                PasteMode::AtCursor
+            )
+            .is_none()
+        );
+        assert_eq!(
+            doc.data.model.notes[60].len(),
+            1,
+            "区域 ID 分配失败不得留下已粘贴音符"
+        );
+        assert_eq!(doc.data.model.regions.len(), 1);
+        assert!(doc.edit.selected.region_members().is_empty());
+        assert_eq!(doc.data.model.next_note_id, next_note_before);
+    }
+
+    #[test]
+    fn mixed_paste_across_documents_uses_snapshot_and_target_region_ids() {
+        use crate::clipboard::PasteMode;
+        let mut src = make_doc();
+        let (source_region, selection) = mixed_source(&mut src);
+        let clipboard = clipboard_with(&src, selection);
+        // 复制后编辑/删除源区域，剪贴板仍保留复制时几何。
+        src.remove_region(source_region);
+
+        let mut dst = make_doc();
+        let (existing, _) = dst
+            .create_region(
+                0,
+                yinhe_types::Region::swept_line((0.0, 72.0), (60.0, 72.0), 60.0),
+                Vec::new(),
+                100,
+            )
+            .unwrap();
+        dst.paste_notes(
+            &clipboard,
+            500.0,
+            &std::collections::HashSet::new(),
+            PasteMode::AtCursor,
+        )
+        .expect("跨文档混合粘贴");
+        assert_eq!(dst.data.model.notes[60].len(), 1);
+        assert_eq!(dst.data.model.notes[60][0].start_tick, 600);
+        assert_eq!(dst.data.model.regions.len(), 2);
+        let copy_id = dst
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .next()
+            .copied()
+            .unwrap();
+        assert_ne!(copy_id, existing);
+        let copy = dst.region(copy_id).unwrap();
+        assert_eq!(copy.geometry.start_point().unwrap().0, 500.0);
+        assert_eq!(copy.velocity, 90);
+        assert_eq!(copy_id, RegionId(2));
     }
 }

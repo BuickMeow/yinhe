@@ -67,6 +67,31 @@ impl MirinaeRegion {
         self.generator_version == MIRINAE_GENERATOR_VERSION
     }
 
+    /// 整体平移区域几何（联动偏移保持不变）。
+    pub fn translate(&mut self, dtick: f64, dkey: f64) {
+        self.geometry.translate(dtick, dkey);
+    }
+
+    /// 时间轴镜像：几何 tick 取反，联动控制点偏移的 tick 分量同步取反。
+    pub fn mirror_time_axis(&mut self, axis: f64) {
+        self.geometry.mirror_time_axis(axis);
+        for link in &mut self.links {
+            for off in &mut link.offsets {
+                off.0 = -off.0;
+            }
+        }
+    }
+
+    /// 音高轴镜像：几何 key 取反，联动控制点偏移的 key 分量同步取反。
+    pub fn mirror_key_axis(&mut self, axis: f64) {
+        self.geometry.mirror_key_axis(axis);
+        for link in &mut self.links {
+            for off in &mut link.offsets {
+                off.1 = -off.1;
+            }
+        }
+    }
+
     /// 展开当前区域的音符区间 `(key, start_tick, end_tick)`。
     /// 生成版本不是当前版本时拒绝生成，避免用新算法悄悄改变旧工程结果。
     pub fn note_slots(&self, ppq: u32) -> Vec<(u8, u32, u32)> {

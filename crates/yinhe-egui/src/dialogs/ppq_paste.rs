@@ -49,7 +49,17 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
     )
     .to_string();
     let content = match mismatch.kind {
-        ClipboardPasteKind::Notes => t!("dialog.ppq_paste.notes", n = mismatch.count).to_string(),
+        ClipboardPasteKind::Notes => {
+            let note_count = mismatch.count.saturating_sub(mismatch.region_count);
+            let mut parts = Vec::new();
+            if note_count > 0 {
+                parts.push(t!("dialog.ppq_paste.notes", n = note_count).to_string());
+            }
+            if mismatch.region_count > 0 {
+                parts.push(format!("{} {}", t!("tool.line"), mismatch.region_count));
+            }
+            parts.join(" · ")
+        }
         ClipboardPasteKind::Automation => {
             t!("dialog.ppq_paste.automation", n = mismatch.count).to_string()
         }
@@ -146,6 +156,7 @@ mod tests {
             target_ppq: 960,
             kind: ClipboardPasteKind::Notes,
             count: 3,
+            region_count: 0,
             min_tick: 480,
             max_tick: 1200,
             has_duration: true,

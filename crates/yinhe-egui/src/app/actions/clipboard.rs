@@ -11,7 +11,7 @@ use yinhe_editor_core::{
 };
 
 fn note_snapshot(doc: &Document) -> Option<ClipboardContent> {
-    if doc.edit.selected.is_empty() || !doc.edit.selected_audio_clips.is_empty() {
+    if !doc.edit.selected.has_any_object() || !doc.edit.selected_audio_clips.is_empty() {
         return None;
     }
     Some(ClipboardContent::Notes(NotesClipboard::from_snapshot(
@@ -20,11 +20,12 @@ fn note_snapshot(doc: &Document) -> Option<ClipboardContent> {
     )))
 }
 
-/// 音符剪贴板不含 CC 和音频片段。即便焦点在 AR，也只删除快照收录的音符。
+/// 混合对象剪贴板不含 CC 和音频片段。即便焦点在 AR，也只删除快照收录的音符与区域。
 fn cut_notes(doc: &mut Document) -> Option<(UndoAction, (ClipboardContent, usize))> {
     let snapshot = note_snapshot(doc)?;
-    let action = doc.delete_selected()?;
-    let count = super::history::undo_action_note_count(&action);
+    let action = doc.delete_selected_objects()?;
+    let count = super::history::undo_action_note_count(&action)
+        + super::history::undo_action_region_count(&action);
     Some((action, (snapshot, count)))
 }
 
@@ -37,7 +38,7 @@ impl App {
             return;
         };
         let doc = &self.docs.workspace_mut().documents[idx];
-        if doc.edit.selected.is_empty() {
+        if !doc.edit.selected.has_any_object() {
             return;
         }
         self.clipboard
@@ -56,7 +57,7 @@ impl App {
             return;
         };
         let doc = &self.docs.workspace_mut().documents[idx];
-        if doc.edit.selected.is_empty() {
+        if !doc.edit.selected.has_any_object() {
             return;
         }
         let snapshot = ClipboardContent::Notes(NotesClipboard::from_snapshot(
@@ -64,8 +65,9 @@ impl App {
             doc.edit.selected.clone(),
         ));
         let deleted = self.with_undo_result(t!("undo.delete_notes").as_ref(), |doc| {
-            doc.delete_selected().map(|action| {
-                let count = super::history::undo_action_note_count(&action);
+            doc.delete_selected_objects().map(|action| {
+                let count = super::history::undo_action_note_count(&action)
+                    + super::history::undo_action_region_count(&action);
                 (action, count)
             })
         });
@@ -238,6 +240,19 @@ impl App {
                                 found = true;
                             }
                         });
+                        if !found {
+                            for region in cb.regions() {
+                                found = region.geometry.contours.iter().any(|c| {
+                                    c.anchors.iter().any(|a| {
+                                        !layout
+                                            .is_visible_key(a.key.round().clamp(0.0, 255.0) as u16)
+                                    })
+                                });
+                                if found {
+                                    break;
+                                }
+                            }
+                        }
                         found
                     } else {
                         false
@@ -246,7 +261,8 @@ impl App {
                 let result = self.with_undo_result(t!("undo.paste").as_ref(), |doc| {
                     let (action, span) =
                         doc.paste_notes(cb, effective_cursor, &track_selected, mode)?;
-                    let count = super::history::undo_action_note_count(&action);
+                    let count = super::history::undo_action_note_count(&action)
+                        + super::history::undo_action_region_count(&action);
                     Some((action, (span, count)))
                 });
                 match result {
@@ -420,5 +436,49 @@ mod tests {
         assert!(cut_notes(&mut doc).is_none());
         assert_eq!(doc.data.model.notes[60].len(), 2);
         assert!(!doc.edit.selected.is_empty());
+    }
+
+    #[test]
+    fn region_only_copy_and_cut_preserve_region_snapshot_and_undo() {
+        use yinhe_types::{Region, RegionId};
+        let mut doc = yinhe_test_helpers::make_test_document();
+        let track = doc
+            .data
+            .model
+            .tracks
+            .iter()
+            .position(|t| t.kind == yinhe_core::TrackKind::Midi)
+            .expect("应有 MIDI 轨") as u16;
+        let (rid, action) = doc
+            .create_region(
+                track,
+                Region::swept_line((0.0, 60.0), (100.0, 60.0), 60.0),
+                Vec::new(),
+                99,
+            )
+            .expect("创建区域");
+        let before = doc.capture_snapshot();
+        doc.push_undo(action, "create", before);
+        let before = doc.capture_snapshot();
+        doc.edit.selected.clear();
+        doc.edit.selected.set_region_members([rid]);
+        let clipboard = super::note_snapshot(&doc).expect("仅区域也应可复制");
+        let ClipboardContent::Notes(cb) = &clipboard else {
+            panic!("应为对象剪贴板");
+        };
+        assert_eq!(cb.regions().len(), 1);
+        assert_eq!(cb.regions()[0].id, RegionId(1));
+        assert!(!cb.is_empty());
+        let (deleted, (cut_snapshot, count)) = cut_notes(&mut doc).expect("仅区域也应按对象剪切");
+        assert_eq!(count, 1);
+        assert!(doc.region(rid).is_none());
+        let ClipboardContent::Notes(cb) = &cut_snapshot else {
+            panic!("应为对象剪贴板");
+        };
+        assert_eq!(cb.regions().len(), 1);
+        doc.push_undo(deleted, "cut", before);
+        assert!(doc.undo());
+        let restored = doc.region(rid).expect("撤销应恢复原 RegionId");
+        assert_eq!(restored.velocity, 99);
     }
 }

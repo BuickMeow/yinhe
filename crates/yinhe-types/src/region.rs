@@ -149,6 +149,27 @@ impl Contour {
         }
     }
 
+    /// 关于 `tick = axis` 镜像时间轴：锚点 tick 与方向手柄 tick 分量一起取反，
+    /// 曲线几何保持严格镜像。
+    pub fn mirror_time_axis(&mut self, axis: f64) {
+        for a in &mut self.anchors {
+            a.tick = axis - a.tick;
+            for h in [&mut a.in_handle, &mut a.out_handle].into_iter().flatten() {
+                h.0 = -h.0;
+            }
+        }
+    }
+
+    /// 关于 `key = axis` 镜像音高轴：锚点 key 与方向手柄 key 分量一起取反。
+    pub fn mirror_key_axis(&mut self, axis: f64) {
+        for a in &mut self.anchors {
+            a.key = axis - a.key;
+            for h in [&mut a.in_handle, &mut a.out_handle].into_iter().flatten() {
+                h.1 = -h.1;
+            }
+        }
+    }
+
     /// 清除某段两端对应的方向手柄，使该段恢复为直线段；相邻段的手柄不受影响。
     pub fn clear_segment_handles(&mut self, seg: usize) -> bool {
         let Some((start, end)) = self.edge_anchors(seg) else {
@@ -373,6 +394,20 @@ impl Region {
     pub fn translate(&mut self, dtick: f64, dkey: f64) {
         for c in &mut self.contours {
             c.translate(dtick, dkey);
+        }
+    }
+
+    /// 关于 `tick = axis` 镜像整块区域的时间轴（所有轮廓与手柄）。
+    pub fn mirror_time_axis(&mut self, axis: f64) {
+        for c in &mut self.contours {
+            c.mirror_time_axis(axis);
+        }
+    }
+
+    /// 关于 `key = axis` 镜像整块区域的音高轴（所有轮廓与手柄）。
+    pub fn mirror_key_axis(&mut self, axis: f64) {
+        for c in &mut self.contours {
+            c.mirror_key_axis(axis);
         }
     }
 
@@ -774,5 +809,32 @@ mod tests {
         r.translate(100.0, 2.0);
         assert!(r.contains_point((340.0, 63.0), 30.0));
         assert!(!r.contains_point((240.0, 61.0), 30.0));
+    }
+
+    #[test]
+    fn mirror_axes_preserve_curve_geometry_and_handles() {
+        let mut c = contour(&[(100.0, 60.0), (300.0, 64.0)], true);
+        c.anchors[0].out_handle = Some((40.0, 2.0));
+        c.anchors[1].in_handle = Some((-40.0, -2.0));
+        let mut r = Region { contours: vec![c] };
+        let before = r.note_slots(480);
+        r.mirror_time_axis(500.0);
+        assert_eq!(r.contours[0].anchors[0].tick, 400.0);
+        assert_eq!(r.contours[0].anchors[1].tick, 200.0);
+        assert_eq!(r.contours[0].anchors[0].out_handle, Some((-40.0, 2.0)));
+        // 时间镜像后生成槽位关于 axis 镜像（区间 [start,end) 变为 [axis-end, axis-start)）。
+        let after = r.note_slots(480);
+        assert_eq!(after.len(), before.len());
+        for &(k, s, e) in &before {
+            assert!(
+                after
+                    .iter()
+                    .any(|&(ak, as_, ae)| ak == k && as_ == 500 - e && ae == 500 - s),
+                "key {k} [{s},{e}) 镜像缺失: {after:?}"
+            );
+        }
+        r.mirror_key_axis(120.0);
+        assert_eq!(r.contours[0].anchors[0].key, 60.0);
+        assert_eq!(r.contours[0].anchors[0].out_handle, Some((-40.0, -2.0)));
     }
 }
