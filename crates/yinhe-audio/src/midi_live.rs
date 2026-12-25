@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use yinhe_mixer::{ChannelBuffers, PluginEvent};
 use yinhe_synth::{ControlEvent, CpuSynth, KeyMapEntry, SynthEvent};
@@ -18,6 +19,7 @@ use yinhe_types::SynthParams;
 use crate::channel::{ChannelState, ChaseSkip};
 use crate::channel_dsp::ChannelDspChain;
 use crate::engine::AudioEngine;
+use crate::live_queue::{MidiLiveReceiver, TimedLiveMidiMessage};
 use crate::synth_events::to_backend_control_events;
 
 /// MIDI 1.0 单端口输入通道数（实时直通合成槽位）。
@@ -74,7 +76,10 @@ struct LiveMidiEngine {
     sample_rate: u32,
     buffers: Vec<ChannelBuffers>,
     dsp: Vec<ChannelDspChain>,
-    pending: Vec<MidiInputMessage>,
+    /// 待落地事件（带到达时刻，用于块内采样调度）。
+    pending: Vec<TimedLiveMidiMessage>,
+    /// 复用缓冲：本块内各通道的 DSP CC 变化 `(dense_ch, frame_offset, cc, value)`。
+    dsp_events: Vec<(usize, usize, u8, f32)>,
 }
 
 impl LiveMidiEngine {
@@ -94,6 +99,7 @@ impl LiveMidiEngine {
                 .map(|_| ChannelDspChain::new(sample_rate))
                 .collect(),
             pending: Vec::new(),
+            dsp_events: Vec::new(),
         }
     }
 
@@ -156,6 +162,13 @@ impl LiveMidiEngine {
     }
 
     fn push_event(&mut self, msg: MidiInputMessage) {
+        self.pending.push(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: msg,
+        });
+    }
+
+    fn push_timed(&mut self, msg: TimedLiveMidiMessage) {
         self.pending.push(msg);
     }
 
@@ -163,7 +176,8 @@ impl LiveMidiEngine {
         !self.pending.is_empty() || self.synth.voice_count() > 0 || self.synth.has_fx_tails()
     }
 
-    /// 当前块先把积压事件在块首落地，再渲染并混入目标通道缓冲。
+    /// 渲染一块：同块事件按时间戳相对最早事件的偏移调度到块内采样点；
+    /// CC7/10/11 在各自的时间点切入实时直通自己的通道 DSP。
     fn render_add(&mut self, frames: usize, out_l: &mut [f32], out_r: &mut [f32]) -> bool {
         if frames == 0 || !self.needs_render() {
             return false;
@@ -175,34 +189,70 @@ impl LiveMidiEngine {
             }
         }
         let sample = self.synth.sample_position();
+        let sr = f64::from(self.sample_rate);
+        let last_frame = frames - 1;
+        let base_at = self
+            .pending
+            .iter()
+            .map(|e| e.at)
+            .min()
+            .unwrap_or_else(Instant::now);
+        // 同一回调投递的连续事件通常已按时间递增；若时钟回拨等导致逆序，
+        // 仅在这种情况下排序，保证 send_event 要求的事件 sample 单调不减。
+        if self.pending.windows(2).any(|w| w[1].at < w[0].at) {
+            self.pending.sort_by_key(|e| e.at);
+        }
         let Self {
             synth,
-            pending,
+            buffers,
             dsp,
+            pending,
+            dsp_events,
             ..
         } = self;
-        for msg in pending.drain(..) {
-            // CC7/10/11 只作用于实时直通自己的通道处理段，不碰目标工程的通道 DSP。
+        dsp_events.clear();
+        for timed in pending.drain(..) {
+            let offset = ((timed.at.saturating_duration_since(base_at).as_secs_f64() * sr)
+                as usize)
+                .min(last_frame);
             if let MidiInputMessage::ControlChange {
                 channel,
                 controller,
                 value,
-            } = msg
+            } = timed.message
                 && yinhe_dsp::cc::DSP_CHANNEL_CCS.contains(&controller)
-                && let Some(chain) = dsp.get_mut((channel & 0x0F) as usize)
             {
-                chain.apply_cc(controller, f32::from(value));
+                dsp_events.push((
+                    (channel & 0x0F) as usize,
+                    offset,
+                    controller,
+                    f32::from(value),
+                ));
             }
-            send_message(synth, msg, sample);
+            send_message(synth, timed.message, sample + offset as u64);
         }
-        self.synth.render_range(&mut self.buffers, 0, frames);
+        synth.render_range(buffers, 0, frames);
 
         let n = frames.min(out_l.len()).min(out_r.len());
-        let Self { buffers, dsp, .. } = self;
-        for (idx, buf) in buffers.iter_mut().enumerate() {
+        for (ch, buf) in buffers.iter_mut().enumerate() {
             let m = frames.min(buf.left.len()).min(buf.right.len());
             if m > 0 {
-                dsp[idx].process(&mut buf.left[..m], &mut buf.right[..m]);
+                let chain = &mut dsp[ch];
+                let mut cursor = 0usize;
+                for &(ev_ch, off, cc, value) in dsp_events.iter() {
+                    if ev_ch != ch {
+                        continue;
+                    }
+                    let off = off.min(m);
+                    if off > cursor {
+                        chain.process(&mut buf.left[cursor..off], &mut buf.right[cursor..off]);
+                        cursor = off;
+                    }
+                    chain.apply_cc(cc, value);
+                }
+                if cursor < m {
+                    chain.process(&mut buf.left[cursor..m], &mut buf.right[cursor..m]);
+                }
             }
             for i in 0..n {
                 out_l[i] += buf.left[i];
@@ -306,13 +356,19 @@ pub(crate) struct MidiLiveState {
     plugin_held: HashMap<(usize, u8, u8), u32>,
     /// 当前目标插件是否已收到初始自动化状态。
     plugin_state_sent: bool,
+    /// CoreMIDI 回调直达音频线程的实时队列（由 UI 打开 MIDI 设备时挂接）。
+    queue_rx: Option<MidiLiveReceiver>,
+    /// 每块 drain 复用的临时事件缓冲。
+    drain_scratch: Vec<TimedLiveMidiMessage>,
 }
 
 impl MidiLiveState {
     pub(crate) fn needs_render(&self) -> bool {
-        self.engine
-            .as_ref()
-            .is_some_and(LiveMidiEngine::needs_render)
+        self.queue_rx.as_ref().is_some_and(|rx| !rx.is_empty())
+            || self
+                .engine
+                .as_ref()
+                .is_some_and(LiveMidiEngine::needs_render)
     }
 }
 
@@ -377,6 +433,76 @@ impl AudioEngine {
         self.midi_live.needs_render()
     }
 
+    /// 挂接 CoreMIDI 回调 → 音频线程的实时队列。
+    pub(crate) fn attach_live_midi_queue(&mut self, rx: MidiLiveReceiver) {
+        self.midi_live.queue_rx = Some(rx);
+    }
+
+    /// 在每个渲染块开头 drain 实时队列：内置音源进独立实例 pending；
+    /// 插件目标按块内时间偏移直接投递插件事件；队列溢出则触发 panic 复位。
+    pub(crate) fn drain_live_midi_queue(&mut self, frames: usize) {
+        let Some(rx) = self.midi_live.queue_rx.as_mut() else {
+            return;
+        };
+        let dropped = rx.take_dropped();
+        let mut scratch = std::mem::take(&mut self.midi_live.drain_scratch);
+        scratch.clear();
+        rx.drain_into(&mut scratch);
+        self.midi_live.drain_scratch = scratch;
+        if self.export.export_mode {
+            self.midi_live.drain_scratch.clear();
+            return;
+        }
+        if dropped > 0 {
+            tracing::warn!(
+                dropped,
+                "实时 MIDI 队列溢出，释放当前直通音并复位控制器状态"
+            );
+            self.panic_midi_input();
+            // 溢出批次可能缺 NoteOff/配对事件：整批丢弃，等后续新消息重新建立状态。
+            self.midi_live.drain_scratch.clear();
+            return;
+        }
+        if self.midi_live.drain_scratch.is_empty() || frames == 0 {
+            self.midi_live.drain_scratch.clear();
+            return;
+        }
+        let Some(target) = self.midi_live.target else {
+            self.midi_live.drain_scratch.clear();
+            return;
+        };
+        let plugin_dense = self.midi_plugin_dense(target.track, target.channel);
+        let messages = std::mem::take(&mut self.midi_live.drain_scratch);
+        if let Some(dense) = plugin_dense {
+            let base_at = messages
+                .iter()
+                .map(|e| e.at)
+                .min()
+                .unwrap_or_else(Instant::now);
+            let sr = f64::from(self.sample_rate);
+            let last_frame = (frames - 1) as u32;
+            if !self.midi_live.plugin_state_sent {
+                self.send_live_plugin_initial_state(target, dense);
+                self.midi_live.plugin_state_sent = true;
+            }
+            for timed in &messages {
+                let time = ((timed.at.saturating_duration_since(base_at).as_secs_f64() * sr)
+                    as u32)
+                    .min(last_frame);
+                self.route_live_plugin_message(dense, target.channel, timed.message, time);
+            }
+        } else {
+            self.ensure_live_midi_engine();
+            if let Some(engine) = self.midi_live.engine.as_mut() {
+                for &timed in &messages {
+                    engine.push_timed(timed);
+                }
+            }
+        }
+        self.midi_live.drain_scratch = messages;
+        self.midi_live.drain_scratch.clear();
+    }
+
     /// 处理一批实时输入消息（顺序即到达顺序）。
     pub(crate) fn handle_midi_input_messages(&mut self, messages: Vec<MidiInputMessage>) {
         if messages.is_empty() || self.export.export_mode {
@@ -392,7 +518,7 @@ impl AudioEngine {
                     self.send_live_plugin_initial_state(target, dense);
                     self.midi_live.plugin_state_sent = true;
                 }
-                self.route_live_plugin_message(dense, target.channel, msg);
+                self.route_live_plugin_message(dense, target.channel, msg, 0);
             } else {
                 self.ensure_live_midi_engine();
                 if let Some(engine) = self.midi_live.engine.as_mut() {
@@ -504,6 +630,7 @@ impl AudioEngine {
         plugin_dense: usize,
         target_channel: u8,
         msg: MidiInputMessage,
+        time: u32,
     ) {
         let channel = target_channel & 0x0F;
         let (event, held_key) = match msg {
@@ -511,7 +638,7 @@ impl AudioEngine {
                 if velocity == 0 {
                     (
                         PluginEvent::NoteOff {
-                            time: 0,
+                            time,
                             channel,
                             key,
                             velocity: 0.0,
@@ -521,7 +648,7 @@ impl AudioEngine {
                 } else {
                     (
                         PluginEvent::NoteOn {
-                            time: 0,
+                            time,
                             channel,
                             key,
                             velocity: f64::from(velocity.min(127)) / 127.0,
@@ -532,7 +659,7 @@ impl AudioEngine {
             }
             MidiInputMessage::NoteOff { key, .. } => (
                 PluginEvent::NoteOff {
-                    time: 0,
+                    time,
                     channel,
                     key,
                     velocity: 0.0,
@@ -543,28 +670,28 @@ impl AudioEngine {
                 controller, value, ..
             } => (
                 PluginEvent::Midi {
-                    time: 0,
+                    time,
                     data: [0xB0 | channel, controller & 0x7F, value & 0x7F],
                 },
                 None,
             ),
             MidiInputMessage::ProgramChange { program, .. } => (
                 PluginEvent::Midi {
-                    time: 0,
+                    time,
                     data: [0xC0 | channel, program & 0x7F, 0],
                 },
                 None,
             ),
             MidiInputMessage::ChannelPressure { value, .. } => (
                 PluginEvent::Midi {
-                    time: 0,
+                    time,
                     data: [0xD0 | channel, value & 0x7F, 0],
                 },
                 None,
             ),
             MidiInputMessage::PolyphonicPressure { key, value, .. } => (
                 PluginEvent::Midi {
-                    time: 0,
+                    time,
                     data: [0xA0 | channel, key & 0x7F, value & 0x7F],
                 },
                 None,
@@ -573,7 +700,7 @@ impl AudioEngine {
                 let value = value.min(16_383);
                 (
                     PluginEvent::Midi {
-                        time: 0,
+                        time,
                         data: [
                             0xE0 | channel,
                             (value & 0x7F) as u8,
@@ -679,6 +806,7 @@ mod tests {
     use super::*;
     use crate::channel_layout::ChannelLayout;
     use std::path::Path;
+    use std::time::Duration;
     use yinhe_mixer::InstrumentProcessor;
 
     fn write_tone(dir: &Path) -> std::path::PathBuf {
@@ -956,6 +1084,116 @@ mod tests {
         fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
             self
         }
+    }
+
+    #[test]
+    fn live_queue_schedules_events_at_timestamp_offsets_within_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let sfz = write_tone(dir.path());
+        let mut engine = setup(&sfz);
+        engine.ensure_live_midi_engine();
+        let base = Instant::now();
+        let live = engine.midi_live.engine.as_mut().unwrap();
+        live.push_timed(TimedLiveMidiMessage {
+            at: base,
+            message: MidiInputMessage::ControlChange {
+                channel: 0,
+                controller: 1,
+                value: 0,
+            },
+        });
+        live.push_timed(TimedLiveMidiMessage {
+            at: base + Duration::from_millis(4),
+            message: note_on(0, 60, 100),
+        });
+        let out = render(&mut engine, 1);
+        // 4ms @48k = 192 帧：事件前必须静音，事件后才开始发声（不再压缩到块首）。
+        let early = peak(&out[..(150 * 2)]);
+        let late = peak(&out[(250 * 2)..]);
+        assert_eq!(early, 0.0, "块首到 4ms 偏移前不应出声");
+        assert!(late > 0.001, "4ms 偏移后应开始发声");
+    }
+
+    #[test]
+    fn live_queue_overflow_resets_state_and_discards_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let sfz = write_tone(dir.path());
+        let mut engine = setup(&sfz);
+        let (mut tx, rx) = crate::midi_live_queue(2);
+        engine.attach_live_midi_queue(rx);
+        engine.ensure_live_midi_engine();
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: note_on(0, 60, 100),
+        });
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: note_on(0, 64, 100),
+        });
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: note_on(0, 67, 100),
+        });
+        engine.drain_live_midi_queue(512);
+        assert!(engine.midi_live.engine.is_none(), "溢出后应丢弃直通实例");
+        let out = render(&mut engine, 2);
+        assert_eq!(peak(&out), 0.0, "溢出批次不得残留发声");
+    }
+
+    #[test]
+    fn live_queue_routes_plugin_events_with_block_offsets() {
+        let layout = ChannelLayout::from_mask(vec![true; 16]);
+        let mut engine = AudioEngine::new(48_000, layout);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut source = crate::instrument::InstrumentSource::new();
+        source.chain.push(crate::instrument::InstrumentProc {
+            slot_id: 1,
+            params: Vec::new(),
+            processor: Box::new(CaptureInstrument {
+                seen: Arc::clone(&seen),
+            }),
+        });
+        engine.plugins.instruments[0] = Some(source);
+        engine.set_midi_input_target(0, 0, 0);
+        let (mut tx, rx) = crate::midi_live_queue(16);
+        engine.attach_live_midi_queue(rx);
+        let base = Instant::now();
+        tx.send(TimedLiveMidiMessage {
+            at: base,
+            message: MidiInputMessage::ControlChange {
+                channel: 0,
+                controller: 7,
+                value: 100,
+            },
+        });
+        tx.send(TimedLiveMidiMessage {
+            at: base + Duration::from_millis(4),
+            message: note_on(0, 60, 100),
+        });
+        engine.drain_live_midi_queue(512);
+        render(&mut engine, 1);
+        let events = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let note_time = events
+            .iter()
+            .find_map(|e| match e {
+                PluginEvent::NoteOn { key: 60, time, .. } => Some(*time),
+                _ => None,
+            })
+            .expect("插件应收到 NoteOn");
+        assert!(
+            (180..=205).contains(&note_time),
+            "4ms 偏移应约 192 帧，实际 {note_time}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                PluginEvent::Midi {
+                    data: [0xB0, 7, 100],
+                    ..
+                }
+            )),
+            "插件应收到 CC7"
+        );
     }
 
     #[test]

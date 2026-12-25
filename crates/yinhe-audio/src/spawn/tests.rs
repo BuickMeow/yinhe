@@ -72,6 +72,8 @@ fn structural_commands_use_reliable_channel() {
         .is_reliable()
     );
     assert!(AudioCommand::MidiInputPanic.is_reliable());
+    let (_tx, rx) = crate::midi_live_queue(8);
+    assert!(AudioCommand::MidiLiveQueue { rx }.is_reliable());
     // 可重发/可合并的普通命令仍走有界通道（满了丢弃、下一次操作自愈）。
     assert!(!AudioCommand::RefreshLatency.is_reliable());
 }
@@ -168,6 +170,13 @@ fn command_meta_classifies_every_variant() {
             true,
         ),
         (AudioCommand::MidiInputPanic, "MidiInputPanic", true),
+        (
+            AudioCommand::MidiLiveQueue {
+                rx: crate::midi_live_queue(8).1,
+            },
+            "MidiLiveQueue",
+            true,
+        ),
         (
             AudioCommand::SetMixerParams {
                 params: Box::new(MixerParams::default()),

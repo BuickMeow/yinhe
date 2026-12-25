@@ -366,7 +366,10 @@ impl App {
                     .clear_sticky_key("toast.audio_switch_failed");
 
                 self.audio.state.handle = Some(audio);
-                // 新引擎没有旧的实时 MIDI 直通状态：下一帧重发目标并重建直通。
+                // 新引擎没有旧的实时 MIDI 直通队列/状态：断开旧输入流，下一帧
+                // sync_midi_connection 用新引擎的实时队列重新打开并下发目标。
+                self.audio.midi_input = None;
+                self.audio.midi_connected_device = None;
                 self.audio.midi_live_target_sent = None;
                 self.audio.midi_thru_keys.clear();
                 self.audio.state.loop_sent = None;
@@ -1401,6 +1404,9 @@ impl App {
     /// 实时 MIDI 直通目标也要重新下发（新引擎没有旧目标）。
     pub(crate) fn reset_preview_sessions(&mut self) {
         self.audio.previews.reset();
+        // 实时 MIDI 输入流绑定在引擎的队列上：引擎切换/重建后必须重开重组。
+        self.audio.midi_input = None;
+        self.audio.midi_connected_device = None;
         self.audio.midi_thru_keys.clear();
         self.audio.midi_live_target_sent = None;
     }

@@ -11,6 +11,7 @@ rubato = "0.15"
 hound = "3.5"
 crossbeam-channel = "0.5"
 rayon = { workspace = true }
+rtrb = { workspace = true }
 tracing = { workspace = true }
 yinhe-synth = { path = "../yinhe-synth" }
 
@@ -23,6 +24,8 @@ yinhe-memtrace = { path = "../yinhe-memtrace" }
 yinhe-midi = { path = "../yinhe-midi" }
 
 [dev-dependencies]
+libc = "0.2"
+midly = { workspace = true }
 tempfile = { workspace = true }
 yinhe-editor-core = { path = "../yinhe-editor-core" }
 

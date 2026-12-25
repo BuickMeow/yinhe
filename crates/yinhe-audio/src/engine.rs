@@ -643,6 +643,9 @@ impl AudioEngine {
             AudioCommand::MidiInputPanic => {
                 self.panic_midi_input();
             }
+            AudioCommand::MidiLiveQueue { rx } => {
+                self.attach_live_midi_queue(rx);
+            }
             // 导出由渲染器执行（导出模式状态机 + WAV 写盘），引擎层忽略。
             AudioCommand::FreezeStart { .. } => {
                 // 冻结是渲染线程离线任务，引擎内不处理。

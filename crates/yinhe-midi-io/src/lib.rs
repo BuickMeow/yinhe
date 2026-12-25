@@ -56,6 +56,16 @@ impl MidiInputStream {
     ///
     /// 每次打开都会新建 midir 客户端（midir 0.10+ 的 connect 拿走所有权）。
     pub fn open(name: &str) -> Result<Self, MidiIoError> {
+        Self::open_with(name, None::<fn(&TimedMidiEvent)>)
+    }
+
+    /// 同 [`Self::open`]，并允许在 CoreMIDI 回调线程注册一个实时旁路回调
+    /// （例如转发给音频引擎的独立无锁队列）。回调在事件入 UI 队列前调用，
+    /// 必须非阻塞；它不消费 UI 队列，录音/显示仍可通过 `drain()` 获得同一批事件。
+    pub fn open_with<F>(name: &str, mut live_sink: Option<F>) -> Result<Self, MidiIoError>
+    where
+        F: FnMut(&TimedMidiEvent) + Send + 'static,
+    {
         let input = MidiInput::new("yinhe")?;
         let ports = input.ports();
         let port = ports
@@ -84,14 +94,15 @@ impl MidiInputStream {
                     now
                 }
             };
-            if producer
-                .push(TimedMidiEvent {
-                    timestamp_us,
-                    instant: event_instant,
-                    event,
-                })
-                .is_err()
-            {
+            let event = TimedMidiEvent {
+                timestamp_us,
+                instant: event_instant,
+                event,
+            };
+            if let Some(sink) = live_sink.as_mut() {
+                sink(&event);
+            }
+            if producer.push(event).is_err() {
                 cb_dropped.fetch_add(1, Ordering::Relaxed);
             }
         };
@@ -135,9 +146,19 @@ mod tests {
         let output = MidiOutput::new("yinhe-midi-io-test-out").expect("创建 MIDI 输出");
         let mut conn = output.create_virtual(&name).expect("创建虚拟 MIDI 源");
 
+        let live_seen: Arc<std::sync::Mutex<Vec<MidiEvent>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut input = None;
         for _ in 0..200 {
-            if let Ok(stream) = MidiInputStream::open(&name) {
+            let seen = Arc::clone(&live_seen);
+            if let Ok(stream) = MidiInputStream::open_with(
+                &name,
+                Some(move |item: &TimedMidiEvent| {
+                    seen.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(item.event.clone());
+                }),
+            ) {
                 input = Some(stream);
                 break;
             }
@@ -201,6 +222,9 @@ mod tests {
         ];
         let events: Vec<MidiEvent> = got.iter().map(|e| e.event.clone()).collect();
         assert_eq!(events, expected);
+        let live = live_seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // 旁路回调同样收到全部事件，且顺序一致（UI 队列与音频队列各一份）。
+        assert_eq!(live, expected, "实时旁路回调应收到与 drain 相同的事件");
         assert!(
             got.windows(2)
                 .all(|w| w[0].timestamp_us <= w[1].timestamp_us),

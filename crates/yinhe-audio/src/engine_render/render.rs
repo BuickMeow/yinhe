@@ -46,6 +46,9 @@ impl AudioEngine {
         // 块长变化（导出用 1024、实时 512）：mixer 缓冲与通道暂存按实际块长
         // 重建一次。循环拆块只改**输出内偏移**，不改 mixer 块长。
         self.ensure_block_buffers(frames);
+        // 实时 MIDI 队列在块首 drain：插件事件带块内时间偏移投递，内置音源进
+        // 独立实例的带时间戳 pending（导出模式内丢弃，不污染离线结果）。
+        self.drain_live_midi_queue(frames);
         // 每轨峰值按输出块统计（块内按事件分段，段间取最大）。
         self.synth.cpu_synth.reset_track_peaks();
         // 音频轨缓冲是覆盖写；整块只清一次，之后各 span 按 offset 写入。
@@ -379,6 +382,7 @@ impl AudioEngine {
         let block_start = self.playback.sample_position;
         self.block_start_sample = block_start;
         let preview_start = self.preview_clock;
+        self.drain_live_midi_queue(frames);
         self.mix.mixer.clear_channel_buffers();
         self.dispatch_plugin_previews(preview_start, frames);
         self.render_instruments(block_start, 0, frames);
@@ -395,6 +399,7 @@ impl AudioEngine {
     fn render_preview_only(&mut self, output: &mut [f32], frames: usize) {
         self.playback.loop_wrap_offsets.clear();
         self.playback.loop_fade_in_pending = 0;
+        self.drain_live_midi_queue(frames);
         if !self.previewing() {
             output.fill(0.0);
             return;

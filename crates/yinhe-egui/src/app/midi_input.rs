@@ -16,9 +16,13 @@ use std::time::Instant;
 use rust_i18n::t;
 
 use crate::app::App;
-use yinhe_audio::MidiInputMessage;
+use yinhe_audio::{MidiInputMessage, TimedLiveMidiMessage};
 use yinhe_editor_core::history::UndoAction;
 use yinhe_midi_io::{MidiEvent, TimedMidiEvent};
+
+/// 实时 MIDI 队列容量：按 2M msg/s 与 256 帧（5.33ms）块估算约 10.7k 条/块，
+/// 留约 6 块缓冲余量；队列满时丢弃并触发引擎 panic 复位，防止卡音。
+const MIDI_LIVE_QUEUE_CAPACITY: usize = 65_536;
 
 /// 录音状态（App::midi_recording 存活期间有效）。
 pub(crate) struct RecordingState {
@@ -149,7 +153,33 @@ impl App {
                 self.stop_midi_input_monitoring();
             }
             self.audio.midi_input = None;
-            self.audio.midi_input = yinhe_midi_io::MidiInputStream::open(&name).ok();
+            // 音频引擎存在时同时挂一条 CoreMIDI 回调 → 音频线程的独立无锁队列；
+            // UI 队列只服务录音/和弦显示，不再参与发声调度。
+            let opened = if self.audio.state.handle.is_some() {
+                let (mut sender, rx) = yinhe_audio::midi_live_queue(MIDI_LIVE_QUEUE_CAPACITY);
+                let result = yinhe_midi_io::MidiInputStream::open_with(
+                    &name,
+                    Some(move |item: &yinhe_midi_io::TimedMidiEvent| {
+                        if let Some(message) = midi_to_live_message(&item.event) {
+                            sender.send(TimedLiveMidiMessage {
+                                at: item.instant,
+                                message,
+                            });
+                        }
+                    }),
+                );
+                if result.is_ok()
+                    && let Some(audio) = self.audio.state.handle.as_ref()
+                {
+                    audio
+                        .handle
+                        .send(yinhe_audio::AudioCommand::MidiLiveQueue { rx });
+                }
+                result.ok()
+            } else {
+                yinhe_midi_io::MidiInputStream::open(&name).ok()
+            };
+            self.audio.midi_input = opened;
             self.audio.midi_connected_device = if self.audio.midi_input.is_some() {
                 Some(name)
             } else {
@@ -294,11 +324,7 @@ impl App {
         if events.is_empty() {
             return;
         }
-        let deliver_live =
-            self.audio.state.handle.is_some() && self.audio.midi_live_target_sent.is_some();
-        let mut live_messages: Vec<MidiInputMessage> = Vec::with_capacity(events.len());
         for TimedMidiEvent { instant, event, .. } in events {
-            let live = midi_to_live_message(&event);
             match event {
                 MidiEvent::NoteOn {
                     channel,
@@ -320,18 +346,6 @@ impl App {
                 }
                 _ => {}
             }
-            if deliver_live && let Some(msg) = live {
-                live_messages.push(msg);
-            }
-        }
-        if !live_messages.is_empty()
-            && let Some(audio) = self.audio.state.handle.as_ref()
-        {
-            audio
-                .handle
-                .send(yinhe_audio::AudioCommand::MidiInputMessages {
-                    messages: live_messages,
-                });
         }
     }
 

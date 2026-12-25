@@ -109,6 +109,10 @@ pub enum AudioCommand {
     },
     /// 释放并复位全部实时 MIDI 直通音与插件透传状态。
     MidiInputPanic,
+    /// 挂接 CoreMIDI 回调直通音频渲染线程的实时 MIDI 队列消费端。
+    MidiLiveQueue {
+        rx: crate::MidiLiveReceiver,
+    },
     /// 全量同步混音台参数（引擎 spawn / 工程加载后由 UI 推一次；Box 避免命令枚举过大）。
     SetMixerParams {
         params: Box<MixerParams>,
@@ -247,6 +251,7 @@ impl AudioCommand {
             AudioCommand::MidiInputTarget { .. } => ("MidiInputTarget", true),
             AudioCommand::MidiInputMessages { .. } => ("MidiInputMessages", true),
             AudioCommand::MidiInputPanic => ("MidiInputPanic", true),
+            AudioCommand::MidiLiveQueue { .. } => ("MidiLiveQueue", true),
             AudioCommand::SetMixerParams { .. } => ("SetMixerParams", true),
             AudioCommand::SetNodeStrip { .. } => ("SetNodeStrip", false),
             AudioCommand::SetMasterParams { .. } => ("SetMasterParams", false),
