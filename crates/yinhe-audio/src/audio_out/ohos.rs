@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 
-use super::{BufferSize, OutputFormat, StreamError};
+use super::{BufferSize, OutputFormat, OutputTiming, StreamError};
 
 type OhBuilder = c_void;
 type OhRenderer = c_void;
@@ -53,7 +53,8 @@ unsafe extern "C" {
 
 /// 回调侧状态：渲染回调在音频线程上取走这里的闭包。
 struct CallbackState {
-    data: Box<dyn FnMut(&mut [f32]) + Send>,
+    data: Box<dyn FnMut(&mut [f32], OutputTiming) + Send>,
+    sample_rate: u32,
 }
 
 unsafe extern "C" fn on_write_data(
@@ -70,7 +71,10 @@ unsafe extern "C" fn on_write_data(
     let state = unsafe { &mut *(user_data as *mut CallbackState) };
     let samples = audio_data_size as usize / std::mem::size_of::<f32>();
     let out = unsafe { std::slice::from_raw_parts_mut(audio_data as *mut f32, samples) };
-    (state.data)(out);
+    let playback_delay = std::time::Duration::from_secs_f64(
+        (samples / 2) as f64 / f64::from(state.sample_rate.max(1)),
+    );
+    (state.data)(out, OutputTiming { playback_delay });
     AUDIO_DATA_CALLBACK_RESULT_VALID
 }
 
@@ -121,11 +125,12 @@ impl Device {
         _error: E,
     ) -> Result<Stream, String>
     where
-        D: FnMut(&mut [f32]) + Send + 'static,
+        D: FnMut(&mut [f32], OutputTiming) + Send + 'static,
         E: FnMut(StreamError) + Send + 'static,
     {
         let state = Box::into_raw(Box::new(CallbackState {
             data: Box::new(data),
+            sample_rate: format.sample_rate,
         }));
 
         let mut builder: *mut OhBuilder = std::ptr::null_mut();

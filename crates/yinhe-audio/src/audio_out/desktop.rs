@@ -2,7 +2,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-use super::{BufferSize, OutputFormat, StreamError, StreamErrorKind};
+use super::{BufferSize, OutputFormat, OutputTiming, StreamError, StreamErrorKind};
 
 pub(crate) struct Device(cpal::Device);
 pub(crate) struct Stream(cpal::Stream);
@@ -57,7 +57,7 @@ impl Device {
         mut error: E,
     ) -> Result<Stream, String>
     where
-        D: FnMut(&mut [f32]) + Send + 'static,
+        D: FnMut(&mut [f32], OutputTiming) + Send + 'static,
         E: FnMut(StreamError) + Send + 'static,
     {
         let config = cpal::StreamConfig {
@@ -69,7 +69,15 @@ impl Device {
             .0
             .build_output_stream(
                 config,
-                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| data(out),
+                move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    let ts = info.timestamp();
+                    data(
+                        out,
+                        OutputTiming {
+                            playback_delay: ts.playback.saturating_duration_since(ts.callback),
+                        },
+                    );
+                },
                 move |err: cpal::Error| {
                     let kind = if err.kind() == cpal::ErrorKind::StreamInvalidated {
                         StreamErrorKind::StreamInvalidated

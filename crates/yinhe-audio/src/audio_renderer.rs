@@ -14,6 +14,7 @@ use crate::freeze::FreezeJob;
 use crate::audio_ring::AudioRingProducer;
 use crate::diagnostics::VoiceDiagnosticsShared;
 use crate::engine::AudioEngine;
+use crate::live_timeline::{LiveClockProducer, LiveOutputClockShared};
 use crate::spawn::{AmMuteMap, AudioCommand, WorkerCmd, WorkerResult};
 
 mod commands;
@@ -90,6 +91,8 @@ pub(crate) fn play_log(msg: &str) {
 pub(crate) struct RendererSharedState {
     pub(crate) playback: PlaybackShared,
     pub(crate) sf: SoundfontShared,
+    /// 输出回调发布的实时输出时钟（渲染线程据此给每块分配输出帧区间）。
+    pub(crate) live_clock: Arc<LiveOutputClockShared>,
     /// 欠载累计样本数（立体声交错）：播放中 cpal 回调从 ring 取不到足够样本
     /// 而补零的总量。非零增长 = 渲染跟不上（音频断续/咔哒的客观指标）。
     pub(crate) underrun_samples: Arc<AtomicU64>,
@@ -184,7 +187,7 @@ impl SoundfontShared {
 }
 
 impl RendererSharedState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(sample_rate: u32) -> Self {
         Self {
             playback: PlaybackShared {
                 producer_sample_position: Arc::new(AtomicU64::new(0)),
@@ -199,6 +202,7 @@ impl RendererSharedState {
             },
             sf: SoundfontShared::new(),
             underrun_samples: Arc::new(AtomicU64::new(0)),
+            live_clock: LiveOutputClockShared::new(sample_rate),
         }
     }
 }
@@ -248,6 +252,8 @@ struct AudioRenderer {
     play_zero_chunks: u32,
     play_nonzero_chunks: u32,
     play_voices_max: u64,
+    /// 实时输出时钟推进器：每块进入 ring 前分配输出时间轴帧区间。
+    live_clock: LiveClockProducer,
     /// 导出任务（Some = 导出模式：不推 ring、不发布播放状态，连续离线渲染写 WAV）。
     export: Option<ExportJob>,
     /// 冻结任务（Some = 冻结离线渲染模式）。
@@ -276,10 +282,12 @@ impl AudioRenderer {
     ) -> Self {
         let render_chunk_frames = RENDER_CHUNK_FRAMES;
         let sample_rate = engine.sample_rate;
+        let live_clock = LiveClockProducer::new(Arc::clone(&state.live_clock));
         Self {
             engine,
             ring,
             state,
+            live_clock,
             limiter: VolumeLimiter::new(sample_rate),
             transport_rx,
             export: None,
@@ -466,9 +474,13 @@ impl AudioRenderer {
         // 实时播放块的整体耗时（含混音/限幅）用于复音预算反馈。预览/尾音
         // 不参与，导出/冻结走独立离线路径。
         let adapting = self.engine.playing() && !previewing;
+        let block_frames = self.scratch.len() / STEREO_CHANNELS;
+        // 本块将被推入 ring：按输出回调锚点 + 预渲染余量分配它在输出时间轴上的帧区间。
+        let block_clock = self.live_clock.begin_block(block_frames);
         let t_block = Instant::now();
         if self.engine.playing() {
             let t_render = Instant::now();
+            self.engine.set_live_block_clock(block_clock);
             self.engine.render(&mut self.scratch);
             if self.play_timing.is_some() {
                 play_log(&format!(
@@ -478,9 +490,11 @@ impl AudioRenderer {
             }
         } else if idle_instruments {
             // 未播放但有乐器：只驱动乐器插件与混音输出（不推进走带）。
+            self.engine.set_live_block_clock(block_clock);
             self.engine.render_idle(&mut self.scratch);
         } else if previewing {
             // 未播放的纯试听：预览音频走 engine 的同一 mixer + 通道 DSP。
+            self.engine.set_live_block_clock(block_clock);
             self.engine.render(&mut self.scratch);
         } else if tailing {
             // 暂停/停止尾音：不推进走带、不派发音符，只让 insert/bus/master 衰减。
@@ -785,7 +799,7 @@ mod tests {
     /// 诊断发布必须同时带上配置上限与自适应后的有效预算，且设置变更会重置预算。
     #[test]
     fn publish_diagnostics_exposes_configured_and_effective_budget() {
-        let state = RendererSharedState::new();
+        let state = RendererSharedState::new(48_000);
         let mut engine = AudioEngine::new(
             48_000,
             crate::channel_layout::ChannelLayout::from_mask(vec![true; 1]),

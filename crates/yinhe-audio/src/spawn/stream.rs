@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Instant;
 
 pub(crate) struct EngineInit {
     engine: crate::engine::AudioEngine,
@@ -69,6 +70,8 @@ pub(crate) struct StreamCallback {
     renderer_duration: Arc<AtomicU64>,
     /// 录音监听缓冲（交错立体声）：输入回调 push、输出回调混入。
     monitor: Arc<Mutex<std::collections::VecDeque<f32>>>,
+    /// 输出回调发布的实时时钟（主机时刻 ↔ 输出时间轴帧）。
+    live_clock: Arc<crate::live_timeline::LiveOutputClockShared>,
 }
 
 pub(crate) struct RendererStarted {
@@ -118,7 +121,7 @@ pub(crate) fn init_renderer(
     interpolation: Interpolation,
 ) -> Result<RendererStarted, String> {
     let (ring_producer, ring_consumer) = AudioRing::new(RING_CAPACITY).split();
-    let mut renderer_state = RendererSharedState::new();
+    let mut renderer_state = RendererSharedState::new(engine.sample_rate);
     renderer_state.sf.generation = sf_gen;
     renderer_state.sf.progress = sf_progress;
 
@@ -152,6 +155,7 @@ pub(crate) fn init_renderer(
         duration_samples,
         renderer_duration: Arc::clone(&renderer_state.playback.duration_samples),
         monitor: Arc::clone(&monitor),
+        live_clock: Arc::clone(&renderer_state.live_clock),
     };
 
     let handle = spawn_renderer(
@@ -212,20 +216,30 @@ pub(crate) fn build_output_stream(
         duration_samples,
         renderer_duration,
         monitor,
+        live_clock,
     } = callback;
     let mut consumer_sample_position = 0u64;
     let mut acknowledged_generation = 0u64;
+    // 已交给设备播放的累计帧数（输出时间轴；含欠载补零的帧）。
+    let mut scheduled_frames = 0u64;
 
     device.build_output(
         format,
         buffer_size,
-        move |data: &mut [f32]| {
+        move |data: &mut [f32], timing: crate::audio_out::OutputTiming| {
             yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Audio, || {
+                // 本块首帧预计在 playback_delay 后被设备播放：发布主机时钟锚点。
+                let playback = Instant::now() + timing.playback_delay;
+                live_clock.publish_anchor(playback, scheduled_frames);
+                let block_frames = (data.len() / STEREO_CHANNELS) as u64;
+                scheduled_frames = scheduled_frames.saturating_add(block_frames);
+
                 let generation = reset_generation.load(Ordering::Acquire);
                 if generation != acknowledged_generation {
                     // 丢弃边界前的旧音频，保留边界后渲染器已推入的新音频
                     // （整体 clear 会把新播放位置的开头一起丢掉）。
-                    ring.discard_before(clear_ring_write.load(Ordering::Acquire));
+                    let stale = ring.discard_before(clear_ring_write.load(Ordering::Acquire));
+                    live_clock.add_discarded_frames((stale / STEREO_CHANNELS) as u64);
                     consumer_sample_position = clear_base_sample.load(Ordering::Acquire);
                     acknowledged_generation = generation;
                 }
@@ -233,10 +247,13 @@ pub(crate) fn build_output_stream(
                 // ring 有音频就读，没有就填静音（含未加载模型时的纯预览场景）。
                 let popped = ring.pop_into(data);
                 if popped < data.len() {
+                    let missing = data.len() - popped;
                     data[popped..].fill(0.0);
+                    // 输出时间轴照常前进：这些补零帧也要计入（供实时 MIDI 时间映射）。
+                    live_clock.add_underrun_frames((missing / STEREO_CHANNELS) as u64);
                     // 欠载计数：仅播放中（未播放时 ring 空是正常静音）。
                     if playing.load(Ordering::Relaxed) {
-                        underrun_samples.fetch_add((data.len() - popped) as u64, Ordering::Relaxed);
+                        underrun_samples.fetch_add(missing as u64, Ordering::Relaxed);
                     }
                 }
                 consumer_sample_position =

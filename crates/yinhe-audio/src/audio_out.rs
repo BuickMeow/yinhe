@@ -17,6 +17,12 @@ pub(crate) use desktop::{Device, Stream, default_output_device, find_output_devi
 #[cfg(target_env = "ohos")]
 pub(crate) use ohos::{Device, Stream, default_output_device, find_output_device, list_devices};
 
+/// 输出回调的时序信息：本块首帧预计何时被设备播放（相对回调触发时刻的延迟）。
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OutputTiming {
+    pub playback_delay: std::time::Duration,
+}
+
 /// 请求的缓冲区大小（与 cpal 解耦：OHOS 不编译 cpal）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferSize {

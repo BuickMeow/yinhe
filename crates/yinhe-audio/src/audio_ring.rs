@@ -144,12 +144,13 @@ impl AudioRingConsumer {
     /// seek/play 存在竞态：渲染器可能在 cpal 回调 ack 之前就把新音频推入 ring，
     /// 此时整体 clear 会把新播放位置的开头一起丢掉（第二次播放开头缺失的根因）。
     /// 改为只丢弃边界前的内容，边界后的新音频原样保留。
-    pub(crate) fn discard_before(&mut self, write_at_clear: usize) {
+    pub(crate) fn discard_before(&mut self, write_at_clear: usize) -> usize {
         let read = self.inner.read.load(Ordering::Relaxed);
         let stale = write_at_clear.wrapping_sub(read);
         self.inner
             .read
             .store(read.wrapping_add(stale), Ordering::Release);
+        stale
     }
 }
 
