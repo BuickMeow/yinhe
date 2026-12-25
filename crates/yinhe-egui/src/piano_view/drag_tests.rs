@@ -191,6 +191,7 @@ fn run_sel_frame_full_quantize(
     let mut selection_warp: Option<(f64, f64, f32)> = None;
     let mut selection_velocity_delta: Option<i16> = None;
     let mut velocity_ghost_notes: Vec<crate::piano_view::VelocityGhostNote> = Vec::new();
+    let mut region_drag_preview: Option<(f64, f64)> = None;
     let mut transform_delta: Option<crate::piano_view::TransformDelta> = None;
     // run_ui 返回的 FullOutput 含字体纹理 delta，丢弃前必须 clear（epaint 断言）。
     let drag_mode = crate::widgets::selection_actions::load_drag_mode(ctx);
@@ -201,6 +202,7 @@ fn run_sel_frame_full_quantize(
             content(),
             view,
             Some(midi),
+            None,
             selected,
             quantize,
             480,
@@ -215,6 +217,7 @@ fn run_sel_frame_full_quantize(
             &mut selection_warp,
             &mut selection_velocity_delta,
             &mut velocity_ghost_notes,
+            &mut region_drag_preview,
             sel_rect,
             &[[0.5, 0.5, 0.5, 1.0]],
             &[true],
@@ -3519,6 +3522,7 @@ fn note_drag_ghost_survives_viewport_cull() {
     let mut selection_warp = None;
     let mut selection_velocity_delta = None;
     let mut velocity_ghost_notes = Vec::new();
+    let mut region_drag_preview: Option<(f64, f64)> = None;
     let mut transform_delta: Option<crate::piano_view::TransformDelta> = None;
     let track_selected = std::collections::HashSet::new();
 
@@ -3535,6 +3539,7 @@ fn note_drag_ghost_survives_viewport_cull() {
                 music_rect,
                 &mut view,
                 Some(&midi as &dyn yinhe_types::NoteSource),
+                None,
                 &mut selected,
                 QuantizePreset::Fraction(1, 16),
                 480,
@@ -3549,6 +3554,7 @@ fn note_drag_ghost_survives_viewport_cull() {
                 &mut selection_warp,
                 &mut selection_velocity_delta,
                 &mut velocity_ghost_notes,
+                &mut region_drag_preview,
                 &mut sel_rect,
                 &[[0.5, 0.5, 0.5, 1.0]],
                 &[true],
@@ -4737,6 +4743,7 @@ fn run_transform_frame(
     let mut selection_warp = None;
     let mut selection_velocity_delta = None;
     let mut velocity_ghost_notes = Vec::new();
+    let mut region_drag_preview: Option<(f64, f64)> = None;
     let mut out = (0usize, 0usize, None);
     let content = content();
     ctx.run_ui(raw, |ui| {
@@ -4746,6 +4753,7 @@ fn run_transform_frame(
             content,
             view,
             Some(midi),
+            None,
             selected,
             QuantizePreset::Fraction(1, 16),
             480,
@@ -4760,6 +4768,7 @@ fn run_transform_frame(
             &mut selection_warp,
             &mut selection_velocity_delta,
             &mut velocity_ghost_notes,
+            &mut region_drag_preview,
             sel_rect,
             &[[0.5, 0.5, 0.5, 1.0]],
             &[true],
@@ -5336,5 +5345,206 @@ fn pen_document_switch_keeps_each_document_draft() {
             .anchors
             .len(),
         2
+    );
+}
+
+// ── MIRINAE 区域对象 PR 选择/拖动 ──
+
+fn region_test_model() -> yinhe_core::YinModel {
+    use std::sync::Arc;
+    use yinhe_core::{TrackData, YinModel};
+    use yinhe_types::{MirinaeRegion, Region, RegionId};
+    let mut model = YinModel::new_empty_with_16_tracks();
+    model.meta.ppq = 480;
+    model.tracks = vec![Arc::new(TrackData::new(0, 0))];
+    let geometry = Region::swept_line((100.0, 60.0), (300.0, 62.0), 120.0);
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 100)));
+    model.bump_region_revision();
+    model.rebuild_region_views();
+    model
+}
+
+/// 区域 key=120 中心在 y=75（默认 128 键、键高 10、无滚动）。
+fn run_region_sel_frame(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    view: &mut yinhe_types::PianoRollView,
+    model: &yinhe_core::YinModel,
+    selected: &mut yinhe_core::Selection,
+    sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
+    cursor_tick: &mut Option<f64>,
+) -> (Option<crate::piano_view::NoteDragDelta>, Option<(f64, f64)>) {
+    let mut note_drag_delta = None;
+    let mut note_resize_delta = None;
+    let mut selection_scale_delta = None;
+    let mut transform_delta = None;
+    let mut riff_repeat = None;
+    let mut selection_warp = None;
+    let mut selection_velocity_delta = None;
+    let mut velocity_ghost_notes = Vec::new();
+    let mut region_drag_preview = None;
+    ctx.run_ui(raw, |ui| {
+        let _ = sel_drag_frame(
+            ui,
+            content(),
+            content(),
+            view,
+            Some(model as &dyn yinhe_types::NoteSource),
+            Some(model),
+            selected,
+            QuantizePreset::Off,
+            480,
+            None,
+            10000.0,
+            cursor_tick,
+            &mut note_drag_delta,
+            &mut note_resize_delta,
+            &mut selection_scale_delta,
+            &mut transform_delta,
+            &mut riff_repeat,
+            &mut selection_warp,
+            &mut selection_velocity_delta,
+            &mut velocity_ghost_notes,
+            &mut region_drag_preview,
+            sel_rect,
+            &[[0.5, 0.5, 0.5, 1.0]],
+            &[true],
+            &std::collections::HashSet::new(),
+            &[false],
+            None,
+            None,
+            false,
+            SelectionDragMode::Gate,
+            false,
+            yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
+            None,
+        );
+    })
+    .textures_delta
+    .clear();
+    (note_drag_delta, region_drag_preview)
+}
+
+#[test]
+fn pr_region_click_selects_region_and_drag_moves_group() {
+    use yinhe_types::RegionId;
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    // key 60 中心在 y=300，避免拖拽自动滚动/首次布局初始化干扰坐标断言。
+    view.viewport_h = 600.0;
+    view.base.scroll_y = 375.0;
+    let model = region_test_model();
+    let mut selected = yinhe_core::Selection::default();
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    let mut cursor_tick = None;
+
+    // 无有效写入目标（write_track=None）时仍可点击区域派生音符选中整个区域。
+    let note_pos = egui::pos2(150.0, 300.0);
+    run_region_sel_frame(
+        &ctx,
+        press_event(note_pos),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    assert!(
+        selected.region_members_contains(RegionId(1)),
+        "单击区域实际音符应选中整个区域"
+    );
+    assert!(selected.is_empty(), "区域选择不生成派生音符成员");
+    let (delta, _) = run_region_sel_frame(
+        &ctx,
+        release_event(note_pos),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    assert!(delta.is_none_or(|d| d.delta_ticks == 0 && d.pitch.is_zero()));
+
+    // 选中区域内按下拖动：提交共同位移并用区域轮廓预览。
+    let start = egui::pos2(150.0, 300.0);
+    let end = egui::pos2(200.0, 290.0);
+    run_region_sel_frame(
+        &ctx,
+        press_event(start),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    let (_delta, preview) = run_region_sel_frame(
+        &ctx,
+        drag_event(end),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    assert_eq!(preview, Some((50.0, 1.0)));
+    let (delta, preview) = run_region_sel_frame(
+        &ctx,
+        release_event(end),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    let delta = delta.expect("拖动松手应提交位移");
+    assert_eq!(delta.delta_ticks, 50);
+    assert_eq!(delta.pitch, yinhe_types::PitchShift::Semitones(1));
+    assert_eq!(preview, Some((50.0, 1.0)));
+}
+
+#[test]
+fn pr_region_marquee_selects_by_start_point_without_write_track() {
+    use yinhe_types::RegionId;
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    view.base.scroll_y = 375.0;
+    let model = region_test_model();
+    let mut selected = yinhe_core::Selection::default();
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    let mut cursor_tick = None;
+    // 空白起框，框包含起点 (100,120) 但不含其他目标。
+    let start = egui::pos2(50.0, 300.0);
+    let end = egui::pos2(130.0, 299.0);
+    run_region_sel_frame(
+        &ctx,
+        press_event(start),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    run_region_sel_frame(
+        &ctx,
+        drag_event(end),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    run_region_sel_frame(
+        &ctx,
+        release_event(end),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    assert!(
+        selected.region_members_contains(RegionId(1)),
+        "框选包含区域起点时应选中区域"
     );
 }

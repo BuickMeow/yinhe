@@ -249,6 +249,7 @@ pub(crate) fn note_drag_frame(
     vertical: bool,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     note_drag_delta: &mut Option<crate::piano_view::NoteDragDelta>,
+    region_drag_preview: &mut Option<(f64, f64)>,
     pointer: &egui::PointerState,
     midi: Option<&dyn NoteSource>,
     selected: &mut yinhe_core::Selection,
@@ -289,6 +290,11 @@ pub(crate) fn note_drag_frame(
             if dt != 0 || !pitch.is_zero() {
                 state.note_drag_had_moved = true;
             }
+            *region_drag_preview = if selected.has_region_members() {
+                Some((dt as f64, f64::from(pitch.amount())))
+            } else {
+                None
+            };
 
             let collect_ctx = DragCollect {
                 midi,
@@ -389,6 +395,9 @@ pub(crate) fn note_drag_frame(
                     pitch: pitch.clone(),
                     alt,
                 });
+                if selected.has_region_members() {
+                    *region_drag_preview = Some((dt as f64, f64::from(pitch.amount())));
+                }
                 sel_rect.update_drag_pitch(dt, &pitch);
                 let collect_ctx = DragCollect {
                     midi,

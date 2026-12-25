@@ -14,6 +14,106 @@ use crate::selection::drag::{
 };
 use crate::widgets::selection_actions::SelectionDragMode;
 
+/// 进入选区整体拖动（音符 + 区域对象共用）：记录起点/冻结布局，不物化全量音符。
+#[allow(clippy::too_many_arguments)]
+fn begin_group_drag(
+    ui: &mut egui::Ui,
+    state: &mut SelDragFrameState,
+    view: &yinhe_types::PianoRollView,
+    content_rect: egui::Rect,
+    midi: Option<&dyn yinhe_types::NoteSource>,
+    selected: &yinhe_core::Selection,
+    sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
+    local: egui::Pos2,
+    quantize: QuantizePreset,
+    ppq: u32,
+    bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_locked: &[bool],
+    blank_in_selection: bool,
+) {
+    let (main_px, cross_px) = main_cross_x_y(view, (local.x, local.y));
+    let raw_tick = main_px_to_tick_dir(view, main_px);
+    let tick = crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
+    let key = view.cross_px_to_key(cross_px) as f64;
+    // Alt（Option）按下时进入复制模式：原音符保留，拖出副本。
+    // press 时锁定 alt 状态，拖拽中切换不影响本次操作。
+    super::free_quant::begin(ui, "free_quant_note_drag", raw_tick, main_px);
+    let alt = ui.input(|i| i.modifiers.alt);
+    state.note_drag_origin = Some((tick, key, alt));
+    // 选框内空白按下：松手未拖动则取消选择；命中已选音符/区域仍保留原逻辑。
+    state.note_drag_blank_in_selection = blank_in_selection;
+    sel_rect.start_drag();
+    // 不在按下时全量收集选中音符：组拖每帧只按当前视口收集可见音符，
+    // 避免 1 亿全选时按下/拖动扫描并分配 GB 级列表。
+    state.drag_notes = None;
+    let layout = view.layout.clone();
+    let row_range = if layout.mode == yinhe_types::ScaleViewMode::Scale {
+        let mut min_row = u16::MAX;
+        let mut max_row = 0u16;
+        let mut any = false;
+        for (idx, &(_, _, kl, kh, _, _)) in selected.rects.iter().enumerate() {
+            for key in layout.visible_keys_in(kl, kh) {
+                if !selected.key_allowed(idx, key as u8) {
+                    continue;
+                }
+                if let Some(row) = layout.key_to_row(key) {
+                    any = true;
+                    min_row = min_row.min(row);
+                    max_row = max_row.max(row);
+                }
+            }
+        }
+        any.then_some((i32::from(min_row), i32::from(max_row)))
+    } else {
+        None
+    };
+    state.note_drag_layout = Some(layout);
+    state.note_drag_row_range = row_range;
+    state.preview_last_dk = 0;
+    state.note_drag_had_moved = false;
+    ui.data_mut(|d| {
+        d.insert_persisted(
+            ui.scope_id().with("note_drag_preview_dk"),
+            state.preview_last_dk,
+        )
+    });
+    // 点击选中对象出声：立即预览当前可见的选中音符（dk=0）。
+    // 力度阈值统一在 `send_note_previews` 按设置过滤。
+    let main_len = view.main_axis_len(content_rect.width(), content_rect.height());
+    let (tick_lo_f, tick_hi_f) = view.visible_main_range(main_len);
+    let tick_lo = tick_lo_f.max(0.0).floor().min(u32::MAX as f64) as u32;
+    let tick_hi = tick_hi_f.max(0.0).ceil().min(u32::MAX as f64) as u32;
+    let cross_len = view.cross_axis_len(content_rect.width(), content_rect.height());
+    let (key_lo, key_hi) = view.visible_cross_range(cross_len);
+    if tick_lo < tick_hi && key_lo <= key_hi {
+        let visible_notes = collect_selected_notes_in_rect_range(
+            selected,
+            midi,
+            track_visible,
+            track_selected,
+            track_locked,
+            tick_lo,
+            tick_hi,
+            key_lo,
+            key_hi,
+        );
+        state.preview_reqs = visible_notes
+            .into_iter()
+            .map(|info| {
+                crate::piano_view::PreviewReq::Note(crate::piano_view::NotePreview {
+                    track: info.track,
+                    key: info.key,
+                    velocity: Some(info.velocity),
+                    target_tick: info.start_tick,
+                    duration_ticks: info.end_tick - info.start_tick,
+                })
+            })
+            .collect();
+    }
+}
+
 /// Press 帧分发：音符 hit-test → 单音符伸缩/移动；选框边缘 → 选区缩放；
 /// 选框内 → 选区整体移动；选框外（非加选）→ 清空选框与选区。
 /// marquee 的启动在共享的 `marquee_drag_frame`，不在此处。
@@ -25,6 +125,7 @@ pub(crate) fn sel_press(
     music_rect: egui::Rect,
     view: &mut yinhe_types::PianoRollView,
     midi: Option<&dyn yinhe_types::NoteSource>,
+    model: Option<&yinhe_core::YinModel>,
     selected: &mut yinhe_core::Selection,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     quantize: QuantizePreset,
@@ -35,6 +136,7 @@ pub(crate) fn sel_press(
     track_selected: &std::collections::HashSet<u16>,
     track_locked: &[bool],
     additive: bool,
+    subtract: bool,
     pointer: &egui::PointerState,
     can_edit: bool,
     drag_mode: SelectionDragMode,
@@ -56,7 +158,7 @@ pub(crate) fn sel_press(
 
         // Cmd/Ctrl 点击重叠音符：在覆盖同一点的全部候选间循环，精确单选后
         // 后续拖拽按成员 id 命中与提交，不误改同位置其他音符。
-        if can_edit && ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
+        if can_edit && !subtract && ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
             let candidates = stacked_note_candidates_at(
                 midi,
                 view,
@@ -114,10 +216,106 @@ pub(crate) fn sel_press(
             }
         }
 
+        // ── 永久 MIRINAE 区域对象：单击起点/派生音符选中整个区域；
+        // Shift/Cmd 加选，Shift+Cmd/Ctrl 减选；选中后可直接整体拖动 ──
+        let raw_note_under_pointer = can_edit
+            && hit_test_note_detail_with_preferred(
+                midi,
+                view,
+                local,
+                track_visible,
+                track_selected,
+                track_locked,
+                selected.single_explicit_member(),
+            )
+            .is_some();
+        if !transform_tool && let Some(model) = model {
+            if !raw_note_under_pointer
+                && let Some(rid) = crate::piano_view::region_objects::hit_region(
+                    model,
+                    view,
+                    content_rect,
+                    local,
+                    ppq,
+                    track_visible,
+                    track_locked,
+                    track_selected,
+                )
+            {
+                if subtract {
+                    selected.remove_region_members([rid]);
+                    return;
+                }
+                if additive {
+                    selected.add_region_members([rid]);
+                    return;
+                }
+                if !selected.region_members_contains(rid) {
+                    selected.clear();
+                    sel_rect.clear();
+                    selected.add_region_members([rid]);
+                }
+                begin_group_drag(
+                    ui,
+                    state,
+                    view,
+                    content_rect,
+                    midi,
+                    selected,
+                    sel_rect,
+                    local,
+                    quantize,
+                    ppq,
+                    bar_line_data,
+                    track_visible,
+                    track_selected,
+                    track_locked,
+                    false,
+                );
+                return;
+            }
+            // 选中区域内部/起点按下：整体拖动，不依赖音符选框。
+            if !raw_note_under_pointer
+                && !additive
+                && !subtract
+                && crate::piano_view::region_objects::selected_region_at_point(
+                    model,
+                    selected.region_members(),
+                    view,
+                    content_rect,
+                    local,
+                    ppq,
+                    track_visible,
+                    track_locked,
+                    track_selected,
+                )
+                .is_some()
+            {
+                begin_group_drag(
+                    ui,
+                    state,
+                    view,
+                    content_rect,
+                    midi,
+                    selected,
+                    sel_rect,
+                    local,
+                    quantize,
+                    ppq,
+                    bar_line_data,
+                    track_visible,
+                    track_selected,
+                    track_locked,
+                    false,
+                );
+                return;
+            }
+        }
+
         if !can_edit {
             // 未选音轨（无编辑目标）：按规则不允许选择/拖拽/缩放——
             // 不启动框选、不拖动选框；仅保留点击空白清空选区。
-            if !in_sel_rect && !additive {
+            if !in_sel_rect && !additive && !subtract {
                 selected.clear();
                 sel_rect.clear();
             }
@@ -275,89 +473,23 @@ pub(crate) fn sel_press(
                 }
             } else if state.sel_note_resize.is_none() && state.sel_note_move.is_none() {
                 if in_sel_rect {
-                    let (main_px, cross_px) = main_cross_x_y(view, (local.x, local.y));
-                    let raw_tick = main_px_to_tick_dir(view, main_px);
-                    let tick =
-                        crate::view_interaction::snap_tick(raw_tick, quantize, ppq, bar_line_data);
-                    let key = view.cross_px_to_key(cross_px) as f64;
-                    // Alt（Option）按下时进入复制模式：原音符保留，拖出副本。
-                    // press 时锁定 alt 状态，拖拽中切换不影响本次操作。
-                    super::free_quant::begin(ui, "free_quant_note_drag", raw_tick, main_px);
-                    let alt = ui.input(|i| i.modifiers.alt);
-                    state.note_drag_origin = Some((tick, key, alt));
-                    // 选框内空白按下：松手未拖动则取消选择；命中已选音符仍保留原逻辑。
-                    state.note_drag_blank_in_selection = !hit_selected_note && note_hit.is_none();
-                    sel_rect.start_drag();
-                    // 不在按下时全量收集选中音符：组拖每帧只按当前视口收集可见音符，
-                    // 避免 1 亿全选时按下/拖动扫描并分配 GB 级列表。
-                    state.drag_notes = None;
-                    let layout = view.layout.clone();
-                    let row_range = if layout.mode == yinhe_types::ScaleViewMode::Scale {
-                        let mut min_row = u16::MAX;
-                        let mut max_row = 0u16;
-                        let mut any = false;
-                        for (idx, &(_, _, kl, kh, _, _)) in selected.rects.iter().enumerate() {
-                            for key in layout.visible_keys_in(kl, kh) {
-                                if !selected.key_allowed(idx, key as u8) {
-                                    continue;
-                                }
-                                if let Some(row) = layout.key_to_row(key) {
-                                    any = true;
-                                    min_row = min_row.min(row);
-                                    max_row = max_row.max(row);
-                                }
-                            }
-                        }
-                        any.then_some((i32::from(min_row), i32::from(max_row)))
-                    } else {
-                        None
-                    };
-                    state.note_drag_layout = Some(layout);
-                    state.note_drag_row_range = row_range;
-                    state.preview_last_dk = 0;
-                    state.note_drag_had_moved = false;
-                    ui.data_mut(|d| {
-                        d.insert_persisted(
-                            ui.scope_id().with("note_drag_preview_dk"),
-                            state.preview_last_dk,
-                        )
-                    });
-                    // 点击选中音符出声：立即预览当前可见的选中音符（dk=0）。
-                    // 力度阈值统一在 `send_note_previews` 按设置过滤。
-                    let main_len = view.main_axis_len(content_rect.width(), content_rect.height());
-                    let (tick_lo_f, tick_hi_f) = view.visible_main_range(main_len);
-                    let tick_lo = tick_lo_f.max(0.0).floor().min(u32::MAX as f64) as u32;
-                    let tick_hi = tick_hi_f.max(0.0).ceil().min(u32::MAX as f64) as u32;
-                    let cross_len =
-                        view.cross_axis_len(content_rect.width(), content_rect.height());
-                    let (key_lo, key_hi) = view.visible_cross_range(cross_len);
-                    if tick_lo < tick_hi && key_lo <= key_hi {
-                        let visible_notes = collect_selected_notes_in_rect_range(
-                            selected,
-                            midi,
-                            track_visible,
-                            track_selected,
-                            track_locked,
-                            tick_lo,
-                            tick_hi,
-                            key_lo,
-                            key_hi,
-                        );
-                        state.preview_reqs = visible_notes
-                            .into_iter()
-                            .map(|info| {
-                                crate::piano_view::PreviewReq::Note(
-                                    crate::piano_view::NotePreview {
-                                        track: info.track,
-                                        key: info.key,
-                                        velocity: Some(info.velocity),
-                                        target_tick: info.start_tick,
-                                        duration_ticks: info.end_tick - info.start_tick,
-                                    },
-                                )
-                            })
-                            .collect();
-                    }
+                    begin_group_drag(
+                        ui,
+                        state,
+                        view,
+                        content_rect,
+                        midi,
+                        selected,
+                        sel_rect,
+                        local,
+                        quantize,
+                        ppq,
+                        bar_line_data,
+                        track_visible,
+                        track_selected,
+                        track_locked,
+                        !hit_selected_note && note_hit.is_none(),
+                    );
                 } else if !additive {
                     // 单击选框外（非加选模式）→ 立即清空选框与选区（含筛选边界）。
                     // 比 on_press 回调更早触发，覆盖 click（< 3px）的场景。

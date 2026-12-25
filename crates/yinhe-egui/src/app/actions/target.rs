@@ -31,6 +31,7 @@ fn resolve_edit_target(edit: &EditState, automation_anchors: bool) -> EditTarget
         .automation_member_count()
         .is_some_and(|count| count > 0);
 
+    let has_regions = edit.selected.has_region_members();
     // AR 自动化成员是 AR 专属状态；PR 与 AR 选框互斥。共享音符 Selection
     // 不能单独说明视图来源，空的旧 AR 框也不能压过锚点或新音频选区。
     if !has_pr_box && has_ar_automation {
@@ -39,9 +40,9 @@ fn resolve_edit_target(edit: &EditState, automation_anchors: bool) -> EditTarget
         EditTarget::AutomationAnchors
     } else if !edit.selected_audio_clips.is_empty() {
         EditTarget::AudioClips
-    } else if !has_pr_box && has_ar_box && !edit.selected.is_empty() {
+    } else if !has_pr_box && has_ar_box && (!edit.selected.is_empty() || has_regions) {
         EditTarget::ArSelection
-    } else if !edit.selected.is_empty() {
+    } else if !edit.selected.is_empty() || has_regions {
         EditTarget::Notes
     } else {
         EditTarget::None
@@ -104,6 +105,16 @@ mod tests {
         // 一次点选音频可能与旧 AR 视觉框共存；音频选择必须胜出。
         edit.arr_sel_rect.push((0.0, 480.0, 0, 0));
         assert_eq!(resolve_edit_target(&edit, false), EditTarget::AudioClips);
+    }
+
+    #[test]
+    fn pr_region_only_selection_routes_to_notes_target() {
+        let mut edit = EditState::default();
+        edit.selected.set_region_members([yinhe_types::RegionId(3)]);
+        assert_eq!(resolve_edit_target(&edit, false), EditTarget::Notes);
+        // AR 选框存在时仍按 AR 联合目标处理，避免把 AR 区域选择改道到 PR。
+        edit.arr_sel_rect.push((0.0, 480.0, 0, 0));
+        assert_eq!(resolve_edit_target(&edit, false), EditTarget::ArSelection);
     }
 
     #[test]

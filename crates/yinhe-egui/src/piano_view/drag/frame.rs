@@ -26,6 +26,7 @@ pub(crate) fn sel_drag_frame(
     music_rect: egui::Rect,
     view: &mut yinhe_types::PianoRollView,
     midi: Option<&dyn yinhe_types::NoteSource>,
+    model: Option<&yinhe_core::YinModel>,
     selected: &mut yinhe_core::Selection,
     quantize: QuantizePreset,
     ppq: u32,
@@ -40,6 +41,7 @@ pub(crate) fn sel_drag_frame(
     selection_warp: &mut Option<(f64, f64, f32)>,
     selection_velocity_delta: &mut Option<i16>,
     velocity_ghost_notes: &mut Vec<crate::piano_view::VelocityGhostNote>,
+    region_drag_preview: &mut Option<(f64, f64)>,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     _track_colors: &[[f32; 4]],
     track_visible: &[bool],
@@ -54,6 +56,7 @@ pub(crate) fn sel_drag_frame(
     default_gate: Option<u32>,
 ) -> SelFrameOut {
     let mut pencil_note_drag: Option<yinhe_types::PencilNoteDrag> = None;
+    *region_drag_preview = None;
     let mut state = SelDragFrameState::load(ui);
     let pointer = ui.input(|i| i.pointer.clone());
     let marquee_active = ui.data_mut(|d| {
@@ -76,10 +79,13 @@ pub(crate) fn sel_drag_frame(
             None,
         );
     }
-    #[cfg(target_os = "macos")]
-    let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-    #[cfg(not(target_os = "macos"))]
-    let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command || i.modifiers.ctrl);
+    // Shift/Cmd 加选；Shift+Cmd/Ctrl 减选（不再同时按加选处理）。
+    let (additive, subtract) = ui.input(|i| {
+        let cmd = i.modifiers.command || i.modifiers.ctrl;
+        let subtract = i.modifiers.shift && cmd;
+        let additive = !subtract && (i.modifiers.shift || cmd);
+        (additive, subtract)
+    });
     if state.clear_stale(sel_rect, &pointer) {
         state.preview_reqs.push(crate::piano_view::PreviewReq::Stop);
     }
@@ -90,6 +96,15 @@ pub(crate) fn sel_drag_frame(
     let can_edit =
         crate::piano_view::pencil::valid_pencil_track(write_track, track_visible, conductor_idx)
             .is_some();
+    let has_region_object = model.is_some_and(|m| {
+        super::super::region_objects::has_selectable_region(
+            m,
+            track_visible,
+            track_locked,
+            track_selected,
+        )
+    });
+    let can_marquee = can_edit || has_region_object;
     let quick_delete = if transform_tool {
         None
     } else {
@@ -113,6 +128,7 @@ pub(crate) fn sel_drag_frame(
         music_rect,
         view,
         midi,
+        model,
         selected,
         sel_rect,
         quantize,
@@ -123,6 +139,7 @@ pub(crate) fn sel_drag_frame(
         track_selected,
         track_locked,
         additive,
+        subtract,
         &pointer,
         can_edit,
         drag_mode,
@@ -152,6 +169,7 @@ pub(crate) fn sel_drag_frame(
         vertical,
         sel_rect,
         note_drag_delta,
+        region_drag_preview,
         &pointer,
         midi,
         selected,
@@ -278,7 +296,7 @@ pub(crate) fn sel_drag_frame(
     handle_sel_marquee(
         ui,
         &state,
-        can_edit,
+        can_marquee,
         content_rect,
         music_rect,
         view,
@@ -298,6 +316,8 @@ pub(crate) fn sel_drag_frame(
         selected,
         sel_rect,
         midi,
+        model,
+        track_visible,
         track_selected,
         track_locked,
         vertical,

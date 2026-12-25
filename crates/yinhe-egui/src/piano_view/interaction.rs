@@ -121,6 +121,7 @@ pub(crate) fn dispatch(
                 music_rect,
                 view,
                 midi,
+                model,
                 selected,
                 quantize,
                 ppq,
@@ -135,6 +136,7 @@ pub(crate) fn dispatch(
                 feedback.selection_warp,
                 feedback.selection_velocity_delta,
                 feedback.velocity_ghost_notes,
+                feedback.region_drag_preview,
                 sel_rect,
                 track_colors,
                 track_visible,
@@ -498,6 +500,7 @@ mod tests {
         let mut selection_warp = None;
         let mut selection_velocity_delta = None;
         let mut velocity_ghost_notes = Vec::new();
+        let mut region_drag_preview = None;
         let mut velocity_edits = Vec::new();
         let mut preview_reqs = Vec::new();
         let mut blocked_edit = None;
@@ -516,6 +519,7 @@ mod tests {
                 selection_warp: &mut selection_warp,
                 selection_velocity_delta: &mut selection_velocity_delta,
                 velocity_ghost_notes: &mut velocity_ghost_notes,
+                region_drag_preview: &mut region_drag_preview,
                 velocity_edits: &mut velocity_edits,
                 preview_reqs: &mut preview_reqs,
                 blocked_edit: &mut blocked_edit,

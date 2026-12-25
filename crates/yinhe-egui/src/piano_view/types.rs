@@ -226,6 +226,8 @@ pub struct PianoViewFeedback<'a> {
     pub selection_velocity_delta: &'a mut Option<i16>,
     /// 力度拖动中的实时 ghost（原位置 + 新力度）。
     pub velocity_ghost_notes: &'a mut Vec<VelocityGhostNote>,
+    /// 区域对象整体拖动预览位移 `(delta_ticks, delta_keys)`；None = 无拖动。
+    pub region_drag_preview: &'a mut Option<(f64, f64)>,
     pub velocity_edits: &'a mut Vec<(VelocityEdit, u32)>,
     /// 音符听觉预览请求（铅笔新建/拖拽、选框拖拽触发）。
     pub preview_reqs: &'a mut Vec<PreviewReq>,

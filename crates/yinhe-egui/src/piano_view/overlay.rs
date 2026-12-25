@@ -75,6 +75,11 @@ pub(crate) fn draw_overlays(
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     selected: &mut yinhe_core::Selection,
     region: Option<&yinhe_editor_core::region::Region>,
+    model_regions: Option<&yinhe_core::YinModel>,
+    active_region_id: Option<yinhe_types::RegionId>,
+    region_preview: Option<(f64, f64)>,
+    hovered_region: Option<yinhe_types::RegionId>,
+    track_visible: &[bool],
     scissors_line: Option<&yinhe_editor_core::edit_state::AnchorLine>,
     write_track: Option<u16>,
 ) -> OverlayOutcome {
@@ -366,6 +371,24 @@ pub(crate) fn draw_overlays(
                 0.0,
                 egui::Stroke::new(1.0, border),
                 egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    // ── 永久 MIRINAE 区域对象轮廓：选中高亮整圈；非激活区域只画轮廓/首锚点环 ──
+    if let Some(model) = model_regions {
+        let is_line = effective_tool == crate::widgets::tools_panel::Tool::Line;
+        if effective_tool.is_selection_tool() || is_line {
+            super::region_objects::paint_regions(
+                painter,
+                content_rect,
+                view,
+                model,
+                selected,
+                track_visible,
+                if is_line { active_region_id } else { None },
+                region_preview,
+                hovered_region,
             );
         }
     }

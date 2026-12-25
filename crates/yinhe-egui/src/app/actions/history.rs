@@ -187,6 +187,15 @@ pub(crate) fn undo_action_note_count(action: &UndoAction) -> usize {
     }
 }
 
+/// 撤销动作里的 MIRINAE 区域对象数量（用于对象删除/粘贴提示）。
+pub(crate) fn undo_action_region_count(action: &UndoAction) -> usize {
+    match action {
+        UndoAction::Regions(delta) => delta.before.len().max(delta.after.len()),
+        UndoAction::Composite(actions) => actions.iter().map(undo_action_region_count).sum(),
+        _ => 0,
+    }
+}
+
 /// 仅当 action 树中的每个叶子都只改音符时，才可跳过 automation 重建和 chase。
 fn is_notes_only_action(action: &UndoAction) -> bool {
     match action {

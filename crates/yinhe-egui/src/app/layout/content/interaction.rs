@@ -199,7 +199,29 @@ impl App {
             if let Some(rects) = doc.edit.sel_rect.take_before_last_commit() {
                 before.sel_rect.rects = rects;
             }
-            let (action, label) = if delta.alt {
+            let has_regions = doc.edit.selected.has_region_members();
+            let (action, label) = if has_regions {
+                // 区域是连续逻辑几何，按半音轴平移；音阶行差模式不支持区域刚体位移，
+                // 返回 None 保持原选区（绝不只移动其中一类对象）。
+                match &delta.pitch {
+                    yinhe_types::PitchShift::Semitones(dk) => {
+                        if delta.alt {
+                            (
+                                doc.duplicate_selected_objects(delta.delta_ticks, *dk),
+                                t!("undo.duplicate_move").to_string(),
+                            )
+                        } else {
+                            (
+                                doc.move_selected_objects(delta.delta_ticks, *dk),
+                                t!("undo.move_notes").to_string(),
+                            )
+                        }
+                    }
+                    yinhe_types::PitchShift::Rows { .. } => {
+                        (None, t!("undo.move_notes").to_string())
+                    }
+                }
+            } else if delta.alt {
                 (
                     doc.duplicate_selected_to_pitch(delta.delta_ticks, &delta.pitch),
                     t!("undo.duplicate_move").to_string(),
@@ -214,8 +236,12 @@ impl App {
                 let action = doc.with_clip_normalization(action);
                 doc.edit.pianoroll_view.base.dirty = true;
                 doc.push_undo(action, &label, before);
-                // 纯音符移动/复制：只换模型引用，不重建 CC，不 chase
-                self.notify_notes_changed();
+                if has_regions {
+                    self.notify_audio_model_changed();
+                } else {
+                    // 纯音符移动/复制：只换模型引用，不重建 CC，不 chase
+                    self.notify_notes_changed();
+                }
             }
         }
     }

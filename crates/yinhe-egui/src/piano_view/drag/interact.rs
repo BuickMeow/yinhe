@@ -89,6 +89,8 @@ pub(crate) fn handle_sel_marquee(
     selected: &mut yinhe_core::Selection,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     midi: Option<&dyn yinhe_types::NoteSource>,
+    model: Option<&yinhe_core::YinModel>,
+    track_visible: &[bool],
     track_selected: &std::collections::HashSet<u16>,
     track_locked: &[bool],
     vertical: bool,
@@ -126,7 +128,44 @@ pub(crate) fn handle_sel_marquee(
     {
         let (track_lo, track_hi) = crate::selection::drag::pr_track_range(track_selected);
         let editable = Some(view.layout.editable_keys());
+        let (additive, subtract) = ui.input(|i| {
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let subtract = i.modifiers.shift && cmd;
+            let additive = !subtract && (i.modifiers.shift || cmd);
+            (additive, subtract)
+        });
+        // 减选只移除框内起点命中的区域对象，不追加音符选框。
+        if subtract {
+            if let Some(model) = model {
+                let ids = crate::piano_view::region_objects::regions_in_rect(
+                    model,
+                    result.t_start,
+                    result.t_end,
+                    result.key_lo,
+                    result.key_hi,
+                    track_visible,
+                    track_locked,
+                    track_selected,
+                );
+                selected.remove_region_members(ids);
+            }
+            return;
+        }
+        let prelim_regions = model.is_some_and(|model| {
+            !crate::piano_view::region_objects::regions_in_rect(
+                model,
+                result.t_start,
+                result.t_end,
+                result.key_lo,
+                result.key_hi,
+                track_visible,
+                track_locked,
+                track_selected,
+            )
+            .is_empty()
+        });
         let auto_vertical = !vertical
+            && !prelim_regions
             && !super::hit::rect_has_notes(
                 midi,
                 result.t_start as u32,
@@ -144,6 +183,23 @@ pub(crate) fn handle_sel_marquee(
         } else {
             (result.key_lo, result.key_hi)
         };
+        // 区域对象按起点框选：与音符共同进入同一选区（显式 RegionId + 音符矩形）。
+        if let Some(model) = model {
+            let ids = crate::piano_view::region_objects::regions_in_rect(
+                model,
+                result.t_start,
+                result.t_end,
+                key_lo,
+                key_hi,
+                track_visible,
+                track_locked,
+                track_selected,
+            );
+            if !additive {
+                selected.clear_region_selection();
+            }
+            selected.add_region_members(ids);
+        }
         crate::selection::drag::add_pr_selection_rect(
             selected,
             result.t_start as u32,

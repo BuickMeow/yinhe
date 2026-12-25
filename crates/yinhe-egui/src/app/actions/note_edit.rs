@@ -7,11 +7,12 @@ use crate::widgets::toast::ToastKind;
 use crate::widgets::toast::model::toast_text;
 
 impl App {
-    /// Delete all selected notes from the active document.
+    /// Delete all selected objects (notes + MIRINAE regions) from the active document.
     pub(crate) fn delete_selected_notes(&mut self) {
         let deleted = self.with_undo_result(t!("undo.delete_notes").as_ref(), |doc| {
-            doc.delete_selected().map(|action| {
-                let count = super::history::undo_action_note_count(&action);
+            doc.delete_selected_objects().map(|action| {
+                let count = super::history::undo_action_note_count(&action)
+                    + super::history::undo_action_region_count(&action);
                 (action, count)
             })
         });
@@ -82,7 +83,7 @@ impl App {
     /// New notes are placed after the original selection, offset by the selection duration.
     pub(crate) fn duplicate_selected_notes(&mut self) {
         self.with_undo(t!("undo.duplicate_notes").as_ref(), |doc| {
-            doc.duplicate_selected()
+            doc.duplicate_selected_objects_auto()
         });
     }
 

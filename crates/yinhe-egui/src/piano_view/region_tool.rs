@@ -10,7 +10,7 @@
 //! - 拖动区域内部移动整个区域；激活已有区域编辑走工程历史。
 
 mod editing;
-mod geometry;
+pub(crate) mod geometry;
 mod gesture;
 mod hit;
 mod link;

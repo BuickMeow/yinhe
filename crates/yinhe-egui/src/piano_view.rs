@@ -28,6 +28,7 @@ mod panels;
 mod pencil;
 mod perf;
 mod quick_erase;
+mod region_objects;
 mod region_tool;
 mod scrollbar;
 mod status;
@@ -535,6 +536,27 @@ pub fn show(
         _ => [None; yinhe_types::KEY_COUNT],
     };
     let conductor = midi_arc.map(|m| m.conductor.as_ref());
+    // PR 区域对象悬停：指向首锚点外环或实际派生音符时高亮所属区域。
+    let hovered_region = if effective_tool.is_selection_tool()
+        && !crate::view_interaction::pointer_over_popup(ui.ctx())
+        && let Some(model) = midi_arc.map(|m| m.as_ref())
+        && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        && music_rect.contains(pos)
+    {
+        let local = egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y);
+        region_objects::hit_region(
+            model,
+            view,
+            content_rect,
+            local,
+            ppq,
+            track_visible,
+            track_locked,
+            track_selected,
+        )
+    } else {
+        None
+    };
     let (sel_action, event_row_edit, clip_resize, key_select_req) = overlay::draw_overlays(
         ui,
         &painter,
@@ -574,6 +596,11 @@ pub fn show(
         bar_line_data,
         selected,
         region.as_ref(),
+        midi_arc.map(|m| m.as_ref()),
+        *region_id,
+        *feedback.region_drag_preview,
+        hovered_region,
+        track_visible,
         scissors_line.as_ref(),
         write_track,
     );

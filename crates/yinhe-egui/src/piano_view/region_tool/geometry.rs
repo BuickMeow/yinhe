@@ -10,11 +10,11 @@ use crate::piano_view::drag;
 
 // ── 坐标转换（content-local） ──
 
-pub(super) fn row_center_px(view: &PianoRollView, key: u8) -> f32 {
+pub(crate) fn row_center_px(view: &PianoRollView, key: u8) -> f32 {
     view.key_to_cross_px(key) + view.key_height * 0.5
 }
 
-pub(super) fn key_px(view: &PianoRollView, key: f64) -> f32 {
+pub(crate) fn key_px(view: &PianoRollView, key: f64) -> f32 {
     let key = key.clamp(0.0, 127.0);
     let k0 = key.floor() as u8;
     let k1 = (k0 + 1).min(127);
@@ -42,7 +42,7 @@ pub(super) fn local_of(content_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 
     egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y)
 }
 
-pub(super) fn key_at_px(view: &PianoRollView, cross_px: f32) -> f64 {
+pub(crate) fn key_at_px(view: &PianoRollView, cross_px: f32) -> f64 {
     let key = view.cross_px_to_key(cross_px);
     let center = row_center_px(view, key);
     let neighbor = if view.is_vertical() {
@@ -81,7 +81,7 @@ pub(super) fn snapped_point(
     (tick, view.cross_px_to_key(cross_px) as f64)
 }
 
-pub(super) fn free_point(view: &PianoRollView, content_rect: egui::Rect, pos: egui::Pos2) -> Pt {
+pub(crate) fn free_point(view: &PianoRollView, content_rect: egui::Rect, pos: egui::Pos2) -> Pt {
     let local = local_of(content_rect, pos);
     let (main_px, cross_px) = drag::main_cross_x_y(view, (local.x, local.y));
     let tick = drag::main_px_to_tick_dir(view, main_px).max(0.0);

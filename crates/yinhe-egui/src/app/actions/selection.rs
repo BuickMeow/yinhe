@@ -149,6 +149,7 @@ fn clear_document_selection(doc: &mut yinhe_editor_core::document::Document) -> 
         || edit.selected.has_filter()
         || edit.selected.has_explicit_members()
         || edit.selected.has_explicit_automation_members()
+        || edit.selected.has_region_members()
     {
         edit.selected.clear();
         changed = true;
@@ -333,8 +334,12 @@ fn retain_notes_only(edit: &mut yinhe_editor_core::EditState) {
             changed = true;
         }
     }
-    if !edit.selected.is_empty() || edit.selected.has_explicit_automation_members() {
+    if !edit.selected.is_empty()
+        || edit.selected.has_explicit_automation_members()
+        || edit.selected.has_region_members()
+    {
         edit.selected.clear_automation_selection();
+        edit.selected.clear_region_selection();
         changed = true;
     }
     if changed {
