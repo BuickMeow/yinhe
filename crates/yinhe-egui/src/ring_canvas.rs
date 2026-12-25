@@ -141,6 +141,12 @@ pub(crate) struct RingPanPlan {
     /// 是否因预取超出环容量被拒绝（调用方可回退无预取计划）。
     #[cfg_attr(not(test), allow(dead_code))]
     pub prefetch_clamped: bool,
+    /// 本次计划请求的时间轴预取像素（仅运动方向非零时计）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub prefetch_requested_px: u32,
+    /// 因环容量上限被截掉的预取像素；占比 = clamped / requested。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub prefetch_clamped_px: u32,
 }
 
 impl RingPanPlan {
@@ -282,7 +288,10 @@ impl RingState {
         };
         let mut desired = visible;
         let mut prefetch_clamped = false;
+        let mut prefetch_requested_px = 0u32;
+        let mut prefetch_applied_px = 0u32;
         if prefetch_px > 0 && time_dir != 0.0 {
+            prefetch_requested_px = prefetch_px;
             let mut ask = prefetch_px as i64;
             if uniforms.orientation == 1 {
                 let room_lo = desired.y0; // 向负方向最大可扩到 0? 环可占满长度，只受 ring_dim 限制
@@ -293,6 +302,7 @@ impl RingState {
                     prefetch_clamped = true;
                 }
                 if ask > 0 {
+                    prefetch_applied_px = ask as u32;
                     if time_dir > 0.0 {
                         desired.y1 += ask;
                     } else {
@@ -308,6 +318,7 @@ impl RingState {
                     prefetch_clamped = true;
                 }
                 if ask > 0 {
+                    prefetch_applied_px = ask as u32;
                     if time_dir > 0.0 {
                         desired.x1 += ask;
                     } else {
@@ -316,6 +327,7 @@ impl RingState {
                 }
             }
         }
+        let prefetch_clamped_px = prefetch_requested_px.saturating_sub(prefetch_applied_px);
         if desired.width() > i64::from(ring_dim.0) || desired.height() > i64::from(ring_dim.1) {
             return None;
         }
@@ -369,6 +381,8 @@ impl RingState {
             groups,
             exposed_time_px,
             prefetch_clamped,
+            prefetch_requested_px,
+            prefetch_clamped_px,
         })
     }
 
@@ -1120,6 +1134,8 @@ mod tests {
         next.scroll_x += 10.0; // 逻辑 +10px，内容左移，右侧前进
         let plan = st.pan_plan(&next, vp, 120).unwrap();
         assert!(!plan.prefetch_clamped);
+        assert_eq!(plan.prefetch_requested_px, 120);
+        assert_eq!(plan.prefetch_clamped_px, 0);
         let max_x = plan.groups.iter().map(|g| g.canonical.x1).max().unwrap();
         let min_x = plan.groups.iter().map(|g| g.canonical.x0).min().unwrap();
         assert!(max_x >= plan.covered.x1 - 1, "右侧应预取: max_x={max_x}");
@@ -1127,6 +1143,12 @@ mod tests {
         // 超过环容量应被截断而不是返回超过 ring 的矩形。
         let big = st.pan_plan(&next, vp, 10_000).unwrap();
         assert!(big.prefetch_clamped);
+        assert_eq!(big.prefetch_requested_px, 10_000);
+        assert!(big.prefetch_clamped_px > 0);
+        assert_eq!(
+            big.prefetch_requested_px - big.prefetch_clamped_px,
+            big.covered.width() as u32 - 1600
+        );
         assert!(big.covered.width() <= i64::from(ring.0));
         assert!(big.covered.height() <= i64::from(ring.1));
     }

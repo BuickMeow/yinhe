@@ -10,6 +10,8 @@ static GLOBAL_ALLOC: TaggedAlloc = TaggedAlloc;
 mod app;
 mod arrange;
 mod audio_settings;
+#[cfg(test)]
+mod broken_world_bench;
 mod chrome;
 mod cli;
 mod context_menu_target;
