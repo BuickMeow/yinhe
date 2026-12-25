@@ -54,32 +54,6 @@ impl CullState {
         work
     }
 
-    /// 在已就绪摘要档位中选可见 chunk 总数 <= budget 的最细档；都不满足时
-    /// 返回最粗的已就绪档；无已就绪档返回 None。
-    pub(crate) fn pick_summary_level_within_budget(
-        &self,
-        key_lo: u8,
-        key_hi: u8,
-        uniforms: &Uniforms,
-        budget_chunks: u64,
-    ) -> Option<usize> {
-        let mut coarsest_ready: Option<usize> = None;
-        let mut chosen: Option<usize> = None;
-        for level in 0..self.summary_levels.len() {
-            if !self.summary_levels[level].is_ready() {
-                continue;
-            }
-            coarsest_ready.get_or_insert(level);
-            let work =
-                self.visible_work(ProgressiveLayer::Summary(level), key_lo, key_hi, uniforms);
-            if work.total_chunks <= budget_chunks {
-                // 档位从粗到细递增，后满足条件的覆盖前者即得最细档。
-                chosen = Some(level);
-            }
-        }
-        chosen.or(coarsest_ready)
-    }
-
     /// 派发一批渐进 cull：写本批 dispatch info、布局局部工作区并执行
     /// compute。只支持 indirect 路径；失败返回 false（调用方回退），不留下
     /// 已提交半成品。成功时清空普通 dispatch 的 skip 缓存并保留本批

@@ -3,8 +3,7 @@
 //! 单画布只按自身 chunks 预算工作仍可能让整帧超 16.67ms：PR 用满 12.67ms
 //! 时 AR/AM 还要画。这里记录各画布最近一次真实 GPU 耗时估计（来自
 //! Timestamp Query，缺失时保持旧估计），每次调度某画布时预留其他画布
-//! 的估计耗时，只把剩余时间片分配给本画布的可选工作（分批 chunk 上限、
-//! 增量预取）。
+//! 的估计耗时，只把剩余时间片分配给本画布的渐进分批 chunk 上限。
 
 /// 60Hz 整帧预算（纳秒）。
 pub(crate) const FRAME_BUDGET_NS: u64 = 16_667_000;
@@ -124,14 +123,6 @@ impl SharedFrameBudget {
             (fit as u64).min(requested_chunks)
         }
     }
-
-    /// 可选预取是否还有全局余量：所有画布估计总耗时尚未达到整帧安全片。
-    pub(crate) fn has_headroom(&self) -> bool {
-        let total: f64 = (0..CANVAS_COUNT)
-            .map(|i| self.estimates_ms[i].max(self.frame_used_ms[i]))
-            .sum();
-        total < self.budget_ms
-    }
 }
 
 #[cfg(test)]
@@ -154,20 +145,6 @@ mod tests {
         // 未测到耗时前不限制。
         let fresh = SharedFrameBudget::default();
         assert_eq!(fresh.cap_chunks(CanvasKind::Pr, 256, 0.0), 256);
-    }
-
-    #[test]
-    fn has_headroom_turns_false_when_estimates_fill_budget() {
-        let mut b = SharedFrameBudget::default();
-        b.begin_frame();
-        assert!(b.has_headroom());
-        b.record_gpu(CanvasKind::Pr, 6.0);
-        b.record_gpu(CanvasKind::Ar, 2.0);
-        b.record_gpu(CanvasKind::Am, 1.0);
-        assert!(b.has_headroom());
-        b.record_gpu(CanvasKind::Am, 2.0);
-        b.record_gpu(CanvasKind::Ar, 5.0);
-        assert!(!b.has_headroom(), "总估计 13ms 超过 12.67ms 安全片");
     }
 
     #[test]

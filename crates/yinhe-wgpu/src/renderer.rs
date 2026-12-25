@@ -103,7 +103,6 @@ impl VelocityGeometry {
     }
 }
 
-/// 环形增量条带物理块：`(物理矩形 x,y,w,h)` + 该块虚拟 uniforms。
 pub struct InstanceRenderer {
     device: Device,
     queue: Queue,
@@ -284,7 +283,7 @@ impl InstanceRenderer {
         self.upload_stats
     }
 
-    /// 最近一次上传的 uniforms（环形增量需要与当前渲染一致的完整快照）。
+    /// 最近一次上传的 uniforms。
     pub fn current_uniforms(&self) -> Option<Uniforms> {
         self.cached_uniforms
     }
@@ -1123,18 +1122,6 @@ impl InstanceRenderer {
         self.cull.visible_work(layer, key_lo, key_hi, uniforms)
     }
 
-    /// 在已就绪摘要档位中，按当前可见 key 范围选择可见 chunk 总数不超过
-    /// `budget_chunks` 的最细档；都不满足时回退到最粗的已就绪档。
-    pub fn pick_progressive_overview_level(
-        &self,
-        uniforms: &Uniforms,
-        budget_chunks: u64,
-    ) -> Option<usize> {
-        let (key_lo, key_hi) = self.visible_key_range();
-        self.cull
-            .pick_summary_level_within_budget(key_lo, key_hi, uniforms, budget_chunks)
-    }
-
     /// 是否启用 LOD 摘要层。
     pub fn lod_enabled(&self) -> bool {
         self.lod_enabled
@@ -1347,7 +1334,7 @@ impl InstanceRenderer {
         true
     }
 
-    /// 编码整帧/条带收尾时间戳并 resolve 到 readback 缓冲。
+    /// 编码整帧/批次收尾时间戳并 resolve 到 readback 缓冲。
     fn encode_timing_end(&self, encoder: &mut CommandEncoder, target: &TextureView, qs: &QuerySet) {
         let Some(timer) = self.gpu_timer.as_ref() else {
             return;

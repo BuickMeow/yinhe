@@ -1071,7 +1071,7 @@ fn curve_coverage(in: CurveOutput) -> f32 {
     }
     return 1.0 - smoothstep(-aa, aa, d);
 }
-// ── 环形条带局部清除：仅把视口矩形写成透明（blend None）──
+// ── 全屏占位几何：时间戳收尾标记 pass 使用，不写可见像素 ──
 @vertex
 fn vs_clear(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     var pos = array<vec2<f32>, 6>(
