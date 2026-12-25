@@ -25,6 +25,7 @@ impl ProgressiveState {
             }
             f.waited_frames = f.waited_frames.saturating_add(1);
             self.diag_last_waited = f.waited_frames;
+            self.perf_in_flight_waits = self.perf_in_flight_waits.saturating_add(1);
             return;
         }
         let chunks = f.chunks;
@@ -71,6 +72,10 @@ impl ProgressiveState {
                 self.gpu_timing_confirmed = true;
                 self.gpu_timing_enabled = true;
                 self.diag_last_gpu_ms = Some(timing.total_ms);
+                self.perf_gpu_ready = self.perf_gpu_ready.saturating_add(1);
+                self.perf_gpu_total_ms_sum += timing.total_ms;
+                self.perf_gpu_compute_ms_sum += timing.compute_ms;
+                self.perf_gpu_render_ms_sum += timing.render_ms;
                 let matched_inflight = self
                     .in_flight
                     .as_mut()
@@ -98,6 +103,7 @@ impl ProgressiveState {
                 }
             }
             GpuTimingPoll::Invalid => {
+                self.perf_gpu_invalid = self.perf_gpu_invalid.saturating_add(1);
                 // 时间戳无效（如 Metal 偶发 0 槽位）：立即恢复完成窗口兜底，
                 // 不能因历史成功过就永久关闭反馈。
                 self.gpu_timing_enabled = false;

@@ -191,6 +191,7 @@ impl ProgressiveState {
             self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
             self.diag_ring_groups = self.diag_ring_groups.saturating_add(groups);
             self.diag_ring_chunks = self.diag_ring_chunks.saturating_add(chunks);
+            self.note_texture_update();
         }
         if !pending.groups.is_empty() {
             self.ring_pending = Some(pending);
@@ -367,6 +368,7 @@ impl ProgressiveState {
         let submitted = !chosen_plan.groups.is_empty();
         let chosen_groups = chosen_plan.groups.len();
         if submitted {
+            self.note_texture_update();
             let target = req.render_ctx.ring_view()?.clone();
             for group in &chosen_plan.groups {
                 if render_one_group(req.renderer, &target, ring_size, layer, req.uniforms, group)

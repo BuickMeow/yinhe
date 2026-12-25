@@ -1329,6 +1329,18 @@ fn make_virtual_uniforms(
     Some(v)
 }
 
+/// AR / AM 环形增量画布累计性能快照（基准读取）。
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CanvasPerfSnapshot {
+    pub hits: u32,
+    pub miss_content: u32,
+    pub miss_layout: u32,
+    pub miss_correct: u32,
+    pub miss_fail: u32,
+    pub texture_updates: u32,
+}
+
 /// 通用环形增量画布状态（AR / AM 等 CPU 实例层纹理共用）。
 #[derive(Default)]
 pub(crate) struct CanvasIncremental {
@@ -1344,6 +1356,7 @@ pub(crate) struct CanvasIncremental {
     pub diag_ring_miss_layout: u32,
     pub diag_ring_miss_correct: u32,
     pub diag_ring_miss_fail: u32,
+    pub diag_tex_updates: u32,
 }
 
 impl CanvasIncremental {
@@ -1362,6 +1375,19 @@ impl CanvasIncremental {
         self.diag_ring_miss_layout = 0;
         self.diag_ring_miss_correct = 0;
         self.diag_ring_miss_fail = 0;
+        self.diag_tex_updates = 0;
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn perf_snapshot(&self) -> CanvasPerfSnapshot {
+        CanvasPerfSnapshot {
+            hits: self.diag_ring_hits,
+            miss_content: self.diag_ring_miss_content,
+            miss_layout: self.diag_ring_miss_layout,
+            miss_correct: self.diag_ring_miss_correct,
+            miss_fail: self.diag_ring_miss_fail,
+            texture_updates: self.diag_tex_updates,
+        }
     }
 
     /// 尝试环形增量绘制；返回 Some(display) 表示调用方应直接采样 ring。
@@ -1437,6 +1463,7 @@ impl CanvasIncremental {
                 self.reset();
                 return None;
             }
+            self.diag_tex_updates = self.diag_tex_updates.saturating_add(1);
         } else {
             self.diag_ring_pieces = 0;
         }
@@ -1486,6 +1513,7 @@ impl CanvasIncremental {
         if self.ring.seed(uniforms, viewport, size) {
             self.content_sig = Some(content_sig);
             self.diag_ring_seeds = self.diag_ring_seeds.saturating_add(1);
+            self.diag_tex_updates = self.diag_tex_updates.saturating_add(1);
         } else {
             self.ring.reset();
         }

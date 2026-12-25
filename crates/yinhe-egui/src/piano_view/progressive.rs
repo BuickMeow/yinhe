@@ -140,6 +140,28 @@ pub(crate) struct FrameOutput {
     pub repaint: bool,
 }
 
+/// 生产调度器累计性能快照（基准/诊断读取；不依赖 UI 帧间隔估算 GPU 耗时）。
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ProgressivePerfSnapshot {
+    pub gpu_ready: u64,
+    pub gpu_invalid: u64,
+    pub gpu_total_ms_sum: f64,
+    pub gpu_compute_ms_sum: f64,
+    pub gpu_render_ms_sum: f64,
+    pub ring_hits: u32,
+    pub ring_miss_content: u32,
+    pub ring_miss_layout: u32,
+    pub ring_miss_busy: u32,
+    pub ring_miss_correct: u32,
+    pub ring_miss_fail: u32,
+    pub full_redraws: u32,
+    pub texture_updates: u64,
+    pub gpu_idle_ms_sum: f64,
+    pub gpu_idle_count: u32,
+    pub in_flight_waits: u32,
+}
+
 /// 渐进式 GPU Cull 调度器（随 PR 渲染宿主常驻）。
 pub(crate) struct ProgressiveState {
     front: Option<FrontInfo>,
@@ -176,6 +198,13 @@ pub(crate) struct ProgressiveState {
     diag_gpu_idle_ms_sum: f64,
     diag_gpu_idle_count: u32,
     last_gpu_done_at: Option<Instant>,
+    perf_gpu_ready: u64,
+    perf_gpu_invalid: u64,
+    perf_gpu_total_ms_sum: f64,
+    perf_gpu_compute_ms_sum: f64,
+    perf_gpu_render_ms_sum: f64,
+    perf_texture_updates: u64,
+    perf_in_flight_waits: u32,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_frames: u32,
     diag_budget_sum: f64,
@@ -218,6 +247,13 @@ impl Default for ProgressiveState {
             diag_gpu_idle_ms_sum: 0.0,
             diag_gpu_idle_count: 0,
             last_gpu_done_at: None,
+            perf_gpu_ready: 0,
+            perf_gpu_invalid: 0,
+            perf_gpu_total_ms_sum: 0.0,
+            perf_gpu_compute_ms_sum: 0.0,
+            perf_gpu_render_ms_sum: 0.0,
+            perf_texture_updates: 0,
+            perf_in_flight_waits: 0,
             diag_frames: 0,
             diag_budget_sum: 0.0,
             diag_budget_min: f64::INFINITY,
@@ -265,6 +301,34 @@ fn tick_spans_overlap(a: &Uniforms, b: &Uniforms) -> bool {
         return false;
     };
     a0 < b1 && b0 < a1
+}
+
+impl ProgressiveState {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn perf_snapshot(&self) -> ProgressivePerfSnapshot {
+        ProgressivePerfSnapshot {
+            gpu_ready: self.perf_gpu_ready,
+            gpu_invalid: self.perf_gpu_invalid,
+            gpu_total_ms_sum: self.perf_gpu_total_ms_sum,
+            gpu_compute_ms_sum: self.perf_gpu_compute_ms_sum,
+            gpu_render_ms_sum: self.perf_gpu_render_ms_sum,
+            ring_hits: self.diag_ring_hits,
+            ring_miss_content: self.diag_ring_miss_content,
+            ring_miss_layout: self.diag_ring_miss_layout,
+            ring_miss_busy: self.diag_ring_miss_busy,
+            ring_miss_correct: self.diag_ring_miss_correct,
+            ring_miss_fail: self.diag_ring_miss_fail,
+            full_redraws: self.diag_full_redraws,
+            texture_updates: self.perf_texture_updates,
+            gpu_idle_ms_sum: self.diag_gpu_idle_ms_sum,
+            gpu_idle_count: self.diag_gpu_idle_count,
+            in_flight_waits: self.perf_in_flight_waits,
+        }
+    }
+
+    pub(super) fn note_texture_update(&mut self) {
+        self.perf_texture_updates = self.perf_texture_updates.saturating_add(1);
+    }
 }
 
 fn natural_summary_level(

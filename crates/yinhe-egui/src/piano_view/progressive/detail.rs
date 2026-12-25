@@ -35,6 +35,7 @@ impl ProgressiveState {
             };
         }
         self.diag_full_redraws = self.diag_full_redraws.saturating_add(1);
+        self.note_texture_update();
         let quality = if force_summary {
             RenderedQuality::Summary(level)
         } else {
@@ -93,6 +94,7 @@ impl ProgressiveState {
             return self.draw_full_to_front(req, scene, uv_max, false, 0);
         }
         self.diag_full_redraws = self.diag_full_redraws.saturating_add(1);
+        self.note_texture_update();
         req.render_ctx.swap_front_back();
         self.front = Some(FrontInfo {
             content_sig: req.content_sig,
@@ -320,6 +322,9 @@ impl ProgressiveState {
                 paint: PaintPlan::LegacyDraw,
                 repaint: false,
             };
+        }
+        if !segments.is_empty() {
+            self.note_texture_update();
         }
         if finish {
             if !visible {
