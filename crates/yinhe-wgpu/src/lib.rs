@@ -44,9 +44,10 @@ pub use yinhe_theme::GpuTheme;
 
 // Re-export types that were previously provided by the separate crates
 pub use arrangement::{
-    build_channel_ghost_notes, build_channel_notes, build_ghost_notes,
+    ArrNoteBuildStats, build_channel_ghost_notes, build_channel_notes, build_ghost_notes,
     build_notes as build_arr_notes, build_notes_culled as build_arr_notes_culled,
-    build_notes_culled_in_window as build_arr_notes_culled_in_window, plan_arr_window,
+    build_notes_culled_in_window as build_arr_notes_culled_in_window,
+    build_notes_culled_in_window_timed as build_arr_notes_culled_in_window_timed, plan_arr_window,
 };
 pub use automation::{
     ANCHOR_SCALE_DESKTOP, ANCHOR_SCALE_TOUCH, ArrAutomationLane, AutomationGhost,

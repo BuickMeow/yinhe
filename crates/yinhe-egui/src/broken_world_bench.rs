@@ -29,7 +29,7 @@ use yinhe_types::{ArrangementView, KEY_COUNT, NoteSource, TimelineViewBase};
 use yinhe_wgpu::{InstanceRenderer, Uniforms};
 
 use crate::arrange::ArrScheduler;
-use crate::arrange::scheduler::{ArrFrameRequest, ArrPerfSnapshot};
+use crate::arrange::scheduler::{ArrFrameRequest, ArrPerfSnapshot, ArrPrepSample};
 use crate::paint_budget::SharedFrameBudget;
 use crate::piano_view::progressive::{FrameRequest, ProgressivePerfSnapshot, ProgressiveState};
 use crate::render_context::RenderContext;
@@ -152,6 +152,17 @@ fn load_scene() -> Scene {
         model.meta.ppq,
         model.tick_length,
         model.tempo_map.tick_to_seconds(bar253 as u64),
+    );
+    let ar_auto_lanes: usize = model.tracks.iter().map(|t| t.automation_lanes.len()).sum();
+    let ar_auto_events: usize = model
+        .tracks
+        .iter()
+        .flat_map(|t| t.automation_lanes.iter())
+        .map(|l| l.events.len())
+        .sum();
+    eprintln!(
+        "[bench] ar_auto_lanes={ar_auto_lanes} ar_auto_events={ar_auto_events} tempo_events={}",
+        model.conductor.tempo.events.len()
     );
     eprintln!(
         "[bench] bpm={bpm:.1} ppu={ppu:.6} visible_notes={visible_notes} new_notes/frame≈{new_notes} ticks/frame={ticks_per_frame:.2} pr_view={pr_w:.0}x{pr_h:.0} ar_view_h={ar_h:.0} ar_left_panel={AR_LEFT_PANEL:.0}",
@@ -415,8 +426,16 @@ impl Stats {
         } else {
             0.0
         };
+        let ar_frames = ar.prep_frames.max(1) as f64;
+        let ar_rebuilds = ar.note_rebuilds.max(1) as f64;
+        let ar_note_total_avg = ar.note_total_ms_sum / ar_frames;
+        let ar_note_build_avg = ar.note_build_ms_sum / ar_rebuilds;
+        let ar_summary_avg = ar.note_summary_ms_sum / ar_rebuilds;
+        let ar_raw_avg = ar.note_raw_ms_sum / ar_rebuilds;
+        let ar_auto_avg = ar.automation_ms_sum / ar_frames;
+        let ar_folded_avg = ar.folded_ms_sum / ar_frames;
         println!(
-            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | ar(draws={} exact={} busy={} deferred={}) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
+            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | ar(draws={} exact={} busy={} deferred={}) | ar_prep(frames={} rebuilds={} note_total_avg={:.2}ms build_avg={:.2}ms summary_avg={:.2}ms raw_avg={:.2}ms candidates={} segments={} emitted={} folded_avg={:.2}ms auto_avg={:.2}ms) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
             self.frames,
             self.percentile(0.50),
             self.percentile(0.95),
@@ -449,6 +468,17 @@ impl Stats {
             ar.exact_frames,
             ar.busy_reuse_frames,
             ar.deferred_frames,
+            ar.prep_frames,
+            ar.note_rebuilds,
+            ar_note_total_avg,
+            ar_note_build_avg,
+            ar_summary_avg,
+            ar_raw_avg,
+            ar.note_candidates,
+            ar.note_summary_segments,
+            ar.note_emitted,
+            ar_folded_avg,
+            ar_auto_avg,
             gpu_idle_avg,
             pr.idle_count,
             pr.inflight_waits,
@@ -530,6 +560,17 @@ struct ArDiff {
     gpu_ready: u64,
     gpu_invalid: u64,
     gpu_total_ms_sum: f64,
+    prep_frames: u64,
+    note_rebuilds: u64,
+    note_total_ms_sum: f64,
+    note_build_ms_sum: f64,
+    note_summary_ms_sum: f64,
+    note_raw_ms_sum: f64,
+    note_summary_segments: u64,
+    note_candidates: u64,
+    note_emitted: u64,
+    folded_ms_sum: f64,
+    automation_ms_sum: f64,
 }
 
 fn diff_arr(a: ArrPerfSnapshot, b: ArrPerfSnapshot) -> ArDiff {
@@ -542,6 +583,19 @@ fn diff_arr(a: ArrPerfSnapshot, b: ArrPerfSnapshot) -> ArDiff {
         gpu_ready: b.gpu_ready.saturating_sub(a.gpu_ready),
         gpu_invalid: b.gpu_invalid.saturating_sub(a.gpu_invalid),
         gpu_total_ms_sum: (b.gpu_total_ms_sum - a.gpu_total_ms_sum).max(0.0),
+        prep_frames: b.prep_frames.saturating_sub(a.prep_frames),
+        note_rebuilds: b.note_rebuilds.saturating_sub(a.note_rebuilds),
+        note_total_ms_sum: (b.note_total_ms_sum - a.note_total_ms_sum).max(0.0),
+        note_build_ms_sum: (b.note_build_ms_sum - a.note_build_ms_sum).max(0.0),
+        note_summary_ms_sum: (b.note_summary_ms_sum - a.note_summary_ms_sum).max(0.0),
+        note_raw_ms_sum: (b.note_raw_ms_sum - a.note_raw_ms_sum).max(0.0),
+        note_summary_segments: b
+            .note_summary_segments
+            .saturating_sub(a.note_summary_segments),
+        note_candidates: b.note_candidates.saturating_sub(a.note_candidates),
+        note_emitted: b.note_emitted.saturating_sub(a.note_emitted),
+        folded_ms_sum: (b.folded_ms_sum - a.folded_ms_sum).max(0.0),
+        automation_ms_sum: (b.automation_ms_sum - a.automation_ms_sum).max(0.0),
     }
 }
 
@@ -627,6 +681,7 @@ struct ArDriver {
     scheduler: ArrScheduler,
     viewport: (u32, u32),
     last_layer_key: Option<u64>,
+    colors: Vec<[f32; 4]>,
 }
 
 impl ArDriver {
@@ -642,6 +697,7 @@ impl ArDriver {
             scheduler: ArrScheduler::default(),
             viewport,
             last_layer_key: None,
+            colors: Vec::new(),
         }
     }
 
@@ -652,7 +708,8 @@ impl ArDriver {
         w: f32,
         h: f32,
         stats: &mut Stats,
-    ) {
+    ) -> ArrPrepSample {
+        let total_start = Instant::now();
         let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(view, w);
         let (trk_first, trk_last) = view.visible_track_range(h, model.tracks.len());
         let key = yinhe_wgpu::layer_cache_key(&[
@@ -663,31 +720,141 @@ impl ArDriver {
             view.base.pixels_per_tick.to_bits(),
         ])
         .max(1);
-        if self.last_layer_key == Some(key) {
-            return;
-        }
-        let t = Instant::now();
-        let visible = vec![true; model.tracks.len()];
-        let hidden = yinhe_types::HiddenNotes::default();
-        let mut instances = Vec::new();
-        yinhe_wgpu::build_arr_notes_culled_in_window(
-            &mut instances,
-            model,
-            view,
-            win_lo,
-            win_hi,
-            (trk_first, trk_last),
-            &visible,
-            &hidden,
-        );
-        self.renderer
-            .upload_note_layer(0, key, |out| out.extend_from_slice(&instances));
-        self.last_layer_key = Some(key);
-        stats.note_layer_rebuilds += 1;
-        stats.note_layer_build_ms += t.elapsed().as_secs_f64() * 1000.0;
+        let mut prep = if self.last_layer_key == Some(key) {
+            ArrPrepSample::default()
+        } else {
+            let visible = vec![true; model.tracks.len()];
+            let hidden = yinhe_types::HiddenNotes::default();
+            let mut build = yinhe_wgpu::ArrNoteBuildStats::default();
+            let mut build_ms = 0.0;
+            let rebuilt = self.renderer.upload_note_layer(0, key, |out| {
+                let t = Instant::now();
+                build = yinhe_wgpu::build_arr_notes_culled_in_window_timed(
+                    out,
+                    model,
+                    view,
+                    win_lo,
+                    win_hi,
+                    (trk_first, trk_last),
+                    &visible,
+                    &hidden,
+                );
+                build_ms = t.elapsed().as_secs_f64() * 1000.0;
+            });
+            assert!(rebuilt, "new cache key should rebuild AR note layer");
+            self.last_layer_key = Some(key);
+            stats.note_layer_rebuilds += 1;
+            stats.note_layer_build_ms += build_ms;
+            ArrPrepSample {
+                note_rebuilt: true,
+                note_total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
+                note_build_ms: build_ms,
+                note_summary_ms: build.summary_ms,
+                note_raw_ms: build.raw_ms,
+                note_summary_segments: build.summary_segments,
+                note_candidates: build.raw_candidates,
+                note_emitted: build.emitted,
+                folded_ms: 0.0,
+                automation_ms: 0.0,
+            }
+        };
+        let (folded_ms, automation_ms) = self.prepare_automation_bench(model, view, w, h);
+        prep.folded_ms = folded_ms;
+        prep.automation_ms = automation_ms;
+        prep
     }
 
-    fn frame(&mut self, uniforms: &Uniforms, budget: &mut SharedFrameBudget) {
+    /// 近似生产 AR 可见 lane 的自动化层准备耗时：只收集可见轨道行 + Master
+    /// 折叠 Tempo 预览，并像生产一样用含视口参数变化的缓存键每帧重建。
+    fn prepare_automation_bench(
+        &mut self,
+        model: &YinModel,
+        view: &ArrangementView,
+        w: f32,
+        h: f32,
+    ) -> (f64, f64) {
+        let t_lanes = Instant::now();
+        if self.colors.is_empty() {
+            self.colors = track_colors(model);
+        }
+        let scroll_y = view.base.scroll_y as f32;
+        let (trk_first, trk_last) = view.visible_track_range(h, model.tracks.len());
+        let mut lanes: Vec<yinhe_wgpu::ArrAutomationLane<'_>> = Vec::new();
+        for (track, _) in model
+            .tracks
+            .iter()
+            .enumerate()
+            .take(trk_last.min(model.tracks.len()))
+            .skip(trk_first)
+        {
+            let y_top = track as f32 * LANE_HEIGHT - scroll_y;
+            if y_top >= h || y_top + LANE_HEIGHT <= 0.0 {
+                continue;
+            }
+            for lane in &model.tracks[track].automation_lanes {
+                lanes.push(yinhe_wgpu::ArrAutomationLane {
+                    lane,
+                    y_top,
+                    height: LANE_HEIGHT,
+                    max_val: crate::arrange::am_lanes::lane_max_val(lane),
+                    selection: yinhe_types::AnchorSelection::None,
+                    skip_ticks: &[],
+                    show_anchors: false,
+                    translucent: false,
+                });
+            }
+        }
+        let y_top = -scroll_y;
+        if trk_first == 0
+            && y_top < h
+            && y_top + LANE_HEIGHT > 0.0
+            && model
+                .tracks
+                .first()
+                .is_some_and(|t| t.kind == yinhe_core::TrackKind::Master)
+            && !model.conductor.tempo.events.is_empty()
+        {
+            lanes.push(yinhe_wgpu::ArrAutomationLane {
+                lane: &model.conductor.tempo,
+                y_top,
+                height: LANE_HEIGHT,
+                max_val: crate::arrange::am_lanes::lane_max_val(&model.conductor.tempo),
+                selection: yinhe_types::AnchorSelection::None,
+                skip_ticks: &[],
+                show_anchors: false,
+                translucent: true,
+            });
+        }
+        let folded_ms = t_lanes.elapsed().as_secs_f64() * 1000.0;
+        let visible = vec![true; model.tracks.len()];
+        let am_key = yinhe_wgpu::layer_cache_key(&[
+            view.render_hash(),
+            w.to_bits() as u64,
+            h.to_bits() as u64,
+            trk_first as u64,
+            trk_last as u64,
+        ]);
+        let colors = std::mem::take(&mut self.colors);
+        let t0 = Instant::now();
+        yinhe_wgpu::prepare_arr_automation(
+            &mut self.renderer,
+            w,
+            h,
+            &view.base,
+            &lanes,
+            &visible,
+            &colors,
+            false,
+            yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
+            None,
+            am_key,
+        );
+        let automation_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.colors = colors;
+        (folded_ms, automation_ms)
+    }
+
+    fn frame(&mut self, uniforms: &Uniforms, budget: &mut SharedFrameBudget, prep: ArrPrepSample) {
         let _ = self.scheduler.frame(ArrFrameRequest {
             render_ctx: &mut self.ctx,
             renderer: &mut self.renderer,
@@ -695,6 +862,7 @@ impl ArDriver {
             content_sig: 1,
             data_sig: 1,
             force_redraw: false,
+            prep,
             requested_physical: self.viewport,
             paint_budget: budget,
         });
@@ -761,10 +929,10 @@ fn run_scenario(
             .take()
             .unwrap_or_else(|| setup_ar_renderer(&device, &queue, &scene.model));
         let mut driver = ArDriver::new(wgpu_state, renderer, ar_vp);
-        driver.prepare_layer(&scene.model, &ar_view, scene.pr_w, scene.ar_h, &mut stats);
+        let prep = driver.prepare_layer(&scene.model, &ar_view, scene.pr_w, scene.ar_h, &mut stats);
         let uniforms = make_ar_uniforms(&scene.model, &ar_view, scene.pr_w, scene.ar_h);
         budget.begin_frame();
-        driver.frame(&uniforms, &mut budget);
+        driver.frame(&uniforms, &mut budget, prep);
         Some(driver)
     } else {
         None
@@ -799,9 +967,9 @@ fn run_scenario(
         }
         if let Some(ar) = ar_driver.as_mut() {
             ar_view.base.scroll_x = scroll_x;
-            ar.prepare_layer(&scene.model, &ar_view, scene.pr_w, scene.ar_h, &mut stats);
+            let prep = ar.prepare_layer(&scene.model, &ar_view, scene.pr_w, scene.ar_h, &mut stats);
             let uniforms = make_ar_uniforms(&scene.model, &ar_view, scene.pr_w, scene.ar_h);
-            ar.frame(&uniforms, &mut budget);
+            ar.frame(&uniforms, &mut budget, prep);
         }
         wait_gpu(&device);
         let work_ms = frame_start.elapsed().as_secs_f64() * 1000.0;

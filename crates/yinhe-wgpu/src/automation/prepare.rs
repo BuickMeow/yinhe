@@ -728,14 +728,25 @@ pub fn prepare_arr_automation(
     // 展开 lane（curve 层）与折叠预览（overlay 层）分属两层，各自的缓存键只混入
     // 自己那一半的 lane 集合，避免一边变化导致另一边无谓重建。
     let (expanded, folded): (Vec<_>, Vec<_>) = lanes.iter().copied().partition(|l| !l.translucent);
-    let expanded_key = layer_cache_key(&[
-        cache_key,
-        ghost_lane_hash,
-        tc_hash,
-        crate::hash_f32s(&[anchor_scale]),
-        lane_set_hash(&expanded),
-    ]);
-    let folded_key = layer_cache_key(&[cache_key, tc_hash, lane_set_hash(&folded)]);
+    // 空 lane 层用稳定键缓存，避免没有展开/折叠自动化时仍随视口哈希每帧
+    // 重建空上传；从非空切到空时键不同仍会覆盖清空旧层。
+    const EMPTY_CURVE_LAYER_KEY: u64 = 0x9e37_0000_0000_0002;
+    let expanded_key = if expanded.is_empty() {
+        EMPTY_CURVE_LAYER_KEY
+    } else {
+        layer_cache_key(&[
+            cache_key,
+            ghost_lane_hash,
+            tc_hash,
+            crate::hash_f32s(&[anchor_scale]),
+            lane_set_hash(&expanded),
+        ])
+    };
+    let folded_key = if folded.is_empty() {
+        EMPTY_CURVE_LAYER_KEY
+    } else {
+        layer_cache_key(&[cache_key, tc_hash, lane_set_hash(&folded)])
+    };
 
     // 数据层 skip_lane：被 ghost 覆盖的源 lane 由 ghost 层按 patch 重画。
     let skip_lane = ghost.as_ref().and_then(|(g, ..)| {
@@ -789,8 +800,9 @@ pub fn prepare_arr_automation(
         }
     });
 
-    // Layer 3: ghost（拖拽预览，无缓存，每帧重建）。
-    renderer.upload_curve_layer(3, 0, |out| {
+    // Layer 3: ghost（拖拽预览无缓存；无 ghost 时用稳定键跳过空上传）。
+    let ghost_key = if ghost.is_some() { 0 } else { EMPTY_GHOST_KEY };
+    renderer.upload_curve_layer(3, ghost_key, |out| {
         if let (Some((g, y_top, h, max_val)), Some(base_lane)) = (ghost.as_ref(), skip_lane) {
             let view = AutomationPanelView {
                 base: base.clone(),

@@ -1,3 +1,6 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
 use rayon::prelude::*;
 use yinhe_types::NoteSource;
 
@@ -330,6 +333,21 @@ pub fn plan_arr_window(view: &ArrangementView, w: f32) -> (f64, f64) {
     (start, end)
 }
 
+/// AR 音符层 CPU 构建分解（基准/YIN_PERF 诊断）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ArrNoteBuildStats {
+    /// 摘要聚合路径的 CPU 耗时（各 key 求和）。
+    pub summary_ms: f64,
+    /// 原始层遍历路径的 CPU 耗时（各 key 求和）。
+    pub raw_ms: f64,
+    /// 摘要路径可选段数。
+    pub summary_segments: u64,
+    /// 原始路径遍历的候选音符数（过滤轨道/可见性之前）。
+    pub raw_candidates: u64,
+    /// 最终输出实例数。
+    pub emitted: u64,
+}
+
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn build_notes_culled_in_window(
     out: &mut Vec<NoteInstance>,
@@ -341,7 +359,7 @@ pub fn build_notes_culled_in_window(
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
 ) {
-    build_notes_culled_range(
+    let _ = build_notes_culled_in_window_timed(
         out,
         midi,
         view,
@@ -351,6 +369,29 @@ pub fn build_notes_culled_in_window(
         track_visible,
         hidden_notes,
     );
+}
+
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn build_notes_culled_in_window_timed(
+    out: &mut Vec<NoteInstance>,
+    midi: &dyn NoteSource,
+    view: &ArrangementView,
+    tick_start_f: f64,
+    tick_end_f: f64,
+    track_range: (usize, usize),
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) -> ArrNoteBuildStats {
+    build_notes_culled_range(
+        out,
+        midi,
+        view,
+        tick_start_f,
+        tick_end_f,
+        track_range,
+        track_visible,
+        hidden_notes,
+    )
 }
 
 /// 用 CPU Cull 构建 AR 音符层：每帧只遍历与视口相交的块，流式合并后
@@ -371,7 +412,7 @@ pub fn build_notes_culled(
     hidden_notes: &dyn yinhe_types::HiddenFilter,
 ) {
     let (tick_start_f, tick_end_f) = view.visible_tick_range(w);
-    build_notes_culled_range(
+    let _ = build_notes_culled_range(
         out,
         midi,
         view,
@@ -393,7 +434,7 @@ fn build_notes_culled_range(
     track_range: (usize, usize),
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
-) {
+) -> ArrNoteBuildStats {
     let ppu = view.base.pixels_per_tick as f32;
     let tick_start = tick_start_f.max(0.0) as u32;
     let tick_end = tick_end_f.max(tick_start_f + 1.0) as u32;
@@ -411,6 +452,10 @@ fn build_notes_culled_range(
         None
     };
 
+    let summary_ns = AtomicU64::new(0);
+    let raw_ns = AtomicU64::new(0);
+    let summary_segments = AtomicU64::new(0);
+    let raw_candidates = AtomicU64::new(0);
     let key_instances: Vec<Vec<NoteInstance>> = (0u8..=yinhe_types::MAX_KEY)
         .into_par_iter()
         .filter_map(|key| {
@@ -428,6 +473,7 @@ fn build_notes_culled_range(
                 if let Some(block_ticks) = summary_block {
                     // AR 每轨独立行，必须按 (track, block) 聚合；只构建当前可见
                     // tick 窗口涉及的块，保留区域音符窗口查询能力。
+                    let started = Instant::now();
                     let segments = super::summary::build_key_track_summary_in_range(
                         midi,
                         key,
@@ -438,6 +484,9 @@ fn build_notes_culled_range(
                         trk_last,
                         track_visible,
                     );
+                    let ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    summary_ns.fetch_add(ns, Ordering::Relaxed);
+                    summary_segments.fetch_add(segments.len() as u64, Ordering::Relaxed);
                     push_summary_segments(
                         &mut local,
                         &mut merges,
@@ -447,42 +496,55 @@ fn build_notes_culled_range(
                         track_visible,
                     );
                     merges.finish(&mut local);
-                    return if local.is_empty() { None } else { Some(local) };
+                } else {
+                    let started = Instant::now();
+                    let mut candidates = 0u64;
+                    for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
+                        candidates += 1;
+                        if note.start_tick as f64 > tick_end_f {
+                            break;
+                        }
+                        if (note.end_tick as f64) < tick_start_f {
+                            continue;
+                        }
+                        let ti = note.track as usize;
+                        if ti < trk_first || ti >= trk_last {
+                            continue;
+                        }
+                        if !track_visible.get(ti).copied().unwrap_or(true) {
+                            continue;
+                        }
+                        if hidden_notes.is_hidden(&note, key) {
+                            continue;
+                        }
+                        merges.push(
+                            &mut local,
+                            ti - trk_first,
+                            note.start_tick,
+                            note.end_tick,
+                            note.velocity,
+                        );
+                    }
+                    let ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    raw_ns.fetch_add(ns, Ordering::Relaxed);
+                    raw_candidates.fetch_add(candidates, Ordering::Relaxed);
+                    merges.finish(&mut local);
                 }
-
-                for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
-                    if note.start_tick as f64 > tick_end_f {
-                        break;
-                    }
-                    if (note.end_tick as f64) < tick_start_f {
-                        continue;
-                    }
-                    let ti = note.track as usize;
-                    if ti < trk_first || ti >= trk_last {
-                        continue;
-                    }
-                    if !track_visible.get(ti).copied().unwrap_or(true) {
-                        continue;
-                    }
-                    if hidden_notes.is_hidden(&note, key) {
-                        continue;
-                    }
-                    merges.push(
-                        &mut local,
-                        ti - trk_first,
-                        note.start_tick,
-                        note.end_tick,
-                        note.velocity,
-                    );
-                }
-                merges.finish(&mut local);
 
                 if local.is_empty() { None } else { Some(local) }
             })
         })
         .collect();
 
+    let emitted = key_instances.iter().map(|v| v.len() as u64).sum();
     out.extend(key_instances.into_iter().flatten());
+    ArrNoteBuildStats {
+        summary_ms: summary_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0,
+        raw_ms: raw_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0,
+        summary_segments: summary_segments.load(Ordering::Relaxed),
+        raw_candidates: raw_candidates.load(Ordering::Relaxed),
+        emitted,
+    }
 }
 
 fn push_summary_segments(

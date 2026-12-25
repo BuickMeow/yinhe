@@ -17,6 +17,68 @@ use crate::paint_budget::{CanvasKind, SharedFrameBudget};
 use crate::piano_view::progressive::{PaintPlan, TexturePlacement, ViewParams, texture_placement};
 use crate::render_context::RenderContext;
 
+/// AR 每帧 CPU 准备耗时样本（窗口重建/摘要聚合/自动化准备）。
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ArrPrepSample {
+    pub note_rebuilt: bool,
+    pub note_total_ms: f64,
+    pub note_build_ms: f64,
+    pub note_summary_ms: f64,
+    pub note_raw_ms: f64,
+    pub note_summary_segments: u64,
+    pub note_candidates: u64,
+    pub note_emitted: u64,
+    pub folded_ms: f64,
+    pub automation_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ArrPrepAccum {
+    frames: u64,
+    note_rebuilds: u64,
+    note_total_ms_sum: f64,
+    note_total_ms_max: f64,
+    note_build_ms_sum: f64,
+    note_build_ms_max: f64,
+    note_summary_ms_sum: f64,
+    note_summary_ms_max: f64,
+    note_raw_ms_sum: f64,
+    note_raw_ms_max: f64,
+    note_summary_segments: u64,
+    note_candidates: u64,
+    note_emitted: u64,
+    folded_ms_sum: f64,
+    folded_ms_max: f64,
+    automation_ms_sum: f64,
+    automation_ms_max: f64,
+}
+
+impl ArrPrepAccum {
+    fn record(&mut self, p: ArrPrepSample) {
+        self.frames = self.frames.saturating_add(1);
+        self.note_total_ms_sum += p.note_total_ms.max(0.0);
+        self.note_total_ms_max = self.note_total_ms_max.max(p.note_total_ms);
+        if p.note_rebuilt {
+            self.note_rebuilds = self.note_rebuilds.saturating_add(1);
+            self.note_build_ms_sum += p.note_build_ms.max(0.0);
+            self.note_build_ms_max = self.note_build_ms_max.max(p.note_build_ms);
+            self.note_summary_ms_sum += p.note_summary_ms.max(0.0);
+            self.note_summary_ms_max = self.note_summary_ms_max.max(p.note_summary_ms);
+            self.note_raw_ms_sum += p.note_raw_ms.max(0.0);
+            self.note_raw_ms_max = self.note_raw_ms_max.max(p.note_raw_ms);
+            self.note_summary_segments = self
+                .note_summary_segments
+                .saturating_add(p.note_summary_segments);
+            self.note_candidates = self.note_candidates.saturating_add(p.note_candidates);
+            self.note_emitted = self.note_emitted.saturating_add(p.note_emitted);
+        }
+        self.folded_ms_sum += p.folded_ms.max(0.0);
+        self.folded_ms_max = self.folded_ms_max.max(p.folded_ms);
+        self.automation_ms_sum += p.automation_ms.max(0.0);
+        self.automation_ms_max = self.automation_ms_max.max(p.automation_ms);
+    }
+}
+
 /// AR（普通与浮动共用）累计性能快照。
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,6 +92,23 @@ pub(crate) struct ArrPerfSnapshot {
     pub gpu_invalid: u64,
     pub gpu_total_ms_sum: f64,
     pub last_gpu_ms: Option<f64>,
+    pub prep_frames: u64,
+    pub note_rebuilds: u64,
+    pub note_total_ms_sum: f64,
+    pub note_total_ms_max: f64,
+    pub note_build_ms_sum: f64,
+    pub note_build_ms_max: f64,
+    pub note_summary_ms_sum: f64,
+    pub note_summary_ms_max: f64,
+    pub note_raw_ms_sum: f64,
+    pub note_raw_ms_max: f64,
+    pub note_summary_segments: u64,
+    pub note_candidates: u64,
+    pub note_emitted: u64,
+    pub folded_ms_sum: f64,
+    pub folded_ms_max: f64,
+    pub automation_ms_sum: f64,
+    pub automation_ms_max: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +131,8 @@ pub(crate) struct ArrFrameRequest<'a> {
     pub data_sig: u64,
     /// 幽灵/隐藏过滤等瞬时预览：即使指纹未变也按帧刷新当前内容。
     pub force_redraw: bool,
+    /// 本次 AR 帧的 CPU 准备耗时分解。
+    pub prep: ArrPrepSample,
     pub requested_physical: (u32, u32),
     pub paint_budget: &'a mut SharedFrameBudget,
 }
@@ -70,6 +151,8 @@ pub(crate) struct ArrScheduler {
     /// 最近一次 AR GPU 耗时 EWMA（毫秒）；用于整帧预算判断。
     last_gpu_ms: Option<f64>,
     perf: ArrPerfSnapshot,
+    prep_total: ArrPrepAccum,
+    prep_window: ArrPrepAccum,
 }
 
 impl ArrScheduler {
@@ -85,7 +168,59 @@ impl ArrScheduler {
     pub(crate) fn perf_snapshot(&self) -> ArrPerfSnapshot {
         let mut out = self.perf;
         out.last_gpu_ms = self.last_gpu_ms;
+        let p = self.prep_total;
+        out.prep_frames = p.frames;
+        out.note_rebuilds = p.note_rebuilds;
+        out.note_total_ms_sum = p.note_total_ms_sum;
+        out.note_total_ms_max = p.note_total_ms_max;
+        out.note_build_ms_sum = p.note_build_ms_sum;
+        out.note_build_ms_max = p.note_build_ms_max;
+        out.note_summary_ms_sum = p.note_summary_ms_sum;
+        out.note_summary_ms_max = p.note_summary_ms_max;
+        out.note_raw_ms_sum = p.note_raw_ms_sum;
+        out.note_raw_ms_max = p.note_raw_ms_max;
+        out.note_summary_segments = p.note_summary_segments;
+        out.note_candidates = p.note_candidates;
+        out.note_emitted = p.note_emitted;
+        out.folded_ms_sum = p.folded_ms_sum;
+        out.folded_ms_max = p.folded_ms_max;
+        out.automation_ms_sum = p.automation_ms_sum;
+        out.automation_ms_max = p.automation_ms_max;
         out
+    }
+
+    fn record_prep(&mut self, prep: ArrPrepSample) {
+        self.prep_total.record(prep);
+        if !yinhe_memtrace::perf_probe::enabled() {
+            return;
+        }
+        self.prep_window.record(prep);
+        if self.prep_window.frames < 60 {
+            return;
+        }
+        let p = self.prep_window;
+        let rebuilds = p.note_rebuilds.max(1) as f64;
+        eprintln!(
+            "[yin_perf][ar_sched] frames={} note_rebuilds={} note_total_avg_ms={:.2} max_ms={:.2} note_build_avg_ms={:.2} max_ms={:.2} summary_avg_ms={:.2} max_ms={:.2} raw_avg_ms={:.2} max_ms={:.2} summary_segments={} raw_candidates={} emitted={} folded_avg_ms={:.2} max_ms={:.2} auto_avg_ms={:.2} max_ms={:.2}",
+            p.frames,
+            p.note_rebuilds,
+            p.note_total_ms_sum / p.frames.max(1) as f64,
+            p.note_total_ms_max,
+            p.note_build_ms_sum / rebuilds,
+            p.note_build_ms_max,
+            p.note_summary_ms_sum / rebuilds,
+            p.note_summary_ms_max,
+            p.note_raw_ms_sum / rebuilds,
+            p.note_raw_ms_max,
+            p.note_summary_segments,
+            p.note_candidates,
+            p.note_emitted,
+            p.folded_ms_sum / p.frames.max(1) as f64,
+            p.folded_ms_max,
+            p.automation_ms_sum / p.frames.max(1) as f64,
+            p.automation_ms_max,
+        );
+        self.prep_window = ArrPrepAccum::default();
     }
 
     fn poll_timing(
@@ -130,6 +265,8 @@ impl ArrScheduler {
     }
 
     pub(crate) fn frame(&mut self, req: ArrFrameRequest<'_>) -> ArrFrameOutput {
+        let prep = req.prep;
+        self.record_prep(prep);
         let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
         self.poll_timing(req.renderer, req.paint_budget);
         self.finish_in_flight();
@@ -431,6 +568,7 @@ mod tests {
             content_sig,
             data_sig,
             force_redraw,
+            prep: ArrPrepSample::default(),
             requested_physical: viewport,
             paint_budget: budget,
         })

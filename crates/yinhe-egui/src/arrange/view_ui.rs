@@ -234,7 +234,7 @@ pub fn show(
         acc.wrapping_mul(0x9e3779b97f4a7c15)
             .wrapping_add(o.to_bits() as u64)
     });
-    render::upload_note_layers(
+    let note_prep = render::upload_note_layers(
         renderer,
         view,
         row_layout,
@@ -289,9 +289,12 @@ pub fn show(
             view.base.dirty = true;
         }
     }
+    let folded_start = std::time::Instant::now();
     let folded_previews =
         render::collect_folded_previews(row_layout, &data, scroll_y, h as f32, lh);
+    let folded_ms = folded_start.elapsed().as_secs_f64() * 1000.0;
     let had_am_ghost = am_ghost.is_some();
+    let automation_start = std::time::Instant::now();
     render::prepare_automation(
         renderer,
         view,
@@ -309,6 +312,7 @@ pub fn show(
         cfg.revision,
         *cfg.active_tool,
     );
+    let automation_ms = automation_start.elapsed().as_secs_f64() * 1000.0;
     render::draw_track_lanes(
         &painter,
         rect,
@@ -383,6 +387,18 @@ pub fn show(
     csig.bool(had_am_ghost);
     let content_sig = csig.finish();
     let transient = !ghost_notes.is_empty() || !hidden_notes.is_empty() || had_am_ghost;
+    let prep = super::scheduler::ArrPrepSample {
+        note_rebuilt: note_prep.rebuilt,
+        note_total_ms: note_prep.total_ms,
+        note_build_ms: note_prep.build_ms,
+        note_summary_ms: note_prep.build.summary_ms,
+        note_raw_ms: note_prep.build.raw_ms,
+        note_summary_segments: note_prep.build.summary_segments,
+        note_candidates: note_prep.build.raw_candidates,
+        note_emitted: note_prep.build.emitted,
+        folded_ms,
+        automation_ms,
+    };
     let out = scheduler.frame(super::scheduler::ArrFrameRequest {
         render_ctx,
         renderer,
@@ -390,6 +406,7 @@ pub fn show(
         content_sig,
         data_sig,
         force_redraw: transient,
+        prep,
         requested_physical: (pw, ph),
         paint_budget,
     });

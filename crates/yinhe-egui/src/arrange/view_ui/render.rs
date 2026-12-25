@@ -1,10 +1,7 @@
 use eframe::egui;
 
 use yinhe_types::{ArRowLayout, ArrangementView, HiddenFilter, HiddenNotes};
-use yinhe_wgpu::{
-    InstanceRenderer, build_arr_notes_culled_in_window, build_ghost_notes, layer_cache_key,
-    plan_arr_window,
-};
+use yinhe_wgpu::{InstanceRenderer, build_ghost_notes, layer_cache_key, plan_arr_window};
 
 use super::types::GhostNote;
 
@@ -87,7 +84,19 @@ pub(crate) fn draw_grid(
     );
 }
 
-/// 上传音符层与 ghost 层。
+const EMPTY_GHOST_LAYER_KEY: u64 = 0x4E57_0000_0000_0002;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ArNoteLayerPrep {
+    pub rebuilt: bool,
+    /// 整个 upload_note_layers（窗口规划 + 构建 + GPU 写入）。
+    pub total_ms: f64,
+    /// 仅实例构建闭包墙钟耗时（含并行构建）。
+    pub build_ms: f64,
+    pub build: yinhe_wgpu::ArrNoteBuildStats,
+}
+
+/// 上传音符层与 ghost 层，并返回 AR CPU 准备耗时分解。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_note_layers(
     renderer: &mut InstanceRenderer,
@@ -101,9 +110,10 @@ pub(crate) fn upload_note_layers(
     tv_hash: u64,
     revision: u64,
     track_range: (usize, usize),
-) {
+) -> ArNoteLayerPrep {
     let _ = h;
     let _ = row_layout;
+    let total_start = std::time::Instant::now();
     // 音符实例是 tick 空间数据：缓存键用对齐并留半屏余量的稳定预取窗口，
     // 不再把随亚像素滚动抖动的可见 tick 边界放进键里。窗口内滚动只改
     // uniforms，不重建整层；跨窗口才重新扫描并上传。
@@ -118,9 +128,12 @@ pub(crate) fn upload_note_layers(
         revision,
         hidden_notes.hidden_count(),
     ]);
-    renderer.upload_note_layer(0, notes_key, |out| {
+    let mut build = yinhe_wgpu::ArrNoteBuildStats::default();
+    let mut build_ms = 0.0;
+    let rebuilt = renderer.upload_note_layer(0, notes_key, |out| {
         if let Some(midi) = data.midi {
-            build_arr_notes_culled_in_window(
+            let t = std::time::Instant::now();
+            build = yinhe_wgpu::build_arr_notes_culled_in_window_timed(
                 out,
                 midi,
                 view,
@@ -130,11 +143,25 @@ pub(crate) fn upload_note_layers(
                 data.track_visible,
                 hidden_notes,
             );
+            build_ms = t.elapsed().as_secs_f64() * 1000.0;
         }
     });
-    renderer.upload_note_layer(1, 0, |out| {
+    // ghost 非空时每帧重建（拖动预览变化快）；为空时用稳定非零键跳过空层
+    // 重复上传，同时在从非空变为空的当帧仍会覆盖清零旧 ghost。
+    let ghost_key = if ghost_notes.is_empty() {
+        crate::arrange::view_ui::render::EMPTY_GHOST_LAYER_KEY
+    } else {
+        0
+    };
+    renderer.upload_note_layer(1, ghost_key, |out| {
         build_ghost_notes(out, ghost_notes, w, view, track_range, data.track_visible);
     });
+    ArNoteLayerPrep {
+        rebuilt,
+        total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
+        build_ms,
+        build,
+    }
 }
 
 /// MIDI Clip 标题栏高度（px）。绘制与命中测试共用。
