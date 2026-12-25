@@ -313,6 +313,7 @@ impl ContentSignature {
         self.write_u64(u64::from(v.to_bits()));
     }
 
+    #[cfg(test)]
     pub(crate) fn f32_slice(&mut self, values: &[f32]) {
         self.write_u64(values.len() as u64);
         for &v in values {
@@ -621,7 +622,7 @@ impl ProgressiveState {
         }
     }
 
-    fn update_budget(&mut self, chunks: u64, elapsed_ns: u64, frame_gap_ns: u64) {
+    fn update_budget(&mut self, _chunks: u64, elapsed_ns: u64, frame_gap_ns: u64) {
         let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
         // 一帧内完成且帧间隔没有明显变长：还有余量，小步增加。
         let frame_ok = frame_gap_ns <= FRAME_BUDGET_NS + FRAME_BUDGET_NS / 2;
@@ -635,7 +636,8 @@ impl ProgressiveState {
         };
         self.chunk_budget = (self.chunk_budget * ratio).clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
         #[cfg(test)]
-        self.budget_updates.push((chunks, elapsed_ns, frame_gap_ns));
+        self.budget_updates
+            .push((_chunks, elapsed_ns, frame_gap_ns));
     }
 
     fn watch_submit(&mut self, render_ctx: &RenderContext, chunks: u64, update_budget: bool) {
@@ -846,7 +848,8 @@ fn natural_summary_level(
     (best..SUMMARY_BLOCK_TICKS.len()).find(|&level| renderer.summary_level_ready(level))
 }
 
-/// 供 GPU 上传侧读取的视口参数（避免上层再计算一遍）。
+/// 测试用的视口布局兼容性判定（与内部 `ViewParams::transform_compatible` 同义）。
+#[cfg(test)]
 pub(crate) fn view_transform_compatible(old: &Uniforms, new: &Uniforms) -> bool {
     ViewParams::from_uniforms(old).transform_compatible(&ViewParams::from_uniforms(new))
 }
