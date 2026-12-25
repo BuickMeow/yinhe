@@ -7586,6 +7586,7 @@ dependencies = [
 name = "yinhe-audio"
 version = "0.1.0"
 dependencies = [
+ "coremidi",
  "cpal",
  "crossbeam-channel",
  "hound",
@@ -7603,6 +7604,7 @@ dependencies = [
  "yinhe-editor-core",
  "yinhe-memtrace",
  "yinhe-midi",
+ "yinhe-midi-io",
  "yinhe-mixer",
  "yinhe-synth",
  "yinhe-types",

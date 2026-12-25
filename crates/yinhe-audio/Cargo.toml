@@ -28,6 +28,10 @@ libc = "0.2"
 midly = { workspace = true }
 tempfile = { workspace = true }
 yinhe-editor-core = { path = "../yinhe-editor-core" }
+yinhe-midi-io = { path = "../yinhe-midi-io" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+coremidi = "0.9"
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 # 鸿蒙没有 ALSA：OHOS 走 OHAudio 后端（见 src/audio_out/ohos.rs）。
