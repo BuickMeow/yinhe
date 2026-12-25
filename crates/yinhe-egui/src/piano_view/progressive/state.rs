@@ -69,6 +69,8 @@ impl ProgressiveState {
         );
 
         let scene = SceneKey::new(req.uniforms);
+        let previous_scene = self.prev_scene;
+        let moving = previous_scene.is_some_and(|p| !p.eq_bits(&scene));
         self.prev_scene = Some(scene);
 
         // 数据变化（编辑/显隐/切文档/LOD 开关）后旧音符几何立即失效，绝不允许
@@ -137,6 +139,9 @@ impl ProgressiveState {
             if fits {
                 return self.draw_full_to_front(req, scene, uv_max, true, level);
             }
+            if moving && self.can_keep_moving_preview(&req, &scene) {
+                return self.output(on_plane, true);
+            }
             return self.start_summary_detail(req, scene, uv_max, level, summary_work);
         }
 
@@ -175,8 +180,32 @@ impl ProgressiveState {
         if style_only {
             return self.draw_full_to_front(req, scene, uv_max, false, 0);
         }
+        // 移动中且完整旧画面仍有效重叠：先重投影复用，停止或覆盖失效后再渐进。
+        if moving && self.can_keep_moving_preview(&req, &scene) {
+            return self.output(on_plane, true);
+        }
         // 单纹理原地渐进：清空当前画面后按帧预算分批补全可见原始层。
         self.start_raw_detail(req, scene, uv_max, raw_work)
+    }
+
+    /// 移动且超预算时，是否仍可安全复用当前完整旧画面（不启动清屏渐进）：
+    /// 旧画面必须完整（非 Partial）、数据未失效、可重投影且与当前内容区有重叠。
+    fn can_keep_moving_preview(&self, req: &FrameRequest<'_>, scene: &SceneKey) -> bool {
+        let Some(front) = self.front else {
+            return false;
+        };
+        if front.quality == RenderedQuality::Partial || front.data_sig != req.data_sig {
+            return false;
+        }
+        let placement = if front.scene.eq_bits(scene) {
+            TexturePlacement::identity(&scene.view, front.uv_max)
+        } else {
+            match texture_placement(&front.scene.view, &scene.view, front.uv_max) {
+                Some(p) => p,
+                None => return false,
+            }
+        };
+        placement.has_valid_overlap()
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {

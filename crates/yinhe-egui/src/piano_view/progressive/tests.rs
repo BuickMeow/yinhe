@@ -707,3 +707,141 @@ fn full_render_fits_uses_measured_gpu_time_and_shared_headroom() {
     assert!(state.full_render_fits(1700, &budget));
     assert!(!state.full_render_fits(1800, &budget));
 }
+
+/// 连续移动中间帧像素回归 + 超预算移动时保留完整旧画面、停稳后立即渐进。
+#[test]
+fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = single_texture_fixture(viewport) else {
+        return;
+    };
+    let SingleTextureFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+        ..
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    // 先让整帧预测在预算内：连续移动的每个中间帧都应立即更新。
+    state.gpu_ms_per_chunk = 0.001;
+    let _ = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let mut prev_pixels = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let mut last_scene = base;
+    for step in 1..=4u32 {
+        last_scene.scroll_x = step as f32 * 3.0;
+        let _ = run_progressive_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &last_scene,
+            viewport,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(state.detail.is_none(), "预算内连续移动应直接整帧更新");
+        let front = state.front.expect("front");
+        assert_eq!(front.quality, RenderedQuality::Raw);
+        assert!(front.scene.eq_bits(&SceneKey::new(&last_scene)));
+        let pixels = read_rgba(
+            &device,
+            &queue,
+            render_ctx.front_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        assert_ne!(
+            pixels, prev_pixels,
+            "连续移动的中间帧必须实际更新像素，而不是停留在旧帧"
+        );
+        prev_pixels = pixels;
+    }
+
+    // 清空上一笔 GPU 时间戳，手动把估算推到超预算。
+    for _ in 0..16 {
+        if matches!(
+            renderer.poll_gpu_timing(),
+            yinhe_wgpu::GpuTimingPoll::Pending
+        ) {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        } else {
+            break;
+        }
+    }
+    state.gpu_ms_per_chunk = 100.0;
+    let mut moving_view = last_scene;
+    moving_view.scroll_x += 3.0;
+    let out = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &moving_view,
+        viewport,
+    );
+    assert!(matches!(out.paint, PaintPlan::Preview(_)));
+    assert!(out.repaint);
+    assert!(
+        state.detail.is_none(),
+        "超预算移动期间应优先保留完整旧画面，而不是立刻清屏扫描"
+    );
+    let deferred = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    assert_eq!(
+        deferred, prev_pixels,
+        "复用旧画面期间纹理必须保持完整旧内容，不能被清空"
+    );
+
+    // 同一视口下一帧表示移动停止：立即开始原地渐进，不能长期停在旧画面。
+    let _ = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &moving_view,
+        viewport,
+    );
+    assert!(state.detail.is_some(), "停稳后必须立即启动渐进补全");
+    assert_eq!(
+        state.front.expect("front").quality,
+        RenderedQuality::Partial
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let first_batch = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    assert!(
+        first_batch
+            .iter()
+            .any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
+        "停稳后的渐进首批必须立即绘制可见内容，不能留下纯空白帧"
+    );
+}
