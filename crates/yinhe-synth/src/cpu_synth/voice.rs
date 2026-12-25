@@ -171,6 +171,14 @@ pub(super) struct CpuVoice {
     pub(super) exclusive_class: u8,
     /// 该 voice 的释放层是否已创建（避免重复触发）。
     pub(super) release_spawned: bool,
+    /// 整块快速渲染路径：NoteOff 应在块内哪一帧触发释放（u32::MAX = 无）。
+    /// 事件在块首按时间顺序统一派发，voice 在整个块渲染时按该帧切片生效。
+    pub(super) deferred_release_frame: u32,
+    /// 整块快速渲染路径：淘汰/kill 应在块内哪一帧生效（u32::MAX = 无）。
+    pub(super) deferred_kill_frame: u32,
+    /// 整块快速渲染路径：合批 voice 的 NoteOff 延迟降 dup 步骤：
+    /// `(块内帧, 该帧之后的 dup 值)`，按时间递增。渲染后清空。
+    pub(super) dup_steps: Vec<(u32, u32)>,
     /// 振幅 LFO（dB 深度，正弦）；None = 无。
     amp_lfo: Option<Lfo>,
     /// 音高 LFO（cents 深度）；None = 无。
@@ -182,6 +190,10 @@ pub(super) struct CpuVoice {
     /// **必须以"已渲染帧数"为唯一时间基准**：块长、分段边界、CPU/GPU 后端
     /// 都不影响结果，离线导出与实时回放逐样本一致。
     lfo_frames: u32,
+    /// 已应用到 `lfo_gain` 的 SFZ LFO 网格单元号（`lfo_frames / LFO_GRID`）。
+    /// `u32::MAX` = 尚未计算。同一网格单元跨事件分段/块边界复用缓存值，
+    /// 既避免每小段重复 sin/powf，也保证网格值按单元起点求值。
+    lfo_cell: u32,
     /// 本网格的振幅 LFO 增益（线性；无 LFO 时 1.0）。
     lfo_gain: f32,
     /// 弯音/调音倍率（`set_speed` 写入；与 LFO 倍率相乘得到最终 speed）。
@@ -375,10 +387,14 @@ impl CpuVoice {
             off_group: 0,
             exclusive_class: info.exclusive_class,
             release_spawned: false,
+            deferred_release_frame: u32::MAX,
+            deferred_kill_frame: u32::MAX,
+            dup_steps: Vec::new(),
             amp_lfo: None,
             pitch_lfo: None,
             lfo_phase0: 0.0,
             lfo_frames: 0,
+            lfo_cell: u32::MAX,
             lfo_gain: 1.0,
             pitch_mult: ch.pitch_multiplier(),
             lfo_pitch_mult: 1.0,
@@ -663,7 +679,13 @@ impl CpuVoice {
         end_sample: u64,
         start_offset: u32,
     ) -> bool {
-        if self.released || self.killed || self.finished() || self.started {
+        if self.released
+            || self.killed
+            || self.finished()
+            || self.started
+            || self.deferred_release_frame != u32::MAX
+            || self.deferred_kill_frame != u32::MAX
+        {
             return false;
         }
         self.velocity == velocity
@@ -778,6 +800,12 @@ impl CpuVoice {
         }
 
         let t = f64::from(self.lfo_frames) / f64::from(self.sample_rate);
+        self.sfz_lfo_gain_at(t)
+    }
+
+    /// SFZ 振幅 LFO 在时间 `t`（秒，自起音起算）的线性增益。
+    #[inline]
+    fn sfz_lfo_gain_at(&mut self, t: f64) -> f32 {
         self.lfo_gain = match self.amp_lfo {
             Some(l) => {
                 let phase =
@@ -787,6 +815,13 @@ impl CpuVoice {
             None => 1.0,
         };
         self.lfo_gain
+    }
+
+    /// 进入新的 LFO 网格单元时按单元起点时间重算 SFZ 振幅增益。
+    #[inline]
+    fn refresh_sfz_lfo_cell(&mut self, cell: u32) {
+        let t = f64::from(cell.saturating_mul(LFO_GRID)) / f64::from(self.sample_rate);
+        self.sfz_lfo_gain_at(t);
     }
 
     /// ModEnv 按网格推进（线性段，与 FluidSynth `fluid_adsr_env` 一致）。
@@ -900,6 +935,31 @@ impl CpuVoice {
     /// 移除），但它无全局上限、淘汰罕见；我们淘汰频繁（全局 voice 上限 + 每键上限），
     /// 硬切会产生 click（用户实测）。
     pub(in crate::cpu_synth) fn signal_kill(&mut self, sample_rate: u32) {
+        self.apply_kill_now(sample_rate);
+    }
+
+    /// 整块快速路径：把 kill 延迟到块内 `frame` 帧生效（此前正常发声）。
+    pub(in crate::cpu_synth) fn signal_kill_at(
+        &mut self,
+        sample_rate: u32,
+        defer_frame: Option<u32>,
+    ) {
+        match defer_frame {
+            Some(frame) if !self.killed => {
+                self.killed = true;
+                self.deferred_kill_frame = self.deferred_kill_frame.min(frame);
+            }
+            Some(_) => {}
+            None => self.apply_kill_now(sample_rate),
+        }
+    }
+
+    fn apply_kill_now(&mut self, sample_rate: u32) {
+        if self.env_stage >= ENV_FINISHED {
+            self.deferred_release_frame = u32::MAX;
+            self.deferred_kill_frame = u32::MAX;
+            return;
+        }
         self.signal_sf2_modenv_release();
         self.env_start = self.envelope;
         self.env_stage = ENV_RELEASE;
@@ -907,6 +967,18 @@ impl CpuVoice {
         self.released = true;
         self.killed = true;
         self.release_frames = 0.001 * sample_rate as f32;
+        self.deferred_release_frame = u32::MAX;
+        self.deferred_kill_frame = u32::MAX;
+    }
+
+    /// 事件派发视角下该 voice 是否已经释放/将被释放（含整块快速路径
+    /// 尚未在渲染中兑现的延迟释放、延迟 kill 与已在时间上到期的 end_sample）。
+    pub(super) fn is_release_pending_or_done(&self, abs_frame: u64) -> bool {
+        self.released
+            || self.killed
+            || self.deferred_release_frame != u32::MAX
+            || self.deferred_kill_frame != u32::MAX
+            || (self.end_sample != u64::MAX && self.end_sample < abs_frame)
     }
 
     /// release/kill：复刻 WGSL release 指令（env_start = 当前 amp，从当前阶段重走）。

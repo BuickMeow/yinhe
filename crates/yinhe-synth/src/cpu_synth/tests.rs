@@ -186,6 +186,197 @@ fn looped_sustain_interpolation_stays_bounded() {
     }
 }
 
+/// 整块快速路径（仅 NoteOn/NoteOff）与按事件切段路径必须逐样本一致：
+/// 覆盖延迟 NoteOff 释放、有限 end_sample、每键上限的延迟 kill、同键重音、
+/// 同帧合批、LFO 网格跨块缓存。强制切段路径：每块加一条无副作用的 CC20。
+#[test]
+fn note_only_fast_path_matches_segmented_path() {
+    use std::path::Path;
+
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    let sfz = dir.path().join("lfo.sfz");
+    let sr = 48_000u32;
+    let mut w = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: sr,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..48_000 {
+        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
+        w.write_sample((s * i16::MAX as f32) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+    std::fs::write(
+        &sfz,
+        "<region>\nsample=tone.wav key=60 amplfo_depth=1 amplfo_freq=3 ampeg_release=0.05\n\
+         <region>\nsample=tone.wav key=64 ampeg_release=0.05\n\
+         <region>\nsample=tone.wav key=67 ampeg_release=0.05\n\
+         <region>\nsample=tone.wav key=60 trigger=release ampeg_release=0.05\n",
+    )
+    .unwrap();
+    assert!(Path::new(&sfz).exists());
+
+    let note_on = |sample: u64, ch: u8, key: u8, vel: u8, end_sample: u64| SynthEvent::NoteOn {
+        track: u16::from(ch),
+        sample,
+        channel: ch,
+        key,
+        velocity: vel,
+        end_sample,
+    };
+    let note_off = |sample: u64, ch: u8, key: u8| SynthEvent::NoteOff {
+        sample,
+        channel: ch,
+        key,
+    };
+    let events = vec![
+        note_on(0, 0, 60, 100, u64::MAX),
+        note_on(0, 0, 64, 90, u64::MAX),
+        note_off(10, 0, 60),
+        note_on(37, 1, 60, 80, u64::MAX),
+        note_on(60, 0, 60, 70, u64::MAX),
+        note_on(120, 0, 60, 110, u64::MAX),
+        note_off(130, 1, 60),
+        note_off(200, 0, 60),
+        note_on(256, 0, 67, 100, 256 + 400),
+        note_off(300, 0, 64),
+        note_on(512, 1, 60, 95, u64::MAX),
+        note_on(512, 1, 60, 95, u64::MAX),
+        note_off(520, 1, 60),
+        note_on(600, 0, 64, 70, u64::MAX),
+        note_off(700, 0, 60),
+        note_on(800, 1, 67, 90, u64::MAX),
+        note_off(820, 1, 67),
+        note_off(900, 1, 60),
+        note_off(950, 0, 64),
+    ];
+
+    let make = || {
+        let mut synth = CpuSynth::new(sr);
+        synth
+            .load_dense_soundfonts_many(&[0, 1], std::slice::from_ref(&sfz))
+            .unwrap();
+        synth.set_key_voice_limit(Some(2));
+        synth
+    };
+    let mut fast = make();
+    let mut segmented = make();
+    const BLOCK: usize = 256;
+    const BLOCKS: usize = 5;
+    let mut cursor = 0usize;
+    let mut max_diff = 0.0f32;
+    for b in 0..BLOCKS {
+        let start = (b * BLOCK) as u64;
+        let end = start + BLOCK as u64;
+        // 分段路径：每块开头注入无副作用的 CC20，强制走按事件切段分支。
+        segmented.send_event(SynthEvent::Control {
+            sample: start,
+            channel: 0,
+            event: ControlEvent::Raw(20, 0.0),
+        });
+        while cursor < events.len() && events[cursor].sample() < end {
+            let ev = events[cursor];
+            cursor += 1;
+            fast.send_event(ev);
+            segmented.send_event(ev);
+        }
+        let mut out_fast = buffers(BLOCK);
+        let mut out_seg = buffers(BLOCK);
+        fast.render_range(&mut out_fast, 0, BLOCK);
+        segmented.render_range(&mut out_seg, 0, BLOCK);
+        for (a, b) in out_fast.iter().zip(out_seg.iter()) {
+            for (x, y) in a
+                .left
+                .iter()
+                .zip(b.left.iter())
+                .chain(a.right.iter().zip(b.right.iter()))
+            {
+                max_diff = max_diff.max((*x - *y).abs());
+            }
+        }
+    }
+    assert!(
+        max_diff <= 1e-6,
+        "整块快速路径与分段路径输出不一致：max_diff={max_diff}"
+    );
+    assert_eq!(
+        fast.voice_count(),
+        segmented.voice_count(),
+        "两条路径块末存活声部数应一致"
+    );
+    assert_eq!(
+        fast.voice_stats().evicted_per_key,
+        segmented.voice_stats().evicted_per_key
+    );
+}
+
+/// LFO 网格锚定在 voice 起音：不同块长/分段边界（含非 64 倍数）应逐样本一致。
+#[test]
+fn lfo_grid_output_is_independent_of_block_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    let sfz = dir.path().join("lfo.sfz");
+    let sr = 48_000u32;
+    let mut w = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: sr,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..48_000 {
+        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
+        w.write_sample((s * i16::MAX as f32) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+    std::fs::write(
+        &sfz,
+        "<region>\nsample=tone.wav key=60 amplfo_depth=1 amplfo_freq=3 ampeg_release=0.05\n",
+    )
+    .unwrap();
+
+    let render_with_block = |block: usize| -> (Vec<f32>, Vec<f32>) {
+        let mut synth = CpuSynth::new(sr);
+        synth.load_dense_soundfonts(0, &[sfz.clone()]).unwrap();
+        synth.send_event(SynthEvent::NoteOn {
+            track: 0,
+            sample: 0,
+            channel: 0,
+            key: 60,
+            velocity: 100,
+            end_sample: 2048,
+        });
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut done = 0usize;
+        while done < 1536 {
+            let n = block.min(1536 - done);
+            let mut bufs = buffers(n);
+            synth.render_range(&mut bufs, 0, n);
+            left.extend_from_slice(&bufs[0].left);
+            right.extend_from_slice(&bufs[0].right);
+            done += n;
+        }
+        (left, right)
+    };
+    let (l64, r64) = render_with_block(64);
+    let (l100, r100) = render_with_block(100);
+    let (l256, r256) = render_with_block(256);
+    assert_eq!(l64, l100, "LFO 输出不得随块长 64/100 改变");
+    assert_eq!(l64, l256, "LFO 输出不得随块长 64/256 改变");
+    assert_eq!(r64, r100);
+    assert_eq!(r64, r256);
+}
+
 /// 块内结束的 voice 仍要标记"本块出过声"：混音台空闲通道跳过否则会
 /// 把整颗短音符（或 release 尾音）当静音丢掉。
 #[test]

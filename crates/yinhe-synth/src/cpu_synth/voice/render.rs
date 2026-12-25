@@ -60,36 +60,87 @@ impl CpuVoice {
         } else {
             usize::MAX
         };
+        if self.deferred_release_frame != u32::MAX {
+            let f = self.deferred_release_frame.saturating_sub(fi_start as u32) as usize;
+            release_at = release_at.min(f);
+        }
+        let mut kill_at: usize = if self.deferred_kill_frame != u32::MAX {
+            self.deferred_kill_frame.saturating_sub(fi_start as u32) as usize
+        } else {
+            usize::MAX
+        };
         let mut done = begin.saturating_sub(fi_start);
         let rendered_frames = frames.saturating_sub(done);
+        // 合批 dup 的延迟降幅步骤（仅整块快速路径有值）。
+        let mut dup_steps = std::mem::take(&mut self.dup_steps);
+        let final_dup = self.dup;
+        let mut dup_cursor = 0usize;
+        if !dup_steps.is_empty() {
+            // 首个步骤之前应使用原始 dup（首个步骤值 = 原始 dup - 1）。
+            self.dup = dup_steps[0].1.saturating_add(1);
+            while dup_cursor < dup_steps.len() && dup_steps[dup_cursor].0 as usize <= done {
+                self.dup = dup_steps[dup_cursor].1;
+                dup_cursor += 1;
+            }
+        }
+        // kill 早于 release：旧路径里 kill 先置 released，后续 release 不再生效。
+        if kill_at < release_at {
+            release_at = usize::MAX;
+        }
         if release_at <= done {
             if damper {
                 self.held_by_damper = true;
             } else {
                 self.signal_release(ENV_RELEASE);
             }
+            self.deferred_release_frame = u32::MAX;
             release_at = usize::MAX;
+        }
+        if kill_at <= done {
+            self.apply_kill_now(self.sample_rate);
+            kill_at = usize::MAX;
         }
         // LFO/ModEnv 在整段内是否启用（网格子段在下面切）。
         let lfo_on = self.has_lfo();
+        // SFZ 振幅 LFO 按网格单元缓存：同一单元的多个事件分段/块边界不再重复
+        // 计算 sin/powf（密集切段时每个 voice 每段重算会主导耗时）。
+        let sfz_lfo_cached = lfo_on && self.sf2.is_none();
         while done < frames {
             // SFZ/SF2 LFO：网格（每 `LFO_GRID` 帧）锚定在 voice 起音，子段在
             // 网格边界处切开，因此增益/音高只与"已渲染帧数"有关，与块长无关。
             let (mut sub, constant) = self.env_slice(frames - done);
             if lfo_on {
-                let next_grid = (self.lfo_frames / LFO_GRID + 1) * LFO_GRID;
+                let cell = self.lfo_frames / LFO_GRID;
+                if sfz_lfo_cached && self.lfo_cell != cell {
+                    // 新网格单元：只在单元起点重算一次（跨块/跨分段复用缓存）。
+                    self.refresh_sfz_lfo_cell(cell);
+                    self.lfo_cell = cell;
+                    self.set_speed(self.pitch_mult, (fi_start + done) as u32, sample_start);
+                }
+                let next_grid = (cell + 1) * LFO_GRID;
                 let to_grid = (next_grid - self.lfo_frames) as usize;
                 sub = sub.min(to_grid.max(1));
             }
             if sub == 0 {
                 break;
             }
+            if dup_cursor < dup_steps.len() {
+                let at = dup_steps[dup_cursor].0 as usize;
+                if at <= done + sub {
+                    sub = at.saturating_sub(done).max(1);
+                }
+            }
             let mut do_release = false;
             if release_at != usize::MAX && release_at <= done + sub {
                 sub = release_at.saturating_sub(done).max(1);
                 do_release = true;
             }
-            if lfo_on {
+            let mut do_kill = false;
+            if kill_at != usize::MAX && kill_at <= done + sub {
+                sub = kill_at.saturating_sub(done).max(1);
+                do_kill = true;
+            }
+            if lfo_on && !sfz_lfo_cached {
                 // 网格起点重算 LFO/ModEnv：增益、音高（set_speed）与滤波偏移。
                 self.refresh_lfo(sub as u32);
                 self.set_speed(self.pitch_mult, (fi_start + done) as u32, sample_start);
@@ -103,13 +154,22 @@ impl CpuVoice {
                 self.lfo_frames += sub as u32;
             }
             done += sub;
+            while dup_cursor < dup_steps.len() && dup_steps[dup_cursor].0 as usize <= done {
+                self.dup = dup_steps[dup_cursor].1;
+                dup_cursor += 1;
+            }
             if do_release {
                 if damper {
                     self.held_by_damper = true;
                 } else {
                     self.signal_release(ENV_RELEASE);
                 }
+                self.deferred_release_frame = u32::MAX;
                 release_at = usize::MAX;
+            }
+            if do_kill {
+                self.apply_kill_now(self.sample_rate);
+                kill_at = usize::MAX;
             }
         }
         // SF2 的 LFO delay/ModEnv 以 note-on 为起点：即使当前没有可听效果，
@@ -118,6 +178,10 @@ impl CpuVoice {
             self.lfo_frames += rendered_frames as u32;
             self.advance_mod_env(rendered_frames as u32);
         }
+        // dup 步骤已按帧消费完毕；逻辑值恢复为事件派发后的最终 dup。
+        dup_steps.clear();
+        self.dup_steps = dup_steps;
+        self.dup = final_dup;
     }
 
     /// 包络推进到下一阶段边界：返回 `(子段帧数, 包络是否常数)`。

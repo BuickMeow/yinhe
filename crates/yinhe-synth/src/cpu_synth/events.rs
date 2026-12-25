@@ -91,7 +91,7 @@ impl CpuSynth {
         for info in infos {
             // SF2 exclusiveClass：同通道同类新音符掐掉旧 voice（鼓组闭镲/开镲互斥）。
             if info.exclusive_class != 0 {
-                self.cut_exclusive(channel, info.exclusive_class);
+                self.cut_exclusive(channel, info.exclusive_class, frame);
             }
             // SFZ 门控（xfin/xfout/on_cc/seq/sw/rand）：不命中则整层不发声。
             // pitch_random 以音分形式并入播放倍率（确定性，离线=实时）。
@@ -109,7 +109,7 @@ impl CpuSynth {
                     gate_speed_scale = 2.0f32.powf(gate.pitch_cents / 1200.0);
                 }
                 if extra.off_by != 0 {
-                    self.cut_group(extra.off_by, group);
+                    self.cut_group(extra.off_by, group, frame);
                 }
             }
             if batchable {
@@ -175,7 +175,7 @@ impl CpuSynth {
         if spawned > 0
             && let Some(limit) = self.key_voice_limit
         {
-            self.enforce_key_voice_limit(slot, limit, group, frame);
+            self.enforce_key_voice_limit(slot, limit, group, frame, block_start_abs);
         }
 
         prof_add(&PROF_NOTE_ON_NS, t_prof);
@@ -185,11 +185,13 @@ impl CpuSynth {
     ///
     /// 只在该 region 声明了 `off_by` 时调用，热路径不扫描。组标签在 SFZ 里是
     /// 全局的（跨 channel 生效），因此按 voice 的 `off_group` 扫描。
-    fn cut_group(&mut self, off_by: u16, keep_group: u32) {
+    fn cut_group(&mut self, off_by: u16, keep_group: u32, frame: u32) {
+        let sample_rate = self.sample_rate;
+        let defer = self.defer_events.then_some(frame);
         for i in 0..self.voices.len() {
             let v = &self.voices[i];
             if v.off_group == off_by && v.group != keep_group && !v.finished() && !v.is_killed() {
-                self.voices[i].signal_kill(self.sample_rate);
+                self.voices[i].signal_kill_at(sample_rate, defer);
             }
         }
     }
@@ -198,12 +200,14 @@ impl CpuSynth {
     ///
     /// 只在 region 声明了 exclusive class 时调用（鼓组），热路径不扫描；
     /// 与 SFZ `off_by` 的区别是 **按通道** 隔离（SF2 语义）。
-    fn cut_exclusive(&mut self, channel: u8, class: u8) {
+    fn cut_exclusive(&mut self, channel: u8, class: u8, frame: u32) {
+        let sample_rate = self.sample_rate;
+        let defer = self.defer_events.then_some(frame);
         for i in 0..self.voices.len() {
             let v = &self.voices[i];
             if v.channel == channel && v.exclusive_class == class && !v.finished() && !v.is_killed()
             {
-                self.voices[i].signal_kill(self.sample_rate);
+                self.voices[i].signal_kill_at(sample_rate, defer);
             }
         }
     }
@@ -276,7 +280,17 @@ impl CpuSynth {
 
     /// 同帧没有先后优先权，避免文件内最后一个弱音挤掉强音。
     /// 不同帧保留新起音，单个多层音色超过上限时仍保留完整组。
-    fn enforce_key_voice_limit(&mut self, slot: usize, max: usize, keep_group: u32, frame: u32) {
+    fn enforce_key_voice_limit(
+        &mut self,
+        slot: usize,
+        max: usize,
+        keep_group: u32,
+        frame: u32,
+        block_start_abs: u64,
+    ) {
+        let abs = block_start_abs + u64::from(frame);
+        let sample_rate = self.sample_rate;
+        let defer = self.defer_events.then_some(frame);
         loop {
             // 淡出保留在 voices 渲染，不再参与合批、选弱和 NoteOff。
             // 同帧密集重奏时，索引规模受活跃层数约束。
@@ -302,7 +316,7 @@ impl CpuSynth {
                 let (mut all_released, mut vel) = (true, u8::MAX);
                 while i < idxs.len() && self.voices[idxs[i] as usize].group == group {
                     let v = &self.voices[idxs[i] as usize];
-                    all_released &= v.released;
+                    all_released &= v.is_release_pending_or_done(abs);
                     vel = vel.min(v.velocity);
                     i += 1;
                 }
@@ -326,7 +340,7 @@ impl CpuSynth {
                 let v = &mut self.voices[i as usize];
                 if v.group == victim_group {
                     // 1ms 淡出（硬切会产生 click，用户实测）。
-                    v.signal_kill(self.sample_rate);
+                    v.signal_kill_at(sample_rate, defer);
                     killed += 1;
                 }
             }
@@ -350,13 +364,15 @@ impl CpuSynth {
             return;
         };
         let damper = self.channels[ch_idx].damper;
+        let defer_events = self.defer_events;
         let slot = Self::key_slot(channel, key);
+        let abs_frame = block_start_abs + u64::from(frame);
         // 索引表按创建顺序：正向找第一个未释放 = 最老未释放（O(layer)）
         let idxs = &self.key_indices[slot];
         let target = idxs.iter().find_map(|&i| {
             let v = &self.voices[i as usize];
             (!v.finished()
-                && !v.released
+                && !v.is_release_pending_or_done(abs_frame)
                 && !v.held_by_damper
                 && !v.is_release_trigger
                 && !v.one_shot)
@@ -367,7 +383,11 @@ impl CpuSynth {
             for &i in idxs.iter() {
                 let i = i as usize;
                 let v = &mut self.voices[i];
-                if v.group != group || v.finished() || v.released || v.held_by_damper {
+                if v.group != group
+                    || v.finished()
+                    || v.held_by_damper
+                    || v.is_release_pending_or_done(abs_frame)
+                {
                     continue;
                 }
                 if v.one_shot {
@@ -375,11 +395,21 @@ impl CpuSynth {
                 }
                 // 合批 voice：每个 NoteOff 只消耗一个引用，归 1 才真正释放
                 if v.dup > 1 {
-                    v.dup -= 1;
+                    if defer_events {
+                        // 整块快速路径：降 dup 的幅度变化须在 NoteOff 所在帧生效。
+                        let new_dup = v.dup - 1;
+                        v.dup = new_dup;
+                        v.dup_steps.push((frame, new_dup));
+                    } else {
+                        v.dup -= 1;
+                    }
                 } else {
                     last_reference = true;
                     if damper {
                         v.held_by_damper = true;
+                    } else if defer_events {
+                        // 整块快速路径：释放推迟到渲染到该帧时生效（此前正常发声）。
+                        v.deferred_release_frame = v.deferred_release_frame.min(frame);
                     } else {
                         v.signal_release(ENV_RELEASE);
                     }
@@ -483,7 +513,7 @@ impl CpuSynth {
         if spawned > 0
             && let Some(limit) = self.key_voice_limit
         {
-            self.enforce_key_voice_limit(slot, limit, group, frame);
+            self.enforce_key_voice_limit(slot, limit, group, frame, block_start_abs);
         }
     }
 

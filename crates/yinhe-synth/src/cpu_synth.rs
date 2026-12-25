@@ -93,6 +93,38 @@ pub static PROF_REBUILD_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// note_on 内部细分：key map 查找 / voice 构造（含 biquad 系数）/ push。
 pub static PROF_ON_SELECT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_ON_NEW_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `trigger=release` 到期层生成耗时。
+pub static PROF_DUE_RELEASE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 有 voice 的渲染分段数（事件切段诊断）。
+pub static PROF_SEGMENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 分段 × voice 的 `render_block` 调用次数（每段每个 voice 一次）。
+pub static PROF_VOICE_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 分段 × voice × 段帧数（voice-frames 总量）。
+pub static PROF_VOICE_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 清零全部诊断计时/计数（基准开始前调用）。
+pub fn reset_prof_counters() {
+    use std::sync::atomic::Ordering::Relaxed;
+    for c in [
+        &PROF_NOTE_ON_NS,
+        &PROF_NOTE_OFF_NS,
+        &PROF_RENDER_NS,
+        &PROF_PAR_NS,
+        &PROF_REDUCE_NS,
+        &PROF_BLOCK_END_NS,
+        &PROF_ADVANCE_NS,
+        &PROF_RETAIN_NS,
+        &PROF_REBUILD_NS,
+        &PROF_ON_SELECT_NS,
+        &PROF_ON_NEW_NS,
+        &PROF_DUE_RELEASE_NS,
+        &PROF_SEGMENTS,
+        &PROF_VOICE_CALLS,
+        &PROF_VOICE_FRAMES,
+    ] {
+        c.store(0, Relaxed);
+    }
+}
 // 默认全局 voice 上限 / 每键 voice 上限见 `yinhe_types::{DEFAULT_MAX_VOICES,
 // DEFAULT_KEY_VOICE_LIMIT}`。全局超限在**块末摊销淘汰**（优先已在 release/kill
 // 中的 voice），淘汰走 1ms 淡出（ENV_KILL）听感无咔哒；不在 note_on 热路径
@@ -231,6 +263,8 @@ pub struct CpuSynth {
     voice_lifetime: VoiceLifetimeStats,
     /// 声部/限声统计快照（块末随 retain 一并更新，不额外扫描）。
     voice_stats: VoiceStats,
+    /// 整块快速路径派发期：kill/NoteOff 延迟到块内对应帧生效（见 CpuVoice 字段）。
+    defer_events: bool,
 }
 
 /// 创建一个标准渲染线程池（线程数 = 性能核数）。构建失败返回 None（回退全局池）。
@@ -285,6 +319,7 @@ impl CpuSynth {
             fx_zero: Vec::new(),
             voice_lifetime: VoiceLifetimeStats::default(),
             voice_stats: VoiceStats::default(),
+            defer_events: false,
         }
     }
 
@@ -650,38 +685,74 @@ impl CpuSynth {
         // SFZ `trigger=release`：块内到期的音符在此刻生成释放层。
         // 与 `render_block` 内部的到期释放同帧（start_offset = 到期帧），
         // 保证释放声与主音尾对齐；`release_spawned` 防重复。
+        let t_due = prof_start();
         self.spawn_due_release_layers(sample_start, frames);
+        prof_add(&PROF_DUE_RELEASE_NS, t_due);
 
-        // 区间内按事件分段：事件在各自 sample 的帧生效（段 = 相邻事件之间）
+        // 区间内事件调度：
+        // - 仅 NoteOn/NoteOff（或无事件）：整块快速路径。先把本块全部事件按帧
+        //   顺序派发，再由每个 voice 用 start_offset / 延迟 release/kill 帧在
+        //   一次 render_block 里渲染整块，避免每个事件切段都重扫全部历史 voice
+        //   （O(事件 × voice) 的缓存/调用开销）。
+        // - 含控制事件：沿用按事件切段路径（CC/弯音/Program 的段边界语义）。
         let range_end = sample_start + frames as u64;
-        let mut fi = 0usize;
-        while fi < frames {
-            let sample = sample_start + fi as u64;
+        let mut has_control = false;
+        {
+            let mut idx = self.event_cursor;
+            while idx < self.events.len() && self.events[idx].sample() < range_end {
+                if matches!(self.events[idx], SynthEvent::Control { .. }) {
+                    has_control = true;
+                    break;
+                }
+                idx += 1;
+            }
+        }
+        if !has_control {
+            self.defer_events = true;
             while self.event_cursor < self.events.len()
-                && self.events[self.event_cursor].sample() <= sample
+                && self.events[self.event_cursor].sample() < range_end
             {
                 let ev = self.events[self.event_cursor];
                 self.event_cursor += 1;
-                self.dispatch_event(&ev, fi as u32, sample_start);
+                let frame = ev
+                    .sample()
+                    .saturating_sub(sample_start)
+                    .min(frames as u64 - 1) as u32;
+                self.dispatch_event(&ev, frame, sample_start);
             }
-            // CC71/74 变化：段边界统一重算该通道活跃 voice 的滤波器系数
-            // （同段内多次 CC 只算一次）。
+            self.defer_events = false;
             self.apply_filter_dirty();
-            let next = self
-                .events
-                .get(self.event_cursor)
-                .map(|e| e.sample())
-                .unwrap_or(u64::MAX);
-            let seg_end = next.min(range_end);
-            let seg = (seg_end.saturating_sub(sample) as usize).min(frames - fi);
-            if seg == 0 {
-                // 同 sample 的事件已在上面消费完，next 必然 > sample；
-                // 防御性推进避免死循环（异常事件数据兜底）。
-                fi += 1;
-                continue;
+            self.render_range_frames(buffers, offset, 0, frames, sample_start);
+        } else {
+            let mut fi = 0usize;
+            while fi < frames {
+                let sample = sample_start + fi as u64;
+                while self.event_cursor < self.events.len()
+                    && self.events[self.event_cursor].sample() <= sample
+                {
+                    let ev = self.events[self.event_cursor];
+                    self.event_cursor += 1;
+                    self.dispatch_event(&ev, fi as u32, sample_start);
+                }
+                // CC71/74 变化：段边界统一重算该通道活跃 voice 的滤波器系数
+                // （同段内多次 CC 只算一次）。
+                self.apply_filter_dirty();
+                let next = self
+                    .events
+                    .get(self.event_cursor)
+                    .map(|e| e.sample())
+                    .unwrap_or(u64::MAX);
+                let seg_end = next.min(range_end);
+                let seg = (seg_end.saturating_sub(sample) as usize).min(frames - fi);
+                if seg == 0 {
+                    // 同 sample 的事件已在上面消费完，next 必然 > sample；
+                    // 防御性推进避免死循环（异常事件数据兜底）。
+                    fi += 1;
+                    continue;
+                }
+                self.render_range_frames(buffers, offset + fi, fi, seg, sample);
+                fi += seg;
             }
-            self.render_range_frames(buffers, offset + fi, fi, seg, sample);
-            fi += seg;
         }
 
         // 段末：time 推进 + 清理结束 voice
@@ -810,6 +881,12 @@ impl CpuSynth {
         self.par_scratch.clear();
         self.par_scratch.resize(n_chunks * stride, 0.0);
 
+        if prof_timing_enabled() {
+            use std::sync::atomic::Ordering::Relaxed;
+            PROF_SEGMENTS.fetch_add(1, Relaxed);
+            PROF_VOICE_CALLS.fetch_add(self.voices.len() as u64, Relaxed);
+            PROF_VOICE_FRAMES.fetch_add((self.voices.len() as u64) * frames as u64, Relaxed);
+        }
         let damper_flags = self.damper_flags;
         let track_slot = &self.track_slot;
         let profile_mode = prof_mode();

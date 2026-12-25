@@ -55,6 +55,13 @@ struct Args {
     per_key: usize,
     count: usize,
     voices: usize,
+    gate_ms: f64,
+    threads: usize,
+    keys: usize,
+    key_mode: String,
+    breakdown: bool,
+    rounds: usize,
+    force_segmented: bool,
 }
 
 impl Default for Args {
@@ -71,6 +78,13 @@ impl Default for Args {
             per_key: 4,
             count: 100_000,
             voices: 2_048,
+            gate_ms: 1.0,
+            threads: 0,
+            keys: 61,
+            key_mode: "cycle".into(),
+            breakdown: false,
+            rounds: 1,
+            force_segmented: false,
         }
     }
 }
@@ -92,14 +106,31 @@ fn parse_args() -> Result<Args, String> {
             "--per-key" => args.per_key = val()?.parse().map_err(|_| "per-key 非整数")?,
             "--count" => args.count = val()?.parse().map_err(|_| "count 非整数")?,
             "--voices" => args.voices = val()?.parse().map_err(|_| "voices 非整数")?,
+            "--gate-ms" => args.gate_ms = val()?.parse().map_err(|_| "gate-ms 非数字")?,
+            "--threads" => args.threads = val()?.parse().map_err(|_| "threads 非整数")?,
+            "--keys" => args.keys = val()?.parse().map_err(|_| "keys 非整数")?,
+            "--key-mode" => args.key_mode = val()?,
+            "--breakdown" => args.breakdown = true,
+            "--rounds" => args.rounds = val()?.parse().map_err(|_| "rounds 非整数")?,
+            "--force-segmented" => args.force_segmented = true,
             "--help" | "-h" => {
-                return Err("用法: realtime_synth_bench [--scenario ...] [--sf simple|gm|starry|<path>] [--midi path] [--start-sec S] [--duration S] [--rate N] [--block N] [--max-voices N] [--per-key N] [--count N] [--voices N]".into());
+                return Err(usage());
             }
             other => return Err(format!("未知选项 {other}")),
         }
     }
-    if args.block == 0 || args.duration <= 0.0 || args.rate <= 0.0 || args.max_voices == 0 {
-        return Err("block/duration/rate/max-voices 必须为正".into());
+    if args.block == 0
+        || args.duration <= 0.0
+        || args.rate <= 0.0
+        || args.max_voices == 0
+        || args.gate_ms <= 0.0
+        || args.keys == 0
+        || args.rounds == 0
+    {
+        return Err("block/duration/rate/max-voices/gate-ms/keys/rounds 必须为正".into());
+    }
+    if !matches!(args.key_mode.as_str(), "cycle" | "same" | "random") {
+        return Err("key-mode 只支持 cycle|same|random".into());
     }
     Ok(args)
 }
@@ -143,7 +174,7 @@ fn resolve_soundfont(sf: &str) -> Result<std::path::PathBuf, String> {
 }
 
 fn usage() -> String {
-    "用法: realtime_synth_bench --scenario short|retrigger|burst|sustain|pedal|cc|midi --sf simple|gm|starry|<path> [--midi path] [--start-sec S] [--duration S] [--rate N] [--block N] [--max-voices N] [--per-key N] [--count N] [--voices N]".into()
+    "用法: realtime_synth_bench --scenario short|retrigger|burst|sustain|pedal|cc|midi --sf simple|gm|starry|<path> [--midi path] [--start-sec S] [--duration S] [--rate N] [--block N] [--max-voices N] [--per-key N] [--count N] [--voices N] [--gate-ms MS] [--threads N] [--keys N] [--key-mode cycle|same|random] [--breakdown] [--rounds N] [--force-segmented]".into()
 }
 
 fn getrusage_stats() -> (f64, f64, f64) {
@@ -179,21 +210,38 @@ fn key_for(seq: usize) -> u8 {
     36 + (seq % 61) as u8
 }
 
+/// 按 `--key-mode` / `--keys` 生成 (channel, key)。
+fn key_channel_for(seq: usize, mode: &str, keys: usize) -> (u8, u8) {
+    match mode {
+        "same" => ((seq % 16) as u8, 60),
+        "random" => {
+            // 确定性 LCG：key 落在 36..36+keys，channel 0..16。
+            let mut x = (seq as u64)
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            x ^= x >> 33;
+            let key = 36 + (x as usize % keys.min(61)) as u8;
+            let ch = ((x >> 32) % 16) as u8;
+            (ch, key)
+        }
+        _ => ((seq / keys % 16) as u8, 36 + (seq % keys.min(61)) as u8),
+    }
+}
+
 fn generate_synthetic(args: &Args) -> Result<Vec<TimedMsg>, String> {
     let total_samples = (args.duration * f64::from(SAMPLE_RATE)).round() as u64;
     let mut events: Vec<TimedMsg> = Vec::new();
     match args.scenario.as_str() {
         "short" => {
             let notes = (args.rate * args.duration).round().max(1.0) as usize;
-            let gate = (SAMPLE_RATE as f64 / 1000.0).round() as u64; // 1ms
+            let gate = (SAMPLE_RATE as f64 * args.gate_ms / 1000.0).round() as u64;
             events.reserve(notes * 2);
             for i in 0..notes {
                 let on = (i as f64 * f64::from(SAMPLE_RATE) / args.rate).round() as u64;
                 if on >= total_samples {
                     break;
                 }
-                let ch = (i / 61 % 16) as u8;
-                let key = key_for(i);
+                let (ch, key) = key_channel_for(i, &args.key_mode, args.keys);
                 let vel = (64 + (i % 64) as u8).min(127);
                 events.push(TimedMsg {
                     sample: on,
@@ -207,7 +255,7 @@ fn generate_synthetic(args: &Args) -> Result<Vec<TimedMsg>, String> {
         }
         "retrigger" => {
             let notes = (args.rate * args.duration).round().max(1.0) as usize;
-            let gate = (SAMPLE_RATE as f64 / 1000.0).round() as u64;
+            let gate = (SAMPLE_RATE as f64 * args.gate_ms / 1000.0).round() as u64;
             events.reserve(notes * 2);
             for i in 0..notes {
                 let on = (i as f64 * f64::from(SAMPLE_RATE) / args.rate).round() as u64;
@@ -268,13 +316,13 @@ fn generate_synthetic(args: &Args) -> Result<Vec<TimedMsg>, String> {
                 },
             });
             let notes = (args.rate * args.duration).round().max(1.0) as usize;
-            let gate = (SAMPLE_RATE as f64 / 1000.0).round() as u64;
+            let gate = (SAMPLE_RATE as f64 * args.gate_ms / 1000.0).round() as u64;
             for i in 0..notes {
                 let on = (i as f64 * f64::from(SAMPLE_RATE) / args.rate).round() as u64;
                 if on >= total_samples {
                     break;
                 }
-                let key = key_for(i);
+                let key = key_channel_for(i, &args.key_mode, args.keys).1;
                 events.push(TimedMsg {
                     sample: on,
                     message: note_on(0, key, 100),
@@ -599,6 +647,38 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[i.min(sorted.len() - 1)]
 }
 
+fn format_breakdown() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    use yinhe_audio::synth::cpu_synth::{
+        PROF_ADVANCE_NS, PROF_BLOCK_END_NS, PROF_DUE_RELEASE_NS, PROF_NOTE_OFF_NS, PROF_NOTE_ON_NS,
+        PROF_ON_NEW_NS, PROF_ON_SELECT_NS, PROF_PAR_NS, PROF_REBUILD_NS, PROF_REDUCE_NS,
+        PROF_RENDER_NS, PROF_RETAIN_NS, PROF_SEGMENTS, PROF_VOICE_CALLS, PROF_VOICE_FRAMES,
+    };
+    let ms = |c: &std::sync::atomic::AtomicU64| c.load(Relaxed) as f64 / 1e6;
+    let render = ms(&PROF_RENDER_NS);
+    let par = ms(&PROF_PAR_NS);
+    let reduce = ms(&PROF_REDUCE_NS);
+    let block_end = ms(&PROF_BLOCK_END_NS);
+    let on = ms(&PROF_NOTE_ON_NS);
+    let off = ms(&PROF_NOTE_OFF_NS);
+    let due_release = ms(&PROF_DUE_RELEASE_NS);
+    let residual = render - par - reduce - block_end - on - off - due_release;
+    format!(
+        "breakdown render_ms={render:.1} par_ms={par:.1} reduce_ms={reduce:.1} block_end_ms={block_end:.1} (advance={:.1} retain={:.1} rebuild={:.1}) note_on_ms={on:.1} (select={:.1} new={:.1}) note_off_ms={off:.1} due_release_ms={due_release:.1} residual_ms={residual:.1} segments={} voice_calls={} calls_per_seg={:.1} voice_frames={} ns_per_call={:.1} ns_per_frame={:.1}",
+        ms(&PROF_ADVANCE_NS),
+        ms(&PROF_RETAIN_NS),
+        ms(&PROF_REBUILD_NS),
+        ms(&PROF_ON_SELECT_NS),
+        ms(&PROF_ON_NEW_NS),
+        PROF_SEGMENTS.load(Relaxed),
+        PROF_VOICE_CALLS.load(Relaxed),
+        PROF_VOICE_CALLS.load(Relaxed) as f64 / PROF_SEGMENTS.load(Relaxed).max(1) as f64,
+        PROF_VOICE_FRAMES.load(Relaxed),
+        PROF_PAR_NS.load(Relaxed) as f64 / PROF_VOICE_CALLS.load(Relaxed).max(1) as f64,
+        PROF_PAR_NS.load(Relaxed) as f64 / PROF_VOICE_FRAMES.load(Relaxed).max(1) as f64,
+    )
+}
+
 fn main() {
     let args = match parse_args() {
         Ok(a) => a,
@@ -627,7 +707,22 @@ fn main() {
     };
     let (_, _, rss_before) = getrusage_stats();
     let load_start = Instant::now();
-    let mut synth = CpuSynth::new(SAMPLE_RATE);
+    let pool = if args.threads > 0 {
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(args.threads)
+            .thread_name(|i| format!("rt-bench-synth-{i}"))
+            .build()
+        {
+            Ok(p) => Some(std::sync::Arc::new(p)),
+            Err(e) => {
+                eprintln!("创建线程池失败: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
+    };
+    let mut synth = CpuSynth::new_with_pool(SAMPLE_RATE, pool);
     synth.set_interpolation(Interpolation::Linear.code());
     synth.set_max_voices(args.max_voices);
     synth.set_key_voice_limit((args.per_key > 0).then_some(args.per_key));
@@ -649,93 +744,127 @@ fn main() {
             right: vec![0.0; frames],
         })
         .collect();
-    let mut cursor = 0usize;
-    let mut block_times_ms: Vec<f64> = Vec::with_capacity(total_blocks as usize);
-    let mut missed = 0u64;
-    let mut late_events = 0u64;
-    let mut output_peak = 0.0f32;
-    let mut peak_voices = 0usize;
-    let render_start = Instant::now();
-    for block in 0..total_blocks {
-        let block_start = block * frames as u64;
-        let block_end = block_start + frames as u64;
-        let t0 = Instant::now();
-        while cursor < events.len() && events[cursor].sample < block_end {
-            let sample = events[cursor].sample;
-            if sample < block_start {
-                late_events += 1;
+    let messages: u64 = events.len() as u64;
+    for round in 0..args.rounds {
+        if round > 0 {
+            synth.seek(0);
+        }
+        let mut cursor = 0usize;
+        let mut block_times_ms: Vec<f64> = Vec::with_capacity(total_blocks as usize);
+        let mut missed = 0u64;
+        let mut late_events = 0u64;
+        let mut output_peak = 0.0f32;
+        let mut peak_voices = 0usize;
+        if args.breakdown {
+            yinhe_audio::synth::cpu_synth::reset_prof_counters();
+            yinhe_audio::synth::cpu_synth::set_prof_timing(true);
+        }
+        let render_start = Instant::now();
+        for block in 0..total_blocks {
+            let block_start = block * frames as u64;
+            let block_end = block_start + frames as u64;
+            let t0 = Instant::now();
+            if args.force_segmented {
+                // 诊断：每块开头放一条 Starry 未使用的 CC20，强制走按事件切段路径。
+                send_cpu_event(
+                    &mut synth,
+                    MidiInputMessage::ControlChange {
+                        channel: 0,
+                        controller: 20,
+                        value: 0,
+                    },
+                    block_start,
+                );
             }
-            send_cpu_event(&mut synth, events[cursor].message, sample.max(block_start));
-            cursor += 1;
+            while cursor < events.len() && events[cursor].sample < block_end {
+                let sample = events[cursor].sample;
+                if sample < block_start {
+                    late_events += 1;
+                }
+                send_cpu_event(&mut synth, events[cursor].message, sample.max(block_start));
+                cursor += 1;
+            }
+            synth.render_range(&mut buffers, 0, frames);
+            let elapsed = t0.elapsed();
+            let ms = elapsed.as_secs_f64() * 1000.0;
+            block_times_ms.push(ms);
+            if ms > deadline_ms {
+                missed += 1;
+            }
+            let stats = synth.voice_stats();
+            peak_voices = peak_voices.max(stats.alive());
+            for buf in &buffers {
+                for &s in buf.left.iter().chain(buf.right.iter()) {
+                    output_peak = output_peak.max(s.abs());
+                }
+            }
         }
-        synth.render_range(&mut buffers, 0, frames);
-        let elapsed = t0.elapsed();
-        let ms = elapsed.as_secs_f64() * 1000.0;
-        block_times_ms.push(ms);
-        if ms > deadline_ms {
-            missed += 1;
+        let total_render = render_start.elapsed();
+        if args.breakdown {
+            yinhe_audio::synth::cpu_synth::set_prof_timing(false);
         }
+        let audio_secs = total_blocks as f64 * frames as f64 / f64::from(SAMPLE_RATE);
+        let realtime_x = audio_secs / total_render.as_secs_f64().max(f64::MIN_POSITIVE);
+        let mut sorted_ms = block_times_ms.clone();
+        sorted_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let stats = synth.voice_stats();
-        peak_voices = peak_voices.max(stats.alive());
-        for buf in &buffers {
-            for &s in buf.left.iter().chain(buf.right.iter()) {
-                output_peak = output_peak.max(s.abs());
-            }
+        let total_ms = total_render.as_secs_f64() * 1000.0;
+        let (cpu_user, cpu_sys, peak_rss_mb) = getrusage_stats();
+        println!(
+            "round={} scenario={} sf={} sf_path={} block_frames={} sr={} duration_secs={:.3} blocks={} messages={} gate_ms={} per_key={} max_voices={} key_mode={} keys={} threads={}",
+            round + 1,
+            args.scenario,
+            args.sf,
+            sf_path.display(),
+            frames,
+            SAMPLE_RATE,
+            audio_secs,
+            total_blocks,
+            messages,
+            args.gate_ms,
+            args.per_key,
+            args.max_voices,
+            args.key_mode,
+            args.keys,
+            args.threads,
+        );
+        println!(
+            "deadline_ms={:.3} missed_blocks={} missed_pct={:.3} realtime_x={:.2} total_render_ms={:.1} event_late={}",
+            deadline_ms,
+            missed,
+            missed as f64 / total_blocks.max(1) as f64 * 100.0,
+            realtime_x,
+            total_ms,
+            late_events
+        );
+        println!(
+            "block_ms p50={:.3} p99={:.3} p99.9={:.3} max={:.3}",
+            percentile(&sorted_ms, 0.50),
+            percentile(&sorted_ms, 0.99),
+            percentile(&sorted_ms, 0.999),
+            sorted_ms.last().copied().unwrap_or(0.0)
+        );
+        println!(
+            "voices peak={} active_end={} fading_end={} evicted_per_key={} evicted_global={} peak_active_reported={}",
+            peak_voices,
+            stats.active,
+            stats.fading,
+            stats.evicted_per_key,
+            stats.evicted_global,
+            stats.peak_active
+        );
+        println!(
+            "audio_peak={:.6} load_ms={:.1} rss_mb before_load={:.1} after_load={:.1} peak={:.1} cpu_ms user={:.1} sys={:.1}",
+            output_peak,
+            load_ms,
+            rss_before,
+            rss_after_load,
+            peak_rss_mb,
+            cpu_user * 1000.0,
+            cpu_sys * 1000.0
+        );
+        if args.breakdown {
+            println!("{}", format_breakdown());
         }
     }
-    let total_render = render_start.elapsed();
-    let audio_secs = total_blocks as f64 * frames as f64 / f64::from(SAMPLE_RATE);
-    let realtime_x = audio_secs / total_render.as_secs_f64().max(f64::MIN_POSITIVE);
-    let mut sorted_ms = block_times_ms.clone();
-    sorted_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let stats = synth.voice_stats();
-    let total_ms = total_render.as_secs_f64() * 1000.0;
-    let (cpu_user, cpu_sys, peak_rss_mb) = getrusage_stats();
-    let messages: u64 = events.len() as u64;
-    println!(
-        "scenario={} sf={} sf_path={} block_frames={} sr={} duration_secs={:.3} blocks={} messages={}",
-        args.scenario,
-        args.sf,
-        sf_path.display(),
-        frames,
-        SAMPLE_RATE,
-        audio_secs,
-        total_blocks,
-        messages
-    );
-    println!(
-        "deadline_ms={:.3} missed_blocks={} missed_pct={:.3} realtime_x={:.2} total_render_ms={:.1} event_late={}",
-        deadline_ms,
-        missed,
-        missed as f64 / total_blocks.max(1) as f64 * 100.0,
-        realtime_x,
-        total_ms,
-        late_events
-    );
-    println!(
-        "block_ms p50={:.3} p99={:.3} p99.9={:.3} max={:.3}",
-        percentile(&sorted_ms, 0.50),
-        percentile(&sorted_ms, 0.99),
-        percentile(&sorted_ms, 0.999),
-        sorted_ms.last().copied().unwrap_or(0.0)
-    );
-    println!(
-        "voices peak={} active_end={} fading_end={} evicted_per_key={} evicted_global={} peak_active_reported={}",
-        peak_voices,
-        stats.active,
-        stats.fading,
-        stats.evicted_per_key,
-        stats.evicted_global,
-        stats.peak_active
-    );
-    println!(
-        "audio_peak={:.6} load_ms={:.1} rss_mb before_load={:.1} after_load={:.1} peak={:.1} cpu_ms user={:.1} sys={:.1}",
-        output_peak,
-        load_ms,
-        rss_before,
-        rss_after_load,
-        peak_rss_mb,
-        cpu_user * 1000.0,
-        cpu_sys * 1000.0
-    );
 }
