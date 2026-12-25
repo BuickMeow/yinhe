@@ -7818,6 +7818,7 @@ dependencies = [
 name = "yinhe-midi-io"
 version = "0.1.0"
 dependencies = [
+ "coremidi",
  "midir",
  "rtrb",
  "thiserror 2.0.21",

@@ -8,3 +8,6 @@ edition = "2024"
 midir = "0.11"
 rtrb = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+coremidi = "0.9"
