@@ -456,6 +456,7 @@ impl RenderContext {
             // 视口用纹理实际尺寸（可能小于期望尺寸），避免渲染目标外裁剪
             renderer.draw(&mut encoder, self.preview_view(), self.width, self.height);
             self.queue().submit(std::iter::once(encoder.finish()));
+            renderer.notify_submitted();
             self.needs_render = false;
         }
 

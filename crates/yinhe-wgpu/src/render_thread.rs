@@ -162,6 +162,7 @@ impl RenderThreadHandle {
                         });
                     renderer.draw(&mut encoder, &target_view, width, height);
                     queue.submit(std::iter::once(encoder.finish()));
+                    renderer.notify_submitted();
                 }
                 tracing::info!("Render thread stopped");
             })

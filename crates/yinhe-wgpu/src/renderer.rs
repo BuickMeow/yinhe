@@ -21,7 +21,9 @@ use crate::automation::{
     VelocityRequest, VelocitySnapshot, VelocitySummaryManager, VelocityViewWindow,
 };
 use crate::cull::{CullState, KeyChunkRange, ProgressiveLayer, ProgressivePhase, ProgressiveWork};
-use crate::gpu_timer::{GpuPassTimer, GpuPassTiming, TS_RENDER_BEGIN, TS_RENDER_END};
+use crate::gpu_timer::{
+    GpuPassTimer, GpuPassTiming, GpuTimingPoll, TS_RENDER_BEGIN, encode_render_end_marker,
+};
 use crate::layer::{AnyLayer, LayerKind};
 use crate::pipeline::RenderPipelineState;
 use crate::resource::TrackedBuffer;
@@ -132,6 +134,8 @@ pub struct InstanceRenderer {
     upload_stats: GpuUploadStats,
     last_draw_calls: u32,
     last_draw_entries: u32,
+    /// 最近一次提交是否已启动 GPU 时间戳查询（用于上层按提交粒度反馈预算）。
+    last_submit_gpu_timed: bool,
 }
 
 /// Generates a typed `upload_*_layer` method for one layer variant.
@@ -256,6 +260,7 @@ impl InstanceRenderer {
                 upload_stats: GpuUploadStats::default(),
                 last_draw_calls: 0,
                 last_draw_entries: 0,
+                last_submit_gpu_timed: false,
             }
         })
     }
@@ -895,9 +900,17 @@ impl InstanceRenderer {
         self.last_draw_calls = 0;
         self.last_draw_entries = 0;
         if self.cull.is_ready() {
-            self.draw_with_cull_mode(target, width, height, true, true);
+            let query = self.gpu_timer.as_mut().and_then(|t| t.start(0));
+            self.last_submit_gpu_timed = query.is_some();
+            self.draw_with_cull_mode(target, width, height, true, true, query);
         } else {
-            let (calls, entries) = self.draw_legacy(encoder, target, width, height);
+            let query = self.gpu_timer.as_mut().and_then(|t| t.start(0));
+            self.last_submit_gpu_timed = query.is_some();
+            let had_query = query.is_some();
+            let (calls, entries) = self.draw_legacy(encoder, target, width, height, query);
+            if had_query {
+                self.mark_gpu_timing_encoded();
+            }
             self.last_draw_calls = calls;
             self.last_draw_entries = entries;
         }
@@ -916,8 +929,9 @@ impl InstanceRenderer {
         self.last_lod_block = None;
         self.last_draw_calls = 0;
         self.last_draw_entries = 0;
+        self.last_submit_gpu_timed = false;
         if self.cull.is_ready() {
-            self.draw_with_cull_mode(target, width, height, clear, false);
+            self.draw_with_cull_mode(target, width, height, clear, false, None);
             return;
         }
         if !clear {
@@ -1018,14 +1032,22 @@ impl InstanceRenderer {
         target: &TextureView,
         width: u32,
         height: u32,
+        query: Option<QuerySet>,
     ) -> (u32, u32) {
-        let mut pass = crate::util::begin_pianoroll_pass(
+        let ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
+            query_set: qs,
+            beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+            end_of_pass_write_index: None,
+        });
+        let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             encoder,
             target,
             &self.render.pipeline,
             &self.render.bind_group,
             width,
             height,
+            true,
+            ts,
         );
 
         let (mut calls, mut entries) = self.draw_static_layers(&mut pass);
@@ -1037,6 +1059,13 @@ impl InstanceRenderer {
                 let n = layer.draw(&mut pass, 0, Some(&self.render.index_buffer));
                 calls += n;
                 entries += n;
+            }
+        }
+        drop(pass);
+        if let Some(qs) = query.as_ref() {
+            encode_render_end_marker(encoder, target, qs);
+            if let Some(timer) = self.gpu_timer.as_ref() {
+                timer.encode_resolve(encoder);
             }
         }
         (calls, entries)
@@ -1182,20 +1211,33 @@ impl InstanceRenderer {
         let (key_lo, key_hi) = self.visible_key_range();
         let uniforms = self.cached_uniforms.unwrap_or_default();
         self.cull.invalidate_dispatch_cache();
+        let query = self.gpu_timer.as_mut().and_then(|timer| timer.start(0));
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
-        let executed =
-            self.cull
-                .dispatch_summary(&mut enc, &self.queue, key_lo, key_hi, level, &uniforms);
+        let executed = self.cull.dispatch_summary_timed(
+            &mut enc,
+            &self.queue,
+            key_lo,
+            key_hi,
+            level,
+            &uniforms,
+            query.as_ref(),
+        );
         if !executed {
+            self.cancel_gpu_timing();
             return false;
         }
         self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
         self.upload_stats.args_calls += 1;
         let mut calls = 0u32;
         let mut entries = 0u32;
-        let mut pass = crate::util::begin_pianoroll_pass_clear(
+        let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
+            query_set: qs,
+            beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+            end_of_pass_write_index: None,
+        });
+        let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             &mut enc,
             target,
             &self.render.pipeline,
@@ -1203,6 +1245,7 @@ impl InstanceRenderer {
             width,
             height,
             true,
+            notes_ts,
         );
         let (c, e) = self.draw_static_layers(&mut pass);
         calls += c;
@@ -1226,7 +1269,18 @@ impl InstanceRenderer {
             entries += n;
         }
         drop(pass);
+        if let Some(qs) = query.as_ref() {
+            encode_render_end_marker(&mut enc, target, qs);
+            if let Some(timer) = self.gpu_timer.as_ref() {
+                timer.encode_resolve(&mut enc);
+            }
+            self.mark_gpu_timing_encoded();
+        }
         self.queue.submit([enc.finish()]);
+        if query.is_some() {
+            self.notify_submitted();
+        }
+        self.last_submit_gpu_timed = query.is_some();
         self.cull.workspace().frame_submitted(&self.queue);
         self.last_lod_block = Some(lod_block);
         self.last_draw_calls = calls;
@@ -1286,14 +1340,54 @@ impl InstanceRenderer {
         )
     }
 
-    /// 设备是否支持 GPU Timestamp Query（用于渐进批次真实耗时测量）。
+    /// 设备是否支持 GPU Timestamp Query（用于渐进批次/整帧真实耗时测量）。
     pub fn supports_gpu_timestamps(&self) -> bool {
         self.gpu_timer.is_some()
     }
 
-    /// 非阻塞取回上一笔已完成的渐进批次 GPU 耗时（调用方需先 poll 设备）。
+    /// 最近一次提交是否带 GPU 时间戳测量（上层按提交粒度决定是否等待真实耗时）。
+    pub fn last_submit_gpu_timed(&self) -> bool {
+        self.last_submit_gpu_timed
+    }
+
+    /// 非阻塞查询 GPU 时间戳（调用方保持每帧 `device.poll(Poll)`）。
+    pub fn poll_gpu_timing(&mut self) -> GpuTimingPoll {
+        self.gpu_timer
+            .as_mut()
+            .map(|timer| timer.poll())
+            .unwrap_or(GpuTimingPoll::Idle)
+    }
+
+    /// 取消一次正在编码的时间戳测量（提交被放弃时调用）。
+    fn cancel_gpu_timing(&mut self) {
+        if let Some(timer) = self.gpu_timer.as_mut() {
+            timer.cancel_recording();
+        }
+        self.last_submit_gpu_timed = false;
+    }
+
+    /// 已对 encoder 编码 resolve 后标记；供调用方在 `queue.submit` 后通知发起 map。
+    fn mark_gpu_timing_encoded(&mut self) -> bool {
+        let Some(timer) = self.gpu_timer.as_mut() else {
+            return false;
+        };
+        timer.mark_encoded();
+        true
+    }
+
+    /// 调用方自行 submit encoder 后通知：立即发起时间戳 map（非阻塞）。
+    pub fn notify_submitted(&mut self) {
+        if let Some(timer) = self.gpu_timer.as_mut() {
+            timer.after_submit();
+        }
+    }
+
+    /// 兼容旧调用：只取回已就绪的有效耗时；无效/等待中返回 None。
     pub fn take_gpu_timing(&mut self) -> Option<GpuPassTiming> {
-        self.gpu_timer.as_mut()?.take_timing()
+        match self.poll_gpu_timing() {
+            GpuTimingPoll::Ready(timing) => Some(timing),
+            _ => None,
+        }
     }
 
     /// 渐进分批绘制通用入口：指定摘要/原始层、选中阶段与是否收尾。
@@ -1346,6 +1440,7 @@ impl InstanceRenderer {
                 if let Some(timer) = self.gpu_timer.as_mut() {
                     timer.cancel_recording();
                 }
+                self.last_submit_gpu_timed = false;
                 return false;
             }
             self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
@@ -1405,37 +1500,20 @@ impl InstanceRenderer {
         if let Some(qs) = query.as_ref() {
             // Apple Metal 的 RenderPass SBA 只可靠写入 pass 开始时间戳（endOfFragment
             // 可能保持 0）；用紧随其后的空 render pass 开始时间戳作为整体收尾标记。
-            let end_ts = RenderPassTimestampWrites {
-                query_set: qs,
-                beginning_of_pass_write_index: Some(TS_RENDER_END),
-                end_of_pass_write_index: None,
-            };
-            let _pass = enc.begin_render_pass(&RenderPassDescriptor {
-                label: Some("progressive_ts_marker"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: Operations {
-                        load: LoadOp::Load,
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: Some(end_ts),
-                ..Default::default()
-            });
+            encode_render_end_marker(&mut enc, target, qs);
+            if let Some(timer) = self.gpu_timer.as_ref() {
+                timer.encode_resolve(&mut enc);
+            }
         }
-        if query.is_some()
-            && let Some(timer) = self.gpu_timer.as_ref()
-        {
-            timer.encode_resolve(&mut enc);
+        if query.is_some() {
+            self.mark_gpu_timing_encoded();
+            self.last_submit_gpu_timed = true;
+        } else {
+            self.last_submit_gpu_timed = false;
         }
         self.queue.submit([enc.finish()]);
-        if query.is_some()
-            && let Some(timer) = self.gpu_timer.as_mut()
-        {
-            timer.after_submit();
+        if query.is_some() {
+            self.notify_submitted();
         }
         if has_work {
             self.cull.workspace().frame_submitted(&self.queue);
@@ -1463,6 +1541,7 @@ impl InstanceRenderer {
         height: u32,
         clear: bool,
         draw_static: bool,
+        query: Option<QuerySet>,
     ) {
         tracing::debug!(
             "[cull-draw] is_ready={} cached_scroll_x={:?} cached_ppu={:?} cached_mode={:?}",
@@ -1495,19 +1574,25 @@ impl InstanceRenderer {
             let mut entries = 0u32;
             if let Some(level) = summary_level {
                 self.last_lod_block = summary_blocks.get(level).copied();
-                let executed = self.cull.dispatch_summary(
+                let executed = self.cull.dispatch_summary_timed(
                     &mut enc,
                     &self.queue,
                     key_lo,
                     key_hi,
                     level,
                     &uniforms,
+                    query.as_ref(),
                 );
                 if executed {
                     self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
                     self.upload_stats.args_calls += 1;
                 }
-                let mut pass = crate::util::begin_pianoroll_pass_clear(
+                let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
+                    query_set: qs,
+                    beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+                    end_of_pass_write_index: None,
+                });
+                let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                     &mut enc,
                     target,
                     &self.render.pipeline,
@@ -1515,6 +1600,7 @@ impl InstanceRenderer {
                     width,
                     height,
                     clear,
+                    notes_ts,
                 );
                 if draw_static {
                     let (c, e) = self.draw_static_layers(&mut pass);
@@ -1542,7 +1628,18 @@ impl InstanceRenderer {
                     entries += n;
                 }
                 drop(pass);
+                if let Some(qs) = query.as_ref() {
+                    encode_render_end_marker(&mut enc, target, qs);
+                    if let Some(timer) = self.gpu_timer.as_ref() {
+                        timer.encode_resolve(&mut enc);
+                    }
+                    self.mark_gpu_timing_encoded();
+                }
                 self.queue.submit([enc.finish()]);
+                if query.is_some() {
+                    self.notify_submitted();
+                }
+                self.last_submit_gpu_timed = query.is_some();
                 self.cull.workspace().frame_submitted(&self.queue);
                 self.last_draw_calls = calls;
                 self.last_draw_entries = entries;
@@ -1550,14 +1647,24 @@ impl InstanceRenderer {
             }
             self.last_lod_block = None;
             // 单 encoder：compute cull → render pass，GPU 内 barrier，无 CPU 同步
-            let executed =
-                self.cull
-                    .dispatch_cull(&mut enc, &self.queue, key_lo, key_hi, &uniforms);
+            let executed = self.cull.dispatch_cull_timed(
+                &mut enc,
+                &self.queue,
+                key_lo,
+                key_hi,
+                &uniforms,
+                query.as_ref(),
+            );
             if executed {
                 self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
                 self.upload_stats.args_calls += 1;
             }
-            let mut pass = crate::util::begin_pianoroll_pass_clear(
+            let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+                end_of_pass_write_index: None,
+            });
+            let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                 &mut enc,
                 target,
                 &self.render.pipeline,
@@ -1565,6 +1672,7 @@ impl InstanceRenderer {
                 width,
                 height,
                 clear,
+                notes_ts,
             );
             if draw_static {
                 let (c, e) = self.draw_static_layers(&mut pass);
@@ -1591,7 +1699,18 @@ impl InstanceRenderer {
                 entries += n;
             }
             drop(pass);
+            if let Some(qs) = query.as_ref() {
+                encode_render_end_marker(&mut enc, target, qs);
+                if let Some(timer) = self.gpu_timer.as_ref() {
+                    timer.encode_resolve(&mut enc);
+                }
+                self.mark_gpu_timing_encoded();
+            }
             self.queue.submit([enc.finish()]);
+            if query.is_some() {
+                self.notify_submitted();
+            }
+            self.last_submit_gpu_timed = query.is_some();
             self.cull.workspace().frame_submitted(&self.queue);
             self.last_draw_calls = calls;
             self.last_draw_entries = entries;
@@ -1603,9 +1722,14 @@ impl InstanceRenderer {
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
-        let executed = self
-            .cull
-            .dispatch_cull(&mut enc, &self.queue, key_lo, key_hi, &uniforms);
+        let executed = self.cull.dispatch_cull_timed(
+            &mut enc,
+            &self.queue,
+            key_lo,
+            key_hi,
+            &uniforms,
+            query.as_ref(),
+        );
         if executed {
             self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
             self.upload_stats.args_calls += 1;
@@ -1616,7 +1740,12 @@ impl InstanceRenderer {
         let mut enc2 = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
-        let mut pass = crate::util::begin_pianoroll_pass_clear(
+        let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
+            query_set: qs,
+            beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+            end_of_pass_write_index: None,
+        });
+        let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             &mut enc2,
             target,
             &self.render.pipeline,
@@ -1624,6 +1753,7 @@ impl InstanceRenderer {
             width,
             height,
             clear,
+            notes_ts,
         );
 
         if draw_static {
@@ -1653,7 +1783,18 @@ impl InstanceRenderer {
             entries += n;
         }
         drop(pass);
+        if let Some(qs) = query.as_ref() {
+            encode_render_end_marker(&mut enc2, target, qs);
+            if let Some(timer) = self.gpu_timer.as_ref() {
+                timer.encode_resolve(&mut enc2);
+            }
+            self.mark_gpu_timing_encoded();
+        }
         self.queue.submit([enc2.finish()]);
+        if query.is_some() {
+            self.notify_submitted();
+        }
+        self.last_submit_gpu_timed = query.is_some();
         self.cull.workspace().frame_submitted(&self.queue);
         self.last_draw_calls = calls;
         self.last_draw_entries = entries;

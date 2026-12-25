@@ -13,6 +13,7 @@ impl CullState {
     ///
     /// 每 key 的可见索引与 draw args 写入局部候选工作区；工作区在途槽位
     /// 由 WorkspacePool 管理。uniform 与数据均未变化时跳过整轮 dispatch。
+    #[cfg(test)]
     pub(crate) fn dispatch_cull(
         &mut self,
         encoder: &mut CommandEncoder,
@@ -20,6 +21,19 @@ impl CullState {
         key_lo: u8,
         key_hi: u8,
         uniforms: &Uniforms,
+    ) -> bool {
+        self.dispatch_cull_timed(encoder, queue, key_lo, key_hi, uniforms, None)
+    }
+
+    /// 派发原始层 cull，可选在 compute pass 写入时间戳。
+    pub(crate) fn dispatch_cull_timed(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        queue: &Queue,
+        key_lo: u8,
+        key_hi: u8,
+        uniforms: &Uniforms,
+        timestamps: Option<&QuerySet>,
     ) -> bool {
         if !self.notes_dirty
             && self.last_cull_level.is_none()
@@ -101,7 +115,11 @@ impl CullState {
             };
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("note_cull_prepass"),
-                timestamp_writes: None,
+                timestamp_writes: timestamps.map(|qs| ComputePassTimestampWrites {
+                    query_set: qs,
+                    beginning_of_pass_write_index: Some(crate::gpu_timer::TS_COMPUTE_BEGIN),
+                    end_of_pass_write_index: None,
+                }),
             });
             pass.set_pipeline(prepass);
             for (key, bg, compact) in &bgs {
@@ -126,9 +144,18 @@ impl CullState {
             return false;
         };
         let compact_pipeline = self.compact_pipeline.as_ref();
+        let has_prepass = bgs.iter().any(|b| b.2);
         let mut cull_pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("note_cull"),
-            timestamp_writes: None,
+            timestamp_writes: timestamps.map(|qs| ComputePassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: if has_prepass {
+                    None
+                } else {
+                    Some(crate::gpu_timer::TS_COMPUTE_BEGIN)
+                },
+                end_of_pass_write_index: Some(crate::gpu_timer::TS_COMPUTE_END),
+            }),
         });
         for (key, bg, compact) in &bgs {
             let pipeline = if *compact {
@@ -237,7 +264,9 @@ impl CullState {
     }
 
     /// Dispatch 摘要层 cull：同样使用局部工作区，按 summary 自己的桶索引裁剪。
-    pub(crate) fn dispatch_summary(
+    /// 派发摘要层 cull，可选在 compute pass 写入时间戳。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_summary_timed(
         &mut self,
         encoder: &mut CommandEncoder,
         queue: &Queue,
@@ -245,6 +274,7 @@ impl CullState {
         key_hi: u8,
         level: usize,
         uniforms: &Uniforms,
+        timestamps: Option<&QuerySet>,
     ) -> bool {
         if !self.notes_dirty
             && self.last_cull_level == Some(level)
@@ -319,7 +349,11 @@ impl CullState {
         };
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("summary_cull"),
-            timestamp_writes: None,
+            timestamp_writes: timestamps.map(|qs| ComputePassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(crate::gpu_timer::TS_COMPUTE_BEGIN),
+                end_of_pass_write_index: Some(crate::gpu_timer::TS_COMPUTE_END),
+            }),
         });
         pass.set_pipeline(main_pipeline);
         for (key, bg) in &bgs {

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use yinhe_wgpu::{SUMMARY_BLOCK_TICKS, Uniforms};
+use yinhe_wgpu::{GpuTimingPoll, SUMMARY_BLOCK_TICKS, Uniforms};
 
 use crate::render_context::RenderContext;
 
@@ -299,7 +299,22 @@ struct InFlight {
     started: Instant,
     chunks: u64,
     update_budget: bool,
+    /// 该提交是否带 GPU 时间戳测量；为 true 时完成窗口不作为主反馈，
+    /// 只有时间戳确认无效后才退回完成窗口。
+    gpu_timed: bool,
+    /// 该提交的真实 GPU 耗时已经喂给预算（避免完成回调重复反馈）。
+    timing_applied: bool,
     waited_frames: u32,
+}
+
+/// 一笔已完成但 GPU 时间戳尚未读回的提交：读回有效时按真实耗时反馈，
+/// 时间戳无效时退回完成窗口反馈，且同一提交只反馈一次。
+#[derive(Clone, Copy)]
+struct TimedFallback {
+    chunks: u64,
+    gap_ns: u64,
+    waited_frames: u32,
+    update_budget: bool,
 }
 
 /// 每帧传给渐进调度器的输入。
@@ -416,8 +431,10 @@ pub(crate) struct ProgressiveState {
     last_frame_start: Option<Instant>,
     /// 当前渲染器是否支持并已确认能读回有效 GPU 时间戳。
     gpu_timing_enabled: bool,
-    /// 至少成功读回过一次有效时间戳；首次确认前仍用完成窗口兜底。
+    /// 至少成功读回过一次有效时间戳（诊断/能力判断，不决定是否保留完成窗口兜底）。
     gpu_timing_confirmed: bool,
+    /// 已完成但时间戳尚未读回的提交，按顺序等待真实耗时或退回完成窗口。
+    timed_fallbacks: Vec<TimedFallback>,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_frames: u32,
     diag_budget_sum: f64,
@@ -441,6 +458,7 @@ impl Default for ProgressiveState {
             last_frame_start: None,
             gpu_timing_enabled: false,
             gpu_timing_confirmed: false,
+            timed_fallbacks: Vec::new(),
             diag_frames: 0,
             diag_budget_sum: 0.0,
             diag_budget_min: f64::INFINITY,
@@ -481,14 +499,7 @@ impl ProgressiveState {
             self.diag_last_gap_ms = gap.as_secs_f64() * 1000.0;
         }
         let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
-        let timing_supported = req.renderer.supports_gpu_timestamps();
-        if let Some(timing) = req.renderer.take_gpu_timing() {
-            self.gpu_timing_confirmed = true;
-            self.diag_last_gpu_ms = Some(timing.total_ms);
-            self.budget
-                .on_gpu_batch_time(timing.chunks, timing.total_ms);
-        }
-        self.gpu_timing_enabled = timing_supported && self.gpu_timing_confirmed;
+        self.poll_gpu_feedback(req.renderer);
         self.finish_in_flight(frame_gap);
 
         if !req.renderer.supports_progressive_batches() {
@@ -763,36 +774,112 @@ impl ProgressiveState {
         let gap_ns = frame_gap
             .map(|g| g.as_nanos().min(u64::MAX as u128) as u64)
             .unwrap_or(FRAME_BUDGET_NS);
-        let use_completion_feedback = !self.gpu_timing_enabled;
         let Some(f) = self.in_flight.as_mut() else {
             return;
         };
         let observed_ms = f.started.elapsed().as_secs_f64() * 1000.0;
         self.diag_last_observed_ms = observed_ms;
         if !f.done.load(Ordering::Acquire) {
-            if f.update_budget && f.chunks > 0 {
+            if f.update_budget && f.chunks > 0 && !f.gpu_timed {
                 let chunks = f.chunks;
                 let waited = f.waited_frames;
-                if use_completion_feedback {
-                    self.budget.on_batch_still_busy(chunks, waited);
-                }
-                f.waited_frames = waited.saturating_add(1);
-                self.diag_last_waited = f.waited_frames;
+                self.budget.on_batch_still_busy(chunks, waited);
             }
+            f.waited_frames = f.waited_frames.saturating_add(1);
+            self.diag_last_waited = f.waited_frames;
             return;
         }
         let chunks = f.chunks;
         let update = f.update_budget;
         let waited_frames = f.waited_frames;
+        let gpu_timed = f.gpu_timed;
+        let timing_applied = f.timing_applied;
         self.diag_last_waited = waited_frames;
         self.in_flight = None;
-        if update && chunks > 0 && use_completion_feedback {
-            self.budget
-                .on_batch_completed(chunks, gap_ns, waited_frames);
+        if !update || chunks == 0 {
+            return;
+        }
+        if gpu_timed {
+            if !timing_applied {
+                // 等真实 GPU 耗时读回；期间不再用 UI 帧间隔猜测。
+                self.timed_fallbacks.push(TimedFallback {
+                    chunks,
+                    gap_ns,
+                    waited_frames,
+                    update_budget: update,
+                });
+            }
+            return;
+        }
+        if waited_frames == 0 {
+            self.budget.on_batch_completed(chunks, gap_ns, 0);
+        }
+        // waited_frames > 0 时在仍忙碌的首帧已按本提交减半过一次，不重复反馈。
+    }
+
+    /// 处理提交粒度的 GPU 时间戳结果，并在读回失效时退回完成窗口反馈。
+    fn poll_gpu_feedback(&mut self, renderer: &mut yinhe_wgpu::InstanceRenderer) {
+        let supported = renderer.supports_gpu_timestamps();
+        match renderer.poll_gpu_timing() {
+            GpuTimingPoll::Ready(timing) => {
+                self.gpu_timing_confirmed = true;
+                self.gpu_timing_enabled = true;
+                self.diag_last_gpu_ms = Some(timing.total_ms);
+                let matched_inflight = self
+                    .in_flight
+                    .as_mut()
+                    .filter(|f| f.gpu_timed && !f.timing_applied);
+                if let Some(f) = matched_inflight {
+                    f.timing_applied = true;
+                    let chunks = f.chunks.max(timing.chunks);
+                    if f.update_budget && chunks > 0 {
+                        self.budget.on_gpu_batch_time(chunks, timing.total_ms);
+                    }
+                } else if let Some(fb) = self.timed_fallbacks.first().copied() {
+                    self.timed_fallbacks.remove(0);
+                    let chunks = fb.chunks.max(timing.chunks);
+                    if fb.update_budget && chunks > 0 {
+                        self.budget.on_gpu_batch_time(chunks, timing.total_ms);
+                    }
+                }
+            }
+            GpuTimingPoll::Invalid => {
+                // 时间戳无效（如 Metal 偶发 0 槽位）：立即恢复完成窗口兜底，
+                // 不能因历史成功过就永久关闭反馈。
+                self.gpu_timing_enabled = false;
+                self.gpu_timing_confirmed = false;
+                if let Some(f) = self.in_flight.as_mut().filter(|f| f.gpu_timed) {
+                    // 转回未计时提交，后续忙碌/完成路径走完成窗口反馈。
+                    f.gpu_timed = false;
+                } else if let Some(fb) = self.timed_fallbacks.first().copied() {
+                    self.timed_fallbacks.remove(0);
+                    self.apply_completion_feedback(fb);
+                }
+            }
+            GpuTimingPoll::Pending | GpuTimingPoll::Idle => {
+                self.gpu_timing_enabled = supported && self.gpu_timing_confirmed;
+            }
         }
     }
 
-    fn watch_submit(&mut self, render_ctx: &RenderContext, chunks: u64, update_budget: bool) {
+    fn apply_completion_feedback(&mut self, fb: TimedFallback) {
+        if !fb.update_budget || fb.chunks == 0 {
+            return;
+        }
+        if fb.waited_frames > 0 {
+            self.budget.on_batch_still_busy(fb.chunks, 0);
+        } else {
+            self.budget.on_batch_completed(fb.chunks, fb.gap_ns, 0);
+        }
+    }
+
+    fn watch_submit(
+        &mut self,
+        render_ctx: &RenderContext,
+        chunks: u64,
+        update_budget: bool,
+        gpu_timed: bool,
+    ) {
         let done = Arc::new(AtomicBool::new(false));
         let done2 = Arc::clone(&done);
         render_ctx
@@ -804,6 +891,8 @@ impl ProgressiveState {
             started: Instant::now(),
             chunks,
             update_budget,
+            gpu_timed,
+            timing_applied: false,
             waited_frames: 0,
         });
     }
@@ -872,7 +961,8 @@ impl ProgressiveState {
                 req.uniforms,
             )
             .total_chunks;
-        self.watch_submit(req.render_ctx, chunks, chunks > 0);
+        let gpu_timed = req.renderer.last_submit_gpu_timed();
+        self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
         let paint = self.plan_for_front(req.data_sig, &req);
         self.output(paint, false)
     }
@@ -932,7 +1022,13 @@ impl ProgressiveState {
             .renderer
             .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Summary(level), req.uniforms)
             .total_chunks;
-        self.watch_submit(req.render_ctx, overview_chunks, overview_chunks > 0);
+        let gpu_timed = req.renderer.last_submit_gpu_timed();
+        self.watch_submit(
+            req.render_ctx,
+            overview_chunks,
+            overview_chunks > 0,
+            gpu_timed,
+        );
         let paint = self.plan_for_front(req.data_sig, &req);
         self.output(paint, true)
     }
@@ -1111,7 +1207,8 @@ impl ProgressiveState {
                 uv_max: anchor_uv_max,
             });
             self.detail = None;
-            self.watch_submit(req.render_ctx, chunks, chunks > 0);
+            let gpu_timed = req.renderer.last_submit_gpu_timed();
+            self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
             let current_scene = SceneKey::new(req.uniforms);
             let paint = self.paint_for_current(data_sig, &current_scene, &req);
             let scene_moved = !anchor_scene.eq_bits(&current_scene);
@@ -1122,7 +1219,8 @@ impl ProgressiveState {
             detail.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
             detail.cursor = yinhe_wgpu::ProgressiveCursor::default();
         }
-        self.watch_submit(req.render_ctx, chunks, chunks > 0);
+        let gpu_timed = req.renderer.last_submit_gpu_timed();
+        self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
         let current_scene = SceneKey::new(req.uniforms);
         let on_plane = self.paint_for_current(data_sig, &current_scene, &req);
         self.output(on_plane, true)

@@ -26,7 +26,7 @@ mod summary_bench;
 pub use cull::{
     KeyChunkRange, ProgressiveCursor, ProgressiveLayer, ProgressivePhase, ProgressiveWork,
 };
-pub use gpu_timer::GpuPassTiming;
+pub use gpu_timer::{GpuPassTiming, GpuTimingPoll};
 pub use layer::{LayerSlot, LayerUploadStats, layer_cache_key};
 pub use note_buffer_key::{NoteBufferKey, hash_hidden};
 pub use note_cache::{NoteCacheParams, NoteLayerCache, NoteWindow, plan_window};

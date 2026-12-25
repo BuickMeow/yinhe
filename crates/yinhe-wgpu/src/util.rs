@@ -47,7 +47,8 @@ pub(super) fn write_uniforms_if_changed(
 }
 
 /// Begin a render pass with the standard pianoroll clear color and set up
-/// viewport, pipeline, and bind group.
+/// viewport, pipeline, and bind group (基准/测试用)。
+#[cfg(test)]
 pub(super) fn begin_pianoroll_pass<'a>(
     encoder: &'a mut CommandEncoder,
     target: &'a TextureView,
