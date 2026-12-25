@@ -21,6 +21,7 @@ mod fonts;
 mod i18n_tests;
 mod isolated_insert;
 mod mix;
+mod paint_budget;
 mod perf_present;
 mod piano_view;
 mod platform;
@@ -28,6 +29,7 @@ mod plugin_scan;
 mod plugin_supervisor;
 mod render_context;
 mod right_panel;
+mod ring_canvas;
 mod scaling;
 mod selection;
 mod shortcuts;
@@ -166,6 +168,12 @@ fn main() {
                     // 避免再用 UI 帧间隔猜测预算；设备不支持时能力检查返回无计时器。
                     if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
                         required_features |= wgpu::Features::TIMESTAMP_QUERY;
+                        if adapter
+                            .features()
+                            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+                        {
+                            required_features |= wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+                        }
                     }
                     wgpu::DeviceDescriptor {
                         label: Some("egui wgpu device"),

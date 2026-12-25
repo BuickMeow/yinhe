@@ -148,6 +148,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.gpu.paint_budget.begin_frame();
         // ── 启动阶段：主窗口隐藏，独立启动页显示进度 ──
         // 音频引擎 + 插件扫描就绪后才渲染主界面（见 app/startup.rs）。
         if self.startup.pending {

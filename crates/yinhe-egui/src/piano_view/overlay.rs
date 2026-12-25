@@ -145,6 +145,12 @@ pub(crate) fn draw_overlays(
             PaintPlan::Preview(placement) => {
                 placement.paint(render_ctx, painter, content_rect);
             }
+            PaintPlan::Ring(display) => {
+                display.paint(render_ctx, painter, content_rect);
+            }
+            PaintPlan::RingPlaced(placed) => {
+                placed.paint(render_ctx, painter, content_rect);
+            }
             PaintPlan::Blank => {}
         }
     } else {

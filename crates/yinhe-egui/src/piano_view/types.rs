@@ -121,6 +121,7 @@ pub struct AutomationPanelsCtx<'a> {
     pub renderers: &'a mut Vec<(
         yinhe_wgpu::InstanceRenderer,
         crate::render_context::RenderContext,
+        crate::ring_canvas::CanvasIncremental,
     )>,
     pub lanes: &'a [AutomationLane],
     /// 渲染用 lanes：所有 PR 可见音轨的 lanes（与音符显示逻辑一致）。

@@ -84,6 +84,9 @@ struct Uniforms {
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
     unfilled_factor: f32, // PR 力度未填充背景亮度系数（1=与音符本色相同）
+    pixel_offset_x: f32, // 环形条带虚拟视口像素平移
+    pixel_offset_y: f32,
+    strip_pad: vec2<f32>,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 }
@@ -295,8 +298,8 @@ fn vs_main(
     var out: VertexOutput;
 
     // Decor（网格/键盘/光标等）一律使用像素坐标；音符走 NoteInstance 管线。
-    let pixel_x = instance.xywh.x;
-    let pixel_y = instance.xywh.y;
+    let pixel_x = instance.xywh.x + u.pixel_offset_x;
+    let pixel_y = instance.xywh.y + u.pixel_offset_y;
     let pixel_w = instance.xywh.z;
     let pixel_h = instance.xywh.w;
 
@@ -987,8 +990,9 @@ fn vs_main_curve(
 ) -> CurveOutput {
     let is_ghost = (instance.shape & 0x100u) != 0u;
     let ghost_offset = select(vec2<f32>(0.0), vec2<f32>(u.ghost_dx, u.ghost_dy), is_ghost);
-    let p0 = instance.endp.xy + ghost_offset;  // P0
-    let p3 = instance.endp.zw + ghost_offset;  // P3
+    let strip_offset = vec2<f32>(u.pixel_offset_x, u.pixel_offset_y);
+    let p0 = instance.endp.xy + ghost_offset + strip_offset;  // P0
+    let p3 = instance.endp.zw + ghost_offset + strip_offset;  // P3
 
     // AABB 包含 P0, P3（对 circle/square/hollow，全部重合）
     let pad = instance.thickness + 1.0;
@@ -1072,4 +1076,22 @@ fn curve_coverage(in: CurveOutput) -> f32 {
         return 1.0 - smoothstep(in.thickness - aa, in.thickness + aa, d);
     }
     return 1.0 - smoothstep(-aa, aa, d);
+}
+// ── 环形条带局部清除：仅把视口矩形写成透明（blend None）──
+@vertex
+fn vs_clear(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    var pos = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 1.0, -1.0),
+        vec2<f32>(-1.0,  1.0),
+        vec2<f32>(-1.0,  1.0),
+        vec2<f32>( 1.0, -1.0),
+        vec2<f32>( 1.0,  1.0),
+    );
+    return vec4<f32>(pos[vi], 0.0, 1.0);
+}
+
+@fragment
+fn fs_clear() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }

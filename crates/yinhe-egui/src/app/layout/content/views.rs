@@ -155,13 +155,18 @@ impl App {
                 midi_only_automation,
                 audio_edit_enabled,
             };
-            let (renderer, render_ctx) = if floating {
+            let (renderer, render_ctx, arr_incremental) = if floating {
                 (
                     &mut self.gpu.float_arr_renderer,
                     &mut self.gpu.float_arr_ctx,
+                    &mut self.gpu.float_arr_incremental,
                 )
             } else {
-                (&mut self.gpu.arr_renderer, &mut self.gpu.arr_ctx)
+                (
+                    &mut self.gpu.arr_renderer,
+                    &mut self.gpu.arr_ctx,
+                    &mut self.gpu.arr_incremental,
+                )
             };
             arrange::show(
                 ui,
@@ -174,6 +179,8 @@ impl App {
                 },
                 renderer,
                 render_ctx,
+                arr_incremental,
+                &mut self.gpu.paint_budget,
                 cfg,
                 &mut self.last_cursor_tick,
                 self.audio.state.handle.as_ref(),
@@ -655,6 +662,7 @@ impl App {
                     &mut self.gpu.pr_renderer,
                     &mut self.gpu.pr_cache,
                     &mut self.gpu.pr_ctx,
+                    &mut self.gpu.paint_budget,
                     self.gpu.render_thread.as_ref(),
                     &mut doc.edit.pianoroll_view,
                     &mut doc.edit.event_rows_pr,

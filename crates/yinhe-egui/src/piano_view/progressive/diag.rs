@@ -32,7 +32,7 @@ impl ProgressiveState {
             .map(|v| format!("{v:.2}"))
             .unwrap_or_else(|| "-".to_string());
         eprintln!(
-            "[yin_perf][pr_sched] budget_avg={:.1} budget_min={:.1} target_batch_ms={:.2} submitted_chunks={} total_chunks={} remaining_chunks={} frame_gap_ms={:.2} observed_ms={:.2} gpu_ms={} gpu_timed={} waited_frames={} layer={} phase={} visible={}",
+            "[yin_perf][pr_sched] budget_avg={:.1} budget_min={:.1} target_batch_ms={:.2} submitted_chunks={} total_chunks={} remaining_chunks={} frame_gap_ms={:.2} observed_ms={:.2} gpu_ms={} gpu_timed={} waited_frames={} layer={} phase={} visible={} ring_frames={} ring_seeds={} ring_groups={} ring_chunks={}",
             self.diag_budget_sum / f64::from(self.diag_frames),
             self.diag_budget_min,
             BudgetController::target_batch_ns() as f64 / 1_000_000.0,
@@ -47,7 +47,15 @@ impl ProgressiveState {
             layer,
             phase,
             visible,
+            self.diag_ring_frames,
+            self.diag_ring_seeds,
+            self.diag_ring_groups,
+            self.diag_ring_chunks,
         );
+        self.diag_ring_frames = 0;
+        self.diag_ring_seeds = 0;
+        self.diag_ring_groups = 0;
+        self.diag_ring_chunks = 0;
         self.diag_frames = 0;
         self.diag_budget_sum = 0.0;
         self.diag_budget_min = f64::INFINITY;

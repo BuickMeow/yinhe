@@ -49,6 +49,7 @@ pub fn show_panels(
     edit_ctx: Option<&AutomationEditCtx<'_>>,
     pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     pr_track_selected: &std::collections::HashSet<u16>,
+    paint_budget: &mut crate::paint_budget::SharedFrameBudget,
 ) -> PanelsOutput {
     let mut edits = Vec::new();
     let mut velocity_edits = Vec::new();
@@ -199,7 +200,7 @@ pub fn show_panels(
         let markers = state
             .renderers
             .get(i)
-            .map(|(r, _)| r.velocity_markers())
+            .map(|(r, _, _)| r.velocity_markers())
             .unwrap_or(&[]);
         let out = dispatch_edit_interaction(
             ui,
@@ -279,12 +280,13 @@ pub fn show_panels(
 
         if gw > 0
             && gh > 0
-            && let Some((renderer, render_ctx)) = state.renderers.get_mut(i)
+            && let Some((renderer, render_ctx, incremental)) = state.renderers.get_mut(i)
         {
             render::render_panel_content(
                 ui,
                 renderer,
                 render_ctx,
+                incremental,
                 panel,
                 grid_rect,
                 gpw,
@@ -305,6 +307,7 @@ pub fn show_panels(
                 Some(&*edit.selected),
                 cfg.exclude_table,
                 cfg.exclude_mask,
+                paint_budget,
             );
             render::draw_panel_overlay(
                 ui,

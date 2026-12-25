@@ -20,11 +20,13 @@ mod detail;
 mod diag;
 mod feedback;
 mod placement;
+mod ring;
 mod state;
 
 #[cfg(test)]
 mod tests;
 
+use crate::ring_canvas::RingState;
 use budget::{BudgetController, FRAME_BUDGET_NS};
 pub(crate) use placement::{ContentSignature, TexturePlacement};
 use placement::{SceneKey, ViewParams, texture_placement};
@@ -39,6 +41,10 @@ pub(crate) enum PaintPlan {
     LegacyDraw,
     /// 有效前缓冲：按 placement 重投影，缺失区域由 ClampToEdge 自动补齐。
     Preview(TexturePlacement),
+    /// 环形增量画布：按环形偏移分段采样，已正确绘制的像素复用。
+    Ring(crate::ring_canvas::RingDisplay),
+    /// 环形旧画面按线性贴合重投影（缩放/布局过渡帧）。
+    RingPlaced(crate::ring_canvas::RingPlaced),
     /// 没有有效内容（切换文档/数据失效且 GPU 仍忙）：本帧不画旧内容。
     Blank,
 }
@@ -51,13 +57,17 @@ enum RenderedQuality {
     Summary(usize),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct FrontInfo {
     content_sig: u64,
     data_sig: u64,
     scene: SceneKey,
     quality: RenderedQuality,
     uv_max: (f32, f32),
+    /// 该画面锚定的完整 uniforms（环形种子/平移计算用）。
+    uniforms: Uniforms,
+    /// 画面是否位于独立环形目标（否则位于 RenderContext front）。
+    in_ring: bool,
 }
 
 struct DetailFill {
@@ -118,6 +128,8 @@ pub(crate) struct FrameRequest<'a> {
     /// 选中轨集合中是否至少有一条可见且有音符的轨道；空置顶轨（如无音符
     /// 的 Master）不触发第二轮 SelectedOnly 完整裁剪。
     pub selected_has_notes: bool,
+    /// PR / AR / AM 共享帧预算协调器。
+    pub paint_budget: &'a mut crate::paint_budget::SharedFrameBudget,
 }
 
 /// 每帧调度结果。
@@ -141,6 +153,15 @@ pub(crate) struct ProgressiveState {
     gpu_timing_confirmed: bool,
     /// 已完成但时间戳尚未读回的提交，按顺序等待真实耗时或退回完成窗口。
     timed_fallbacks: Vec<TimedFallback>,
+    /// 环形增量画布状态（PR）。
+    ring: RingState,
+    /// 共享预算裁剪后的本帧 chunk 上限与最近真实每 chunk 耗时（ms）。
+    shared_chunk_cap: u64,
+    gpu_ms_per_chunk: f64,
+    diag_ring_seeds: u32,
+    diag_ring_frames: u32,
+    diag_ring_groups: usize,
+    diag_ring_chunks: u64,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_frames: u32,
     diag_budget_sum: f64,
@@ -165,6 +186,13 @@ impl Default for ProgressiveState {
             gpu_timing_enabled: false,
             gpu_timing_confirmed: false,
             timed_fallbacks: Vec::new(),
+            ring: RingState::default(),
+            shared_chunk_cap: u64::MAX,
+            gpu_ms_per_chunk: 0.0,
+            diag_ring_seeds: 0,
+            diag_ring_frames: 0,
+            diag_ring_groups: 0,
+            diag_ring_chunks: 0,
             diag_frames: 0,
             diag_budget_sum: 0.0,
             diag_budget_min: f64::INFINITY,

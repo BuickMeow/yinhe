@@ -114,6 +114,8 @@ pub struct RenderContext {
     front: RenderTarget,
     /// 可选第二目标（双缓冲 back），按需通过 `ensure_back_view` 创建。
     back: Option<RenderTarget>,
+    /// 环形增量画布目标（比视口略大，按需创建；独立于 front/back 渐进缓冲）。
+    ring: Option<RenderTarget>,
     /// 每次实际重建目标（`recreate_target`）递增；尺寸未变和 front/back 交换不递增。
     target_generation: u64,
     width: u32,
@@ -162,6 +164,7 @@ impl RenderContext {
             wgpu_state,
             front,
             back: None,
+            ring: None,
             target_generation: 1,
             width,
             height,
@@ -198,6 +201,7 @@ impl RenderContext {
             wgpu_state,
             front,
             back: None,
+            ring: None,
             target_generation: 1,
             width,
             height,
@@ -253,7 +257,9 @@ impl RenderContext {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -285,6 +291,10 @@ impl RenderContext {
             if let Some(back) = self.back.take() {
                 egui_renderer.free_texture(&back.texture_id);
                 old_size_bytes = old_size_bytes.saturating_add(back.size_bytes);
+            }
+            if let Some(ring) = self.ring.take() {
+                egui_renderer.free_texture(&ring.texture_id);
+                old_size_bytes = old_size_bytes.saturating_add(ring.size_bytes);
             }
 
             // The old textures are about to be dropped; subtract their tracked
@@ -375,6 +385,109 @@ impl RenderContext {
             return;
         };
         self.back = Some(std::mem::replace(&mut self.front, next_front));
+    }
+
+    /// 确保环形增量目标存在且尺寸匹配（按设备上限裁剪后返回实际尺寸）。
+    ///
+    /// 独立于 front/back：渐进路径仍用 front/back，增量条带路径使用 ring；
+    /// 两者互不覆盖。设备丢失或尺寸为 0 时返回 `(0, 0)`。
+    pub fn ensure_ring_target(&mut self, width: u32, height: u32) -> (u32, u32) {
+        if width == 0 || height == 0 || self.device_lost.load(Ordering::Relaxed) {
+            return (0, 0);
+        }
+        let max_dim = self.wgpu_state.device.limits().max_texture_dimension_2d;
+        let width = width.min(max_dim).max(1);
+        let height = height.min(max_dim).max(1);
+        if let Some(ring) = &self.ring
+            && ring.texture.width() == width
+            && ring.texture.height() == height
+        {
+            return (width, height);
+        }
+        let format = self.wgpu_state.target_format;
+        let device = &self.wgpu_state.device;
+        let mut egui_renderer = self.wgpu_state.renderer.write();
+        let mut old_bytes = 0u64;
+        if let Some(old) = self.ring.take() {
+            egui_renderer.free_texture(&old.texture_id);
+            old_bytes = old.size_bytes;
+        }
+        if old_bytes > 0 {
+            yinhe_memtrace::sub_gpu_resource(old_bytes);
+        }
+        let ring = Self::create_target(device, &mut egui_renderer, format, width, height);
+        self.ring = Some(ring);
+        (width, height)
+    }
+
+    pub fn ring_size(&self) -> Option<(u32, u32)> {
+        self.ring
+            .as_ref()
+            .map(|r| (r.texture.width(), r.texture.height()))
+    }
+
+    pub fn ring_view(&self) -> Option<&wgpu::TextureView> {
+        self.ring.as_ref().map(|r| &r.view)
+    }
+
+    /// 把 front 视口的物理像素区域复制到 ring 顶部（bias=0 的环形初始内容）。
+    ///
+    /// 仅在伪影验证为同尺寸/同格式时执行；不阻塞等待 GPU。
+    pub fn copy_front_to_ring(&self) -> bool {
+        let Some(ring) = self.ring.as_ref() else {
+            return false;
+        };
+        if self.device_lost.load(Ordering::Relaxed) {
+            return false;
+        }
+        let width = self.width.min(ring.texture.width());
+        let height = self.height.min(ring.texture.height());
+        if width == 0 || height == 0 {
+            return false;
+        }
+        let mut enc = self
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ring_seed_from_front"),
+            });
+        enc.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.front.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &ring.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue().submit(std::iter::once(enc.finish()));
+        true
+    }
+
+    /// 在 ring 纹理上按多个目标/UV 片段绘制（用于环形位图的无缝采样）。
+    pub fn paint_ring_pieces(
+        &self,
+        painter: &egui::Painter,
+        content_rect: egui::Rect,
+        pieces: &[(egui::Rect, egui::Rect)],
+    ) {
+        let Some(ring) = self.ring.as_ref() else {
+            return;
+        };
+        let clip = content_rect.intersect(painter.clip_rect());
+        let p = painter.with_clip_rect(clip);
+        for (dest, uv) in pieces {
+            p.image(ring.texture_id, *dest, *uv, egui::Color32::WHITE);
+        }
     }
 
     pub fn preview_texture_id(&self) -> egui::TextureId {

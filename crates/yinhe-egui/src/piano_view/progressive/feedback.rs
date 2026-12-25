@@ -56,7 +56,11 @@ impl ProgressiveState {
     }
 
     /// 处理提交粒度的 GPU 时间戳结果，并在读回失效时退回完成窗口反馈。
-    pub(super) fn poll_gpu_feedback(&mut self, renderer: &mut yinhe_wgpu::InstanceRenderer) {
+    pub(super) fn poll_gpu_feedback(
+        &mut self,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        paint_budget: &mut crate::paint_budget::SharedFrameBudget,
+    ) {
         let supported = renderer.supports_gpu_timestamps();
         match renderer.poll_gpu_timing() {
             GpuTimingPoll::Ready(timing) => {
@@ -73,12 +77,20 @@ impl ProgressiveState {
                     if f.update_budget && chunks > 0 {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
                     }
+                    if chunks > 0 {
+                        self.gpu_ms_per_chunk = timing.total_ms / chunks as f64;
+                    }
+                    paint_budget.record_gpu(crate::paint_budget::CanvasKind::Pr, timing.total_ms);
                 } else if let Some(fb) = self.timed_fallbacks.first().copied() {
                     self.timed_fallbacks.remove(0);
                     let chunks = fb.chunks.max(timing.chunks);
                     if fb.update_budget && chunks > 0 {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
                     }
+                    if chunks > 0 {
+                        self.gpu_ms_per_chunk = timing.total_ms / chunks as f64;
+                    }
+                    paint_budget.record_gpu(crate::paint_budget::CanvasKind::Pr, timing.total_ms);
                 }
             }
             GpuTimingPoll::Invalid => {
@@ -86,9 +98,21 @@ impl ProgressiveState {
                 // 不能因历史成功过就永久关闭反馈。
                 self.gpu_timing_enabled = false;
                 self.gpu_timing_confirmed = false;
-                if let Some(f) = self.in_flight.as_mut().filter(|f| f.gpu_timed) {
-                    // 转回未计时提交，后续忙碌/完成路径走完成窗口反馈。
-                    f.gpu_timed = false;
+                let waited_timed = self
+                    .in_flight
+                    .as_ref()
+                    .filter(|f| f.gpu_timed)
+                    .map(|f| (f.chunks, f.waited_frames, f.update_budget));
+                if let Some((chunks, waited_frames, update_budget)) = waited_timed {
+                    // 转回未计时提交，后续忙碌/完成路径走完成窗口反馈；
+                    // 已等待多帧的提交此前跳过了完成窗口惩罚，这里补一次收缩。
+                    if let Some(f) = self.in_flight.as_mut() {
+                        f.gpu_timed = false;
+                        if waited_frames > 0 && chunks > 0 && update_budget {
+                            self.budget.on_batch_still_busy(chunks, 0);
+                            f.timing_applied = true;
+                        }
+                    }
                 } else if let Some(fb) = self.timed_fallbacks.first().copied() {
                     self.timed_fallbacks.remove(0);
                     self.apply_completion_feedback(fb);

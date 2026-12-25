@@ -31,6 +31,7 @@ pub(crate) fn show_panels(
     panels_y: f32,
     panels_total_h: f32,
     auto_ctx: Option<&mut AutomationPanelsCtx<'_>>,
+    paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     midi: Option<&dyn yinhe_types::NoteSource>,
     track_visible: &[bool],
     track_locked: &[bool],
@@ -141,6 +142,7 @@ pub(crate) fn show_panels(
                 edit_ctx.as_ref(),
                 sel_rect,
                 track_selected,
+                paint_budget,
             );
         panels_status_hint = auto_feedback.status_hint.clone();
         for edit in auto_edits {

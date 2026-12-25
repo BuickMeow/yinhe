@@ -69,6 +69,10 @@ pub struct Uniforms {
     pub velocity_line_width: f32,
     /// PR 力度未填充背景亮度系数（0..=1，1 = 与音符本色一致）。
     pub unfilled_factor: f32,
+    /// 环形条带虚拟视口的像素平移（像素坐标实例：曲线/装饰/文字；默认 0）。
+    pub pixel_offset_x: f32,
+    pub pixel_offset_y: f32,
+    pub strip_pad: [f32; 2],
     /// 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = `HIDDEN_ROW`）。
     pub row_map: [[u32; 4]; 64],
 }
@@ -560,6 +564,6 @@ mod uniform_layout_tests {
     /// uniform struct 必须 16 字节对齐。改字段时如果忘记同步 shader，这里会先失败。
     #[test]
     fn uniform_size_matches_shader() {
-        assert_eq!(std::mem::size_of::<Uniforms>(), 144 + 1024);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 160 + 1024);
     }
 }

@@ -51,8 +51,11 @@ impl ProgressiveState {
             scene,
             quality,
             uv_max,
+            uniforms: *req.uniforms,
+            in_ring: false,
         });
         self.detail = None;
+        self.ring.reset();
         let chunks = req
             .renderer
             .progressive_visible_work(
@@ -94,8 +97,11 @@ impl ProgressiveState {
             scene,
             quality: RenderedQuality::Summary(level),
             uv_max,
+            uniforms: *req.uniforms,
+            in_ring: false,
         });
         self.detail = None;
+        self.ring.reset();
 
         // 把刚换到后缓冲的旧前缓冲清空并画静态层，作为原始层渐进补全目标。
         // 无论视口是否仍在移动都立即启动任务，由后续帧持续推进，避免饥饿。
@@ -151,11 +157,13 @@ impl ProgressiveState {
         on_plane: PaintPlan,
     ) -> FrameOutput {
         let (width, height) = req.render_ctx.actual_size();
-        let keep_preview = matches!(on_plane, PaintPlan::Preview(_))
-            && self
-                .front
-                .as_ref()
-                .is_some_and(|f| f.data_sig == req.data_sig);
+        let keep_preview = matches!(
+            on_plane,
+            PaintPlan::Preview(_) | PaintPlan::Ring(_) | PaintPlan::RingPlaced(_)
+        ) && self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.data_sig == req.data_sig);
         let visible = !keep_preview;
         if visible {
             let front_view = req.render_ctx.preview_view().clone();
@@ -167,7 +175,10 @@ impl ProgressiveState {
                 scene,
                 quality: RenderedQuality::Partial,
                 uv_max,
+                uniforms: *req.uniforms,
+                in_ring: false,
             });
+            self.ring.reset();
         } else {
             let back_view = req.render_ctx.ensure_back_view();
             req.renderer
@@ -208,11 +219,13 @@ impl ProgressiveState {
         on_plane: PaintPlan,
     ) -> FrameOutput {
         let (width, height) = req.render_ctx.actual_size();
-        let keep_preview = matches!(on_plane, PaintPlan::Preview(_))
-            && self
-                .front
-                .as_ref()
-                .is_some_and(|f| f.data_sig == req.data_sig);
+        let keep_preview = matches!(
+            on_plane,
+            PaintPlan::Preview(_) | PaintPlan::Ring(_) | PaintPlan::RingPlaced(_)
+        ) && self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.data_sig == req.data_sig);
         let visible = !keep_preview;
         if visible {
             let front_view = req.render_ctx.preview_view().clone();
@@ -224,7 +237,10 @@ impl ProgressiveState {
                 scene,
                 quality: RenderedQuality::Partial,
                 uv_max,
+                uniforms: *req.uniforms,
+                in_ring: false,
             });
+            self.ring.reset();
         } else {
             let back_view = req.render_ctx.ensure_back_view();
             req.renderer
@@ -266,6 +282,7 @@ impl ProgressiveState {
         let phase = detail.phase;
         let anchor_scene = detail.scene;
         let anchor_uv_max = detail.uv_max;
+        let anchor_uniforms = detail.uniforms;
         let segments = detail.work.next_batch(&mut detail.cursor, budget);
         let cursor_done = detail.cursor.is_finished(&detail.work);
         let switch_to_selected =
@@ -312,8 +329,11 @@ impl ProgressiveState {
                 scene: anchor_scene,
                 quality,
                 uv_max: anchor_uv_max,
+                uniforms: anchor_uniforms,
+                in_ring: false,
             });
             self.detail = None;
+            self.ring.reset();
             let gpu_timed = req.renderer.last_submit_gpu_timed();
             self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
             let current_scene = SceneKey::new(req.uniforms);

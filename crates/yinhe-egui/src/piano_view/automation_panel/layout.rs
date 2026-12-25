@@ -13,7 +13,11 @@ use super::types::PanelsLayout;
 
 /// Ensure `renderers` has the same count as `panels`, creating/destroying as needed.
 pub(crate) fn sync_renderer_count(
-    renderers: &mut Vec<(InstanceRenderer, RenderContext)>,
+    renderers: &mut Vec<(
+        InstanceRenderer,
+        RenderContext,
+        crate::ring_canvas::CanvasIncremental,
+    )>,
     panels: &[AutomationPanelView],
     wgpu_state: &Arc<eframe::egui_wgpu::RenderState>,
     default_w: u32,
@@ -26,7 +30,7 @@ pub(crate) fn sync_renderer_count(
             wgpu_state.target_format,
         );
         let ctx = RenderContext::from_render_state(Arc::clone(wgpu_state), default_w, default_h);
-        renderers.push((renderer, ctx));
+        renderers.push((renderer, ctx, Default::default()));
     }
     while renderers.len() > panels.len() {
         renderers.pop();

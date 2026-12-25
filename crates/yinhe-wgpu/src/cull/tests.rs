@@ -94,6 +94,12 @@ pub(crate) fn headless_device() -> Option<(Device, Queue)> {
     let mut required = adapter.features() & Features::INDIRECT_FIRST_INSTANCE;
     if adapter.features().contains(Features::TIMESTAMP_QUERY) {
         required |= Features::TIMESTAMP_QUERY;
+        if adapter
+            .features()
+            .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+        {
+            required |= Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        }
     }
     let desc = DeviceDescriptor {
         required_features: required,

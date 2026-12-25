@@ -16,10 +16,11 @@ impl ProgressiveState {
         self.detail = None;
         self.in_flight = None;
         self.prev_scene = None;
+        self.ring.reset();
     }
 
     /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
-    pub(crate) fn frame(&mut self, req: FrameRequest<'_>) -> FrameOutput {
+    pub(crate) fn frame(&mut self, mut req: FrameRequest<'_>) -> FrameOutput {
         // 先轮询设备，让完成回调推进；只在 GPU Cull 间接绘制路径启用。
         let now = Instant::now();
         let frame_gap = self
@@ -30,7 +31,12 @@ impl ProgressiveState {
             self.diag_last_gap_ms = gap.as_secs_f64() * 1000.0;
         }
         let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
-        self.poll_gpu_feedback(req.renderer);
+        self.poll_gpu_feedback(req.renderer, req.paint_budget);
+        self.shared_chunk_cap = req.paint_budget.cap_chunks(
+            crate::paint_budget::CanvasKind::Pr,
+            self.budget.budget_chunks(),
+            self.gpu_ms_per_chunk,
+        );
         self.finish_in_flight(frame_gap);
 
         if !req.renderer.supports_progressive_batches() {
@@ -47,6 +53,7 @@ impl ProgressiveState {
             self.front = None;
             self.detail = None;
             self.prev_scene = None;
+            self.ring.reset();
         }
 
         let (actual_w, actual_h) = req.render_ctx.actual_size();
@@ -72,6 +79,7 @@ impl ProgressiveState {
             .is_some_and(|f| f.content_sig != req.content_sig && f.data_sig != req.data_sig)
         {
             self.front = None;
+            self.ring.reset();
         }
         // 数据/样式变化后旧进度失效；**视口移动不清空 detail**：任务绑定开始时的
         // 锚定视口继续推进，避免持续移动时进度永远归零。
@@ -93,6 +101,36 @@ impl ProgressiveState {
         }
 
         let busy = self.in_flight.is_some();
+        let natural_summary = natural_summary_level(req.renderer, req.uniforms, req.lod_enabled);
+        let desired_quality = match natural_summary {
+            Some(level) => RenderedQuality::Summary(level),
+            None => RenderedQuality::Raw,
+        };
+        // 环形增量：内容/布局兼容的平移只补新增条带；同一视口重复帧零 GPU 工作。
+        if self.detail.is_none()
+            && let Some(out) = self.try_incremental_pan(&mut req, desired_quality)
+        {
+            return out;
+        }
+        // 环形前缓冲遇到缩放时保留旧环画面作重投影预览，由常规渐进路径在
+        // 后缓冲补全精确画面后替换；仅布局/内容不兼容且无法重投影时丢弃。
+        if self.detail.is_none() && self.front.as_ref().is_some_and(|f| f.in_ring) {
+            let current = ViewParams::from_uniforms(req.uniforms);
+            let front = *self.front.as_ref().expect("checked above");
+            let can_preview =
+                front.scene.eq_bits(&scene) || front.scene.view.transform_compatible(&current);
+            if !can_preview
+                || front.data_sig != req.data_sig
+                || front.content_sig != req.content_sig
+            {
+                if busy {
+                    let on_plane = self.paint_for_current(req.data_sig, &scene, &req);
+                    return self.output(on_plane, true);
+                }
+                self.ring.reset();
+                self.front = None;
+            }
+        }
         let front_exact = self
             .front
             .as_ref()
@@ -108,7 +146,6 @@ impl ProgressiveState {
         }
 
         // 自然选择是摘要档：按摘要层自身工作量决定整帧或分批。
-        let natural_summary = natural_summary_level(req.renderer, req.uniforms, req.lod_enabled);
         if let Some(level) = natural_summary {
             if front_exact
                 && self
@@ -217,7 +254,7 @@ impl ProgressiveState {
 
     /// YIN_PERF=1 时每 60 个 UI 帧输出一行 PR 渐进调度诊断。
     pub(super) fn budget_chunks(&self) -> u64 {
-        self.budget.budget_chunks()
+        self.budget.budget_chunks().min(self.shared_chunk_cap)
     }
 
     pub(super) fn paint_for_current(
@@ -231,6 +268,41 @@ impl ProgressiveState {
         };
         // 数据层失效时绝不显示旧几何；只有样式指纹不同的旧画面可作为过渡。
         if front.data_sig != data_sig {
+            return PaintPlan::Blank;
+        }
+        if front.in_ring {
+            let Some(ring_size) = req.render_ctx.ring_size() else {
+                return PaintPlan::Blank;
+            };
+            let viewport = req.render_ctx.actual_size();
+            if front.scene.eq_bits(scene) {
+                return self
+                    .ring
+                    .display(req.uniforms, viewport, ring_size)
+                    .map(PaintPlan::Ring)
+                    .unwrap_or(PaintPlan::Blank);
+            }
+            if let Some(display) = self.ring.preview_display(req.uniforms, viewport, ring_size) {
+                return PaintPlan::Ring(display);
+            }
+            // 缩放/音高缩放：把旧环画面按线性贴合重投影作为过渡预览，常规渐进
+            // 路径可在后缓冲分批补全精确画面再替换。
+            let current = ViewParams::from_uniforms(req.uniforms);
+            if let Some(placement) = texture_placement(&front.scene.view, &current, front.uv_max)
+                && let Some(display) = self.ring.display(&front.uniforms, viewport, ring_size)
+            {
+                let placed = display.placed(
+                    placement.min_x,
+                    placement.min_y,
+                    placement.size_x,
+                    placement.size_y,
+                    front.uniforms.width,
+                    front.uniforms.height,
+                    req.uniforms.width,
+                    req.uniforms.height,
+                );
+                return PaintPlan::RingPlaced(placed);
+            }
             return PaintPlan::Blank;
         }
         let current = ViewParams::from_uniforms(req.uniforms);

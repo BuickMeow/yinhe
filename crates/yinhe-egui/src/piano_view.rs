@@ -67,6 +67,7 @@ pub fn show(
     pianoroll: &mut yinhe_wgpu::InstanceRenderer,
     note_cache: &mut yinhe_wgpu::NoteLayerCache,
     render_ctx: &mut super::render_context::RenderContext,
+    paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     render_thread: Option<&yinhe_wgpu::RenderThreadHandle>,
     view: &mut yinhe_types::PianoRollView,
     event_rows: &mut yinhe_types::EventRowsState,
@@ -474,6 +475,7 @@ pub fn show(
         pianoroll,
         note_cache,
         render_ctx,
+        paint_budget,
         progressive,
         render_thread,
         view,
@@ -633,7 +635,7 @@ pub fn show(
     // 这里把 Arc 共享给各 AM renderer（只读，不触发重建）。
     if let Some(ctx) = auto_ctx.as_mut() {
         let summary = pianoroll.velocity_snapshot();
-        for (renderer, _) in ctx.renderers.iter_mut() {
+        for (renderer, _, _) in ctx.renderers.iter_mut() {
             renderer.set_velocity_summary_shared(summary.clone());
         }
     }
@@ -654,6 +656,7 @@ pub fn show(
         panels_y,
         panels_total_h,
         auto_ctx.as_mut(),
+        paint_budget,
         midi,
         track_visible,
         track_locked,

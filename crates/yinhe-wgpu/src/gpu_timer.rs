@@ -53,6 +53,9 @@ pub(crate) struct GpuPassTimer {
     resolve_buffer: Buffer,
     readback_buffer: Buffer,
     period_ns: f64,
+    /// 设备启用 TIMESTAMP_QUERY_INSIDE_ENCODERS 时可直接 write_timestamp（Metal
+    /// 更可靠），否则退回空 render pass 标记。
+    inside_encoders: bool,
     pending: Option<PendingReadback>,
     /// 正在编码的提交（start 后、mark_encoded 前）。
     recording_chunks: Option<u64>,
@@ -90,6 +93,9 @@ impl GpuPassTimer {
             resolve_buffer,
             readback_buffer,
             period_ns: f64::from(queue.get_timestamp_period()).max(0.0),
+            inside_encoders: device
+                .features()
+                .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
             pending: None,
             recording_chunks: None,
             encoded_chunks: None,
@@ -201,6 +207,15 @@ impl GpuPassTimer {
         self.pending = Some(PendingReadback { done, chunks });
     }
 
+    /// 是否支持 encoder 级 write_timestamp（Metal 不暴露时用带绘制的标记 pass）。
+    pub(crate) fn supports_inside_encoders(&self) -> bool {
+        self.inside_encoders
+    }
+
+    pub(crate) fn write_end_timestamp(&self, encoder: &mut CommandEncoder) {
+        encoder.write_timestamp(&self.query_set, TS_RENDER_END);
+    }
+
     /// 在提交前把 query set resolve 并拷贝到 map-read 缓冲。
     pub(crate) fn encode_resolve(&self, encoder: &mut CommandEncoder) {
         encoder.resolve_query_set(
@@ -253,37 +268,6 @@ impl GpuPassTimer {
             Err(()) => GpuTimingPoll::Invalid,
         }
     }
-}
-
-/// 在渲染目标上写一个无绘制操作的 RenderPass 开始时间戳作为整体收尾标记。
-///
-/// Apple Metal 的 RenderPass SBA 只可靠写入 pass 开始时间戳（endOfFragment
-/// 可能保持 0）；紧随其后的空 render pass 开始时间戳可作为整体结束标记。
-pub(crate) fn encode_render_end_marker(
-    encoder: &mut CommandEncoder,
-    target: &TextureView,
-    query_set: &QuerySet,
-) {
-    let end_ts = RenderPassTimestampWrites {
-        query_set,
-        beginning_of_pass_write_index: Some(TS_RENDER_END),
-        end_of_pass_write_index: None,
-    };
-    let _pass = encoder.begin_render_pass(&RenderPassDescriptor {
-        label: Some("gpu_ts_end_marker"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: target,
-            resolve_target: None,
-            depth_slice: None,
-            ops: Operations {
-                load: LoadOp::Load,
-                store: StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: Some(end_ts),
-        ..Default::default()
-    });
 }
 
 #[cfg(test)]
