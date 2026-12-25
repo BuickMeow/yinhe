@@ -49,6 +49,28 @@ fn identity_view_maps_texture_to_itself() {
     assert!((p.size_y - 600.0).abs() < 1e-3);
 }
 
+fn piece_bounds(p: &TexturePlacement) -> (f32, f32, f32, f32) {
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let pieces = p.pieces(rect);
+    let min_x = pieces
+        .iter()
+        .map(|(d, _)| d.min.x)
+        .fold(f32::INFINITY, f32::min);
+    let max_x = pieces
+        .iter()
+        .map(|(d, _)| d.max.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = pieces
+        .iter()
+        .map(|(d, _)| d.min.y)
+        .fold(f32::INFINITY, f32::min);
+    let max_y = pieces
+        .iter()
+        .map(|(d, _)| d.max.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    (min_x, max_x, min_y, max_y)
+}
+
 #[test]
 fn horizontal_pan_shifts_texture_without_rescaling() {
     let old = uniforms(0, 0.1, 10.0, 120.0, 12.0, 0);
@@ -59,11 +81,23 @@ fn horizontal_pan_shifts_texture_without_rescaling() {
     assert!((p.min_y).abs() < 1e-3);
     assert!((p.size_x - 800.0).abs() < 1e-3);
     assert!((p.size_y - 600.0).abs() < 1e-3);
-    // 铺满内容区做 ClampToEdge：右边界超出旧纹理 50px，采样钳在边缘。
-    let ((u0, v0), (u1, v1)) = p.cover_uv().expect("uv_max=1 时应启用边缘延伸");
-    assert!((u0 - 50.0 / 800.0).abs() < 1e-4);
-    assert!((u1 - 850.0 / 800.0).abs() < 1e-4);
-    assert_eq!((v0, v1), (0.0, 1.0));
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let pieces = p.pieces(rect);
+    // 只铺音乐内容区：左侧 60px 键盘列不参与，右侧缺失区按最后一列音乐内容 Clamp。
+    let (min_x, max_x, min_y, max_y) = piece_bounds(&p);
+    assert!((min_x - 60.0).abs() < 0.2, "min_x={min_x}");
+    assert!((max_x - 800.0).abs() < 0.2);
+    assert!((min_y - 0.0).abs() < 0.2);
+    assert!((max_y - 600.0).abs() < 0.2);
+    let right_clamp = pieces
+        .iter()
+        .find(|(d, uv)| d.max.x > 799.0 && uv.width().abs() < 1e-5)
+        .expect("右侧应钳制到末列有效音乐像素");
+    assert!((right_clamp.1.min.x - 1.0).abs() < 1e-4);
+    for (_, uv) in &pieces {
+        assert!(uv.min.x >= -1e-5 && uv.max.x <= 1.0 + 1e-5);
+        assert!(uv.min.y >= -1e-5 && uv.max.y <= 1.0 + 1e-5);
+    }
 }
 
 #[test]
@@ -71,23 +105,47 @@ fn pan_left_and_vertical_pan_extend_clamped_edges() {
     let old = uniforms(0, 0.1, 60.0, 120.0, 12.0, 0);
     let new = uniforms(0, 0.1, 10.0, 170.0, 12.0, 0);
     let p = placement(&old, &new);
-    let ((u0, v0), (u1, v1)) = p.cover_uv().expect("应启用边缘延伸");
-    assert!((u0 + 50.0 / 800.0).abs() < 1e-4);
-    assert!((u1 - 750.0 / 800.0).abs() < 1e-4);
-    assert!((v0 - 50.0 / 600.0).abs() < 1e-4);
-    assert!((v1 - 650.0 / 600.0).abs() < 1e-4);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let pieces = p.pieces(rect);
+    let left_clamp = pieces
+        .iter()
+        .find(|(d, uv)| d.min.x < 61.0 && uv.width().abs() < 1e-5)
+        .expect("左侧空白进入音乐区时应钳制到首列有效音乐内容");
+    assert!((left_clamp.1.min.x - 60.0 / 800.0).abs() < 1e-4);
+    let bottom_clamp = pieces
+        .iter()
+        .find(|(d, uv)| d.max.y > 599.0 && uv.height().abs() < 1e-5)
+        .expect("底部应钳制到末行有效音乐内容");
+    assert!((bottom_clamp.1.min.y - 1.0).abs() < 1e-4);
+    let (min_x, max_x, min_y, max_y) = piece_bounds(&p);
+    assert!((min_x - 60.0).abs() < 0.2);
+    assert!((max_x - 800.0).abs() < 0.2);
+    assert!((min_y - 0.0).abs() < 0.2);
+    assert!((max_y - 600.0).abs() < 0.2);
+    for (_, uv) in &pieces {
+        assert!(uv.min.x >= -1e-5 && uv.max.x <= 1.0 + 1e-5);
+        assert!(uv.min.y >= -1e-5 && uv.max.y <= 1.0 + 1e-5);
+    }
 }
 
 #[test]
-fn cover_uv_uses_uv_max_without_separate_fallback_path() {
+fn pieces_clamp_within_uv_max_without_sampling_outside_capture() {
     let old = uniforms(0, 0.1, 10.0, 120.0, 12.0, 0);
     let new = uniforms(0, 0.1, 60.0, 120.0, 12.0, 0);
     let mut p = placement(&old, &new);
-    assert!(p.cover_uv().is_some());
     p.uv_max_x = 0.75;
-    let ((u0, _), (u1, _)) = p.cover_uv().expect("有效预览纹理统一走边缘钳制合成");
-    assert!((u0 - 50.0 / 800.0 * 0.75).abs() < 1e-4);
-    assert!((u1 - 850.0 / 800.0 * 0.75).abs() < 1e-4);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let pieces = p.pieces(rect);
+    assert!(!pieces.is_empty());
+    for (_, uv) in &pieces {
+        assert!(uv.min.x >= -1e-5 && uv.max.x <= 0.75 + 1e-5);
+        assert!(uv.min.y >= -1e-5 && uv.max.y <= 1.0 + 1e-5);
+    }
+    let right_clamp = pieces
+        .iter()
+        .find(|(d, uv)| d.max.x > 799.0 && uv.width().abs() < 1e-5)
+        .expect("右侧边缘钳制片段");
+    assert!((right_clamp.1.min.x - 0.75).abs() < 1e-4);
 }
 
 #[test]

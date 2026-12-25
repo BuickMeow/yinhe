@@ -300,6 +300,7 @@ impl ProgressiveState {
                     front.uniforms.height,
                     req.uniforms.width,
                     req.uniforms.height,
+                    crate::ring_canvas::content_insets(req.uniforms),
                 );
                 return PaintPlan::RingPlaced(placed);
             }

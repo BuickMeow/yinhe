@@ -389,6 +389,9 @@ pub fn show(
         );
         incremental.seed_after_full_render(render_ctx, &uniforms, viewport, content_sig, transient);
     }
+    if incremental.needs_repaint() {
+        ui.ctx().request_repaint();
+    }
     // 永久 MIRINAE 区域对象：按轨道行画占用范围带/选中高亮/拖动预览。
     render::draw_regions(
         &painter,

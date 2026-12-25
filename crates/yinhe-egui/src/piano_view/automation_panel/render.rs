@@ -189,6 +189,9 @@ pub(crate) fn render_panel_content(
             );
             painted_ring = true;
         }
+        if incremental.needs_repaint() {
+            ui.ctx().request_repaint();
+        }
     }
     if !painted_ring {
         render_ctx.paint(

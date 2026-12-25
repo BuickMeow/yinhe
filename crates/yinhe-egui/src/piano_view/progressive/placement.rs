@@ -4,6 +4,7 @@ use eframe::egui;
 use yinhe_wgpu::Uniforms;
 
 use crate::render_context::RenderContext;
+use crate::ring_canvas::{ContentInsets, content_insets_parts};
 
 /// 旧纹理逻辑矩形到当前内容区局部坐标的仿射变换（轴对齐）。
 ///
@@ -20,10 +21,16 @@ pub(crate) struct TexturePlacement {
     /// 当前视口的逻辑尺寸（与 uniforms.width/height 一致）。
     pub view_w: f32,
     pub view_h: f32,
+    /// 旧纹理逻辑尺寸（与 old uniforms.width/height 一致）。
+    old_w: f32,
+    old_h: f32,
+    old_insets: ContentInsets,
+    new_insets: ContentInsets,
 }
 
 impl TexturePlacement {
     pub(super) fn identity(view: &ViewParams, uv_max: (f32, f32)) -> Self {
+        let insets = view_content_insets(view);
         Self {
             min_x: 0.0,
             min_y: 0.0,
@@ -33,44 +40,120 @@ impl TexturePlacement {
             uv_max_y: uv_max.1,
             view_w: view.width,
             view_h: view.height,
+            old_w: view.width,
+            old_h: view.height,
+            old_insets: insets,
+            new_insets: insets,
         }
     }
 
-    /// 让旧纹理铺满当前内容区的 UV 范围；超出旧纹理有效范围的部分由采样器
-    /// `ClampToEdge` 延伸最外侧像素，消除高速平移时露出的背景空白。
-    pub(super) fn cover_uv(&self) -> Option<((f32, f32), (f32, f32))> {
-        if self.size_x <= 0.0 || self.size_y <= 0.0 || self.view_w <= 0.0 || self.view_h <= 0.0 {
-            return None;
-        }
-        let u0 = (-self.min_x / self.size_x) * self.uv_max_x;
-        let u1 = ((self.view_w - self.min_x) / self.size_x) * self.uv_max_x;
-        let v0 = (-self.min_y / self.size_y) * self.uv_max_y;
-        let v1 = ((self.view_h - self.min_y) / self.size_y) * self.uv_max_y;
-        if !u0.is_finite()
-            || !u1.is_finite()
-            || !v0.is_finite()
-            || !v1.is_finite()
-            || u1 <= u0
-            || v1 <= v0
+    /// 把旧纹理按内容区映射成钳制后的显示片段：
+    ///
+    /// - 目标只铺当前视口的有效音乐内容区（排除键盘/轨道标题/AM 控制列）；
+    /// - 超出有效内容的一侧按最近的首/末音乐列对称 Clamp，不采样固定控制区
+    ///   的透明像素；
+    /// - UV 不越出 `uv_max`。
+    pub(super) fn pieces(&self, content_rect: egui::Rect) -> Vec<(egui::Rect, egui::Rect)> {
+        if self.size_x <= 0.0
+            || self.size_y <= 0.0
+            || self.view_w <= 0.0
+            || self.view_h <= 0.0
+            || self.old_w <= 0.0
+            || self.old_h <= 0.0
         {
-            return None;
+            return Vec::new();
         }
-        Some(((u0, v0), (u1, v1)))
+        let old_ins = self.old_insets;
+        let new_ins = self.new_insets;
+        let old_valid_x0 = f64::from(old_ins.left);
+        let old_valid_x1 = f64::from(old_ins.view_w - old_ins.right);
+        let old_valid_y0 = f64::from(old_ins.top);
+        let old_valid_y1 = f64::from(old_ins.view_h - old_ins.bottom);
+        let new_x0 = f64::from(new_ins.left);
+        let new_x1 = f64::from(new_ins.view_w - new_ins.right);
+        let new_y0 = f64::from(new_ins.top);
+        let new_y1 = f64::from(new_ins.view_h - new_ins.bottom);
+        let new_w = f64::from(new_ins.view_w);
+        let new_h = f64::from(new_ins.view_h);
+        if old_valid_x1 <= old_valid_x0
+            || old_valid_y1 <= old_valid_y0
+            || new_x1 <= new_x0
+            || new_y1 <= new_y0
+        {
+            return Vec::new();
+        }
+        let fx0 = new_x0 / new_w;
+        let fx1 = 1.0 - f64::from(new_ins.right) / new_w;
+        let fy0 = new_y0 / new_h;
+        let fy1 = 1.0 - f64::from(new_ins.bottom) / new_h;
+        let old_x_at = |new_x: f64| -> f64 {
+            (new_x - f64::from(self.min_x)) / f64::from(self.size_x) * f64::from(self.old_w)
+        };
+        let old_y_at = |new_y: f64| -> f64 {
+            (new_y - f64::from(self.min_y)) / f64::from(self.size_y) * f64::from(self.old_h)
+        };
+        let xs = crate::ring_canvas::clamped_axis(
+            new_x0,
+            new_x1,
+            fx0,
+            fx1,
+            old_x_at(new_x0),
+            old_x_at(new_x1),
+            old_valid_x0,
+            old_valid_x1,
+            f64::from(self.old_w),
+            1e-4,
+        );
+        let ys = crate::ring_canvas::clamped_axis(
+            new_y0,
+            new_y1,
+            fy0,
+            fy1,
+            old_y_at(new_y0),
+            old_y_at(new_y1),
+            old_valid_y0,
+            old_valid_y1,
+            f64::from(self.old_h),
+            1e-4,
+        );
+        let uvm_x = f64::from(self.uv_max_x);
+        let uvm_y = f64::from(self.uv_max_y);
+        let mut out = Vec::new();
+        for x in &xs {
+            for y in &ys {
+                let dest = egui::Rect::from_min_max(
+                    egui::pos2(
+                        content_rect.min.x + x.f0 as f32 * content_rect.width(),
+                        content_rect.min.y + y.f0 as f32 * content_rect.height(),
+                    ),
+                    egui::pos2(
+                        content_rect.min.x + x.f1 as f32 * content_rect.width(),
+                        content_rect.min.y + y.f1 as f32 * content_rect.height(),
+                    ),
+                );
+                let uv = egui::Rect::from_min_max(
+                    egui::pos2((x.u0 * uvm_x) as f32, (y.u0 * uvm_y) as f32),
+                    egui::pos2((x.u1 * uvm_x) as f32, (y.u1 * uvm_y) as f32),
+                );
+                if dest.width() > 0.0 && dest.height() > 0.0 {
+                    out.push((dest, uv));
+                }
+            }
+        }
+        out
     }
 
-    /// 统一的最终合成：目标矩形始终铺满内容区，UV 允许越过 [0,1]，由 wgpu
-    /// 采样器 ClampToEdge 把外侧像素按行/列延伸；不区分 Exact/Placed。
+    /// 统一的最终合成：有效音乐内容区逐片段显示；缺失边缘对称 Clamp 到
+    /// 最近有效内容列/行，不扫描或显示固定控制区域。
     pub(crate) fn paint(
         &self,
         render_ctx: &RenderContext,
         painter: &egui::Painter,
         content_rect: egui::Rect,
     ) {
-        let Some(((u0, v0), (u1, v1))) = self.cover_uv() else {
-            return;
-        };
-        let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
-        render_ctx.paint_front_placed(painter, content_rect, content_rect, uv);
+        for (dest, uv) in self.pieces(content_rect) {
+            render_ctx.paint_front_placed(painter, content_rect, dest, uv);
+        }
     }
 }
 
@@ -171,6 +254,10 @@ impl SceneKey {
     }
 }
 
+fn view_content_insets(v: &ViewParams) -> ContentInsets {
+    content_insets_parts(v.orientation, v.width, v.height, v.keyboard_width)
+}
+
 /// 计算旧纹理逻辑矩形到当前视口局部坐标的贴合变换。
 ///
 /// `old_uv_max` 是旧纹理物理尺寸被设备上限裁剪后的有效 UV 范围。
@@ -226,6 +313,10 @@ pub(super) fn texture_placement(
         uv_max_y: old_uv_max.1,
         view_w: new.width,
         view_h: new.height,
+        old_w: old.width,
+        old_h: old.height,
+        old_insets: view_content_insets(old),
+        new_insets: view_content_insets(new),
     })
 }
 

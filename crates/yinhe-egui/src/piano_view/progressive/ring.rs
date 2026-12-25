@@ -93,6 +93,47 @@ impl ProgressiveState {
             return None;
         }
 
+        let uv_max = (
+            (req.requested_physical.0 as f32 / viewport.0 as f32).min(1.0),
+            (req.requested_physical.1 as f32 / viewport.1 as f32).min(1.0),
+        );
+
+        // 交互停止后的精确收敛：增量复用画面在视口不再变化时，后台整帧重绘
+        // 一次确认与当前视口完整渲染一致，然后才允许静止复用不再刷新。
+        if self.ring.same_view(req.uniforms) && !self.ring.is_exact() {
+            if self.in_flight.is_some() {
+                let display = self.ring.display(req.uniforms, viewport, ring_size)?;
+                return Some(self.output(PaintPlan::Ring(display), true));
+            }
+            if !req.renderer.cull_ready() {
+                return None;
+            }
+            let target = req.render_ctx.ring_view()?.clone();
+            let mut encoder =
+                req.render_ctx
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("pr_ring_exact"),
+                    });
+            req.renderer
+                .draw(&mut encoder, &target, viewport.0, viewport.1);
+            if !self.ring.seed(req.uniforms, viewport, ring_size) {
+                self.ring.reset();
+                return None;
+            }
+            self.diag_ring_seeds = self.diag_ring_seeds.saturating_add(1);
+            let front = self.front.as_mut()?;
+            front.in_ring = true;
+            front.uniforms = *req.uniforms;
+            front.scene = SceneKey::new(req.uniforms);
+            front.content_sig = req.content_sig;
+            front.data_sig = req.data_sig;
+            front.quality = desired;
+            front.uv_max = uv_max;
+            let display = self.ring.display(req.uniforms, viewport, ring_size)?;
+            return Some(self.output(PaintPlan::Ring(display), false));
+        }
+
         let base_plan = self.ring.pan_plan(req.uniforms, viewport, 0)?;
         let base_plan_scene = SceneKey::new(req.uniforms);
 
@@ -183,11 +224,8 @@ impl ProgressiveState {
         front.content_sig = req.content_sig;
         front.data_sig = req.data_sig;
         front.quality = desired;
-        front.uv_max = (
-            (req.requested_physical.0 as f32 / viewport.0 as f32).min(1.0),
-            (req.requested_physical.1 as f32 / viewport.1 as f32).min(1.0),
-        );
+        front.uv_max = uv_max;
         let display = self.ring.display(req.uniforms, viewport, ring_size)?;
-        Some(self.output(PaintPlan::Ring(display), false))
+        Some(self.output(PaintPlan::Ring(display), !self.ring.is_exact()))
     }
 }
