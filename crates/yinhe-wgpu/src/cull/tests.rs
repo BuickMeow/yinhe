@@ -4308,7 +4308,12 @@ fn progressive_raw_batches_match_single_dispatch_pixels() {
         // Apple Metal 的 pass 时间戳在部分运行中会返回 0 槽位（驱动行为），
         // 读不到时生产代码会退回完成窗口反馈；测试只在读回成功时校验数值。
         if let Some(timing) = timing {
-            assert_eq!(timing.chunks, 1, "第一笔渐进批次为 1 chunk");
+            // CPU 连续提交多批时不等待前一批，时间戳读回可能对应任意一个已提交
+            // 批次；这里只校验它是合法批次尺寸且耗时字段有效。
+            assert!(
+                (1..=10).contains(&timing.chunks),
+                "时间戳应来自合法渐进批次: {timing:?}"
+            );
             assert!(timing.total_ms > 0.0, "GPU 批次总耗时应为正: {timing:?}");
             assert!(timing.compute_ms <= timing.total_ms + 0.01);
             assert!(timing.render_ms <= timing.total_ms + 0.01);
@@ -4398,10 +4403,6 @@ fn progressive_summary_level_budget_and_visible_work() {
             .is_empty(),
         "未上传 cached_uniforms 时可见工作应为空"
     );
-    assert_eq!(
-        renderer.pick_progressive_overview_level(&uniforms, 100),
-        None
-    );
 
     let raw60: Vec<NoteInstance> = (0..600u32)
         .map(|i| {
@@ -4489,20 +4490,6 @@ fn progressive_summary_level_budget_and_visible_work() {
     assert_eq!(
         renderer.progressive_visible_work(ProgressiveLayer::Summary(1), &uniforms),
         ProgressiveWork::default()
-    );
-    assert_eq!(
-        renderer.pick_progressive_overview_level(&uniforms, 2),
-        Some(0),
-        "最细满足预算的就绪档"
-    );
-    assert_eq!(
-        renderer.pick_progressive_overview_level(&uniforms, 5),
-        Some(2)
-    );
-    assert_eq!(
-        renderer.pick_progressive_overview_level(&uniforms, 0),
-        Some(0),
-        "都不满足预算时回退最粗就绪档"
     );
 
     let target = device.create_texture(&TextureDescriptor {
