@@ -1662,6 +1662,10 @@ impl YinModel {
             .get(key as usize)
             .copied()
             .unwrap_or(false)
+            || (self.region_revision != self.region_stats_revision
+                && self.regions.values().any(|region| {
+                    region.may_touch_key(key) && region.generated_note_count(self.meta.ppq, key) > 0
+                }))
     }
 
     /// 视图中的音符总数（原始音符 + 区域展开结果）。
@@ -3301,6 +3305,8 @@ mod tests {
         let region = yinhe_types::MirinaeRegion::new(yinhe_types::RegionId(1), 0, geometry, 90);
         m.insert_region(region);
         m.bump_region_revision();
+        assert!(m.has_region_notes(62), "统计未同步也应按解析结果判定命中");
+        assert_eq!(yinhe_types::NoteSource::region_note_count(&m, 62), 1);
         m.rebuild_region_stats();
         assert_eq!(m.note_count, 0, "区域不写回权威音符桶");
         assert!(m.notes[62].is_empty());

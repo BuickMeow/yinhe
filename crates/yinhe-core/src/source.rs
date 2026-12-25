@@ -127,15 +127,7 @@ impl NoteSource for YinModel {
     }
 
     fn has_region_notes(&self, key: u8) -> bool {
-        self.region_active_keys
-            .get(key as usize)
-            .copied()
-            .unwrap_or(false)
-            || (self.region_revision != self.region_stats_revision
-                && self
-                    .regions
-                    .values()
-                    .any(|region| region.generated_note_count(self.meta.ppq, key) > 0))
+        YinModel::has_region_notes(self, key)
     }
 
     fn duration(&self) -> f64 {
