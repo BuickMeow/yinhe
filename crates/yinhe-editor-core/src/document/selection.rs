@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use yinhe_types::MAX_KEY;
+use yinhe_types::{MAX_KEY, RegionId};
 
 use crate::batch_ops;
 use crate::history::{NoteDelta, UndoAction};
@@ -67,7 +67,7 @@ impl Document {
     /// 全选指定候选轨道中可编辑的 PR 音符。
     /// 返回是否实际改变了选区；无有效候选轨时保持原选区不变。
     fn select_all_pr_candidates(&mut self, candidates: impl IntoIterator<Item = u16>) -> bool {
-        let max_end = self.data.model.tick_length as u32;
+        let max_end = self.data.model.view_tick_length().min(u32::MAX as u64) as u32;
         if max_end == 0 {
             return false;
         }
@@ -126,6 +126,21 @@ impl Document {
         // 不标记 auto_vertical —— 拖动时仍可上下移动。
         self.edit.sel_rect.rects = vec![(0.0, max_end as f64 + 1.0, 0, MAX_KEY)];
         self.edit.sel_rect.auto_vertical = vec![false];
+        // 全选同时纳入这些轨上的 MIRINAE 永久区域（显式 RegionId 成员）。
+        let region_ids: Vec<RegionId> = self
+            .data
+            .model
+            .regions
+            .values()
+            .filter(|r| {
+                tracks.contains(&r.track)
+                    && r.geometry
+                        .start_point()
+                        .is_some_and(|(t, _)| t >= 0.0 && t <= max_end as f64 + 1.0)
+            })
+            .map(|r| r.id)
+            .collect();
+        self.edit.selected.set_region_members(region_ids);
         // 选中状态在 PR/AR 间互斥，避免切视图后残留另一套选框。
         self.edit.arr_sel_rect.clear();
         self.edit.chan_ar_sel.clear();
@@ -1079,5 +1094,54 @@ mod tests {
             "Folder 轨不可承载音符"
         );
         assert!(dst2.data.model.notes[60].iter().all(|n| n.track != 1));
+    }
+
+    #[test]
+    fn select_all_pr_includes_regions_on_selected_visible_tracks() {
+        let mut doc = make_doc();
+        {
+            let model = Arc::make_mut(&mut doc.data.model);
+            model.tracks.push(Arc::new(TrackData::new(1, 1)));
+            model.rebuild();
+        }
+        doc.edit.track_visible = vec![true, true];
+        doc.edit.track_pianoroll_visible = vec![true, true];
+        doc.edit.track_locked = vec![false, false];
+        doc.edit.track_selected = [0u16].into_iter().collect();
+        let (r0, _) = doc
+            .create_region(
+                0,
+                yinhe_types::Region::swept_line((0.0, 60.0), (100.0, 60.0), 60.0),
+                Vec::new(),
+                100,
+            )
+            .unwrap();
+        let (r1, _) = doc
+            .create_region(
+                1,
+                yinhe_types::Region::swept_line((0.0, 64.0), (100.0, 64.0), 60.0),
+                Vec::new(),
+                100,
+            )
+            .unwrap();
+        // 区域派生视图使 view_tick_length 足够覆盖，且无普通音符也能全选区域。
+        assert!(doc.select_all_pr());
+        let ids: Vec<_> = doc.edit.selected.region_members().iter().copied().collect();
+        assert_eq!(ids, vec![r0], "只全选选中轨上的区域，隐藏轨以外的 r1 不含");
+        assert!(!doc.edit.selected.region_members_contains(r1));
+
+        // 选中含锁定轨时，锁定轨上的区域同样排除。
+        doc.edit.track_selected = [0u16, 1].into_iter().collect();
+        doc.edit.track_locked = vec![false, true];
+        assert!(doc.select_all_pr());
+        assert_eq!(
+            doc.edit
+                .selected
+                .region_members()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![r0]
+        );
     }
 }

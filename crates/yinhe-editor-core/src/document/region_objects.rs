@@ -46,6 +46,80 @@ pub fn region_start_in_rect(
     tick >= tick_start && tick < tick_end && key >= f64::from(lo_key) && key <= f64::from(hi_key)
 }
 
+/// 列出起点落在矩形内、轨道可见未锁定的区域（纯查询，供 PR/AR 框选共用）。
+#[allow(clippy::too_many_arguments)]
+pub fn regions_in_start_rect(
+    model: &yinhe_core::YinModel,
+    tick_start: f64,
+    tick_end: f64,
+    key_lo: u8,
+    key_hi: u8,
+    track_lo: u16,
+    track_hi: u16,
+    track_visible: &[bool],
+    track_locked: &[bool],
+) -> Vec<RegionId> {
+    if tick_end <= tick_start {
+        return Vec::new();
+    }
+    model
+        .regions
+        .values()
+        .filter(|region| {
+            let track = region.track as usize;
+            let Some(track_data) = model.tracks.get(track) else {
+                return false;
+            };
+            track_data.kind == TrackKind::Midi
+                && track_visible.get(track).copied().unwrap_or(true)
+                && !track_locked.get(track).copied().unwrap_or(false)
+                && region_start_in_rect(
+                    region, tick_start, tick_end, key_lo, key_hi, track_lo, track_hi,
+                )
+        })
+        .map(|region| region.id)
+        .collect()
+}
+
+/// 预览与提交共用的选中对象实际位移：按普通音符+区域的共同边界夹紧，
+/// 保持相对位置；目标缺失或锁定返回 (0, 0)。
+pub fn clamp_selected_translation(
+    model: &yinhe_core::YinModel,
+    selection: &yinhe_core::Selection,
+    track_locked: &[bool],
+    delta_ticks: i64,
+    delta_keys: i32,
+) -> (i64, i32) {
+    let mut bounds = ObjectBounds::empty();
+    for id in selection.region_members() {
+        let Some(region) = model.region(*id) else {
+            return (0, 0);
+        };
+        if track_locked
+            .get(region.track as usize)
+            .copied()
+            .unwrap_or(false)
+        {
+            return (0, 0);
+        }
+        if !bounds.points_region(region) {
+            return (0, 0);
+        }
+    }
+    if selection.is_empty() && !selection.has_region_members() {
+        return (0, 0);
+    }
+    batch_ops::for_each_selected(model, selection, |n, key| {
+        bounds.include(
+            f64::from(n.start_tick),
+            f64::from(n.end_tick),
+            f64::from(key),
+            f64::from(key),
+        );
+    });
+    common_translation(&bounds, delta_ticks, delta_keys)
+}
+
 /// 所有选中对象的整体边界（tick 用 f64 兼容区域几何，key 用 f64）。
 #[derive(Clone, Copy, Debug)]
 struct ObjectBounds {
@@ -184,25 +258,17 @@ impl Document {
         if tick_end <= tick_start {
             return false;
         }
-        let candidates: Vec<RegionId> = self
-            .data
-            .model
-            .regions
-            .values()
-            .filter(|region| {
-                let track = region.track as usize;
-                let Some(track_data) = self.data.model.tracks.get(track) else {
-                    return false;
-                };
-                track_data.kind == TrackKind::Midi
-                    && track_visible.get(track).copied().unwrap_or(true)
-                    && !track_locked.get(track).copied().unwrap_or(false)
-                    && region_start_in_rect(
-                        region, tick_start, tick_end, key_lo, key_hi, track_lo, track_hi,
-                    )
-            })
-            .map(|region| region.id)
-            .collect();
+        let candidates: Vec<RegionId> = regions_in_start_rect(
+            &self.data.model,
+            tick_start,
+            tick_end,
+            key_lo,
+            key_hi,
+            track_lo,
+            track_hi,
+            track_visible,
+            track_locked,
+        );
         let before = self.edit.selected.region_members().clone();
         match mode {
             RegionSelectMode::Replace => {
@@ -528,6 +594,43 @@ impl Document {
                 .into_iter()
                 .chain(std::iter::once(region_action)),
         )
+    }
+
+    /// 复制全部选中对象并按共同跨度自动偏移（Cmd+D），选区跟随副本。
+    pub fn duplicate_selected_objects_auto(&mut self) -> Option<UndoAction> {
+        if !self.edit.selected.has_region_members() {
+            return self.duplicate_selected();
+        }
+        let mut bounds = ObjectBounds::empty();
+        for id in self.edit.selected.region_members() {
+            let region = self.data.model.region(*id)?;
+            if !bounds.points_region(region) {
+                return None;
+            }
+        }
+        let mut locked = false;
+        batch_ops::for_each_selected(&self.data.model, &self.edit.selected, |n, key| {
+            if self
+                .edit
+                .track_locked
+                .get(n.track as usize)
+                .copied()
+                .unwrap_or(false)
+            {
+                locked = true;
+            }
+            bounds.include(
+                f64::from(n.start_tick),
+                f64::from(n.end_tick),
+                f64::from(key),
+                f64::from(key),
+            );
+        });
+        if locked || bounds.is_empty() {
+            return None;
+        }
+        let span = ((bounds.max_tick - bounds.min_tick).ceil() as i64).max(1);
+        self.duplicate_selected_objects(span, 0)
     }
 
     fn restore_mixed_rollback(
@@ -999,5 +1102,96 @@ mod tests {
             "普通音符应用相同实际位移 -10，而不是 -50"
         );
         assert_eq!(note.end_tick, 190);
+    }
+
+    #[test]
+    fn regions_in_start_rect_helper_and_translation_clamp_share_bounds() {
+        let (mut doc, a, b, c, d) = doc_with_regions();
+        let visible = vec![true, true, true, false];
+        let locked = vec![false, false, true, false];
+        let ids = regions_in_start_rect(
+            &doc.data.model,
+            50.0,
+            600.0,
+            60,
+            70,
+            1,
+            3,
+            &visible,
+            &locked,
+        );
+        assert_eq!(ids, vec![a, b], "隐藏/锁定轨过滤且保持 RegionId 顺序");
+
+        // 混合选区按区域 + 音符共同边界夹紧，保持相对位置。
+        let mut region_a = doc.region(a).unwrap().clone();
+        region_a.geometry.translate(-40.0, 0.0);
+        doc.replace_region(region_a).unwrap();
+        add_test_note(&mut doc, 1, 10, 20, 64);
+        let note_id = doc.data.model.notes[64].iter().next().unwrap().id;
+        doc.edit.selected.clear();
+        doc.edit.selected.add_rect_track(10, 21, 64, 64, 1, 1);
+        doc.edit.selected.set_members([note_id]);
+        doc.edit.selected.set_region_members([a]);
+        // 区域起点 60，平移 -40 后 min_tick=60；音符起点 10；共同左界 10。
+        let (dt, dk) = clamp_selected_translation(
+            &doc.data.model,
+            &doc.edit.selected,
+            &doc.edit.track_locked,
+            -100,
+            4,
+        );
+        assert_eq!(dt, -10, "不能把最左对象推出 tick 0");
+        assert_eq!(dk, 4, "两对象均未触及音高边界");
+        let _ = (b, c, d);
+    }
+
+    fn add_test_note(doc: &mut Document, track: u16, start: u32, end: u32, key: u8) -> u32 {
+        let action = doc
+            .add_note(
+                track,
+                NoteEvent {
+                    start_tick: start,
+                    end_tick: end,
+                    key,
+                    velocity: 100,
+                    id: 0,
+                },
+            )
+            .expect("add note");
+        doc.push_undo(action, "add", doc.capture_snapshot());
+        doc.data.model.notes[key as usize]
+            .iter()
+            .find(|n| n.start_tick == start && n.end_tick == end)
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn duplicate_selected_objects_auto_offsets_mixed_selection_by_combined_span() {
+        let (mut doc, a, _b, _c, _d) = doc_with_regions();
+        doc.history = UndoStack::new();
+        add_test_note(&mut doc, 1, 120, 200, 64);
+        let note_id = doc.data.model.notes[64].iter().next().unwrap().id;
+        doc.edit.selected.clear();
+        doc.edit.selected.add_rect_track(120, 200, 64, 64, 1, 1);
+        doc.edit.selected.set_members([note_id]);
+        doc.edit.selected.set_region_members([a]);
+        // 区域 a 的范围 tick 100..420 (起点 100 + gate 120，双音高终点300+120=420)，音符 120..200
+        let action = doc.duplicate_selected_objects_auto().expect("自动复制");
+        assert!(matches!(action, UndoAction::Composite(_)));
+        let note_copies: Vec<_> = doc.data.model.notes[64]
+            .iter()
+            .filter(|n| n.id != note_id)
+            .collect();
+        assert_eq!(note_copies.len(), 1);
+        assert_eq!(note_copies[0].start_tick, 120 + 320);
+        assert!(doc.data.model.region(a).is_some(), "原区域保留");
+        let region_ids: Vec<RegionId> =
+            doc.edit.selected.region_members().iter().copied().collect();
+        assert_eq!(region_ids.len(), 1);
+        assert_ne!(region_ids[0], a);
+        let copy = doc.region(region_ids[0]).unwrap();
+        assert_eq!(copy.geometry.start_point().unwrap().0, 100.0 + 320.0);
+        assert!(doc.edit.selected.members_contains(note_copies[0].id));
     }
 }
