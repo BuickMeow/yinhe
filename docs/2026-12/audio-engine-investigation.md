@@ -29,10 +29,13 @@
   `KEY_MAP_CACHE` 以 `(path, sample_rate, interpolation)` 为键，单库时返回同一个
   `Arc`；多库拼接才复制 `Vec<KeyMapEntry>` 外壳，条目内部的样本/展开表仍是 `Arc`。
   只有同进程、同采样率、同插值才命中；跨进程（独立进程的 Soft Synth）无法共享。
-- **没有按实例共享的是 Rayon 线程池**：每个 `CpuSynth::new` 都建一个
-  `render_thread_count()` 线程的专用池（M5 P 核=4）。当前工程引擎已经同时有主 synth
-  + 预览 synth（8 线程）；`midi_live` 活跃时再加 1 个（12 线程）；若独立 Soft Synth
-  （无论同进程独立实例还是独立进程）再加 4。需要改为可注入/共享线程池或全局池。
+- **Rayon 线程池已提供注入能力（本轮已落地）**：原来每个 `CpuSynth::new` 都建一个
+  `render_thread_count()` 线程的专用池（M5 P 核=4）。现在新增
+  `CpuSynth::new_with_pool(sample_rate, Option<Arc<rayon::ThreadPool>>)` 与
+  `yinhe_synth::build_render_pool()`，`AudioEngine` 在创建时建一个渲染池并让主 synth、
+  预览 synth、实时直通 `midi_live` 共享（主/预览/直通从 12 线程降为 4 线程）；
+  独立 Soft Synth / 后台导出可以各自注入独立池，避免抢占实时池。`CpuSynth::new`
+  仍保留自建池的独立行为供单测/独立工具使用。
 - Voice 本身：源码注释 `CpuVoice` 约 400B，14336 全局上限 × 400B ≈ 5.5 MB/实例
   （实际按活跃 voice 增长）；每个实例还有独立 `channels[256]`、`key_indices`、
   `par_scratch`/`track_mix` 等临时区（随块长/活跃轨数增长，主要是一次性分配）。
@@ -89,10 +92,10 @@ channel DSP（CC7/10/11）、输入队列/块内时间戳调度、panic/溢出�
 
 ### 线程与 CPU 竞争
 
-- 工程播放、预览、`midi_live`、Soft Synth 若各自一个 `CpuSynth`，当前就是 **每实例
-  4 线程**且各自 Rayon 池不知道彼此存在；两个合成器各自认为自己可用满 4 P 核 →
-  抢占和长尾，会出现“单看各自都能实时、并行后同时欠载”。共享一个 Rayon 池可把
-  总线程数固定，但还需优先级/预算（例如 Soft Synth 与工程各自声部预算）。
+- 工程播放、预览、`midi_live` 现在共享同一引擎渲染池（已落地），不会再各自开
+  4 线程；但跨独立引擎/独立 Soft Synth/后台导出仍各有池：后台导出应使用独立池，
+  并通过声部预算/调度限制其 CPU 占用，避免抢占实时池。共享池内仍需要优先级/预算
+  （例如 Soft Synth 与工程各自声部预算）来避免同一池被后台任务占满。
 - 当前工程实时路径已有 `AdaptiveVoiceBudget`（按块耗时/ring 余量收缩复音，最低
   64），但 `midi_live` 独立实例尚未接入该预算（只有用户全局上限/每键上限），
   高密度输入下会继续满速打满 CPU 并拖慢工程（同一渲染线程与线程池竞争）。

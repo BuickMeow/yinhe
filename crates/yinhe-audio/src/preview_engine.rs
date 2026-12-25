@@ -4,6 +4,7 @@
 //! `PreviewEngine` 包裹 `YinhePreview`，与主引擎共享 key map 音色。
 
 use std::borrow::BorrowMut;
+use std::sync::Arc;
 
 use yinhe_mixer::ChannelBuffers;
 
@@ -73,11 +74,22 @@ pub(crate) enum PreviewEngine {
 }
 
 impl PreviewEngine {
+    #[cfg(test)]
     pub(crate) fn new(layout: &ChannelLayout, sample_rate: u32, interpolation: u32) -> Self {
-        PreviewEngine::Yinhe(Box::new(yinhe::YinhePreview::new(
+        Self::new_with_pool(layout, sample_rate, interpolation, None)
+    }
+
+    pub(crate) fn new_with_pool(
+        layout: &ChannelLayout,
+        sample_rate: u32,
+        interpolation: u32,
+        pool: Option<Arc<rayon::ThreadPool>>,
+    ) -> Self {
+        PreviewEngine::Yinhe(Box::new(yinhe::YinhePreview::new_with_pool(
             layout,
             sample_rate,
             interpolation,
+            pool,
         )))
     }
 

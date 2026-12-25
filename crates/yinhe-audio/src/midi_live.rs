@@ -83,8 +83,8 @@ struct LiveMidiEngine {
 }
 
 impl LiveMidiEngine {
-    fn new(sample_rate: u32, interpolation: u32) -> Self {
-        let mut synth = CpuSynth::new(sample_rate);
+    fn new(sample_rate: u32, interpolation: u32, pool: Option<Arc<rayon::ThreadPool>>) -> Self {
+        let mut synth = CpuSynth::new_with_pool(sample_rate, pool);
         synth.set_interpolation(interpolation);
         Self {
             synth,
@@ -594,7 +594,11 @@ impl AudioEngine {
         };
         let state = self.live_midi_initial_state(target);
         let drum = self.is_live_drum_channel(target.channel);
-        let mut engine = LiveMidiEngine::new(self.sample_rate, self.synth.interpolation.code());
+        let mut engine = LiveMidiEngine::new(
+            self.sample_rate,
+            self.synth.interpolation.code(),
+            self.synth.render_pool.clone(),
+        );
         engine.set_max_voices(self.synth.max_voices);
         engine.set_key_voice_limit(self.synth.cpu_synth.key_voice_limit());
         engine.configure(key_map, params, &state, target.channel, drum);

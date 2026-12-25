@@ -133,4 +133,11 @@ fn main() {
     drop(s2);
     drop(s3);
     snapshot("after_drop_2_3");
+
+    // 共享池路径：主引擎的多个 CpuSynth 传入同一个 Arc<ThreadPool>，不新增线程。
+    let shared = yinhe_audio::synth::build_render_pool();
+    snapshot("after_build_shared_pool");
+    let _s4 = CpuSynth::new_with_pool(48_000, shared.clone());
+    let _s5 = CpuSynth::new_with_pool(48_000, shared);
+    snapshot("after_two_shared_pool_synths");
 }

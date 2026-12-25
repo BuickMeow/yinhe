@@ -134,7 +134,7 @@ impl VoiceLifetimeStats {
 /// 渲染并行线程数：macOS 取**性能核（P 核）数**——实测 M 系列 10 核
 /// (4P+6E) 下 4 线程比 10 线程快 15~25%（E 核分片成为长尾），6~10 线程
 /// 反而不如 4；其余平台用逻辑核数（不区分大小核，避免误伤全 P 核机器）。
-fn render_thread_count() -> usize {
+pub fn render_thread_count() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
         #[cfg(target_os = "macos")]
@@ -217,9 +217,10 @@ pub struct CpuSynth {
     channel_cc_defaults: Vec<Vec<(u8, u8)>>,
     /// 每 dense 通道的 keyswitch 键区间（`sw_lokey..sw_hikey`），加载时缓存。
     sw_ranges: Vec<Vec<(u8, u8)>>,
-    /// CpuSynth 专用 rayon 池（线程数 = 性能核数，见 `render_thread_count`）。
-    /// 专用池不影响其他 rayon 使用者；构建失败（资源不足）为 None，回退全局池。
-    par_pool: Option<rayon::ThreadPool>,
+    /// CpuSynth 使用的 rayon 池（默认线程数 = 性能核数，见 `render_thread_count`）。
+    /// 可通过 [`Self::new_with_pool`] 注入共享池，避免每个实例各建一份线程池；
+    /// 构建失败（资源不足）为 None，回退全局 rayon 池。
+    par_pool: Option<Arc<rayon::ThreadPool>>,
     /// 每轨 SF2 效果器（合唱/混响）；发送为 0 时不创建。
     fx: Vec<Option<Box<TrackFx>>>,
     /// 每轨效果尾音剩余帧数（发送停止后继续处理 4 秒）。
@@ -232,8 +233,23 @@ pub struct CpuSynth {
     voice_stats: VoiceStats,
 }
 
+/// 创建一个标准渲染线程池（线程数 = 性能核数）。构建失败返回 None（回退全局池）。
+pub fn build_render_pool() -> Option<Arc<rayon::ThreadPool>> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(render_thread_count())
+        .thread_name(|i| format!("yinhe-synth-{i}"))
+        .build()
+        .ok()
+        .map(Arc::new)
+}
+
 impl CpuSynth {
     pub fn new(sample_rate: u32) -> Self {
+        Self::new_with_pool(sample_rate, None)
+    }
+
+    /// 使用指定共享渲染池创建实例；`None` 时自建一个标准池（旧行为）。
+    pub fn new_with_pool(sample_rate: u32, pool: Option<Arc<rayon::ThreadPool>>) -> Self {
         Self {
             sample_rate,
             interpolation: 0,
@@ -263,11 +279,7 @@ impl CpuSynth {
             seq_counters: vec![0; MAX_CHANNELS * 128],
             channel_cc_defaults: vec![Vec::new(); MAX_CHANNELS],
             sw_ranges: vec![Vec::new(); MAX_CHANNELS],
-            par_pool: rayon::ThreadPoolBuilder::new()
-                .num_threads(render_thread_count())
-                .thread_name(|i| format!("yinhe-synth-{i}"))
-                .build()
-                .ok(),
+            par_pool: pool.or_else(build_render_pool),
             fx: Vec::new(),
             fx_tail: Vec::new(),
             fx_zero: Vec::new(),

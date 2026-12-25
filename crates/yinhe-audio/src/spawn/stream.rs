@@ -19,10 +19,11 @@ pub(crate) fn init_engine(
     let engine = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut engine = crate::engine::AudioEngine::new(sample_rate, layout);
         engine.set_interpolation(interpolation);
-        let preview = crate::preview_engine::PreviewEngine::new(
+        let preview = crate::preview_engine::PreviewEngine::new_with_pool(
             &engine.channel_layout,
             engine.sample_rate,
             interpolation.code(),
+            engine.render_pool(),
         );
         engine.set_preview_engine(preview);
         engine

@@ -55,8 +55,18 @@ struct Voice {
 }
 
 impl YinhePreview {
+    #[cfg(test)]
     pub(crate) fn new(layout: &ChannelLayout, sample_rate: u32, interpolation: u32) -> Self {
-        let mut synth = CpuSynth::new(sample_rate);
+        Self::new_with_pool(layout, sample_rate, interpolation, None)
+    }
+
+    pub(crate) fn new_with_pool(
+        layout: &ChannelLayout,
+        sample_rate: u32,
+        interpolation: u32,
+        pool: Option<std::sync::Arc<rayon::ThreadPool>>,
+    ) -> Self {
+        let mut synth = CpuSynth::new_with_pool(sample_rate, pool);
         synth.set_interpolation(interpolation);
         let buffers = (0..layout.compacted_channels() as usize)
             .map(|_| ChannelBuffers {

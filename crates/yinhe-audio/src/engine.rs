@@ -28,6 +28,9 @@ pub const MAX_ENGINE_BLOCK_FRAMES: usize = 4096;
 pub(crate) struct SynthState {
     /// yinhe-synth CPU 合成器（引擎构造时即创建）。
     pub(crate) cpu_synth: yinhe_synth::CpuSynth,
+    /// 本引擎内各合成器实例（主/预览/实时直通）共享的 rayon 渲染池。
+    /// 后台离线导出等独立生命周期实例可注入自己的池，避免互相抢核。
+    pub(crate) render_pool: Option<Arc<rayon::ThreadPool>>,
     /// 采样插值方式（CpuSynth 创建/更新时应用）。
     pub(crate) interpolation: Interpolation,
     /// 忽略力度 ≤ 该值的音符（0 = 不忽略）。
@@ -237,6 +240,11 @@ impl AudioEngine {
 }
 
 impl AudioEngine {
+    /// 本引擎各合成器实例共享的渲染线程池（供预览/实时直通实例注入）。
+    pub(crate) fn render_pool(&self) -> Option<Arc<rayon::ThreadPool>> {
+        self.synth.render_pool.clone()
+    }
+
     pub(crate) fn new(sample_rate: u32, layout: ChannelLayout) -> Self {
         Self::with_parallelism(sample_rate, layout)
     }
@@ -248,15 +256,18 @@ impl AudioEngine {
             let compacted = layout.compacted_channels() as usize;
             let mut mixer = MixerGraph::new(ENGINE_BLOCK_FRAMES);
             mixer.resize(compacted, ENGINE_BLOCK_FRAMES, &[]);
+            let render_pool = yinhe_synth::build_render_pool();
             Self {
                 synth: SynthState {
                     cpu_synth: {
-                        let mut cs = yinhe_synth::CpuSynth::new(sample_rate);
+                        let mut cs =
+                            yinhe_synth::CpuSynth::new_with_pool(sample_rate, render_pool.clone());
                         cs.set_interpolation(Interpolation::Linear.code());
                         cs.set_key_voice_limit(Some(yinhe_types::DEFAULT_KEY_VOICE_LIMIT));
                         cs.set_max_voices(crate::DEFAULT_MAX_VOICES);
                         cs
                     },
+                    render_pool,
                     interpolation: Interpolation::Linear,
                     ignore_velocity: 1,
                     max_voices: crate::DEFAULT_MAX_VOICES,
