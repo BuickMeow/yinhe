@@ -162,6 +162,11 @@ fn main() {
                     {
                         required_features |= wgpu::Features::INDIRECT_FIRST_INSTANCE;
                     }
+                    // GPU Timestamp Query 用于真实测量渐进批次的 GPU 执行耗时，
+                    // 避免再用 UI 帧间隔猜测预算；设备不支持时能力检查返回无计时器。
+                    if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+                        required_features |= wgpu::Features::TIMESTAMP_QUERY;
+                    }
                     wgpu::DeviceDescriptor {
                         label: Some("egui wgpu device"),
                         required_features,

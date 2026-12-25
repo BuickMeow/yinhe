@@ -91,8 +91,12 @@ pub(crate) fn headless_device() -> Option<(Device, Queue)> {
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
     // cull 已改为 CPU 读回 args + 直接 draw_indexed（Adreno indirect
     // draw 失效），draw 路径不再需要 INDIRECT_FIRST_INSTANCE feature。
+    let mut required = adapter.features() & Features::INDIRECT_FIRST_INSTANCE;
+    if adapter.features().contains(Features::TIMESTAMP_QUERY) {
+        required |= Features::TIMESTAMP_QUERY;
+    }
     let desc = DeviceDescriptor {
-        required_features: adapter.features() & Features::INDIRECT_FIRST_INSTANCE,
+        required_features: required,
         ..Default::default()
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
@@ -4284,6 +4288,18 @@ fn progressive_raw_batches_match_single_dispatch_pixels() {
             .any(|(p, _)| *p == ProgressivePhase::SelectedOnly),
         "存在选中轨道时必须补一遍选中批次"
     );
+    if renderer.supports_gpu_timestamps() {
+        device
+            .poll(PollType::wait_indefinitely())
+            .expect("poll GPU timestamp readback");
+        let timing = renderer
+            .take_gpu_timing()
+            .expect("设备支持 TIMESTAMP_QUERY 时应能读回批次 GPU 耗时");
+        assert_eq!(timing.chunks, 1, "第一笔渐进批次为 1 chunk");
+        assert!(timing.total_ms > 0.0, "GPU 批次总耗时应为正: {timing:?}");
+        assert!(timing.compute_ms <= timing.total_ms + 0.01);
+        assert!(timing.render_ms <= timing.total_ms + 0.01);
+    }
     // 空 segments 且 finish=false 直接成功；空 segments 且 finish=true 只画 ghost。
     assert!(renderer.render_progressive_batch_raw(&view_prog, pw, ph, &uniforms, &[], false));
 

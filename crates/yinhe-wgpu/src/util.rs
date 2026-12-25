@@ -71,6 +71,23 @@ pub(super) fn begin_pianoroll_pass_clear<'a>(
     height: u32,
     clear: bool,
 ) -> RenderPass<'a> {
+    begin_pianoroll_pass_clear_ts(
+        encoder, target, pipeline, bind_group, width, height, clear, None,
+    )
+}
+
+/// 同 `begin_pianoroll_pass_clear`，可选写入 RenderPass 时间戳。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn begin_pianoroll_pass_clear_ts<'a>(
+    encoder: &'a mut CommandEncoder,
+    target: &'a TextureView,
+    pipeline: &'a RenderPipeline,
+    bind_group: &'a BindGroup,
+    width: u32,
+    height: u32,
+    clear: bool,
+    timestamp_writes: Option<RenderPassTimestampWrites<'a>>,
+) -> RenderPass<'a> {
     let load = if clear {
         LoadOp::Clear(Color {
             r: 0.0,
@@ -93,6 +110,7 @@ pub(super) fn begin_pianoroll_pass_clear<'a>(
             },
         })],
         depth_stencil_attachment: None,
+        timestamp_writes,
         ..Default::default()
     });
     pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);

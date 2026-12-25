@@ -21,6 +21,7 @@ use crate::automation::{
     VelocityRequest, VelocitySnapshot, VelocitySummaryManager, VelocityViewWindow,
 };
 use crate::cull::{CullState, KeyChunkRange, ProgressiveLayer, ProgressivePhase, ProgressiveWork};
+use crate::gpu_timer::{GpuPassTimer, GpuPassTiming, TS_RENDER_BEGIN, TS_RENDER_END};
 use crate::layer::{AnyLayer, LayerKind};
 use crate::pipeline::RenderPipelineState;
 use crate::resource::TrackedBuffer;
@@ -113,6 +114,8 @@ pub struct InstanceRenderer {
     cached_exclude: Option<Vec<[u32; 2]>>,
     layers: Vec<AnyLayer>,
     pub(crate) cull: CullState,
+    /// 渐进批次 GPU 时间戳计时器（设备支持 TIMESTAMP_QUERY 时启用）。
+    gpu_timer: Option<GpuPassTimer>,
     /// 最近一帧 PR 音符走的层：`Some(block_ticks)` = LOD 摘要档，
     /// `None` = 原始音符层（供状态栏显示当前 LOD 档位）。
     last_lod_block: Option<u32>,
@@ -229,6 +232,7 @@ impl InstanceRenderer {
                 cull.all_bind_group_layout(),
             );
             cull.set_uniform_buffer(render.uniform_buffer.inner());
+            let gpu_timer = GpuPassTimer::new(&device, &queue);
 
             Self {
                 device,
@@ -242,6 +246,7 @@ impl InstanceRenderer {
                 cached_exclude: None,
                 layers: Vec::new(),
                 cull,
+                gpu_timer,
                 last_lod_block: None,
                 lod_enabled: true,
                 note_label_atlas_ready: false,
@@ -1281,6 +1286,16 @@ impl InstanceRenderer {
         )
     }
 
+    /// 设备是否支持 GPU Timestamp Query（用于渐进批次真实耗时测量）。
+    pub fn supports_gpu_timestamps(&self) -> bool {
+        self.gpu_timer.is_some()
+    }
+
+    /// 非阻塞取回上一笔已完成的渐进批次 GPU 耗时（调用方需先 poll 设备）。
+    pub fn take_gpu_timing(&mut self) -> Option<GpuPassTiming> {
+        self.gpu_timer.as_mut()?.take_timing()
+    }
+
     /// 渐进分批绘制通用入口：指定摘要/原始层、选中阶段与是否收尾。
     /// 目标保留已有内容（LoadOp::Load），收尾时追加 ghost Note 层。
     #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
@@ -1305,6 +1320,16 @@ impl InstanceRenderer {
             return false;
         }
         let has_work = !segments.is_empty();
+        let segment_chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
+        // 仅对含 compute cull 的真实批次记录时间戳；空 segments 的收尾 pass
+        // 只画 ghost，不参与预算反馈。
+        let query = if has_work {
+            self.gpu_timer
+                .as_mut()
+                .and_then(|timer| timer.start(segment_chunks))
+        } else {
+            None
+        };
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
@@ -1315,8 +1340,12 @@ impl InstanceRenderer {
                 layer,
                 segments,
                 uniforms,
+                query.as_ref(),
             );
             if !dispatched {
+                if let Some(timer) = self.gpu_timer.as_mut() {
+                    timer.cancel_recording();
+                }
                 return false;
             }
             self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
@@ -1325,7 +1354,12 @@ impl InstanceRenderer {
         let mut calls = 0u32;
         let mut entries = 0u32;
         if has_work {
-            let mut pass = crate::util::begin_pianoroll_pass_clear(
+            let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+                end_of_pass_write_index: None,
+            });
+            let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                 &mut enc,
                 target,
                 &self.render.pipeline,
@@ -1333,6 +1367,7 @@ impl InstanceRenderer {
                 width,
                 height,
                 false,
+                notes_ts,
             );
             let (c, e) = self.cull.draw_progressive_batch_indirect(
                 &mut pass,
@@ -1347,8 +1382,12 @@ impl InstanceRenderer {
             entries += e;
             drop(pass);
         }
-        if finish && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note) {
-            let mut pass = crate::util::begin_pianoroll_pass_clear(
+        if let Some(ghost) = finish
+            .then(|| self.layers.iter().rfind(|l| l.kind() == LayerKind::Note))
+            .flatten()
+        {
+            let ghost_ts: Option<RenderPassTimestampWrites<'_>> = None;
+            let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                 &mut enc,
                 target,
                 &self.render.pipeline,
@@ -1356,18 +1395,51 @@ impl InstanceRenderer {
                 width,
                 height,
                 false,
+                ghost_ts,
             );
             pass.set_pipeline(&self.render.note_direct_pipeline);
             let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
             calls += n;
             entries += n;
         }
+        if let Some(qs) = query.as_ref() {
+            // Apple Metal 的 RenderPass SBA 只可靠写入 pass 开始时间戳（endOfFragment
+            // 可能保持 0）；用紧随其后的空 render pass 开始时间戳作为整体收尾标记。
+            let end_ts = RenderPassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(TS_RENDER_END),
+                end_of_pass_write_index: None,
+            };
+            let _pass = enc.begin_render_pass(&RenderPassDescriptor {
+                label: Some("progressive_ts_marker"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: Some(end_ts),
+                ..Default::default()
+            });
+        }
+        if query.is_some()
+            && let Some(timer) = self.gpu_timer.as_ref()
+        {
+            timer.encode_resolve(&mut enc);
+        }
         self.queue.submit([enc.finish()]);
+        if query.is_some()
+            && let Some(timer) = self.gpu_timer.as_mut()
+        {
+            timer.after_submit();
+        }
         if has_work {
             self.cull.workspace().frame_submitted(&self.queue);
         }
-        // 分批补全期间不改变正在展示的 LOD 档位；完成（并交换前缓冲）后按本层
-        // 类型回写：原始层为 None，摘要层为对应块宽。
         if finish {
             self.last_lod_block = match layer {
                 ProgressiveLayer::Raw => None,

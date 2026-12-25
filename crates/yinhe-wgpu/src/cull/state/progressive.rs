@@ -91,6 +91,7 @@ impl CullState {
         layer: ProgressiveLayer,
         segments: &[KeyChunkRange],
         uniforms: &Uniforms,
+        timestamps: Option<&QuerySet>,
     ) -> bool {
         if !self.shared.use_indirect() {
             return false;
@@ -229,13 +230,18 @@ impl CullState {
         }
 
         let dispatch_args = self.shared.dispatch_args();
-        if bgs.iter().any(|(_, _, compact)| *compact) {
+        let has_prepass = bgs.iter().any(|(_, _, compact)| *compact);
+        if has_prepass {
             let Some(prepass) = self.prepass_pipeline.as_ref() else {
                 return false;
             };
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("progressive_cull_prepass"),
-                timestamp_writes: None,
+                timestamp_writes: timestamps.map(|qs| ComputePassTimestampWrites {
+                    query_set: qs,
+                    beginning_of_pass_write_index: Some(crate::gpu_timer::TS_COMPUTE_BEGIN),
+                    end_of_pass_write_index: None,
+                }),
             });
             pass.set_pipeline(prepass);
             for (key, bg, compact) in &bgs {
@@ -252,7 +258,15 @@ impl CullState {
         let compact_pipeline = self.compact_pipeline.as_ref();
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("progressive_cull"),
-            timestamp_writes: None,
+            timestamp_writes: timestamps.map(|qs| ComputePassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: if has_prepass {
+                    None
+                } else {
+                    Some(crate::gpu_timer::TS_COMPUTE_BEGIN)
+                },
+                end_of_pass_write_index: Some(crate::gpu_timer::TS_COMPUTE_END),
+            }),
         });
         for (key, bg, compact) in &bgs {
             let pipeline = if *compact {

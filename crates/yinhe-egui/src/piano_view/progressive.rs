@@ -414,6 +414,8 @@ pub(crate) struct ProgressiveState {
     target_generation: u64,
     prev_scene: Option<SceneKey>,
     last_frame_start: Option<Instant>,
+    /// 当前渲染器是否支持并启用了 GPU Timestamp Query。
+    gpu_timing_enabled: bool,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_frames: u32,
     diag_budget_sum: f64,
@@ -421,6 +423,7 @@ pub(crate) struct ProgressiveState {
     diag_last_gap_ms: f64,
     diag_last_submitted: u64,
     diag_last_observed_ms: f64,
+    diag_last_gpu_ms: Option<f64>,
     diag_last_waited: u32,
 }
 
@@ -434,12 +437,14 @@ impl Default for ProgressiveState {
             target_generation: 0,
             prev_scene: None,
             last_frame_start: None,
+            gpu_timing_enabled: false,
             diag_frames: 0,
             diag_budget_sum: 0.0,
             diag_budget_min: f64::INFINITY,
             diag_last_gap_ms: 0.0,
             diag_last_submitted: 0,
             diag_last_observed_ms: 0.0,
+            diag_last_gpu_ms: None,
             diag_last_waited: 0,
         }
     }
@@ -473,6 +478,12 @@ impl ProgressiveState {
             self.diag_last_gap_ms = gap.as_secs_f64() * 1000.0;
         }
         let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
+        self.gpu_timing_enabled = req.renderer.supports_gpu_timestamps();
+        if let Some(timing) = req.renderer.take_gpu_timing() {
+            self.diag_last_gpu_ms = Some(timing.total_ms);
+            self.budget
+                .on_gpu_batch_time(timing.chunks, timing.total_ms);
+        }
         self.finish_in_flight(frame_gap);
 
         if !req.renderer.supports_progressive_batches() {
@@ -682,8 +693,12 @@ impl ProgressiveState {
                 )
             })
             .unwrap_or((0, 0, "-".to_string(), "-".to_string(), false));
+        let gpu_ms = self
+            .diag_last_gpu_ms
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "-".to_string());
         eprintln!(
-            "[yin_perf][pr_sched] budget_avg={:.1} budget_min={:.1} target_batch_ms={:.2} submitted_chunks={} total_chunks={} remaining_chunks={} frame_gap_ms={:.2} observed_ms={:.2} waited_frames={} layer={} phase={} visible={}",
+            "[yin_perf][pr_sched] budget_avg={:.1} budget_min={:.1} target_batch_ms={:.2} submitted_chunks={} total_chunks={} remaining_chunks={} frame_gap_ms={:.2} observed_ms={:.2} gpu_ms={} gpu_timed={} waited_frames={} layer={} phase={} visible={}",
             self.diag_budget_sum / f64::from(self.diag_frames),
             self.diag_budget_min,
             BudgetController::target_batch_ns() as f64 / 1_000_000.0,
@@ -692,6 +707,8 @@ impl ProgressiveState {
             remaining,
             self.diag_last_gap_ms,
             self.diag_last_observed_ms,
+            gpu_ms,
+            self.gpu_timing_enabled,
             self.diag_last_waited,
             layer,
             phase,
@@ -741,6 +758,7 @@ impl ProgressiveState {
         let gap_ns = frame_gap
             .map(|g| g.as_nanos().min(u64::MAX as u128) as u64)
             .unwrap_or(FRAME_BUDGET_NS);
+        let use_completion_feedback = !self.gpu_timing_enabled;
         let Some(f) = self.in_flight.as_mut() else {
             return;
         };
@@ -749,9 +767,12 @@ impl ProgressiveState {
         if !f.done.load(Ordering::Acquire) {
             if f.update_budget && f.chunks > 0 {
                 let chunks = f.chunks;
-                f.waited_frames = f.waited_frames.saturating_add(1);
+                let waited = f.waited_frames;
+                if use_completion_feedback {
+                    self.budget.on_batch_still_busy(chunks, waited);
+                }
+                f.waited_frames = waited.saturating_add(1);
                 self.diag_last_waited = f.waited_frames;
-                self.budget.on_batch_still_busy(chunks);
             }
             return;
         }
@@ -760,7 +781,7 @@ impl ProgressiveState {
         let waited_frames = f.waited_frames;
         self.diag_last_waited = waited_frames;
         self.in_flight = None;
-        if update && chunks > 0 {
+        if update && chunks > 0 && use_completion_feedback {
             self.budget
                 .on_batch_completed(chunks, gap_ns, waited_frames);
         }

@@ -44,11 +44,14 @@ impl BudgetController {
         self.chunk_budget
     }
 
-    /// 批次在下一帧检查时仍未完成：明确的 GPU 忙碌证据，按本批实际提交量
-    /// 减半；同一在途批次的每一帧等待都会继续收缩，直到完成。
-    pub(super) fn on_batch_still_busy(&mut self, chunks: u64) {
+    /// 同一笔提交在下一帧检查时仍未完成：`waited_frames == 0` 表示首次发现，
+    /// 按本批实际提交量减半；同一提交后续等待帧不重复惩罚。
+    pub(super) fn on_batch_still_busy(&mut self, chunks: u64, waited_frames: u32) {
+        if waited_frames != 0 {
+            return;
+        }
         let submitted = chunks.max(1) as f64;
-        let next = (submitted * 0.5).min(self.chunk_budget * 0.5);
+        let next = submitted * 0.5;
         self.chunk_budget = next.clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
     }
 
@@ -58,7 +61,7 @@ impl BudgetController {
     /// `frame_gap` 超过 60Hz 预算时无法区分 GPU 还是 UI/空闲等待，只冻结增长。
     pub(super) fn on_batch_completed(
         &mut self,
-        _chunks: u64,
+        chunks: u64,
         frame_gap_ns: u64,
         waited_frames: u32,
     ) {
@@ -66,8 +69,31 @@ impl BudgetController {
             return;
         }
         if frame_gap_ns <= FRAME_BUDGET_NS {
-            self.chunk_budget =
-                (self.chunk_budget * 1.25).clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
+            // 只有实际提交量覆盖了当前预算时才放大；本次提交偏少（任务收尾）
+            // 不能代表更大的下一批也能装进帧预算。
+            let submitted = chunks.max(1) as f64;
+            let grown = self.chunk_budget.max(submitted * 1.25);
+            self.chunk_budget = grown.clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
+        }
+    }
+
+    /// 使用 GPU Timestamp Query 测得的真实 GPU 耗时更新预算。
+    ///
+    /// 不再受 UI 等待、空闲或 vsync 影响；超预算时按本批 chunks 反推吞吐。
+    pub(super) fn on_gpu_batch_time(&mut self, chunks: u64, gpu_ms: f64) {
+        if !gpu_ms.is_finite() || gpu_ms <= 0.0 {
+            return;
+        }
+        let target_ms = Self::target_batch_ns() as f64 / 1_000_000.0;
+        let submitted = chunks.max(1) as f64;
+        if gpu_ms <= target_ms {
+            let grown = self.chunk_budget.max(submitted * 1.25);
+            self.chunk_budget = grown.clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
+        } else {
+            let fit = submitted * (target_ms / gpu_ms);
+            self.chunk_budget = fit
+                .min(self.chunk_budget)
+                .clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
         }
     }
 
@@ -130,17 +156,27 @@ mod tests {
     }
 
     #[test]
-    fn only_unfinished_batches_shrink_and_hold_after_waiting() {
+    fn same_submission_only_penalized_once_and_next_batch_uses_submitted_work() {
         let mut c = BudgetController::default();
-        c.on_batch_still_busy(256);
+        // 第一笔提交连续等待 3 个 UI 帧：只在首次未完成时减半一次。
+        c.on_batch_still_busy(256, 0);
         assert_eq!(c.budget_chunks(), 128);
-        c.on_batch_still_busy(128);
-        assert_eq!(c.budget_chunks(), 64, "按本批实际 chunks 继续收缩");
-        c.on_batch_completed(64, FRAME_BUDGET_NS, 2);
-        assert_eq!(c.budget_chunks(), 64, "等待过的批次完成后不应立刻放大");
-        // 后续批次在预算内完成才逐步恢复。
+        c.on_batch_still_busy(256, 1);
+        c.on_batch_still_busy(256, 2);
+        assert_eq!(c.budget_chunks(), 128, "同一提交不得反复减半");
+        c.on_batch_completed(128, FRAME_BUDGET_NS, 3);
+        assert_eq!(c.budget_chunks(), 128, "等待过的批次完成后不应立刻放大");
+
+        // 下一笔提交再次未完成：才属于新的负反馈。
+        c.on_batch_still_busy(128, 0);
+        assert_eq!(c.budget_chunks(), 64);
+        c.on_batch_completed(64, FRAME_BUDGET_NS, 1);
+
+        // 预算内完成时按实际提交量增长；任务收尾的小批不会凭空放大预算。
         c.on_batch_completed(64, FRAME_BUDGET_NS, 0);
-        assert!(c.budget_chunks() > 64);
+        assert_eq!(c.budget_chunks(), 80);
+        c.on_batch_completed(8, FRAME_BUDGET_NS, 0);
+        assert_eq!(c.budget_chunks(), 80, "小批完成不放大预算");
     }
 
     #[test]
@@ -158,5 +194,23 @@ mod tests {
             BudgetController::target_batch_ns(),
             FRAME_BUDGET_NS - PRESENT_RESERVE_NS
         );
+    }
+
+    #[test]
+    fn gpu_timestamp_feedback_is_independent_of_ui_gap() {
+        let mut c = BudgetController::default();
+        let target_ms = BudgetController::target_batch_ns() as f64 / 1_000_000.0;
+        // 真实 GPU 只花 2ms：即使 UI 帧间隔很长也不该收缩，预算应增长。
+        c.on_gpu_batch_time(256, 2.0);
+        assert!(c.budget_chunks() > 256);
+        // 真实 GPU 超预算：按实测耗时比例收缩。
+        let before = c.chunk_budget();
+        c.on_gpu_batch_time(320, target_ms * 2.0);
+        assert!((c.chunk_budget() - before * 0.5).abs() < 1.0);
+        // 非法/零耗时忽略，不破坏预算。
+        let hold = c.chunk_budget();
+        c.on_gpu_batch_time(100, 0.0);
+        c.on_gpu_batch_time(100, f64::NAN);
+        assert_eq!(c.chunk_budget(), hold);
     }
 }
