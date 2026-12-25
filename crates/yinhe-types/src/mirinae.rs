@@ -32,6 +32,83 @@ impl RegionId {
 /// 旧工程重开必须按原版本结果生成或明确迁移。
 pub const MIRINAE_GENERATOR_VERSION: u16 = 1;
 
+/// 非破坏性网格对齐方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegionGridAlign {
+    /// 对齐全局固定 tick 网格（`k * step_ticks`）。
+    #[default]
+    Grid,
+    /// 每行扫描区间从各自起点开始按 `step_ticks` 切分。
+    RowStart,
+}
+
+/// 区域生成音符时施加的非破坏性网格切割参数。
+///
+/// 网格只影响生成结果，不修改轮廓几何；调整或关闭网格可随时恢复。
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RegionGrid {
+    /// 每格长度（tick），必须 >= 1。
+    pub step_ticks: u32,
+    #[serde(default)]
+    pub align: RegionGridAlign,
+    /// 占空比（0..=1）：每格实际发声长度占格宽比例；1 表示整格对齐切分。
+    pub gate: f32,
+}
+
+impl RegionGrid {
+    pub fn new(step_ticks: u32, align: RegionGridAlign, gate: f32) -> Self {
+        Self {
+            step_ticks: step_ticks.max(1),
+            align,
+            gate: if gate.is_finite() {
+                gate.clamp(0.05, 1.0)
+            } else {
+                1.0
+            },
+        }
+    }
+
+    fn duty(self) -> f64 {
+        if self.gate.is_finite() {
+            f64::from(self.gate.clamp(0.05, 1.0))
+        } else {
+            1.0
+        }
+    }
+}
+
+/// 区域力度渐变：生成音符时按采样点计算起音力度（不改写几何）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum VelocityGradient {
+    /// 固定力度（使用 `MirinaeRegion::velocity`）。
+    #[default]
+    Fixed,
+    /// 二维空间线性渐变：从 (start_tick, start_key) 到 (end_tick, end_key)
+    /// 投影采样，坐标随区域几何一起移动/翻转。
+    Linear {
+        start_velocity: u8,
+        end_velocity: u8,
+        start_tick: f64,
+        start_key: f64,
+        end_tick: f64,
+        end_key: f64,
+    },
+    /// 行内相对渐变：每个扫描区间从左边界到右边界采样。
+    Row {
+        start_velocity: u8,
+        end_velocity: u8,
+    },
+}
+
+/// 区域生成出的音符槽位（含按渐变计算的起音力度）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionNote {
+    pub key: u8,
+    pub start_tick: u32,
+    pub end_tick: u32,
+    pub velocity: u8,
+}
+
 /// 永久 MIRINAE 区域对象。
 ///
 /// 未栅格化时它是工程中的权威数据；播放、导出、渲染按需调用
@@ -49,6 +126,12 @@ pub struct MirinaeRegion {
     pub velocity: u8,
     /// 生成规则版本，避免算法升级改变旧工程音符。
     pub generator_version: u16,
+    /// 可选的非破坏性网格切割参数；None = 保持原扫描区间。
+    #[serde(default)]
+    pub grid: Option<RegionGrid>,
+    /// 力度渐变；默认固定力度，旧工程与旧剪贴板数据自动回退。
+    #[serde(default)]
+    pub velocity_gradient: VelocityGradient,
 }
 
 impl MirinaeRegion {
@@ -60,6 +143,8 @@ impl MirinaeRegion {
             links: Vec::new(),
             velocity: velocity.clamp(1, 127),
             generator_version: MIRINAE_GENERATOR_VERSION,
+            grid: None,
+            velocity_gradient: VelocityGradient::Fixed,
         }
     }
 
@@ -67,12 +152,25 @@ impl MirinaeRegion {
         self.generator_version == MIRINAE_GENERATOR_VERSION
     }
 
-    /// 整体平移区域几何（联动偏移保持不变）。
+    /// 整体平移区域几何与线性渐变坐标（联动偏移保持不变）。
     pub fn translate(&mut self, dtick: f64, dkey: f64) {
         self.geometry.translate(dtick, dkey);
+        if let VelocityGradient::Linear {
+            start_tick,
+            end_tick,
+            start_key,
+            end_key,
+            ..
+        } = &mut self.velocity_gradient
+        {
+            *start_tick += dtick;
+            *end_tick += dtick;
+            *start_key += dkey;
+            *end_key += dkey;
+        }
     }
 
-    /// 时间轴镜像：几何 tick 取反，联动控制点偏移的 tick 分量同步取反。
+    /// 时间轴镜像：几何/联动/渐变坐标同步镜像；行内渐变方向随镜像反转。
     pub fn mirror_time_axis(&mut self, axis: f64) {
         self.geometry.mirror_time_axis(axis);
         for link in &mut self.links {
@@ -80,9 +178,31 @@ impl MirinaeRegion {
                 off.0 = -off.0;
             }
         }
+        match &mut self.velocity_gradient {
+            VelocityGradient::Linear {
+                start_velocity,
+                end_velocity,
+                start_tick,
+                end_tick,
+                ..
+            } => {
+                let ns = axis - *end_tick;
+                let ne = axis - *start_tick;
+                std::mem::swap(start_velocity, end_velocity);
+                *start_tick = ns;
+                *end_tick = ne;
+            }
+            VelocityGradient::Row {
+                start_velocity,
+                end_velocity,
+            } => {
+                std::mem::swap(start_velocity, end_velocity);
+            }
+            VelocityGradient::Fixed => {}
+        }
     }
 
-    /// 音高轴镜像：几何 key 取反，联动控制点偏移的 key 分量同步取反。
+    /// 音高轴镜像：几何/联动/渐变坐标同步镜像。
     pub fn mirror_key_axis(&mut self, axis: f64) {
         self.geometry.mirror_key_axis(axis);
         for link in &mut self.links {
@@ -90,18 +210,236 @@ impl MirinaeRegion {
                 off.1 = -off.1;
             }
         }
+        if let VelocityGradient::Linear {
+            start_velocity,
+            end_velocity,
+            start_key,
+            end_key,
+            ..
+        } = &mut self.velocity_gradient
+        {
+            let nk = axis - *end_key;
+            let ek = axis - *start_key;
+            std::mem::swap(start_velocity, end_velocity);
+            *start_key = nk;
+            *end_key = ek;
+        }
     }
 
-    /// 展开当前区域的音符区间 `(key, start_tick, end_tick)`。
+    /// 采样某颗生成音符的起音力度。
+    ///
+    /// MIDI 每颗音符只有一个起音力度，因此渐变在音符起点采样，不自动切碎长音。
+    pub fn velocity_at_note(&self, start_tick: f64, key: f64, row_start: f64, row_end: f64) -> u8 {
+        let interpolate = |a: u8, b: u8, t: f64| -> u8 {
+            let t = t.clamp(0.0, 1.0);
+            let lo = f64::from(a.clamp(1, 127));
+            let hi = f64::from(b.clamp(1, 127));
+            (lo + (hi - lo) * t).round().clamp(1.0, 127.0) as u8
+        };
+        match &self.velocity_gradient {
+            VelocityGradient::Fixed => self.velocity.clamp(1, 127),
+            VelocityGradient::Linear {
+                start_velocity,
+                end_velocity,
+                start_tick: st,
+                start_key: sk,
+                end_tick: et,
+                end_key: ek,
+            } => {
+                let dx = *et - *st;
+                let dy = *ek - *sk;
+                let len2 = dx * dx + dy * dy;
+                if !len2.is_finite() || len2 <= 1e-12 {
+                    return (*start_velocity).clamp(1, 127);
+                }
+                let t = ((start_tick - *st) * dx + (key - *sk) * dy) / len2;
+                interpolate(*start_velocity, *end_velocity, t)
+            }
+            VelocityGradient::Row {
+                start_velocity,
+                end_velocity,
+            } => {
+                let span = row_end - row_start;
+                let t = if span > 1e-9 {
+                    (start_tick - row_start) / span
+                } else {
+                    0.0
+                };
+                interpolate(*start_velocity, *end_velocity, t)
+            }
+        }
+    }
+
+    fn base_slots_in_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
+        self.geometry.note_slots_in_range(ppq, key_lo, key_hi)
+    }
+
+    /// 应用非破坏性网格后展开槽位 `(key, start, end)`（不含力度）。
+    fn expanded_slots_in_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
+        let base = self.base_slots_in_range(ppq, key_lo, key_hi);
+        let Some(grid) = self.grid else {
+            return base;
+        };
+        if grid.step_ticks == 0 {
+            return base;
+        }
+        let step = u64::from(grid.step_ticks);
+        let duty = grid.duty();
+        let mut out = Vec::new();
+        for (key, start, end) in base {
+            if start >= end {
+                continue;
+            }
+            let e = u64::from(end);
+            match grid.align {
+                RegionGridAlign::Grid => {
+                    let s = u64::from(start);
+                    let mut cell = (s / step) * step;
+                    while cell < e {
+                        let next = cell.saturating_add(step);
+                        let lo = cell.max(s);
+                        let hi = next.min(e);
+                        push_duty_note(&mut out, key, lo, hi, duty);
+                        if next <= cell {
+                            break;
+                        }
+                        cell = next;
+                    }
+                }
+                RegionGridAlign::RowStart => {
+                    let mut pos = u64::from(start);
+                    while pos < e {
+                        let next = pos.saturating_add(step).min(e);
+                        push_duty_note(&mut out, key, pos, next, duty);
+                        if next <= pos {
+                            break;
+                        }
+                        pos = next;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 按当前网格与力度渐变生成音符槽位。
+    pub fn generated_notes_in_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<RegionNote> {
+        if !self.generator_is_current() {
+            return Vec::new();
+        }
+        let base = self.base_slots_in_range(ppq, key_lo, key_hi);
+        let mut out = Vec::new();
+        if let Some(grid) = self.grid.filter(|g| g.step_ticks > 0) {
+            let step = u64::from(grid.step_ticks);
+            let duty = grid.duty();
+            for &(key, start, end) in &base {
+                let e = u64::from(end);
+                match grid.align {
+                    RegionGridAlign::Grid => {
+                        let s = u64::from(start);
+                        let mut cell = (s / step) * step;
+                        while cell < e {
+                            let next = cell.saturating_add(step);
+                            let lo = cell.max(s);
+                            let hi = next.min(e);
+                            if let Some((ns, ne)) = duty_bounds(lo, hi, duty) {
+                                let velocity = self.velocity_at_note(
+                                    f64::from(ns),
+                                    f64::from(key),
+                                    f64::from(start),
+                                    f64::from(end),
+                                );
+                                out.push(RegionNote {
+                                    key,
+                                    start_tick: ns,
+                                    end_tick: ne,
+                                    velocity,
+                                });
+                            }
+                            if next <= cell {
+                                break;
+                            }
+                            cell = next;
+                        }
+                    }
+                    RegionGridAlign::RowStart => {
+                        let mut pos = u64::from(start);
+                        while pos < e {
+                            let next = pos.saturating_add(step).min(e);
+                            if let Some((ns, ne)) = duty_bounds(pos, next, duty) {
+                                let velocity = self.velocity_at_note(
+                                    f64::from(ns),
+                                    f64::from(key),
+                                    f64::from(start),
+                                    f64::from(end),
+                                );
+                                out.push(RegionNote {
+                                    key,
+                                    start_tick: ns,
+                                    end_tick: ne,
+                                    velocity,
+                                });
+                            }
+                            if next <= pos {
+                                break;
+                            }
+                            pos = next;
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+        for (key, start, end) in base {
+            let velocity = self.velocity_at_note(
+                f64::from(start),
+                f64::from(key),
+                f64::from(start),
+                f64::from(end),
+            );
+            out.push(RegionNote {
+                key,
+                start_tick: start,
+                end_tick: end,
+                velocity,
+            });
+        }
+        out
+    }
+
+    /// 全区域生成结果（含网格与力度渐变）。
+    pub fn generated_notes(&self, ppq: u32) -> Vec<RegionNote> {
+        self.generated_notes_in_range(ppq, 0, crate::MAX_KEY)
+    }
+
+    /// 只生成与指定音高键范围/时间窗口相交的音符（增量/视口按需生成）。
+    pub fn generated_notes_in_window(
+        &self,
+        ppq: u32,
+        key_lo: u8,
+        key_hi: u8,
+        tick_lo: u32,
+        tick_hi: u32,
+    ) -> Vec<RegionNote> {
+        if !self.generator_is_current() || key_lo > key_hi || tick_lo >= tick_hi {
+            return Vec::new();
+        }
+        self.generated_notes_in_range(ppq, key_lo, key_hi)
+            .into_iter()
+            .filter(|n| n.end_tick > tick_lo && n.start_tick < tick_hi)
+            .collect()
+    }
+
+    /// 展开当前区域的音符区间 `(key, start_tick, end_tick)`（含网格切割）。
     /// 生成版本不是当前版本时拒绝生成，避免用新算法悄悄改变旧工程结果。
     pub fn note_slots(&self, ppq: u32) -> Vec<(u8, u32, u32)> {
         if !self.generator_is_current() {
             return Vec::new();
         }
-        self.geometry.note_slots(ppq)
+        self.expanded_slots_in_range(ppq, 0, crate::MAX_KEY)
     }
 
-    /// 只展开与指定音高键范围/时间窗口相交的音符区间。
+    /// 只展开与指定音高键范围/时间窗口相交的音符区间（含网格切割）。
     pub fn note_slots_in_window(
         &self,
         ppq: u32,
@@ -110,19 +448,38 @@ impl MirinaeRegion {
         tick_lo: u32,
         tick_hi: u32,
     ) -> Vec<(u8, u32, u32)> {
-        if !self.generator_is_current() {
-            return Vec::new();
-        }
-        self.geometry
-            .note_slots_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi)
+        self.expanded_slots_in_range(ppq, key_lo, key_hi)
+            .into_iter()
+            .filter(|&(_, s, e)| e > tick_lo && s < tick_hi)
+            .collect()
     }
 
-    /// 只展开指定音高键范围的音符区间。
+    /// 只展开指定音高键范围的音符区间（含网格切割）。
     pub fn note_slots_in_key_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
         if !self.generator_is_current() {
             return Vec::new();
         }
-        self.geometry.note_slots_in_range(ppq, key_lo, key_hi)
+        self.expanded_slots_in_range(ppq, key_lo, key_hi)
+    }
+}
+
+fn duty_bounds(lo: u64, hi: u64, duty: f64) -> Option<(u32, u32)> {
+    if hi <= lo {
+        return None;
+    }
+    let span = hi - lo;
+    let len = ((span as f64) * duty).round().max(1.0) as u64;
+    let len = len.min(span);
+    let end = lo.saturating_add(len).min(u64::from(u32::MAX)).max(lo + 1);
+    if lo > u64::from(u32::MAX) || end <= lo {
+        return None;
+    }
+    Some((lo as u32, end as u32))
+}
+
+fn push_duty_note(out: &mut Vec<(u8, u32, u32)>, key: u8, lo: u64, hi: u64, duty: f64) {
+    if let Some((s, e)) = duty_bounds(lo, hi, duty) {
+        out.push((key, s, e));
     }
 }
 
@@ -156,5 +513,123 @@ mod tests {
     fn region_id_zero_is_unassigned() {
         assert!(!RegionId::UNASSIGNED.is_assigned());
         assert!(RegionId(1).is_assigned());
+    }
+
+    fn rect_region(start_tick: f64, end_tick: f64) -> Region {
+        Region {
+            contours: vec![crate::region::Contour {
+                anchors: vec![
+                    crate::region::Anchor::new(start_tick, 60.0),
+                    crate::region::Anchor::new(end_tick, 60.0),
+                    crate::region::Anchor::new(end_tick, 60.0),
+                    crate::region::Anchor::new(start_tick, 60.0),
+                ],
+                closed: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn non_destructive_grid_aligns_to_global_or_row_start_with_duty() {
+        let mut region = MirinaeRegion::new(RegionId(1), 0, rect_region(15.0, 100.0), 100);
+        region.grid = Some(RegionGrid::new(30, RegionGridAlign::Grid, 1.0));
+        let grid_slots: Vec<_> = region
+            .note_slots(480)
+            .into_iter()
+            .map(|(_, s, e)| (s, e))
+            .collect();
+        assert_eq!(
+            grid_slots,
+            vec![(15, 30), (30, 60), (60, 90), (90, 100)],
+            "全局网格按 30 tick 边界切分"
+        );
+
+        region.grid = Some(RegionGrid::new(30, RegionGridAlign::RowStart, 0.5));
+        let row_slots: Vec<_> = region.note_slots(480);
+        // 行起点 15：格 [15,45]→[15,30]（50%），[45,75]→[45,60]，
+        // [75,100]→[75,88]（25 tick 打折 12.5 四舍五入 13 → 88）。
+        assert_eq!(row_slots, vec![(60, 15, 30), (60, 45, 60), (60, 75, 88)]);
+
+        // 非破坏性：关掉网格立即恢复单一长音。
+        region.grid = None;
+        assert_eq!(region.note_slots(480), vec![(60, 15, 100)]);
+    }
+
+    #[test]
+    fn velocity_gradient_samples_linear_and_row_spatially() {
+        let mut region = MirinaeRegion::new(RegionId(1), 0, rect_region(0.0, 100.0), 50);
+        region.velocity_gradient = VelocityGradient::Linear {
+            start_velocity: 32,
+            end_velocity: 127,
+            start_tick: 0.0,
+            start_key: 60.0,
+            end_tick: 100.0,
+            end_key: 60.0,
+        };
+        let fixed = region.generated_notes(480);
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].velocity, 32, "普通空间渐变在音符起点采样");
+
+        region.grid = Some(RegionGrid::new(50, RegionGridAlign::RowStart, 1.0));
+        let notes = region.generated_notes(480);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].start_tick, 0);
+        assert_eq!(notes[0].velocity, 32);
+        assert_eq!(notes[1].start_tick, 50);
+        assert_eq!(
+            notes[1].velocity, 80,
+            "tick 50 位于渐变中点附近 (32+127)/2≈80"
+        );
+
+        region.velocity_gradient = VelocityGradient::Row {
+            start_velocity: 32,
+            end_velocity: 127,
+        };
+        region.grid = Some(RegionGrid::new(25, RegionGridAlign::RowStart, 1.0));
+        let row_notes = region.generated_notes(480);
+        assert_eq!(row_notes.len(), 4);
+        let velocities: Vec<u8> = row_notes.iter().map(|n| n.velocity).collect();
+        assert!(velocities.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(velocities[0], 32);
+        assert!(velocities[3] > velocities[1]);
+    }
+
+    #[test]
+    fn window_generation_matches_full_filter_and_transform_keeps_gradient_attached() {
+        let mut region = MirinaeRegion::new(RegionId(1), 0, rect_region(0.0, 120.0), 100);
+        region.grid = Some(RegionGrid::new(30, RegionGridAlign::Grid, 0.5));
+        region.velocity_gradient = VelocityGradient::Linear {
+            start_velocity: 40,
+            end_velocity: 120,
+            start_tick: 0.0,
+            start_key: 60.0,
+            end_tick: 120.0,
+            end_key: 60.0,
+        };
+        let full = region.generated_notes(480);
+        let window = region.generated_notes_in_window(480, 60, 60, 30, 75);
+        let want: Vec<_> = full
+            .iter()
+            .copied()
+            .filter(|n| n.end_tick > 30 && n.start_tick < 75)
+            .collect();
+        assert_eq!(window, want);
+        // 平移区域后渐变坐标跟随，音符相对位置力度不变（行起点网格随区域平移）。
+        region.grid = Some(RegionGrid::new(30, RegionGridAlign::RowStart, 0.5));
+        let before = region.generated_notes(480);
+        region.translate(200.0, 0.0);
+        let moved = region.generated_notes(480);
+        assert_eq!(moved.len(), before.len());
+        for (a, b) in before.iter().zip(&moved) {
+            assert_eq!(a.velocity, b.velocity);
+            assert_eq!(b.start_tick, a.start_tick + 200);
+        }
+        // 时间镜像后渐变字段一起镜像：几何镜像位置上的力度保持不变。
+        let v_before = region.velocity_at_note(230.0, 60.0, 200.0, 320.0);
+        region.mirror_time_axis(520.0);
+        let v_after = region.velocity_at_note(290.0, 60.0, 200.0, 320.0);
+        assert_eq!(v_before, v_after);
+        let mirrored = region.generated_notes(480);
+        assert_eq!(mirrored.len(), before.len());
     }
 }

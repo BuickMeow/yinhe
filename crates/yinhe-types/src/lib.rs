@@ -48,7 +48,10 @@ pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
 pub use hash::*;
 pub use hidden_notes::{HiddenFilter, HiddenNotes, HiddenNotesBuilder};
 pub use metadata::{ChordEvent, KeySigEvent, LyricsEvent, MarkerEvent, ScaleType, from_midi_sf_mi};
-pub use mirinae::{MIRINAE_GENERATOR_VERSION, MirinaeRegion, RegionId};
+pub use mirinae::{
+    MIRINAE_GENERATOR_VERSION, MirinaeRegion, RegionGrid, RegionGridAlign, RegionId, RegionNote,
+    VelocityGradient,
+};
 pub use mixer_node::{
     ApChannelId, ApGroupId, AutomationOwner, ChannelId, ChannelSource, LogicalChannelId,
     RACK_COUNT, RackId, RackOutputMode, TRACK_LC_BASE,

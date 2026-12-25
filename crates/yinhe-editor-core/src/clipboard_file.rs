@@ -702,6 +702,15 @@ mod tests {
             Region::swept_line((50.0, 60.0), (150.0, 62.0), 120.0),
             77,
         );
+        region.grid = Some(yinhe_types::RegionGrid::new(
+            30,
+            yinhe_types::RegionGridAlign::RowStart,
+            0.5,
+        ));
+        region.velocity_gradient = yinhe_types::VelocityGradient::Row {
+            start_velocity: 32,
+            end_velocity: 127,
+        };
         region.mirror_time_axis(400.0);
         let clipboard = NotesClipboard::from_materialized_with_regions(
             vec![(note, 60)],

@@ -1691,12 +1691,12 @@ impl YinModel {
             .collect();
         let mut generated: Vec<Vec<Note>> = (0..KEY_COUNT).map(|_| Vec::new()).collect();
         for region in self.regions.values() {
-            for (key, start, end) in region.note_slots(ppq) {
-                generated[key as usize].push(Note {
+            for note in region.generated_notes(ppq) {
+                generated[note.key as usize].push(Note {
                     id: 0,
-                    start_tick: start,
-                    end_tick: end,
-                    velocity: region.velocity,
+                    start_tick: note.start_tick,
+                    end_tick: note.end_tick,
+                    velocity: note.velocity,
                     track: region.track,
                 });
             }
@@ -1725,6 +1725,38 @@ impl YinModel {
         self.region_max_end_tick = max_end;
         self.region_note_count = count;
         self.region_views_region_revision = self.region_revision;
+    }
+
+    /// 按视口/查询窗口增量生成区域音符（不重建全量派生桶）。
+    ///
+    /// 返回 `(track, RegionNote)`，只包含与 tick 窗口相交且轨道可见的区域；
+    /// 高密度网格下供预览/局部查询按需展开，语义与 `generated_notes` 完全一致。
+    pub fn region_notes_in_window(
+        &self,
+        tick_lo: u32,
+        tick_hi: u32,
+        key_lo: u8,
+        key_hi: u8,
+        track_visible: &[bool],
+    ) -> Vec<(u16, yinhe_types::RegionNote)> {
+        if tick_lo >= tick_hi || key_lo > key_hi {
+            return Vec::new();
+        }
+        let ppq = self.meta.ppq;
+        let mut out = Vec::new();
+        for region in self.regions.values() {
+            if !track_visible
+                .get(region.track as usize)
+                .copied()
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            for note in region.generated_notes_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi) {
+                out.push((region.track, note));
+            }
+        }
+        out
     }
 
     /// 增量同步区域派生桶：区域几何变更时重建；普通音符编辑不触碰它。

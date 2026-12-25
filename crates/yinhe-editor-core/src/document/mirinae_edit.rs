@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use yinhe_core::TrackKind;
-use yinhe_types::{EdgeLink, MirinaeRegion, Region, RegionId};
+use yinhe_types::{EdgeLink, MirinaeRegion, Region, RegionGrid, RegionId, VelocityGradient};
 
 use crate::history::{RegionDelta, UndoAction};
 
@@ -195,6 +195,89 @@ impl Document {
     }
 }
 
+/// 批量应用到选中区域的力度渐变预设。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionVelocityPreset {
+    /// 取消渐变，恢复固定力度（保留 region.velocity）。
+    Fixed,
+    /// 水平线性 32 → 127，按每个区域自身外接范围。
+    Linear,
+    /// 行内相对 32 → 127（每行扫描区间左→右）。
+    Row,
+}
+
+impl Document {
+    /// 批量设置选中区域的非破坏性网格参数（None = 关闭网格）。
+    pub fn set_selected_regions_grid(&mut self, grid: Option<RegionGrid>) -> Option<UndoAction> {
+        let ids = self.edit.selected.region_members().clone();
+        if ids.is_empty() {
+            return None;
+        }
+        let before = self.validate_region_targets(&ids)?;
+        let grid = grid.map(|g| RegionGrid::new(g.step_ticks, g.align, g.gate));
+        let mut changed_before = Vec::new();
+        let mut after = Vec::new();
+        for region in before {
+            let mut updated = region.clone();
+            updated.grid = grid;
+            if updated != region {
+                changed_before.push(region);
+                after.push(updated);
+            }
+        }
+        if after.is_empty() {
+            return None;
+        }
+        Some(self.apply_region_objects_delta(changed_before, after))
+    }
+
+    /// 批量设置选中区域的力度渐变预设。
+    pub fn apply_selected_regions_velocity_preset(
+        &mut self,
+        preset: RegionVelocityPreset,
+    ) -> Option<UndoAction> {
+        let ids = self.edit.selected.region_members().clone();
+        if ids.is_empty() {
+            return None;
+        }
+        let before = self.validate_region_targets(&ids)?;
+        let mut changed_before = Vec::new();
+        let mut after = Vec::new();
+        for region in before {
+            let mut updated = region.clone();
+            updated.velocity_gradient = match preset {
+                RegionVelocityPreset::Fixed => VelocityGradient::Fixed,
+                RegionVelocityPreset::Linear => {
+                    let Some((min_t, max_t, min_k, max_k)) = updated.geometry.rough_bounds() else {
+                        continue;
+                    };
+                    let mid_key = (min_k + max_k) * 0.5;
+                    VelocityGradient::Linear {
+                        start_velocity: 32,
+                        end_velocity: 127,
+                        start_tick: min_t,
+                        start_key: mid_key,
+                        end_tick: max_t,
+                        end_key: mid_key,
+                    }
+                }
+                RegionVelocityPreset::Row => VelocityGradient::Row {
+                    start_velocity: 32,
+                    end_velocity: 127,
+                },
+            };
+            if updated != region {
+                changed_before.push(region);
+                after.push(updated);
+            }
+        }
+        if after.is_empty() {
+            return None;
+        }
+        Some(self.apply_region_objects_delta(changed_before, after))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +453,56 @@ mod tests {
                 .collect(),
             closed: false,
         }
+    }
+
+    #[test]
+    fn batch_grid_and_velocity_presets_regenerate_views_in_one_undo() {
+        use yinhe_types::{Region, RegionGrid, RegionGridAlign, VelocityGradient};
+        let mut doc = doc_with_tracks();
+        doc.edit.track_locked = vec![false, false];
+        let (rid, _) = doc
+            .create_region(
+                0,
+                Region::swept_line((0.0, 60.0), (120.0, 62.0), 120.0),
+                Vec::new(),
+                90,
+            )
+            .unwrap();
+        let full_rows =
+            doc.data
+                .model
+                .region_notes_in_window(0, 1000, 0, yinhe_types::MAX_KEY, &[true, true]);
+        let row_count = full_rows.len();
+        assert!(row_count >= 2);
+        doc.edit.selected.set_region_members([rid]);
+        let before = doc.capture_snapshot();
+        let action = doc
+            .set_selected_regions_grid(Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)))
+            .expect("设置网格");
+        doc.push_undo(action, "grid", before);
+        let region = doc.region(rid).unwrap();
+        assert_eq!(region.grid.unwrap().step_ticks, 60);
+        let generated = region.generated_notes(doc.data.model.meta.ppq);
+        assert_eq!(generated.len(), row_count * 2, "每行 2 格");
+        assert!(generated.iter().all(|n| n.end_tick - n.start_tick == 30));
+
+        let action = doc
+            .apply_selected_regions_velocity_preset(RegionVelocityPreset::Row)
+            .expect("设置行内渐变");
+        doc.push_undo(action, "row", doc.capture_snapshot());
+        assert!(matches!(
+            doc.region(rid).unwrap().velocity_gradient,
+            VelocityGradient::Row { .. }
+        ));
+        let notes = doc.region(rid).unwrap().generated_notes(480);
+        let velocities: Vec<u8> = notes.iter().map(|n| n.velocity).collect();
+        assert!(velocities.windows(2).any(|w| w[0] < w[1]));
+
+        // 清除网格与渐变：一次撤销恢复。
+        let action = doc.set_selected_regions_grid(None).expect("清除网格");
+        doc.push_undo(action, "grid-off", doc.capture_snapshot());
+        assert!(doc.region(rid).unwrap().grid.is_none());
+        assert!(doc.undo());
+        assert!(doc.region(rid).unwrap().grid.is_some());
     }
 }

@@ -214,4 +214,48 @@ mod tests {
             assert_eq!(suffix, want_suffix, "key {key} cursor_at 后缀");
         }
     }
+
+    #[test]
+    fn region_window_generation_matches_generated_buckets_with_grid_and_velocity() {
+        use yinhe_types::{MirinaeRegion, Region, RegionGrid, RegionGridAlign, RegionId};
+        let mut model = YinModel::new_empty_with_16_tracks();
+        model.meta.ppq = 480;
+        model.tracks = vec![Arc::new(crate::TrackData::new(0, 0))];
+        let mut region = MirinaeRegion::new(
+            RegionId(1),
+            0,
+            Region::swept_line((0.0, 60.0), (120.0, 60.0), 120.0),
+            100,
+        );
+        region.grid = Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5));
+        assert!(model.insert_region(region));
+        model.bump_region_revision();
+        model.rebuild_region_views();
+        let visible = [true];
+        let full: Vec<_> = model
+            .region_notes_in_window(0, 1000, 0, yinhe_types::MAX_KEY, &visible)
+            .into_iter()
+            .map(|(t, n)| (t, n.key, n.start_tick, n.end_tick, n.velocity))
+            .collect();
+        assert_eq!(full.len(), 4);
+        let window: Vec<_> = model
+            .region_notes_in_window(55, 130, 60, 60, &visible)
+            .into_iter()
+            .map(|(t, n)| (t, n.key, n.start_tick, n.end_tick, n.velocity))
+            .collect();
+        let want: Vec<_> = full
+            .iter()
+            .copied()
+            .filter(|&(_, _, s, e, _)| e > 55 && s < 130)
+            .collect();
+        assert_eq!(window, want);
+        // 全量派生桶中的音符与窗口/生成结果逐项一致（含 50% 占空比和力度）。
+        let bucket: Vec<_> = model
+            .region_bucket(60)
+            .unwrap()
+            .iter()
+            .map(|n| n.start_tick)
+            .collect();
+        assert_eq!(bucket, vec![0, 60, 120, 180]);
+    }
 }

@@ -13,7 +13,9 @@ use yinhe_types::MirinaeRegion;
 use crate::codec::{deserialize_postcard, encode_versioned_section, serialize_postcard};
 use crate::error::YinError;
 
-const MIRINAE_SECTION_VERSION: u32 = 1;
+const MIRINAE_SECTION_VERSION: u32 = 2;
+/// v1：未包含网格与力度渐变字段的区域结构。
+const MIRINAE_SECTION_VERSION_LEGACY: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct MirinaePayload {
@@ -21,6 +23,39 @@ pub(crate) struct MirinaePayload {
     pub(crate) regions: Vec<MirinaeRegion>,
     /// 保存时分配器的下一个值；加载时仍会按最大 id 兜底推进。
     pub(crate) next_region_id: u32,
+}
+
+/// v1 旧区域记录（字段顺序必须与旧 `MirinaeRegion` 一致）。
+#[derive(Serialize, Deserialize)]
+struct LegacyMirinaeRegionV1 {
+    id: yinhe_types::RegionId,
+    track: u16,
+    geometry: yinhe_types::Region,
+    #[serde(default)]
+    links: Vec<yinhe_types::EdgeLink>,
+    velocity: u8,
+    generator_version: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LegacyMirinaePayloadV1 {
+    regions: Vec<LegacyMirinaeRegionV1>,
+    next_region_id: u32,
+}
+
+impl From<LegacyMirinaeRegionV1> for MirinaeRegion {
+    fn from(old: LegacyMirinaeRegionV1) -> Self {
+        Self {
+            id: old.id,
+            track: old.track,
+            geometry: old.geometry,
+            links: old.links,
+            velocity: old.velocity,
+            generator_version: old.generator_version,
+            grid: None,
+            velocity_gradient: yinhe_types::VelocityGradient::Fixed,
+        }
+    }
 }
 
 /// 编码区域段；无区域时返回 None。
@@ -53,13 +88,21 @@ pub(crate) fn decode_mirinae_section(section: &[u8]) -> Result<MirinaePayload, S
             .try_into()
             .map_err(|_| "区域段版本头无效".to_string())?,
     );
-    if version != MIRINAE_SECTION_VERSION {
+    if version != MIRINAE_SECTION_VERSION && version != MIRINAE_SECTION_VERSION_LEGACY {
         return Err(format!(
             "区域段版本 {version} 不受支持（当前 {MIRINAE_SECTION_VERSION}）"
         ));
     }
     let payload =
         zstd::decode_all(Cursor::new(&section[4..])).map_err(|e| format!("区域段解压失败: {e}"))?;
+    if version == MIRINAE_SECTION_VERSION_LEGACY {
+        let legacy = deserialize_postcard::<LegacyMirinaePayloadV1>(&payload)
+            .map_err(|e| format!("区域段解析失败: {e}"))?;
+        return Ok(MirinaePayload {
+            regions: legacy.regions.into_iter().map(Into::into).collect(),
+            next_region_id: legacy.next_region_id,
+        });
+    }
     deserialize_postcard::<MirinaePayload>(&payload).map_err(|e| format!("区域段解析失败: {e}"))
 }
 
@@ -132,6 +175,32 @@ mod tests {
     }
 
     #[test]
+    fn section_roundtrip_preserves_grid_and_velocity_gradient() {
+        let mut model = sample_model();
+        let r = model.region_mut(RegionId(7)).unwrap();
+        r.grid = Some(yinhe_types::RegionGrid::new(
+            60,
+            yinhe_types::RegionGridAlign::RowStart,
+            0.5,
+        ));
+        r.velocity_gradient = yinhe_types::VelocityGradient::Linear {
+            start_velocity: 32,
+            end_velocity: 127,
+            start_tick: 0.0,
+            start_key: 60.0,
+            end_tick: 480.0,
+            end_key: 64.0,
+        };
+        let grid = r.grid;
+        let gradient = r.velocity_gradient.clone();
+        let bytes = encode_mirinae_section(&model, 3).unwrap().unwrap();
+        let payload = decode_mirinae_section(&bytes).unwrap();
+        let loaded = &payload.regions[0];
+        assert_eq!(loaded.grid, grid);
+        assert_eq!(loaded.velocity_gradient, gradient);
+    }
+
+    #[test]
     fn empty_regions_write_no_section() {
         let model = YinModel::default();
         assert!(encode_mirinae_section(&model, 3).unwrap().is_none());
@@ -185,6 +254,38 @@ mod tests {
         assert!(!model.regions.contains_key(&RegionId(8)));
         assert!(!model.regions.contains_key(&RegionId(9)));
         assert_eq!(model.regions.len(), 1);
+    }
+
+    #[test]
+    fn legacy_v1_section_loads_with_fixed_velocity_and_no_grid() {
+        let geometry = Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+        let legacy = LegacyMirinaePayloadV1 {
+            regions: vec![LegacyMirinaeRegionV1 {
+                id: RegionId(4),
+                track: 1,
+                geometry: geometry.clone(),
+                links: Vec::new(),
+                velocity: 77,
+                generator_version: yinhe_types::MIRINAE_GENERATOR_VERSION,
+            }],
+            next_region_id: 8,
+        };
+        let raw = serialize_postcard(&legacy).unwrap();
+        let section =
+            crate::codec::encode_versioned_section(MIRINAE_SECTION_VERSION_LEGACY, &raw, 0)
+                .unwrap();
+        let payload = decode_mirinae_section(&section).expect("旧 v1 区域段应可读");
+        assert_eq!(payload.regions.len(), 1);
+        let region = &payload.regions[0];
+        assert_eq!(region.id, RegionId(4));
+        assert_eq!(region.velocity, 77);
+        assert!(region.grid.is_none());
+        assert_eq!(
+            region.velocity_gradient,
+            yinhe_types::VelocityGradient::Fixed
+        );
+        assert_eq!(region.geometry, geometry);
+        assert_eq!(payload.next_region_id, 8);
     }
 
     #[test]
