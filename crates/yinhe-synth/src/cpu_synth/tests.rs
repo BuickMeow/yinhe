@@ -346,7 +346,9 @@ fn lfo_grid_output_is_independent_of_block_size() {
 
     let render_with_block = |block: usize| -> (Vec<f32>, Vec<f32>) {
         let mut synth = CpuSynth::new(sr);
-        synth.load_dense_soundfonts(0, &[sfz.clone()]).unwrap();
+        synth
+            .load_dense_soundfonts(0, std::slice::from_ref(&sfz))
+            .unwrap();
         synth.send_event(SynthEvent::NoteOn {
             track: 0,
             sample: 0,
