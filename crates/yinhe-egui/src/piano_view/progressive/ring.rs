@@ -117,9 +117,9 @@ impl ProgressiveState {
         let mut chosen_chunks = base_chunks;
 
         // 运动方向预取：沿上一帧时间轴方向多补同样宽度的前进条带（受环余量
-        // 与帧预算约束），连续播放时下一帧几乎只需复用已预取内容。
+        // 与整帧共享预算余量约束），连续播放时下一帧几乎只需复用已预取内容。
         let exposed = chosen_plan.exposed_time_px;
-        if exposed > 0 {
+        if exposed > 0 && req.paint_budget.has_headroom() {
             let max_pf = self.ring.max_prefetch_px(req.uniforms, viewport);
             let want = exposed.min(max_pf);
             if want > 0
@@ -136,7 +136,8 @@ impl ProgressiveState {
         }
 
         // 提交条带绘制（若无需绘制则零 GPU 提交）。
-        if !chosen_plan.groups.is_empty() {
+        let submitted = !chosen_plan.groups.is_empty();
+        if submitted {
             let target = req.render_ctx.ring_view()?.clone();
             for (group, data) in chosen_plan.groups.iter().zip(chosen_data.iter()) {
                 let pieces: Vec<yinhe_wgpu::StripPiece> = group
@@ -165,6 +166,13 @@ impl ProgressiveState {
         }
 
         self.ring.commit_pan(chosen_plan);
+        if submitted {
+            // 与普通渐进批次走同一条在途/预算反馈：避免连续提交堆积，也让
+            // 环形增量耗时进入单画布与全应用共享预算（单块计时，多块回退
+            // 完成窗口反馈；同一提交只反馈一次）。
+            let gpu_timed = req.renderer.last_submit_gpu_timed();
+            self.watch_submit(req.render_ctx, chosen_chunks, chosen_chunks > 0, gpu_timed);
+        }
         self.diag_ring_groups = chosen_data.len();
         self.diag_ring_chunks = chosen_chunks;
         self.diag_ring_frames = self.diag_ring_frames.saturating_add(1);
