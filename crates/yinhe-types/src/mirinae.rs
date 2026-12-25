@@ -274,6 +274,25 @@ impl MirinaeRegion {
         self.geometry.note_slots_in_range(ppq, key_lo, key_hi)
     }
 
+    /// 该区域的几何包围盒是否可能覆盖请求音高键（O(轮廓锚点)，不扫线不生成音符）。
+    pub fn may_touch_key(&self, key: u8) -> bool {
+        self.may_touch_key_range(key, key)
+    }
+
+    /// 该区域的几何包围盒是否与 `[key_lo, key_hi]` 有交集。
+    pub fn may_touch_key_range(&self, key_lo: u8, key_hi: u8) -> bool {
+        if key_lo > key_hi {
+            return false;
+        }
+        let Some((_, _, min_k, max_k)) = self.geometry.rough_bounds() else {
+            return false;
+        };
+        if !min_k.is_finite() || !max_k.is_finite() {
+            return true;
+        }
+        max_k.ceil() >= f64::from(key_lo) && min_k.floor() <= f64::from(key_hi)
+    }
+
     /// 应用非破坏性网格后展开槽位 `(key, start, end)`（不含力度）。
     fn expanded_slots_in_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<(u8, u32, u32)> {
         let base = self.base_slots_in_range(ppq, key_lo, key_hi);
@@ -796,6 +815,16 @@ mod tests {
         assert_eq!(v_before, v_after);
         let mirrored = region.generated_notes(480);
         assert_eq!(mirrored.len(), before.len());
+    }
+
+    #[test]
+    fn key_bounds_skip_regions_outside_requested_pitch() {
+        let region = MirinaeRegion::new(RegionId(1), 0, rect_region(0.0, 100.0), 100);
+        assert!(region.may_touch_key(60));
+        assert!(!region.may_touch_key(59));
+        assert!(!region.may_touch_key(61));
+        assert!(region.may_touch_key_range(0, 60));
+        assert!(!region.may_touch_key_range(61, 127));
     }
 
     #[test]

@@ -39,11 +39,14 @@ impl NoteSource for YinModel {
         tick_end: u32,
         out: &mut Vec<Note>,
     ) {
-        if tick_end <= tick_start {
+        if tick_end <= tick_start || !NoteSource::has_region_notes(self, key) {
             return;
         }
         let ppq = self.meta.ppq;
         for region in self.regions.values() {
+            if !region.may_touch_key(key) {
+                continue;
+            }
             for note in region.generated_notes_in_window(ppq, key, key, tick_start, tick_end) {
                 push_region_note(out, region.track, note);
             }
@@ -52,11 +55,14 @@ impl NoteSource for YinModel {
     }
 
     fn collect_region_notes_start_range(&self, key: u8, lo: u32, hi: u32, out: &mut Vec<Note>) {
-        if hi <= lo {
+        if hi <= lo || !NoteSource::has_region_notes(self, key) {
             return;
         }
         let ppq = self.meta.ppq;
         for region in self.regions.values() {
+            if !region.may_touch_key(key) {
+                continue;
+            }
             for note in region.generated_notes_in_window(ppq, key, key, lo, hi) {
                 if note.start_tick >= lo && note.start_tick < hi {
                     push_region_note(out, region.track, note);
@@ -67,8 +73,14 @@ impl NoteSource for YinModel {
     }
 
     fn collect_region_notes(&self, key: u8, out: &mut Vec<Note>) {
+        if !NoteSource::has_region_notes(self, key) {
+            return;
+        }
         let ppq = self.meta.ppq;
         for region in self.regions.values() {
+            if !region.may_touch_key(key) {
+                continue;
+            }
             for note in region.generated_notes_in_range(ppq, key, key) {
                 push_region_note(out, region.track, note);
             }
@@ -77,15 +89,39 @@ impl NoteSource for YinModel {
     }
 
     fn region_note_count(&self, key: u8) -> usize {
+        if self.region_revision == self.region_stats_revision
+            && !self
+                .region_active_keys
+                .get(key as usize)
+                .copied()
+                .unwrap_or(false)
+        {
+            return 0;
+        }
         let ppq = self.meta.ppq;
         self.regions.values().fold(0usize, |acc, region| {
+            if !region.may_touch_key(key) {
+                return acc;
+            }
             acc.saturating_add(region.generated_note_count(ppq, key) as usize)
         })
     }
 
     fn region_notes_before(&self, key: u8, tick: u32) -> usize {
+        if self.region_revision == self.region_stats_revision
+            && !self
+                .region_active_keys
+                .get(key as usize)
+                .copied()
+                .unwrap_or(false)
+        {
+            return 0;
+        }
         let ppq = self.meta.ppq;
         self.regions.values().fold(0usize, |acc, region| {
+            if !region.may_touch_key(key) {
+                return acc;
+            }
             acc.saturating_add(region.generated_note_count_before(ppq, key, Some(tick)) as usize)
         })
     }

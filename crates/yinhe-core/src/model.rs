@@ -1733,6 +1733,9 @@ impl YinModel {
             {
                 continue;
             }
+            if !region.may_touch_key_range(key_lo, key_hi) {
+                continue;
+            }
             for note in region.generated_notes_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi) {
                 out.push((region.track, note));
             }
