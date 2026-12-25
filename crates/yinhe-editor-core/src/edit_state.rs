@@ -7,6 +7,7 @@ use crate::playback::PlaybackState;
 use crate::project_data::ProjectData;
 use crate::quantize::QuantizePreset;
 use crate::region::Region;
+use crate::region_draft::RegionDraft;
 use yinhe_types::EdgeLink;
 use yinhe_types::RegionId;
 
@@ -15,6 +16,14 @@ pub mod selection_ops;
 pub mod velocity_gate;
 
 pub use sel_rect::{ResizeSide, SelRectState};
+
+/// 明确的区域编辑状态（避免多个字段组合出僵死状态）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionEditorState {
+    Idle,
+    Drawing,
+    Editing(RegionId),
+}
 
 /// 锚点线（剪刀工具）：两个吸附后的 `(tick, key)` 锚点。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +146,8 @@ pub struct EditState {
     pub region_links: Vec<EdgeLink>,
     /// 当前激活的永久 RegionId；None 表示新草稿/未提交路径。
     pub region_id: Option<RegionId>,
+    /// 未闭合区域草稿及其局部撤销/重做历史（每文档独立）。
+    pub region_draft: Option<RegionDraft>,
     /// 剪刀工具待确认的锚点线（✓ 切割后清空）。
     pub scissors_line: Option<AnchorLine>,
     pub arr_sel_rect: Vec<(f64, f64, usize, usize)>,
@@ -217,6 +228,7 @@ impl Default for EditState {
             region: None,
             region_links: Vec::new(),
             region_id: None,
+            region_draft: None,
             scissors_line: None,
             arr_sel_rect: Vec::new(),
             chan_ar_sel: Vec::new(),
@@ -244,6 +256,26 @@ impl Default for EditState {
 }
 
 impl EditState {
+    /// 当前区域编辑状态。草稿存在即 Drawing；否则按激活永久对象判断。
+    pub fn region_editor_state(&self) -> RegionEditorState {
+        if self.region_draft.is_some() {
+            RegionEditorState::Drawing
+        } else if let Some(id) = self.region_id {
+            RegionEditorState::Editing(id)
+        } else {
+            RegionEditorState::Idle
+        }
+    }
+
+    /// 把草稿几何同步到 UI 工作副本（paint/preview 共用）。
+    pub fn sync_region_draft_working_copy(&mut self) {
+        if let Some(draft) = self.region_draft.as_ref() {
+            self.region = Some(draft.geometry().clone());
+            self.region_links = draft.links().to_vec();
+            self.region_id = None;
+        }
+    }
+
     /// 主音轨 = 选中音轨中索引最小者
     pub fn main_track(&self) -> Option<u16> {
         self.track_selected.iter().min().copied()

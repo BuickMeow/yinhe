@@ -1974,6 +1974,11 @@ fn run_pen_frame_event_ex(
 ) -> PenFrameResult {
     let mut ghosts = Vec::new();
     let mut event = None;
+    let draft_id = egui::Id::NULL.with("pen_test_region_draft");
+    let mut draft = ctx.data_mut(|d| {
+        d.get_temp::<Option<yinhe_editor_core::region_draft::RegionDraft>>(draft_id)
+            .unwrap_or(None)
+    });
     ctx.run_ui(raw, |ui| {
         ghosts = crate::piano_view::region_tool::frame(
             ui,
@@ -1983,6 +1988,7 @@ fn run_pen_frame_event_ex(
             region,
             region_links,
             active_region_id,
+            &mut draft,
             model,
             track_visible,
             track_locked,
@@ -1998,6 +2004,7 @@ fn run_pen_frame_event_ex(
     })
     .textures_delta
     .clear();
+    ctx.data_mut(|d| d.insert_temp(draft_id, draft));
     (ghosts, event)
 }
 
@@ -2206,6 +2213,7 @@ fn pen_quick_drag_emits_region_create_event() {
             track,
             geometry,
             links: event_links,
+            ..
         }) = event
         {
             assert_eq!(track, 0);
@@ -2248,7 +2256,8 @@ fn pen_active_region_drag_emits_region_update() {
     use yinhe_types::region_edit::quick_link;
     use yinhe_types::{MirinaeRegion, RegionId};
 
-    let geometry = yinhe_editor_core::region::Region::swept_line((0.0, 60.0), (480.0, 64.0), 120.0);
+    let geometry =
+        yinhe_editor_core::region::Region::swept_line((0.0, 100.0), (480.0, 104.0), 120.0);
     let links: Vec<_> = geometry
         .primary_contour()
         .and_then(quick_link)
@@ -2256,6 +2265,7 @@ fn pen_active_region_drag_emits_region_update() {
         .collect();
     let mut model = YinModel::default();
     model.meta.ppq = 480;
+    model.tracks = vec![std::sync::Arc::new(yinhe_core::TrackData::new(0, 0))];
     model.regions.insert(
         RegionId(1),
         MirinaeRegion::new(RegionId(1), 0, geometry.clone(), 100),
@@ -2268,9 +2278,10 @@ fn pen_active_region_drag_emits_region_update() {
     let mut region_links = links.clone();
     let mut active_id = Some(RegionId(1));
 
-    // 主线位于 (0,60)->(480,64)，屏幕坐标对应按键/像素网格。
-    let start = egui::pos2(240.0, 275.0);
-    let drag = egui::pos2(240.0, 300.0);
+    // 主线 (0,100)->(480,104)：中点像素约 (240,255)，向下拖捏弯。
+    let start = egui::pos2(240.0, 255.0);
+    let drag = egui::pos2(240.0, 285.0);
+    let mut got_update = false;
     for raw in [press_event(start), drag_event(drag), release_event(drag)] {
         let (_, event) = run_pen_frame_event(
             &ctx,
@@ -2287,12 +2298,14 @@ fn pen_active_region_drag_emits_region_update() {
             links: updated_links,
         }) = event
         {
+            got_update = true;
             assert_eq!(id, RegionId(1));
             assert_eq!(updated, region.clone().unwrap());
             assert_eq!(updated_links, region_links);
         }
     }
     assert_ne!(region.as_ref().unwrap(), &geometry, "拖动应改变工作副本");
+    assert!(got_update, "松手应发出 RegionUpdate");
 }
 
 /// 点击永久区域内部可重新激活；连续拖空白会提交新区域。
@@ -2305,6 +2318,7 @@ fn pen_click_activates_permanent_region_and_blank_drag_creates_next() {
         yinhe_editor_core::region::Region::swept_line((0.0, 100.0), (480.0, 104.0), 120.0);
     let mut model_owned = YinModel::default();
     model_owned.meta.ppq = 480;
+    model_owned.tracks = vec![std::sync::Arc::new(yinhe_core::TrackData::new(0, 0))];
     model_owned.regions.insert(
         RegionId(1),
         MirinaeRegion::new(RegionId(1), 0, geometry.clone(), 100),
@@ -2882,61 +2896,36 @@ fn pen_double_click_segment_inserts_anchor_and_splits_link() {
     assert_eq!(region.as_ref().unwrap().contours[0].anchors.len(), 6);
 }
 
-/// 点击已有区域内部不覆盖草稿；拖动内部整体移动区域。
+/// 激活区域后内部单击不改变几何；拖动内部整体移动区域。
 #[test]
 fn pen_click_inside_keeps_draft_and_drag_moves_region() {
+    use yinhe_types::{MirinaeRegion, RegionId};
+    let geometry =
+        yinhe_editor_core::region::Region::swept_line((0.0, 100.0), (480.0, 104.0), 480.0);
+    let mut model_owned = yinhe_core::YinModel::default();
+    model_owned.meta.ppq = 480;
+    model_owned.tracks = vec![std::sync::Arc::new(yinhe_core::TrackData::new(0, 0))];
+    model_owned.regions.insert(
+        RegionId(1),
+        MirinaeRegion::new(RegionId(1), 0, geometry.clone(), 100),
+    );
+    let model = Some(&model_owned);
     let ctx = egui::Context::default();
     let mut view = test_view();
     view.viewport_h = 600.0;
-    let mut region = None;
-    let mut region_links: Vec<yinhe_editor_core::region_edit::EdgeLink> = Vec::new();
-    let mut active_region_id = None;
-    let model = None;
-    for raw in [
-        press_event(egui::pos2(240.0, 295.0)),
-        drag_event(egui::pos2(480.0, 255.0)),
-        release_event(egui::pos2(480.0, 255.0)),
-    ] {
-        run_pen_frame(
-            &ctx,
-            raw,
-            &mut view,
-            &mut region,
-            &mut region_links,
-            &mut active_region_id,
-            model,
-        );
-    }
+    let mut region = Some(geometry.clone());
+    let mut region_links = Vec::new();
+    let mut active_region_id = Some(RegionId(1));
+
     let before: Vec<_> = region.as_ref().unwrap().contours[0]
         .anchors
         .iter()
         .map(|a| a.pos())
         .collect();
-    // 草稿存在时，空白点击也不得覆盖草稿。
+    // 内部单击（避开轮廓线）不得改变几何。
     for raw in [
-        press_event(egui::pos2(100.0, 100.0)),
-        release_event(egui::pos2(100.0, 100.0)),
-    ] {
-        run_pen_frame(
-            &ctx,
-            raw,
-            &mut view,
-            &mut region,
-            &mut region_links,
-            &mut active_region_id,
-            model,
-        );
-    }
-    let after_blank: Vec<_> = region.as_ref().unwrap().contours[0]
-        .anchors
-        .iter()
-        .map(|a| a.pos())
-        .collect();
-    assert_eq!(before, after_blank, "空白点击不得覆盖草稿");
-    // 内部点 (420,275)：单击不得覆盖草稿。
-    for raw in [
-        press_event(egui::pos2(420.0, 275.0)),
-        release_event(egui::pos2(420.0, 275.0)),
+        press_event(egui::pos2(480.0, 255.0)),
+        release_event(egui::pos2(480.0, 255.0)),
     ] {
         run_pen_frame(
             &ctx,
@@ -2953,13 +2942,13 @@ fn pen_click_inside_keeps_draft_and_drag_moves_region() {
         .iter()
         .map(|a| a.pos())
         .collect();
-    assert_eq!(before, after_click, "内部单击不得覆盖草稿");
+    assert_eq!(before, after_click, "内部单击不得改变几何");
 
     // 内部拖动：整体平移 (+100 tick, key 不变)。
     for raw in [
-        press_event(egui::pos2(420.0, 275.0)),
-        drag_event(egui::pos2(520.0, 275.0)),
-        release_event(egui::pos2(520.0, 275.0)),
+        press_event(egui::pos2(480.0, 255.0)),
+        drag_event(egui::pos2(580.0, 255.0)),
+        release_event(egui::pos2(580.0, 255.0)),
     ] {
         run_pen_frame(
             &ctx,
@@ -4931,4 +4920,421 @@ fn transform_tool_top_handle_scales_pitch() {
     let (anchor, factor) = delta.pitch.expect("音高轴应缩放");
     assert_eq!(anchor, 100.0);
     assert!((factor - 0.8).abs() < 1e-5);
+}
+
+fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+    raw
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pen_frame_direct(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    view: &mut yinhe_types::PianoRollView,
+    region: &mut Option<yinhe_editor_core::region::Region>,
+    region_links: &mut Vec<yinhe_editor_core::region_edit::EdgeLink>,
+    active_region_id: &mut Option<yinhe_types::RegionId>,
+    draft: &mut Option<yinhe_editor_core::region_draft::RegionDraft>,
+    model: Option<&yinhe_core::YinModel>,
+    track_visible: &[bool],
+    track_locked: &[bool],
+    write_track: Option<u16>,
+    write_velocity: u8,
+    doc_id: u64,
+) -> PenFrameResult {
+    let mut ghosts = Vec::new();
+    let mut event = None;
+    ctx.run_ui(raw, |ui| {
+        ghosts = crate::piano_view::region_tool::frame(
+            ui,
+            content(),
+            content(),
+            view,
+            region,
+            region_links,
+            active_region_id,
+            draft,
+            model,
+            track_visible,
+            track_locked,
+            write_velocity,
+            doc_id,
+            QuantizePreset::Fraction(1, 16),
+            480,
+            None,
+            10000.0,
+            write_track,
+            &mut event,
+        );
+    })
+    .textures_delta
+    .clear();
+    (ghosts, event)
+}
+
+/// 无选中/无效写入轨：不创建草稿、不拖动、不产生 ghost，也不激活其他区域。
+#[test]
+fn pen_without_write_track_rejects_new_drawing_and_ghost() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+    let mut draft = None;
+    let pos = egui::pos2(240.0, 295.0);
+    let p2 = egui::pos2(480.0, 255.0);
+
+    for raw in [press_event(pos), drag_event(p2), release_event(p2)] {
+        let (ghosts, event) = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft,
+            None,
+            &[true],
+            &[false],
+            None,
+            100,
+            0,
+        );
+        assert!(ghosts.is_empty(), "无写入目标不得产生 ghost");
+        assert!(event.is_none(), "无写入目标不得发出创建事件");
+    }
+    assert!(region.is_none());
+    assert!(links.is_empty());
+    assert!(draft.is_none(), "无写入目标不得留下任何草稿");
+}
+
+/// 单击空白后按 Enter：单锚点保持绘制状态；补第二点后 Enter 才提交闭合轮廓。
+#[test]
+fn pen_single_anchor_enter_keeps_drawing_until_valid_close() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+    let mut draft = None;
+    let p1 = egui::pos2(240.0, 295.0);
+    let p2 = egui::pos2(480.0, 255.0);
+
+    for raw in [press_event(p1), release_event(p1)] {
+        let _ = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft,
+            None,
+            &[true],
+            &[false],
+            Some(0),
+            100,
+            0,
+        );
+    }
+    assert!(draft.is_some(), "单击空白应创建草稿");
+    assert_eq!(
+        draft
+            .as_ref()
+            .unwrap()
+            .geometry()
+            .primary_contour()
+            .unwrap()
+            .anchors
+            .len(),
+        1
+    );
+
+    let (_, event) = run_pen_frame_direct(
+        &ctx,
+        key_event(egui::Key::Enter, egui::Modifiers::default()),
+        &mut view,
+        &mut region,
+        &mut links,
+        &mut active_id,
+        &mut draft,
+        None,
+        &[true],
+        &[false],
+        Some(0),
+        100,
+        0,
+    );
+    assert!(event.is_none(), "单锚点 Enter 不得提交");
+    assert!(draft.is_some(), "单锚点 Enter 后保持 Drawing 状态");
+    assert!(!draft.as_ref().unwrap().geometry().is_empty());
+
+    // 补第二点后 Enter：提交闭合轮廓且草稿不提前丢失（等 App 成功后清理）。
+    for raw in [press_event(p2), release_event(p2)] {
+        let _ = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft,
+            None,
+            &[true],
+            &[false],
+            Some(0),
+            100,
+            0,
+        );
+    }
+    let (_, event) = run_pen_frame_direct(
+        &ctx,
+        key_event(egui::Key::Enter, egui::Modifiers::default()),
+        &mut view,
+        &mut region,
+        &mut links,
+        &mut active_id,
+        &mut draft,
+        None,
+        &[true],
+        &[false],
+        Some(0),
+        100,
+        0,
+    );
+    match event {
+        Some(crate::piano_view::PianoViewEvent::RegionCreate {
+            track,
+            velocity,
+            geometry,
+            ..
+        }) => {
+            assert_eq!((track, velocity), (0, 100));
+            assert!(geometry.primary_contour().unwrap().closed);
+            assert_eq!(geometry.primary_contour().unwrap().anchors.len(), 2);
+        }
+        _ => panic!("期望闭合 RegionCreate"),
+    }
+}
+
+/// 逐点绘制目标在首笔固定：中途切换写入轨仍提交原轨；目标锁定则拒绝提交并保持草稿。
+#[test]
+fn pen_draft_target_is_fixed_at_start_and_invalid_target_blocks_submit() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+    let mut draft = None;
+    let p1 = egui::pos2(240.0, 295.0);
+    let p2 = egui::pos2(480.0, 255.0);
+    for raw in [press_event(p1), release_event(p1)] {
+        let _ = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft,
+            None,
+            &[true, true],
+            &[false, false],
+            Some(0),
+            88,
+            5,
+        );
+    }
+    assert_eq!(draft.as_ref().unwrap().track, 0);
+    assert_eq!(draft.as_ref().unwrap().doc_id, 5);
+    // 中途切换写入轨到 track1，草稿仍绑定 track0；补第二点并闭合。
+    for raw in [press_event(p2), release_event(p2)] {
+        let _ = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft,
+            None,
+            &[true, true],
+            &[false, false],
+            Some(1),
+            99,
+            5,
+        );
+    }
+    let (_, event) = run_pen_frame_direct(
+        &ctx,
+        key_event(egui::Key::Enter, egui::Modifiers::default()),
+        &mut view,
+        &mut region,
+        &mut links,
+        &mut active_id,
+        &mut draft,
+        None,
+        &[true, true],
+        &[false, false],
+        Some(1),
+        99,
+        5,
+    );
+    match event {
+        Some(crate::piano_view::PianoViewEvent::RegionCreate {
+            track, velocity, ..
+        }) => {
+            assert_eq!((track, velocity), (0, 88), "必须使用首笔固定的轨道与力度");
+        }
+        _ => panic!("期望原轨 RegionCreate"),
+    }
+
+    // 目标轨被锁定后再 Enter：不得提交，草稿保持未闭合可编辑。
+    let draft_before = draft.clone().unwrap();
+    for raw in [press_event(p1), release_event(p1)] {
+        let _ = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft,
+            None,
+            &[true, true],
+            &[false, false],
+            Some(0),
+            88,
+            5,
+        );
+    }
+    assert_eq!(
+        draft
+            .as_ref()
+            .unwrap()
+            .geometry()
+            .primary_contour()
+            .unwrap()
+            .anchors
+            .len(),
+        2
+    );
+    // 重新构造一个处于未闭合状态的草稿（上一步闭合预览用 reopen 模拟失败恢复）。
+    draft.as_mut().unwrap().reopen();
+    draft.as_mut().unwrap().set_preview(
+        draft_before.geometry().clone(),
+        draft_before.links().to_vec(),
+    );
+    let (_, event) = run_pen_frame_direct(
+        &ctx,
+        key_event(egui::Key::Enter, egui::Modifiers::default()),
+        &mut view,
+        &mut region,
+        &mut links,
+        &mut active_id,
+        &mut draft,
+        None,
+        &[true, true],
+        &[true, false],
+        Some(0),
+        88,
+        5,
+    );
+    assert!(event.is_none(), "目标轨锁定不得提交区域");
+    assert!(draft.is_some(), "提交失败保持可编辑草稿");
+}
+
+/// 切换文档保留各自草稿；切回后仍处于 Drawing 可继续加点。
+#[test]
+fn pen_document_switch_keeps_each_document_draft() {
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    let mut region = None;
+    let mut links = Vec::new();
+    let mut active_id = None;
+    let mut draft_a = None;
+    let mut draft_b = None;
+    let p1 = egui::pos2(240.0, 295.0);
+    let p2 = egui::pos2(480.0, 255.0);
+    for raw in [press_event(p1), release_event(p1)] {
+        let _ = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft_a,
+            None,
+            &[true],
+            &[false],
+            Some(0),
+            100,
+            1,
+        );
+    }
+    assert!(draft_a.is_some());
+    // 切到文档 B：B 无草稿，不继承 A 的绘制状态。
+    let mut region_b = None;
+    let mut links_b = Vec::new();
+    let mut active_b = None;
+    let (ghosts_b, event_b) = run_pen_frame_direct(
+        &ctx,
+        press_event(p2),
+        &mut view,
+        &mut region_b,
+        &mut links_b,
+        &mut active_b,
+        &mut draft_b,
+        None,
+        &[true],
+        &[false],
+        None,
+        100,
+        2,
+    );
+    assert!(ghosts_b.is_empty());
+    assert!(event_b.is_none());
+    assert!(draft_b.is_none(), "文档 B 不应继承 A 的草稿");
+    // 切回文档 A：草稿仍在，继续加点并闭合。
+    for raw in [press_event(p2), release_event(p2)] {
+        let _ = run_pen_frame_direct(
+            &ctx,
+            raw,
+            &mut view,
+            &mut region,
+            &mut links,
+            &mut active_id,
+            &mut draft_a,
+            None,
+            &[true],
+            &[false],
+            Some(0),
+            100,
+            1,
+        );
+    }
+    assert_eq!(
+        draft_a
+            .as_ref()
+            .unwrap()
+            .geometry()
+            .primary_contour()
+            .unwrap()
+            .anchors
+            .len(),
+        2
+    );
 }

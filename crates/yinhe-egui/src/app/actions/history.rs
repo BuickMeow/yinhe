@@ -109,6 +109,20 @@ impl App {
 
     /// Restore the previous state on the active document's history stack.
     pub(crate) fn undo(&mut self) {
+        // 未闭合区域草稿使用局部历史：不触碰工程历史，也不丢失当前图形。
+        if let Some(idx) = self.docs.workspace().active_doc
+            && self.docs.workspace().documents[idx]
+                .edit
+                .region_draft
+                .is_some()
+        {
+            let changed = self.docs.workspace_mut().documents[idx].undo_region_draft();
+            if changed {
+                let doc = &mut self.docs.workspace_mut().documents[idx];
+                doc.edit.pianoroll_view.base.dirty = true;
+            }
+            return;
+        }
         let label = self
             .docs
             .workspace()
@@ -128,6 +142,19 @@ impl App {
 
     /// Re-apply the most recently undone state on the active document.
     pub(crate) fn redo(&mut self) {
+        if let Some(idx) = self.docs.workspace().active_doc
+            && self.docs.workspace().documents[idx]
+                .edit
+                .region_draft
+                .is_some()
+        {
+            let changed = self.docs.workspace_mut().documents[idx].redo_region_draft();
+            if changed {
+                let doc = &mut self.docs.workspace_mut().documents[idx];
+                doc.edit.pianoroll_view.base.dirty = true;
+            }
+            return;
+        }
         let label = self
             .docs
             .workspace()

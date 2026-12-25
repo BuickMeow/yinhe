@@ -90,6 +90,7 @@ pub enum PianoViewEvent {
     /// MIRINAE 新增永久区域（快速拖拽或闭合逐点路径后提交）。
     RegionCreate {
         track: u16,
+        velocity: u8,
         geometry: yinhe_types::Region,
         links: Vec<EdgeLink>,
     },

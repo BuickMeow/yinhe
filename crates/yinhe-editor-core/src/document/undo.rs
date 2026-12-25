@@ -155,6 +155,7 @@ impl Document {
         self.edit.region = None;
         self.edit.region_links.clear();
         self.edit.region_id = None;
+        self.edit.region_draft = None;
         self.edit.scissors_line = None;
         self.edit.playback.rescale_ticks(factor);
     }
@@ -176,6 +177,9 @@ impl Document {
 
     /// Undo the most recent operation. Returns true if something was undone.
     pub fn undo(&mut self) -> bool {
+        if self.edit.region_draft.is_some() {
+            return self.undo_region_draft();
+        }
         let Some((id, entry)) = self.history.take_past() else {
             return false;
         };
@@ -213,6 +217,9 @@ impl Document {
 
     /// Redo the most recently undone operation. Returns true if something was redone.
     pub fn redo(&mut self) -> bool {
+        if self.edit.region_draft.is_some() {
+            return self.redo_region_draft();
+        }
         let Some((id, entry)) = self.history.take_future() else {
             return false;
         };

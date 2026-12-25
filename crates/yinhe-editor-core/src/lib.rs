@@ -23,6 +23,7 @@ pub mod profile;
 pub mod progress;
 pub mod project_data;
 pub mod quantize;
+pub mod region_draft;
 pub use yinhe_types::{region, region_edit};
 pub mod right_panel_layout;
 pub mod sel_hint;

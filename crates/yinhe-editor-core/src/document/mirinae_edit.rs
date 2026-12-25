@@ -87,13 +87,99 @@ impl Document {
         self.replace_region(updated)
     }
 
-    /// 切文档/取消手势：丢弃尚未提交的逐点草稿与联动工作副本。
-    /// 已提交的永久区域模型不受影响，激活对象会在下次绘制时从模型同步。
+    /// 切文档/取消瞬态手势：保留每文档未闭合草稿，只清理激活对象工作副本。
+    /// 激活对象会在下次绘制时从模型同步；草稿本身保存在 `edit.region_draft`。
     pub fn cancel_region_gesture(&mut self) {
-        if self.edit.region_id.is_none() {
-            self.edit.region = None;
+        if self.edit.region_draft.is_some() {
+            self.edit.sync_region_draft_working_copy();
+            return;
         }
+        self.edit.region = None;
         self.edit.region_links.clear();
+    }
+
+    /// 开始逐点草稿：固定文档、目标轨道、力度与当前 PPQ。
+    pub fn begin_region_draft(&mut self, doc_id: u64, track: u16, velocity: u8) -> bool {
+        if !self.region_track_allowed(track) || !self.region_target_editable(track) {
+            return false;
+        }
+        let ppq = self.data.model.meta.ppq;
+        self.edit.region_draft = Some(crate::region_draft::RegionDraft::new(
+            doc_id, track, velocity, ppq,
+        ));
+        self.edit.region_id = None;
+        self.edit.region_links.clear();
+        self.edit.sync_region_draft_working_copy();
+        true
+    }
+
+    fn region_target_editable(&self, track: u16) -> bool {
+        let i = track as usize;
+        self.edit
+            .track_pianoroll_visible
+            .get(i)
+            .copied()
+            .unwrap_or(true)
+            && !self.edit.track_locked.get(i).copied().unwrap_or(false)
+    }
+
+    /// 取消未闭合草稿（Esc/切换取消），完整清理几何与历史。
+    pub fn cancel_region_draft(&mut self) {
+        self.edit.region_draft = None;
+        self.edit.region = None;
+        self.edit.region_links.clear();
+    }
+
+    /// 草稿提交成功后清空草稿（由 RegionCreate 成功路径调用）。
+    pub fn finish_region_draft(&mut self) {
+        self.edit.region_draft = None;
+    }
+
+    /// 撤销草稿上一步；返回是否发生草稿撤销。
+    pub fn undo_region_draft(&mut self) -> bool {
+        let Some(draft) = self.edit.region_draft.as_mut() else {
+            return false;
+        };
+        if !draft.undo() {
+            return false;
+        }
+        self.edit.sync_region_draft_working_copy();
+        self.data.bump_revision();
+        true
+    }
+
+    /// 重做草稿下一步。
+    pub fn redo_region_draft(&mut self) -> bool {
+        let Some(draft) = self.edit.region_draft.as_mut() else {
+            return false;
+        };
+        if !draft.redo() {
+            return false;
+        }
+        self.edit.sync_region_draft_working_copy();
+        self.data.bump_revision();
+        true
+    }
+
+    /// 从已有点几何恢复可编辑草稿（快速创建失败时的恢复出口）。
+    pub fn start_region_draft_from_geometry(
+        &mut self,
+        doc_id: u64,
+        track: u16,
+        velocity: u8,
+        geometry: Region,
+        links: Vec<EdgeLink>,
+    ) -> bool {
+        if geometry.is_empty() || !self.region_track_allowed(track) {
+            return false;
+        }
+        let ppq = self.data.model.meta.ppq;
+        self.edit.region_draft = Some(crate::region_draft::RegionDraft::from_geometry(
+            doc_id, track, velocity, ppq, geometry, links,
+        ));
+        self.edit.region_id = None;
+        self.edit.sync_region_draft_working_copy();
+        true
     }
 
     /// 删除指定区域。
@@ -214,5 +300,75 @@ mod tests {
         assert!(matches!(remove, UndoAction::Regions(_)));
         assert!(doc.region(id).is_none());
         assert!(doc.remove_region(id).is_none());
+    }
+
+    #[test]
+    fn region_draft_history_is_local_and_survives_document_switch_reset() {
+        let mut doc = doc_with_tracks();
+        doc.edit.track_pianoroll_visible = vec![true, true];
+        doc.edit.track_locked = vec![false, false];
+        assert!(doc.begin_region_draft(42, 0, 99));
+        let mut geometry = Region {
+            contours: vec![yinhe_contract_contour(&[(10.0, 60.0)])],
+        };
+        let draft = doc.edit.region_draft.as_mut().unwrap();
+        assert!(draft.apply_change(geometry.clone(), Vec::new()));
+        geometry.contours[0]
+            .anchors
+            .push(yinhe_contract_anchor(100.0, 62.0));
+        assert!(draft.apply_change(geometry.clone(), Vec::new()));
+        doc.edit.sync_region_draft_working_copy();
+        assert_eq!(
+            doc.edit.region_editor_state(),
+            crate::edit_state::RegionEditorState::Drawing
+        );
+
+        // 工程历史为空时，草稿撤销/重做不触碰工程历史。
+        assert_eq!(doc.undo_past_len(), 0);
+        assert!(doc.undo(), "Document::undo 在草稿存在时撤销草稿");
+        assert_eq!(
+            doc.edit.region.as_ref().unwrap().contours[0].anchors.len(),
+            1
+        );
+        assert!(doc.undo());
+        assert_eq!(
+            doc.edit
+                .region
+                .as_ref()
+                .unwrap()
+                .contours
+                .first()
+                .map_or(0, |c| c.anchors.len()),
+            0
+        );
+        assert!(doc.redo());
+        assert!(doc.redo());
+        assert_eq!(
+            doc.edit.region.as_ref().unwrap().contours[0].anchors.len(),
+            2
+        );
+
+        // 切文档瞬态清理保留草稿，切回后仍可继续绘制。
+        doc.cancel_region_gesture();
+        assert!(doc.edit.region_draft.is_some());
+        assert_eq!(
+            doc.edit.region.as_ref().unwrap().contours[0].anchors.len(),
+            2
+        );
+        assert!(doc.edit.region_draft.as_ref().unwrap().can_undo());
+    }
+
+    fn yinhe_contract_anchor(tick: f64, key: f64) -> yinhe_types::Anchor {
+        yinhe_types::Anchor::new(tick, key)
+    }
+
+    fn yinhe_contract_contour(points: &[(f64, f64)]) -> yinhe_types::Contour {
+        yinhe_types::Contour {
+            anchors: points
+                .iter()
+                .map(|&(t, k)| yinhe_types::Anchor::new(t, k))
+                .collect(),
+            closed: false,
+        }
     }
 }

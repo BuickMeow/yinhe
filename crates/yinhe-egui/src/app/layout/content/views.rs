@@ -667,6 +667,7 @@ impl App {
                     &mut doc.edit.region,
                     &mut doc.edit.region_links,
                     &mut doc.edit.region_id,
+                    &mut doc.edit.region_draft,
                     &mut doc.edit.scissors_line,
                     &doc.edit.track_selected,
                     doc.edit.track_cache.conductor_idx,
@@ -826,14 +827,39 @@ impl App {
                 }
                 PianoViewEvent::RegionCreate {
                     track,
+                    velocity,
                     geometry,
                     links,
                 } => {
                     let _ = self.with_undo_result(t!("undo.region_create").as_ref(), |doc| {
-                        let velocity = doc.edit.default_velocity(track);
-                        let (id, action) =
-                            doc.create_region(track, geometry.clone(), links.clone(), velocity)?;
+                        let doc_id = doc.doc_id;
+                        let Some((id, action)) =
+                            doc.create_region(track, geometry.clone(), links.clone(), velocity)
+                        else {
+                            // 提交失败恢复可编辑状态，不留下僵死草稿。
+                            if let Some(draft) = doc.edit.region_draft.as_mut() {
+                                draft.reopen();
+                                doc.edit.sync_region_draft_working_copy();
+                            } else {
+                                let mut open = geometry.clone();
+                                if let Some(c) = open.primary_contour_mut() {
+                                    c.closed = false;
+                                }
+                                if !doc.start_region_draft_from_geometry(
+                                    doc_id,
+                                    track,
+                                    velocity,
+                                    open,
+                                    links.clone(),
+                                ) {
+                                    // 目标轨道已失效：完整清理，不允许误写其他轨道。
+                                    doc.cancel_region_draft();
+                                }
+                            }
+                            return None;
+                        };
                         // 事件处理完后工作副本就是已提交对象。
+                        doc.finish_region_draft();
                         doc.edit.region_id = Some(id);
                         doc.edit.region = Some(geometry);
                         doc.edit.region_links = links;
