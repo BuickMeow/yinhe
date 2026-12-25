@@ -1359,9 +1359,8 @@ impl InstanceRenderer {
                 beginning_of_pass_write_index: Some(TS_RENDER_END),
                 end_of_pass_write_index: None,
             };
-            // 关键：与真实 render pass 使用同一目标纹理，建立 GPU hazard 依赖，
-            // 否则 Metal 会把独立 1×1 标记 pass 提前调度到真实绘制之前；透明
-            // alpha 混合只写 1×1 区域且不改变像素。
+            // 与真实 render pass 使用同一目标纹理建立依赖顺序；零写掩码
+            // 保证不修改目标像素，仅触发 Metal startOfVertex 时间戳采样。
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("gpu_ts_end_marker"),
                 color_attachments: &[Some(RenderPassColorAttachment {

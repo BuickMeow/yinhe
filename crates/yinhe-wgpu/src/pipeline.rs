@@ -54,8 +54,8 @@ pub struct RenderPipelineState {
     /// PR 音名标签图集（R8 覆盖率；默认 1×1 占位，桌面 UI 上传后替换）。
     pub label_atlas: TrackedTexture,
     pub label_atlas_view: TextureView,
-    /// 时间戳收尾标记管线：透明 alpha 混合，像素零改动；用于对同一目标
-    /// 建立依赖顺序后采样 Metal startOfVertex 时间戳。
+    /// 时间戳收尾标记管线：零颜色写掩码，不修改目标像素，仅用于触发
+    /// Metal startOfVertex 时间戳采样。
     pub timestamp_pipeline: RenderPipeline,
     pub label_sampler: Sampler,
     /// 每个 key 2 个 vec4 的音名墨迹尺寸/UV 度量。
@@ -527,8 +527,8 @@ impl RenderPipelineState {
                 entry_point: Some("fs_clear"),
                 targets: &[Some(ColorTargetState {
                     format,
-                    blend: Some(BlendState::ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
+                    blend: None,
+                    write_mask: ColorWrites::empty(),
                 })],
                 compilation_options: compilation_options(),
             }),
