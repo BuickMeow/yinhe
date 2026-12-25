@@ -51,6 +51,47 @@ pub struct MidiInputStream {
     dropped: Arc<AtomicU64>,
 }
 
+/// 构造 midir 回调：解析事件、按流内时间戳锚定 `Instant`、先旁路实时 sink 再入 UI 队列。
+fn make_callback<F>(
+    mut producer: rtrb::Producer<TimedMidiEvent>,
+    dropped: Arc<AtomicU64>,
+    mut live_sink: Option<F>,
+) -> impl FnMut(u64, &[u8], &mut ()) + Send + 'static
+where
+    F: FnMut(&TimedMidiEvent) + Send + 'static,
+{
+    let mut anchor: Option<(u64, Instant)> = None;
+    move |timestamp_us: u64, data: &[u8], _: &mut ()| {
+        let Some(event) = parse_event(data) else {
+            return;
+        };
+        // 后端时间戳只用于同流内相对时序：首条事件锚定到当前 Instant，
+        // 后续按微秒差平移。这样即使 UI 掉帧、批量 drain，事件间隔仍保留。
+        let now = Instant::now();
+        let event_instant = match anchor {
+            Some((base_ts, base_at)) if timestamp_us >= base_ts => {
+                base_at + Duration::from_micros(timestamp_us - base_ts)
+            }
+            Some(_) => now,
+            None => {
+                anchor = Some((timestamp_us, now));
+                now
+            }
+        };
+        let event = TimedMidiEvent {
+            timestamp_us,
+            instant: event_instant,
+            event,
+        };
+        if let Some(sink) = live_sink.as_mut() {
+            sink(&event);
+        }
+        if producer.push(event).is_err() {
+            dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 impl MidiInputStream {
     /// 打开指定名字的输入端口；找不到返回 PortNotFound。
     ///
@@ -62,7 +103,7 @@ impl MidiInputStream {
     /// 同 [`Self::open`]，并允许在 CoreMIDI 回调线程注册一个实时旁路回调
     /// （例如转发给音频引擎的独立无锁队列）。回调在事件入 UI 队列前调用，
     /// 必须非阻塞；它不消费 UI 队列，录音/显示仍可通过 `drain()` 获得同一批事件。
-    pub fn open_with<F>(name: &str, mut live_sink: Option<F>) -> Result<Self, MidiIoError>
+    pub fn open_with<F>(name: &str, live_sink: Option<F>) -> Result<Self, MidiIoError>
     where
         F: FnMut(&TimedMidiEvent) + Send + 'static,
     {
@@ -73,40 +114,37 @@ impl MidiInputStream {
             .find(|p| input.port_name(p).as_deref() == Ok(name))
             .ok_or_else(|| MidiIoError::PortNotFound(name.to_string()))?;
         let port_name = input.port_name(port)?;
-        let (mut producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
+        let (producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
         let dropped = Arc::new(AtomicU64::new(0));
-        let cb_dropped = Arc::clone(&dropped);
-        let mut anchor: Option<(u64, Instant)> = None;
-        let callback = move |timestamp_us: u64, data: &[u8], _: &mut ()| {
-            let Some(event) = parse_event(data) else {
-                return;
-            };
-            // 后端时间戳只用于同流内相对时序：首条事件锚定到当前 Instant，
-            // 后续按微秒差平移。这样即使 UI 掉帧、批量 drain，事件间隔仍保留。
-            let now = Instant::now();
-            let event_instant = match anchor {
-                Some((base_ts, base_at)) if timestamp_us >= base_ts => {
-                    base_at + Duration::from_micros(timestamp_us - base_ts)
-                }
-                Some(_) => now,
-                None => {
-                    anchor = Some((timestamp_us, now));
-                    now
-                }
-            };
-            let event = TimedMidiEvent {
-                timestamp_us,
-                instant: event_instant,
-                event,
-            };
-            if let Some(sink) = live_sink.as_mut() {
-                sink(&event);
-            }
-            if producer.push(event).is_err() {
-                cb_dropped.fetch_add(1, Ordering::Relaxed);
-            }
-        };
+        let callback = make_callback(producer, Arc::clone(&dropped), live_sink);
         let conn = input.connect(port, &port_name, callback, ())?;
+        Ok(Self {
+            _conn: conn,
+            consumer,
+            dropped,
+        })
+    }
+
+    /// 创建一个虚拟 MIDI 输入目的端（其他进程/应用可作为输出端口连接发送）。
+    ///
+    /// 适用于独立软音源；macOS/Linux 等 Unix 平台由 midir 虚拟端口实现。
+    #[cfg(unix)]
+    pub fn open_virtual(port_name: &str) -> Result<Self, MidiIoError> {
+        Self::open_virtual_with(port_name, None::<fn(&TimedMidiEvent)>)
+    }
+
+    /// 同 [`Self::open_virtual`]，并允许注册实时旁路回调（语义同 [`Self::open_with`]）。
+    #[cfg(unix)]
+    pub fn open_virtual_with<F>(port_name: &str, live_sink: Option<F>) -> Result<Self, MidiIoError>
+    where
+        F: FnMut(&TimedMidiEvent) + Send + 'static,
+    {
+        use midir::os::unix::VirtualInput;
+        let input = MidiInput::new("yinhe")?;
+        let (producer, consumer) = rtrb::RingBuffer::new(QUEUE_CAPACITY);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let callback = make_callback(producer, Arc::clone(&dropped), live_sink);
+        let conn = input.create_virtual(port_name, callback, ())?;
         Ok(Self {
             _conn: conn,
             consumer,
