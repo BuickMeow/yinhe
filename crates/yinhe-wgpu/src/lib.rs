@@ -44,6 +44,7 @@ pub use yinhe_theme::GpuTheme;
 pub use arrangement::{
     build_channel_ghost_notes, build_channel_notes, build_ghost_notes,
     build_notes as build_arr_notes, build_notes_culled as build_arr_notes_culled,
+    build_notes_culled_in_window as build_arr_notes_culled_in_window, plan_arr_window,
 };
 pub use automation::{
     ANCHOR_SCALE_DESKTOP, ANCHOR_SCALE_TOUCH, ArrAutomationLane, AutomationGhost,

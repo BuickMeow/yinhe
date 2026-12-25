@@ -312,6 +312,47 @@ impl TrackMerges {
     }
 }
 
+/// 规划 AR 音符层的稳定预取窗口：把可见 tick 范围按可见跨度对齐并向两侧
+/// 各留半屏，滚动只要还在窗口内就无需重建/重传音符层。
+///
+/// 返回 `(tick_start, tick_end)`，为 f64 tick；空/退化视口返回有效非空窗口。
+pub fn plan_arr_window(view: &ArrangementView, w: f32) -> (f64, f64) {
+    let (lo, hi) = view.visible_tick_range(w);
+    if !lo.is_finite() || !hi.is_finite() {
+        return (0.0, 1.0);
+    }
+    let span = (hi - lo).max(1.0);
+    let pad = span * 0.5;
+    let start = ((lo - pad) / span).floor() * span;
+    let end = ((hi + pad) / span).ceil() * span;
+    let start = start.max(0.0);
+    let end = end.max(start + 1.0);
+    (start, end)
+}
+
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn build_notes_culled_in_window(
+    out: &mut Vec<NoteInstance>,
+    midi: &dyn NoteSource,
+    view: &ArrangementView,
+    tick_start_f: f64,
+    tick_end_f: f64,
+    track_range: (usize, usize),
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) {
+    build_notes_culled_range(
+        out,
+        midi,
+        view,
+        tick_start_f,
+        tick_end_f,
+        track_range,
+        track_visible,
+        hidden_notes,
+    );
+}
+
 /// 用 CPU Cull 构建 AR 音符层：每帧只遍历与视口相交的块，流式合并后
 /// 直接写入 `out`，不保留窗口副本、不分配 12B/音符的临时桶。
 ///
@@ -329,8 +370,31 @@ pub fn build_notes_culled(
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
 ) {
-    let ppu = view.base.pixels_per_tick as f32;
     let (tick_start_f, tick_end_f) = view.visible_tick_range(w);
+    build_notes_culled_range(
+        out,
+        midi,
+        view,
+        tick_start_f,
+        tick_end_f,
+        track_range,
+        track_visible,
+        hidden_notes,
+    );
+}
+
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+fn build_notes_culled_range(
+    out: &mut Vec<NoteInstance>,
+    midi: &dyn NoteSource,
+    view: &ArrangementView,
+    tick_start_f: f64,
+    tick_end_f: f64,
+    track_range: (usize, usize),
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+) {
+    let ppu = view.base.pixels_per_tick as f32;
     let tick_start = tick_start_f.max(0.0) as u32;
     let tick_end = tick_end_f.max(tick_start_f + 1.0) as u32;
     let (trk_first, trk_last) = track_range;
@@ -715,6 +779,54 @@ mod tests {
         );
         let starts: Vec<u32> = out.iter().map(|n| n.start_tick).collect();
         assert_eq!(starts, vec![900], "只应产出视口 800..1200 内的音符");
+    }
+
+    #[test]
+    fn plan_arr_window_is_stable_within_prefetch_and_contains_view() {
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 0.1;
+        view.base.left_panel_width = 0.0;
+        view.base.scroll_x = 1500.0;
+        let (lo, hi) = view.visible_tick_range(2000.0);
+        let (w0, w1) = plan_arr_window(&view, 2000.0);
+        assert!(w0 <= lo && w1 >= hi, "预取窗口必须覆盖当前可见范围");
+        let before = (w0.to_bits(), w1.to_bits());
+        // 滚动 1 像素（10 tick）仍在同一预取窗口内，缓存键不应抖动。
+        view.base.scroll_x += 1.0;
+        let (w0s, w1s) = plan_arr_window(&view, 2000.0);
+        assert_eq!((w0s.to_bits(), w1s.to_bits()), before);
+        // 滚动超过整屏跨度后窗口才切换。
+        view.base.scroll_x += 20_000.0;
+        let (w0f, w1f) = plan_arr_window(&view, 2000.0);
+        assert_ne!((w0f.to_bits(), w1f.to_bits()), before);
+        let (lo2, hi2) = view.visible_tick_range(2000.0);
+        assert!(w0f <= lo2 && w1f >= hi2);
+    }
+
+    #[test]
+    fn culled_window_prefetches_notes_before_they_enter_viewport() {
+        let midi = make_midi(vec![(60, 1100, 1150, 0, 100), (60, 2900, 2950, 0, 100)]);
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 0.1;
+        view.base.left_panel_width = 0.0;
+        view.base.scroll_x = 950.0; // visible [9500,11500)
+        let (win_lo, win_hi) = plan_arr_window(&view, 2000.0);
+        let mut out = Vec::new();
+        build_notes_culled_in_window(
+            &mut out,
+            &midi,
+            &view,
+            win_lo,
+            win_hi,
+            (0, 1),
+            &[true],
+            &HashSet::new(),
+        );
+        let starts: Vec<u32> = out.iter().map(|n| n.start_tick()).collect();
+        assert!(
+            starts.contains(&1100) && starts.contains(&2900),
+            "预取窗口应包含屏幕外即将滚入的音符: {starts:?} window=[{win_lo},{win_hi}]"
+        );
     }
 
     /// 回归：AR 的 LOD 摘要必须按 (track, block) 分组，不能复用 PR 的

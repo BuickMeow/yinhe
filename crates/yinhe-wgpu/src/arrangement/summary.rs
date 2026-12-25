@@ -33,12 +33,26 @@ pub(crate) fn build_key_track_summary_in_range(
     }
 
     // 与 PR 摘要相同的窗口块边界：先找与查询相交音符所在块，再纳入完整块。
+    // 窗口块范围只由可见轨道音符决定：轨道范围外/隐藏轨的音符不参与
+    // 后续完整块聚合，避免为屏幕外轨道扫描整个时间窗口。
     let mut first_block: Option<u32> = None;
     let mut last_block: Option<u32> = None;
+    let mut any_visible_note = false;
     for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
+        let ti = note.track as usize;
+        if ti < trk_first || ti >= trk_last {
+            continue;
+        }
+        if !track_visible.get(ti).copied().unwrap_or(true) {
+            continue;
+        }
+        any_visible_note = true;
         let block = note.start_tick / block_ticks;
         first_block.get_or_insert(block);
         last_block = Some(block);
+    }
+    if !any_visible_note {
+        return Vec::new();
     }
     let end_block = tick_end.saturating_sub(1) / block_ticks;
     let lo_block = first_block.unwrap_or(end_block).min(end_block);
@@ -127,4 +141,39 @@ fn flush_block(
         });
     }
     touched.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_test_helpers::make_midi;
+
+    #[test]
+    fn summary_skips_when_no_visible_track_notes() {
+        // 只有 5 号轨有音符，可见范围只有 0..4：第一遍过滤后应直接返回。
+        let midi = make_midi(vec![(60u8, 0, 100, 5u16, 100u8), (60, 5000, 5100, 5, 90)]);
+        let out = build_key_track_summary_in_range(&midi, 60, 0, 6000, 4096, 0, 4, &[true; 8]);
+        assert!(out.is_empty());
+        let out = build_key_track_summary_in_range(&midi, 60, 0, 6000, 4096, 0, 8, &[true; 8]);
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|n| n.track() == 5));
+    }
+
+    #[test]
+    fn summary_block_range_ignores_out_of_range_track_blocks() {
+        // 5 号轨跨两个块，0 号可见轨只在第一个块有音符；输出不应包含第二个块。
+        let mut notes = Vec::new();
+        for i in 0..100u32 {
+            notes.push((60u8, i * 50, i * 50 + 20, 5u16, 100u8));
+        }
+        notes.push((60, 10, 20, 0, 80));
+        let midi = make_midi(notes);
+        let out = build_key_track_summary_in_range(&midi, 60, 0, 20_000, 1024, 0, 4, &[true; 8]);
+        assert!(
+            out.iter().all(|n| n.track() == 0),
+            "轨道范围外音符不应生成段: {out:?}"
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].velocity(), 80);
+    }
 }

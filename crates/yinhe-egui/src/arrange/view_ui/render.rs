@@ -1,8 +1,10 @@
 use eframe::egui;
 
 use yinhe_types::{ArRowLayout, ArrangementView, HiddenFilter, HiddenNotes};
-use yinhe_wgpu::{InstanceRenderer, layer_cache_key};
-use yinhe_wgpu::{build_arr_notes_culled, build_ghost_notes};
+use yinhe_wgpu::{
+    InstanceRenderer, build_arr_notes_culled_in_window, build_ghost_notes, layer_cache_key,
+    plan_arr_window,
+};
 
 use super::types::GhostNote;
 
@@ -102,13 +104,13 @@ pub(crate) fn upload_note_layers(
 ) {
     let _ = h;
     let _ = row_layout;
-    // 音符实例是 tick 空间数据：缓存键只含可见 tick 区间、ppu、轨道范围、
-    // 显隐与内容 revision。scroll_y 只改变 track_range；单纯滚动不应因
-    // render_hash 里的 scroll_x/scroll_y 让整层音符失效。
-    let (tick_lo, tick_hi) = view.visible_tick_range(w);
+    // 音符实例是 tick 空间数据：缓存键用对齐并留半屏余量的稳定预取窗口，
+    // 不再把随亚像素滚动抖动的可见 tick 边界放进键里。窗口内滚动只改
+    // uniforms，不重建整层；跨窗口才重新扫描并上传。
+    let (win_lo, win_hi) = plan_arr_window(view, w);
     let notes_key = layer_cache_key(&[
-        tick_lo.to_bits(),
-        tick_hi.to_bits(),
+        win_lo.to_bits(),
+        win_hi.to_bits(),
         view.base.pixels_per_tick.to_bits(),
         track_range.0 as u64,
         track_range.1 as u64,
@@ -118,11 +120,12 @@ pub(crate) fn upload_note_layers(
     ]);
     renderer.upload_note_layer(0, notes_key, |out| {
         if let Some(midi) = data.midi {
-            build_arr_notes_culled(
+            build_arr_notes_culled_in_window(
                 out,
-                w,
                 midi,
                 view,
+                win_lo,
+                win_hi,
                 track_range,
                 data.track_visible,
                 hidden_notes,
