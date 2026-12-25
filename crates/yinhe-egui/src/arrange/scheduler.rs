@@ -335,8 +335,8 @@ impl ArrScheduler {
             Some(ms) => ms <= req.paint_budget.available_ms(CanvasKind::Ar),
             None => true,
         };
-        let old_complete_and_covers =
-            self.front.is_some() && preview.is_some_and(|p| p.has_valid_overlap());
+        let old_complete_and_covers = self.front.is_some()
+            && preview.is_some_and(|p| p.has_valid_overlap() && p.covers_current_center());
         if !req.force_redraw && !fits && moving && old_complete_and_covers {
             self.perf.deferred_frames = self.perf.deferred_frames.saturating_add(1);
             return ArrFrameOutput {
@@ -798,5 +798,67 @@ mod tests {
         let want = read_rgba(&device, &queue, &reference, viewport.0, viewport.1);
         let diff = got.iter().zip(want.iter()).filter(|(a, b)| a != b).count();
         assert_eq!(diff, 0, "AR 重投影/整帧更新后应与完整绘制逐像素一致");
+    }
+    /// 持续移动且超预算时，旧画面中心离开覆盖范围后必须立即推进新帧，
+    /// 不能无限复用旧纹理。
+    #[test]
+    fn scheduler_advances_when_view_center_leaves_old_coverage() {
+        let Some((wgpu_state, mut renderer, mut ctx, base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let device = wgpu_state.device.clone();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let _ = run_ar_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            7,
+            false,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(scheduler.perf_snapshot().draws, 1);
+
+        scheduler.last_gpu_ms = Some(1000.0);
+        let mut shifted = base;
+        shifted.scroll_x = 10.0;
+        let out = run_ar_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &shifted,
+            viewport,
+            11,
+            7,
+            false,
+        );
+        assert_eq!(scheduler.perf_snapshot().draws, 1, "小幅移动仍可复用旧画面");
+        assert!(matches!(out.paint, PaintPlan::Preview(_)));
+
+        // 移到半个视口外：与旧画面仍有部分重叠，但当前视口中心已不在旧覆盖内。
+        shifted.scroll_x = 150.0;
+        let out = run_ar_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &shifted,
+            viewport,
+            11,
+            7,
+            false,
+        );
+        assert_eq!(
+            scheduler.perf_snapshot().draws,
+            2,
+            "视口中心离开旧覆盖范围必须推进新画面"
+        );
+        assert!(matches!(out.paint, PaintPlan::Preview(_)));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 }

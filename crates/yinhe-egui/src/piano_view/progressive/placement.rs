@@ -367,6 +367,45 @@ impl TexturePlacement {
             && map_y(old_y0) < new_y1 - eps
     }
 
+    /// 当前视口有效音乐内容区的中心是否仍落在旧纹理有效内容区覆盖范围内。
+    /// 持续移动时中心越过旧覆盖范围说明旧画面已接近失效，必须推进新画面，
+    /// 避免永远复用旧纹理。按几何中心判定，不设任意比例阈值。
+    pub(crate) fn covers_current_center(&self) -> bool {
+        if self.size_x <= 0.0
+            || self.size_y <= 0.0
+            || self.old_w <= 0.0
+            || self.old_h <= 0.0
+            || self.view_w <= 0.0
+            || self.view_h <= 0.0
+            || !self.min_x.is_finite()
+            || !self.min_y.is_finite()
+            || !self.size_x.is_finite()
+            || !self.size_y.is_finite()
+        {
+            return false;
+        }
+        let old = self.old_insets;
+        let new = self.new_insets;
+        let new_x0 = f64::from(new.left);
+        let new_x1 = f64::from(new.view_w - new.right);
+        let new_y0 = f64::from(new.top);
+        let new_y1 = f64::from(new.view_h - new.bottom);
+        if new_x1 <= new_x0 || new_y1 <= new_y0 {
+            return false;
+        }
+        let center_new_x = 0.5 * (new_x0 + new_x1);
+        let center_new_y = 0.5 * (new_y0 + new_y1);
+        let old_x =
+            (center_new_x - f64::from(self.min_x)) / f64::from(self.size_x) * f64::from(self.old_w);
+        let old_y =
+            (center_new_y - f64::from(self.min_y)) / f64::from(self.size_y) * f64::from(self.old_h);
+        let eps = 1e-3;
+        old_x >= f64::from(old.left) - eps
+            && old_x <= f64::from(old.view_w - old.right) + eps
+            && old_y >= f64::from(old.top) - eps
+            && old_y <= f64::from(old.view_h - old.bottom) + eps
+    }
+
     /// 统一的最终合成：有效音乐内容区逐片段显示；缺失边缘对称 Clamp 到
     /// 最近有效内容列/行，不扫描或显示固定控制区域。
     pub(crate) fn paint(
