@@ -26,10 +26,10 @@ impl AudioEngine {
                     continue;
                 }
                 if let Some(end_tick) =
-                    crate::prepare_model::audible_end(model, n, self.synth.ignore_velocity)
+                    crate::prepare_model::audible_end(model, &n, self.synth.ignore_velocity)
                     && end_tick > tick
                 {
-                    out.push((key, *n, end_tick));
+                    out.push((key, n, end_tick));
                 }
             }
         }

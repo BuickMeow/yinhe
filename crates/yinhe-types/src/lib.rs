@@ -16,7 +16,6 @@ mod mute_group;
 mod note;
 pub mod note_bitset;
 pub mod note_bucket;
-pub mod note_summary;
 pub mod palette;
 pub mod pc_event;
 pub mod piano_roll_view;
@@ -63,7 +62,6 @@ pub use note_bucket::{
     BUCKET_CHUNK_CAP, MergedNoteIter, MergedNoteRangeIter, NoteBucket, NoteCursor, NoteIter,
     NoteRangeIter,
 };
-pub use note_summary::{KeySummary, NoteSummary};
 pub use palette::TRACK_PALETTE;
 pub use pc_event::PcEvent;
 pub use piano_roll_view::{Orientation, PianoRollView};
@@ -75,7 +73,7 @@ pub use polyphony::{
 };
 pub use region::{Anchor, Contour, Pt, Region};
 pub use region_edit::EdgeLink;
-pub use source::{MergedNoteCursor, NoteSource};
+pub use source::NoteSource;
 pub use synth::Interpolation;
 pub use synth_params::{
     SYNTH_PARAMS, SynthParamCategory, SynthParamId, SynthParamInfo, SynthParams, synth_param_info,

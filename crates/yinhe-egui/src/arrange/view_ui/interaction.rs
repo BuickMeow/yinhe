@@ -851,7 +851,7 @@ mod tests {
             100,
         )));
         model.bump_region_revision();
-        model.rebuild_region_views();
+        model.rebuild_region_stats();
         (model, YinheArrangeTestData::new())
     }
 

@@ -313,7 +313,7 @@ pub fn build_selected_velocity_bars(
                 {
                     continue;
                 }
-                if !selection.accepts_note(note, key) {
+                if !selection.accepts_note(&note, key) {
                     continue;
                 }
                 if !seen.insert((

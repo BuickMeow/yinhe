@@ -91,7 +91,7 @@ fn main() {
     assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, region_geometry, 90)));
     model.bump_region_revision();
     let t0 = Instant::now();
-    model.rebuild_region_views();
+    model.rebuild_region_stats();
     let region_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(model.note_count, count as u32, "区域不写回权威桶");
     assert_eq!(model.region_note_count as usize, region_slots.len());
@@ -105,18 +105,12 @@ fn main() {
         model.region_note_count as usize * std::mem::size_of::<yinhe_types::Note>()
     );
 
-    // 普通桶 LOD 仍可直接构建；区域 key 的摘要走双流合并。
+    // 窗口摘要：按视口范围构建 LOD 段，包含区域生成音符。
     let t0 = Instant::now();
-    let summary = model.key_summary_for_render(62, 4096);
+    let summary = model.region_notes_in_window(0, 50_000, 62, 62, &[true]);
     let summary_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    assert!(
-        summary
-            .segments
-            .iter()
-            .any(|s| s.track == 0 && s.velocity >= 90),
-        "区域 key 的 LOD 摘要应包含区域音符"
-    );
-    println!("  key62 合并 LOD 摘要         {summary_ms:>8.3} ms");
+    assert!(!summary.is_empty(), "窗口区域查询应返回生成音符");
+    println!("  key62 窗口区域查询           {summary_ms:>8.3} ms");
 
     // 窗口查询对照：读合并流不得额外复制普通音符桶。
     let window_lo = 0u32;

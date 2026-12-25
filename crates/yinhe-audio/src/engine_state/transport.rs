@@ -1,8 +1,6 @@
 //! 传输与位置：暂停/恢复/seek、轨道掩码切换。
 
 use yinhe_mixer::PluginEvent;
-use yinhe_types::KEY_COUNT;
-use yinhe_types::NoteSource;
 
 use crate::channel::ChaseSkip;
 use crate::engine::AudioEngine;
@@ -214,7 +212,8 @@ impl AudioEngine {
             }
         }
 
-        self.playback.note_cursor = [yinhe_types::MergedNoteCursor::default(); KEY_COUNT];
+        self.playback.note_cursor =
+            core::array::from_fn(|_| crate::playback_cursor::PlaybackNoteCursor::default());
         self.playback.cc_cursor = 0;
         self.playback.active_notes.clear();
 
@@ -230,10 +229,11 @@ impl AudioEngine {
         let tick = self.playback.current_tick;
         if let Some(model) = self.playback.yin_model.clone() {
             for (key, cursor) in self.playback.note_cursor.iter_mut().enumerate() {
-                *cursor = model.merged_cursor_at(key as u8, tick);
+                *cursor = crate::playback_cursor::PlaybackNoteCursor::at(&*model, key as u8, tick);
             }
         } else {
-            self.playback.note_cursor = [yinhe_types::MergedNoteCursor::default(); KEY_COUNT];
+            self.playback.note_cursor =
+                core::array::from_fn(|_| crate::playback_cursor::PlaybackNoteCursor::default());
         }
 
         // 用户 seek：扫描 seek 点之前开始、seek 点之后才结束的音符，全部重启。

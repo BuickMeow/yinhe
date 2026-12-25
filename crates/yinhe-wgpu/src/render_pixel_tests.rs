@@ -502,7 +502,7 @@ fn region_note_from_model_renders_to_pixels() {
     assert_eq!(slots.first().copied(), Some((62, 0, 120)));
     assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 90)));
     model.bump_region_revision();
-    model.rebuild_region_views();
+    model.rebuild_region_stats();
     assert_eq!(model.note_count, 0, "区域音符不写回权威桶");
 
     let hidden = std::collections::HashSet::new();

@@ -49,7 +49,7 @@ fn test_region_generated_notes_dispatch_with_raw_notes() {
     assert_eq!((region_key, region_start, region_end), (62, 0, 120));
     assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 90)));
     model.bump_region_revision();
-    model.rebuild_region_views();
+    model.rebuild_region_stats();
     assert_eq!(model.region_note_count as usize, slots.len());
     assert_eq!(model.note_count, 1);
 

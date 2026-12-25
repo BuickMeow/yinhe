@@ -297,7 +297,7 @@ impl NoteDensityMap {
             // 重扫，否则纯区域轨显隐变化后滚动条仍显示旧计数。
             if model.regions.values().any(|region| region.track == track) {
                 for k in 0..self.n_keys {
-                    if model.has_region_view(k as u8) {
+                    if model.has_region_notes(k as u8) {
                         self.mark(k);
                     }
                 }
@@ -425,8 +425,8 @@ impl NoteDensityMap {
 /// `scratch`/`track_scratch` 为复用缓冲。返回最大格计数。
 ///
 /// 音符按 `start_tick` 有序 → 桶索引单调，单遍分组统计每桶主导轨。
-fn scan_key<'a>(
-    notes: impl Iterator<Item = &'a yinhe_types::Note>,
+fn scan_key(
+    notes: impl Iterator<Item = yinhe_types::Note>,
     visible: &[bool],
     bucket: u32,
     row: &mut [u32],
@@ -859,7 +859,7 @@ mod tests {
         );
         assert!(m.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
         m.bump_region_revision();
-        m.rebuild_region_views();
+        m.rebuild_region_stats();
 
         // 同 key 再加一颗普通音符，验证双流计数相加。
         m.insert_note(
@@ -899,7 +899,7 @@ mod tests {
         let (region_key, region_start, _) = slots[0];
         assert!(m.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
         m.bump_region_revision();
-        m.rebuild_region_views();
+        m.rebuild_region_stats();
         let mut d = NoteDensityMap::new();
         let mut vis = visible();
         d.sync(&m, &vis, FULL);

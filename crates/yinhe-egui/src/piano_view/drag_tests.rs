@@ -5360,7 +5360,7 @@ fn region_test_model() -> yinhe_core::YinModel {
     let geometry = Region::swept_line((100.0, 60.0), (300.0, 62.0), 120.0);
     assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 100)));
     model.bump_region_revision();
-    model.rebuild_region_views();
+    model.rebuild_region_stats();
     model
 }
 

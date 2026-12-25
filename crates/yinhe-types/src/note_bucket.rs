@@ -1032,49 +1032,55 @@ impl<'a> Iterator for NoteIter<'a> {
 }
 
 /// 合并两路按 `start_tick` 升序的音符流（普通音符 + 区域生成音符）。
+/// 合并普通音符流与区域生成音符流，按 `(start_tick, end_tick, track, id)` 升序。
+///
+/// 普通音符借用桶内存储，区域音符由调用方按窗口生成后以拥有值的 `Vec`
+/// 传入，因此不会为了展示/播放把整个区域物化成持久桶。
 pub struct MergedNoteIter<'a> {
     a: NoteIter<'a>,
-    b: Option<NoteIter<'a>>,
     a_head: Option<&'a Note>,
-    b_head: Option<&'a Note>,
+    b: std::vec::IntoIter<Note>,
+    b_head: Option<Note>,
 }
 
 impl<'a> MergedNoteIter<'a> {
-    pub fn new(a: NoteIter<'a>, b: Option<NoteIter<'a>>) -> Self {
+    pub fn new(a: NoteIter<'a>, region: Vec<Note>) -> Self {
         let mut iter = Self {
             a,
-            b,
             a_head: None,
+            b: region.into_iter(),
             b_head: None,
         };
         iter.a_head = iter.a.next();
-        iter.b_head = iter.b.as_mut().and_then(Iterator::next);
+        iter.b_head = iter.b.next();
         iter
     }
 }
 
-impl<'a> Iterator for MergedNoteIter<'a> {
-    type Item = &'a Note;
+impl Iterator for MergedNoteIter<'_> {
+    type Item = Note;
 
-    fn next(&mut self) -> Option<&'a Note> {
+    fn next(&mut self) -> Option<Note> {
         match (self.a_head, self.b_head) {
             (Some(a), Some(b)) => {
                 if (a.start_tick, a.end_tick, a.track, a.id)
                     <= (b.start_tick, b.end_tick, b.track, b.id)
                 {
+                    let out = *a;
                     self.a_head = self.a.next();
-                    Some(a)
+                    Some(out)
                 } else {
-                    self.b_head = self.b.as_mut().and_then(Iterator::next);
+                    self.b_head = self.b.next();
                     Some(b)
                 }
             }
             (Some(a), None) => {
+                let out = *a;
                 self.a_head = self.a.next();
-                Some(a)
+                Some(out)
             }
             (None, Some(b)) => {
-                self.b_head = self.b.as_mut().and_then(Iterator::next);
+                self.b_head = self.b.next();
                 Some(b)
             }
             (None, None) => None,
@@ -1082,50 +1088,52 @@ impl<'a> Iterator for MergedNoteIter<'a> {
     }
 }
 
-/// 合并两路候选音符范围迭代器（普通音符 + 区域生成音符）。
+/// 合并两路候选音符范围迭代器（普通音符 + 区域窗口生成音符）。
 pub struct MergedNoteRangeIter<'a> {
     a: NoteRangeIter<'a>,
-    b: Option<NoteRangeIter<'a>>,
     a_head: Option<&'a Note>,
-    b_head: Option<&'a Note>,
+    b: std::vec::IntoIter<Note>,
+    b_head: Option<Note>,
 }
 
 impl<'a> MergedNoteRangeIter<'a> {
-    pub fn new(a: NoteRangeIter<'a>, b: Option<NoteRangeIter<'a>>) -> Self {
+    pub fn new(a: NoteRangeIter<'a>, region: Vec<Note>) -> Self {
         let mut iter = Self {
             a,
-            b,
             a_head: None,
+            b: region.into_iter(),
             b_head: None,
         };
         iter.a_head = iter.a.next();
-        iter.b_head = iter.b.as_mut().and_then(Iterator::next);
+        iter.b_head = iter.b.next();
         iter
     }
 }
 
-impl<'a> Iterator for MergedNoteRangeIter<'a> {
-    type Item = &'a Note;
+impl Iterator for MergedNoteRangeIter<'_> {
+    type Item = Note;
 
-    fn next(&mut self) -> Option<&'a Note> {
+    fn next(&mut self) -> Option<Note> {
         match (self.a_head, self.b_head) {
             (Some(a), Some(b)) => {
                 if (a.start_tick, a.end_tick, a.track, a.id)
                     <= (b.start_tick, b.end_tick, b.track, b.id)
                 {
+                    let out = *a;
                     self.a_head = self.a.next();
-                    Some(a)
+                    Some(out)
                 } else {
-                    self.b_head = self.b.as_mut().and_then(Iterator::next);
+                    self.b_head = self.b.next();
                     Some(b)
                 }
             }
             (Some(a), None) => {
+                let out = *a;
                 self.a_head = self.a.next();
-                Some(a)
+                Some(out)
             }
             (None, Some(b)) => {
-                self.b_head = self.b.as_mut().and_then(Iterator::next);
+                self.b_head = self.b.next();
                 Some(b)
             }
             (None, None) => None,

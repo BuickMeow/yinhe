@@ -55,32 +55,45 @@ pub(crate) fn inst_size() -> u64 {
 /// 只影响同一 65536 块（及共享同起点的相邻块）内的元素归属。因此每个
 /// 256-note GPU chunk 用模型块起点作下界、用相邻同起点块组的 max_end 作
 /// 上界，保证可见 chunk 范围不漏。复杂度 O(块数 + chunk 数)。
-/// 一个 key 的双流视图：普通音符权威桶 + 区域派生桶。
+/// 一个 key 的双流视图：普通音符权威桶 + 按需窗口生成的区域音符。
 ///
 /// 下游规划只需要按 tick 查询起点分组/前缀数量，不能为了普通编辑重新
-/// 构造合并后的整桶（那会复制上千万普通音符）。
+/// 构造合并后的整桶（那会复制上千万普通音符，也会全量生成高密度区域）。
 struct KeyView<'a> {
-    raw: &'a NoteBucket,
-    region: Option<&'a NoteBucket>,
+    midi: &'a dyn NoteSource,
+    key: u8,
 }
 
 impl KeyView<'_> {
+    fn raw(&self) -> &NoteBucket {
+        self.midi.key_notes(self.key)
+    }
+
     fn total_len(&self) -> usize {
-        self.raw.len() + self.region.map_or(0, NoteBucket::len)
+        self.raw()
+            .len()
+            .saturating_add(self.midi.region_note_count(self.key))
     }
 
     fn count_before_tick(&self, tick: u32) -> usize {
-        self.raw.count_before_tick(tick)
-            + self
-                .region
-                .map_or(0, |region| region.count_before_tick(tick))
+        self.raw()
+            .count_before_tick(tick)
+            .saturating_add(self.midi.region_notes_before(self.key, tick))
     }
 
-    fn for_each_starting_at(&self, tick: u32, f: impl FnMut(&Note)) {
-        let mut f = f;
-        self.raw.for_each_starting_at(tick, &mut f);
-        if let Some(region) = self.region {
-            region.for_each_starting_at(tick, &mut f);
+    fn for_each_starting_at(&self, tick: u32, mut f: impl FnMut(&Note)) {
+        self.raw().for_each_starting_at(tick, &mut f);
+        if self.midi.has_region_notes(self.key) {
+            let mut notes = Vec::new();
+            self.midi.collect_region_notes_start_range(
+                self.key,
+                tick,
+                tick.saturating_add(1),
+                &mut notes,
+            );
+            for note in &notes {
+                f(note);
+            }
         }
     }
 
@@ -91,12 +104,12 @@ impl KeyView<'_> {
         if total == 0 {
             return None;
         }
-        if self.region.is_some_and(|region| !region.is_empty()) {
+        if self.midi.region_note_count(self.key) > 0 {
             Some(KeyBucketIndex::full(
                 (total as u64).div_ceil(256).min(u64::from(u32::MAX)) as u32,
             ))
         } else {
-            conservative_raw_index(self.raw)
+            conservative_raw_index(self.raw())
         }
     }
 }
@@ -358,9 +371,8 @@ pub(crate) enum RawEditPlan {
 /// 规划单个 key 的原始层编辑；不访问 GPU，只根据当前模型桶与旧/新音符计算。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn plan_raw_key_edit(
+    midi: &dyn NoteSource,
     key: u8,
-    bucket: &NoteBucket,
-    region: Option<&NoteBucket>,
     old_count: u32,
     new_count: u32,
     old_notes: &[Note],
@@ -374,10 +386,7 @@ pub(crate) fn plan_raw_key_edit(
         old_notes.iter().map(|n| inst_from_note(n, key)).collect();
     let mut new_insts: Vec<NoteInstance> =
         new_notes.iter().map(|n| inst_from_note(n, key)).collect();
-    let view = KeyView {
-        raw: bucket,
-        region,
-    };
+    let view = KeyView { midi, key };
     let (removed, inserted) = rank_key_changes(&view, key, &mut old_insts, &mut new_insts);
     if (removed.len() as u32) > old_count
         || (new_count as i64) != old_count as i64 - removed.len() as i64 + inserted.len() as i64

@@ -1298,19 +1298,17 @@ fn mirinae_regions_roundtrip_preserves_notes_and_ownership() {
     assert_eq!(raw.len(), 1, "重开权威桶只含手工音符");
     assert_eq!(raw.first().unwrap().id, 1);
     assert_eq!(raw.first().unwrap().velocity, 50);
-    let region_bucket = loaded.region_bucket(62).expect("加载后应构建区域派生桶");
+    let mut region_notes = Vec::new();
+    yinhe_types::NoteSource::collect_region_notes(&loaded, 62, &mut region_notes);
+    assert!(!region_notes.is_empty());
+    assert!(region_notes.iter().all(|n| n.id == 0), "区域流只含生成音符");
     assert!(
-        region_bucket.iter().all(|n| n.id == 0),
-        "区域桶只含生成音符"
-    );
-    assert!(
-        region_bucket
+        region_notes
             .iter()
             .all(|n| n.velocity == 100 && n.track == 2)
     );
-    let merged: Vec<yinhe_types::Note> = yinhe_types::NoteSource::key_notes_all(&loaded, 62)
-        .copied()
-        .collect();
+    let merged: Vec<yinhe_types::Note> =
+        yinhe_types::NoteSource::key_notes_all(&loaded, 62).collect();
     assert_eq!(merged.len(), 2, "普通 + 区域音符都保留且归属正确");
     assert!(
         merged

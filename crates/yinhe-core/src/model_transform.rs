@@ -151,7 +151,7 @@ impl YinModel {
                     }
                 }
             }
-            self.rebuild_region_views();
+            self.rebuild_region_stats();
         }
     }
 

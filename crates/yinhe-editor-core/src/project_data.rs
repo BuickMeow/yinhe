@@ -49,14 +49,12 @@ pub struct ProjectData {
 
 impl ProjectData {
     /// Bump the revision counter to invalidate GPU layer caches.
-    /// 同时增量刷新永久区域派生视图（无区域时仅比较计数，成本可忽略）。
+    /// 区域几何变化时只刷新不物化音符的统计与受影响 key 版本。
     pub fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        let need_sync = !self.model.regions.is_empty()
-            || self.model.region_revision != self.model.region_views_region_revision;
-        if need_sync {
+        if self.model.region_revision != self.model.region_stats_revision {
             let model = Arc::make_mut(&mut self.model);
-            model.sync_region_views();
+            model.sync_region_stats();
         }
     }
 
@@ -192,7 +190,7 @@ impl ProjectData {
             let m = Arc::make_mut(&mut model);
             m.sync_audio_clip_beats();
             if !m.regions.is_empty() {
-                m.rebuild_region_views();
+                m.rebuild_region_stats();
             }
         }
         let cover = project_file.cover.clone();

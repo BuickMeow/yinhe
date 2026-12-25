@@ -20,6 +20,7 @@ pub mod export;
 pub mod freeze;
 mod instrument;
 mod onsets;
+mod playback_cursor;
 mod prepare_model;
 mod preview_engine;
 pub mod spawn;

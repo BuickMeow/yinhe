@@ -501,7 +501,7 @@ fn exports_region_generated_notes() {
     assert_eq!(geometry.note_slots(480).len(), 3);
     assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
     model.bump_region_revision();
-    model.rebuild_region_views();
+    model.rebuild_region_stats();
     assert_eq!(model.view_note_count(), 4);
 
     let bytes = write_to_bytes(&model).expect("export");

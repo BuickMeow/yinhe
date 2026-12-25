@@ -97,7 +97,7 @@ pub(crate) struct PlaybackState {
     pub(crate) pause_fade_total: usize,
     pub(crate) duration_samples: u64,
     /// 每 key 桶的 dispatch 游标。
-    pub(crate) note_cursor: [yinhe_types::MergedNoteCursor; KEY_COUNT],
+    pub(crate) note_cursor: [crate::playback_cursor::PlaybackNoteCursor; KEY_COUNT],
     /// 当前模型（dispatch/seek 直接从 `notes[key]` 顺序读）。
     pub(crate) yin_model: Option<Arc<YinModel>>,
     /// `Arc` 共享给 worker 线程做 chase 计算。
@@ -293,7 +293,9 @@ impl AudioEngine {
                     pause_fade_remaining: 0,
                     pause_fade_total: 0,
                     duration_samples: 0,
-                    note_cursor: [yinhe_types::MergedNoteCursor::default(); KEY_COUNT],
+                    note_cursor: core::array::from_fn(|_| {
+                        crate::playback_cursor::PlaybackNoteCursor::default()
+                    }),
                     yin_model: None,
                     cc_events: Arc::new(Vec::new()),
                     cc_cursor: 0,

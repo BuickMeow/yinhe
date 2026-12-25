@@ -5,23 +5,101 @@
 //! that already speaks NoteSource (PianoRoll, Arrangement) works without
 //! changes.
 
-use std::sync::Arc;
-
-use yinhe_types::{KeySummary, NoteBucket, NoteRangeIter, NoteSource, TimeSigEvent};
+use yinhe_types::{Note, NoteBucket, NoteRangeIter, NoteSource, TimeSigEvent};
 
 use crate::model::YinModel;
+
+fn push_region_note(out: &mut Vec<Note>, track: u16, note: yinhe_types::RegionNote) {
+    out.push(Note {
+        id: 0,
+        start_tick: note.start_tick,
+        end_tick: note.end_tick,
+        velocity: note.velocity,
+        track,
+    });
+}
+
+fn sort_region_notes(out: &mut [Note]) {
+    out.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.id));
+}
 
 impl NoteSource for YinModel {
     fn key_notes(&self, key: u8) -> &NoteBucket {
         self.notes[key as usize].as_ref()
     }
 
-    fn region_notes(&self, key: u8) -> Option<&NoteBucket> {
-        self.region_bucket(key)
-    }
-
     fn region_revisions(&self) -> Option<&[u64; yinhe_types::KEY_COUNT]> {
         Some(&self.region_revisions)
+    }
+
+    fn collect_region_notes_in_range(
+        &self,
+        key: u8,
+        tick_start: u32,
+        tick_end: u32,
+        out: &mut Vec<Note>,
+    ) {
+        if tick_end <= tick_start {
+            return;
+        }
+        let ppq = self.meta.ppq;
+        for region in self.regions.values() {
+            for note in region.generated_notes_in_window(ppq, key, key, tick_start, tick_end) {
+                push_region_note(out, region.track, note);
+            }
+        }
+        sort_region_notes(out);
+    }
+
+    fn collect_region_notes_start_range(&self, key: u8, lo: u32, hi: u32, out: &mut Vec<Note>) {
+        if hi <= lo {
+            return;
+        }
+        let ppq = self.meta.ppq;
+        for region in self.regions.values() {
+            for note in region.generated_notes_in_window(ppq, key, key, lo, hi) {
+                if note.start_tick >= lo && note.start_tick < hi {
+                    push_region_note(out, region.track, note);
+                }
+            }
+        }
+        sort_region_notes(out);
+    }
+
+    fn collect_region_notes(&self, key: u8, out: &mut Vec<Note>) {
+        let ppq = self.meta.ppq;
+        for region in self.regions.values() {
+            for note in region.generated_notes_in_range(ppq, key, key) {
+                push_region_note(out, region.track, note);
+            }
+        }
+        sort_region_notes(out);
+    }
+
+    fn region_note_count(&self, key: u8) -> usize {
+        let ppq = self.meta.ppq;
+        self.regions.values().fold(0usize, |acc, region| {
+            acc.saturating_add(region.generated_note_count(ppq, key) as usize)
+        })
+    }
+
+    fn region_notes_before(&self, key: u8, tick: u32) -> usize {
+        let ppq = self.meta.ppq;
+        self.regions.values().fold(0usize, |acc, region| {
+            acc.saturating_add(region.generated_note_count_before(ppq, key, Some(tick)) as usize)
+        })
+    }
+
+    fn has_region_notes(&self, key: u8) -> bool {
+        self.region_active_keys
+            .get(key as usize)
+            .copied()
+            .unwrap_or(false)
+            || (self.region_revision != self.region_stats_revision
+                && self
+                    .regions
+                    .values()
+                    .any(|region| region.generated_note_count(self.meta.ppq, key) > 0))
     }
 
     fn duration(&self) -> f64 {
@@ -50,12 +128,9 @@ impl NoteSource for YinModel {
         // 黑乐谱扩展音域：项目里只要有任何 key ≥ 128 的音符，AR lane
         // 就用 256 键纵向范围，否则这些音符会画到 lane 外面（压到上一条轨）。
         // O(128) 的空桶检查，每帧调用一次，不需要维护缓存。
-        if (yinhe_types::KEY_COUNT / 2..yinhe_types::KEY_COUNT).any(|key| {
-            !self.notes[key].is_empty()
-                || self.region_views[key]
-                    .as_deref()
-                    .is_some_and(|bucket| !bucket.is_empty())
-        }) {
+        if (yinhe_types::KEY_COUNT / 2..yinhe_types::KEY_COUNT)
+            .any(|key| !self.notes[key].is_empty() || self.has_region_notes(key as u8))
+        {
             256
         } else {
             128
@@ -73,15 +148,12 @@ impl NoteSource for YinModel {
     fn time_sig_events(&self) -> &[TimeSigEvent] {
         &self.tempo_map.time_sig_events
     }
-
-    fn key_summary(&self, key: u8, block_ticks: u32) -> Option<Arc<KeySummary>> {
-        Some(self.key_summary_for_render(key, block_ticks))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use yinhe_types::Note;
 
     fn note(id: u32, start: u32) -> Note {
@@ -140,7 +212,7 @@ mod tests {
         let geometry = Region::swept_line((0.0, 60.0), (960.0, 62.0), 480.0);
         assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, geometry, 90)));
         model.bump_region_revision();
-        model.rebuild_region_views();
+        model.rebuild_region_stats();
         assert_eq!(model.note_count, 3);
         assert!(model.region_note_count > 0);
         assert_eq!(
@@ -148,12 +220,15 @@ mod tests {
             u64::from(model.note_count) + u64::from(model.region_note_count)
         );
 
-        // 权威桶只含普通音符，区域音符在独立派生桶里。
+        // 权威桶只含普通音符，区域音符按需生成，不落入普通桶。
         assert!(model.key_notes(60).iter().all(|n| n.id != 0));
-        assert!(model.region_notes(60).is_some());
+        let mut generated = Vec::new();
+        model.collect_region_notes(60, &mut generated);
+        assert!(!generated.is_empty());
+        assert!(generated.iter().all(|n| n.id == 0));
 
         // 全量合并流：两路按 start_tick 归并，包含手工与区域音符。
-        let merged: Vec<Note> = model.key_notes_all(60).copied().collect();
+        let merged: Vec<Note> = model.key_notes_all(60).collect();
         assert!(
             merged
                 .windows(2)
@@ -164,11 +239,10 @@ mod tests {
 
         // 范围合并流与按谓词筛选后的全量流一致。
         for key in 60u8..=62 {
-            let all: Vec<Note> = model.key_notes_all(key).copied().collect();
+            let all: Vec<Note> = model.key_notes_all(key).collect();
             let range: Vec<Note> = model
                 .key_notes_all_in_range(key, 200, 500)
                 .filter(|n| n.end_tick >= 200 && n.start_tick < 500)
-                .copied()
                 .collect();
             let want: Vec<Note> = all
                 .iter()
@@ -177,42 +251,63 @@ mod tests {
                 .collect();
             assert_eq!(range, want, "key {key} 合并范围候选");
 
-            let start_range: Vec<Note> = model
-                .key_notes_all_start_range(key, 200, 500)
-                .copied()
-                .collect();
+            let start_range: Vec<Note> = model.key_notes_all_start_range(key, 200, 500).collect();
             let want_start: Vec<Note> = all
                 .iter()
                 .filter(|n| n.start_tick >= 200 && n.start_tick < 500)
                 .copied()
                 .collect();
             assert_eq!(start_range, want_start, "key {key} 精确起点范围");
-
-            // 全量游标遍历与 key_notes_all 完全一致。
-            let mut cursor = model.merged_cursor_at(key, 0);
-            let mut from_cursor = Vec::new();
-            while let Some((nc, n)) = model.merged_peek(key, cursor) {
-                cursor = nc;
-                from_cursor.push(*n);
-                model.merged_advance(key, &mut cursor);
-            }
-            assert_eq!(from_cursor, all, "key {key} 合并游标顺序");
-
-            // cursor_at 落在 start >= tick 的后缀。
-            let mut cursor = model.merged_cursor_at(key, 480);
-            let mut suffix = Vec::new();
-            while let Some((nc, n)) = model.merged_peek(key, cursor) {
-                cursor = nc;
-                suffix.push(*n);
-                model.merged_advance(key, &mut cursor);
-            }
-            let want_suffix: Vec<Note> = all
-                .iter()
-                .filter(|n| n.start_tick >= 480)
-                .copied()
-                .collect();
-            assert_eq!(suffix, want_suffix, "key {key} cursor_at 后缀");
         }
+    }
+
+    #[test]
+    fn dense_region_stats_and_window_collection_never_materialize_whole_grid() {
+        use yinhe_types::{
+            Anchor, Contour, MirinaeRegion, Region, RegionGrid, RegionGridAlign, RegionId,
+        };
+
+        let mut model = YinModel::new_empty_with_16_tracks();
+        model.meta.ppq = 480;
+        model.tracks = vec![Arc::new(crate::TrackData::new(0, 0))];
+        let geometry = Region {
+            contours: vec![Contour {
+                anchors: vec![
+                    Anchor::new(0.0, 60.0),
+                    Anchor::new(1_000_000.0, 60.0),
+                    Anchor::new(1_000_000.0, 60.0),
+                    Anchor::new(0.0, 60.0),
+                ],
+                closed: true,
+            }],
+        };
+        let mut region = MirinaeRegion::new(RegionId(1), 0, geometry, 100);
+        region.grid = Some(RegionGrid::new(1, RegionGridAlign::Grid, 1.0));
+        assert!(model.insert_region(region));
+        model.bump_region_revision();
+        model.rebuild_region_stats();
+        assert_eq!(model.region_note_count, 1_000_000);
+        assert_eq!(model.view_tick_length(), 1_000_000);
+        assert_eq!(NoteSource::region_note_count(&model, 60), 1_000_000);
+        assert!(model.has_region_notes(60));
+        assert!(model.key_notes(60).is_empty(), "区域不写入权威桶");
+
+        let window: Vec<Note> = model.key_notes_all_in_range(60, 500_000, 500_010).collect();
+        assert_eq!(window.len(), 10);
+        assert_eq!(window[0].start_tick, 500_000);
+        assert_eq!(window[9].end_tick, 500_010);
+        assert!(window.iter().all(|n| n.id == 0 && n.track == 0));
+
+        let start_window: Vec<Note> = model
+            .key_notes_all_start_range(60, 500_000, 500_010)
+            .collect();
+        assert_eq!(start_window, window);
+
+        let mut collected = Vec::new();
+        model.collect_region_notes_in_range(60, 999_995, 1_000_000, &mut collected);
+        assert_eq!(collected.len(), 5);
+        assert_eq!(collected[0].start_tick, 999_995);
+        assert_eq!(model.region_notes_before(60, 500_000), 500_000);
     }
 
     #[test]
@@ -230,7 +325,7 @@ mod tests {
         region.grid = Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5));
         assert!(model.insert_region(region));
         model.bump_region_revision();
-        model.rebuild_region_views();
+        model.rebuild_region_stats();
         let visible = [true];
         let full: Vec<_> = model
             .region_notes_in_window(0, 1000, 0, yinhe_types::MAX_KEY, &visible)
@@ -249,13 +344,10 @@ mod tests {
             .filter(|&(_, _, s, e, _)| e > 55 && s < 130)
             .collect();
         assert_eq!(window, want);
-        // 全量派生桶中的音符与窗口/生成结果逐项一致（含 50% 占空比和力度）。
-        let bucket: Vec<_> = model
-            .region_bucket(60)
-            .unwrap()
-            .iter()
-            .map(|n| n.start_tick)
-            .collect();
-        assert_eq!(bucket, vec![0, 60, 120, 180]);
+        // 全量按需生成与窗口/生成结果逐项一致（含 50% 占空比和力度）。
+        let mut full_notes = Vec::new();
+        model.collect_region_notes(60, &mut full_notes);
+        let starts: Vec<u32> = full_notes.iter().map(|n| n.start_tick).collect();
+        assert_eq!(starts, vec![0, 60, 120, 180]);
     }
 }

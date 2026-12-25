@@ -34,12 +34,12 @@ fn for_each_key_note(
                 if (note.end_tick as f64) < ts {
                     continue;
                 }
-                f(note);
+                f(&note);
             }
         }
         None => {
             for note in midi.key_notes_all(key) {
-                f(note);
+                f(&note);
             }
         }
     }
@@ -1052,7 +1052,7 @@ mod tests {
         let slots = geometry.note_slots(480);
         assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
         model.bump_region_revision();
-        model.rebuild_region_views();
+        model.rebuild_region_stats();
         (model, slots)
     }
 
@@ -1085,15 +1085,12 @@ mod tests {
         assert_eq!(all.len(), 1 + slots.len(), "全量实例 = 普通 + 区域");
         assert_eq!(offsets[KEY_COUNT] as usize, all.len());
 
-        // AR/PR LOD 摘要也合并区域音符。
-        let summary = model
-            .key_summary(region_key, 480)
-            .expect("YinModel 应提供 LOD 摘要");
+        // AR/PR LOD 摘要也合并区域音符（按窗口构建）。
+        let summary = crate::pianoroll::build_key_summary_in_range(
+            &model, region_key, 0, 1000, 480, &tv, &hidden,
+        );
         assert!(
-            summary
-                .segments
-                .iter()
-                .any(|s| s.velocity == 90 && s.track == 1),
+            summary.iter().any(|s| s.velocity() == 90 && s.track() == 1),
             "LOD 摘要应包含区域音符"
         );
         let levels = crate::pianoroll::summary::build_key_summaries_from_source(

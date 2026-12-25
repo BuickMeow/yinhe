@@ -478,7 +478,7 @@ fn incremental_raw_edit_with_region_matches_full_build() {
     let geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
     assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
     model.bump_region_revision();
-    model.rebuild_region_views();
+    model.rebuild_region_stats();
     assert_eq!(model.region_note_count, 3);
 
     let tv = vec![true, true];

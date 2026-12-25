@@ -183,7 +183,7 @@ fn build_level(
     }
     let mut blocks: Vec<Vec<VelocityGroup>> = (0..nblocks).map(|_| Vec::new()).collect();
     for key in 0u8..=MAX_KEY {
-        let notes: Box<dyn Iterator<Item = &yinhe_types::Note> + '_> =
+        let notes: Box<dyn Iterator<Item = yinhe_types::Note> + '_> =
             if scan_lo == 0 && scan_hi == u32::MAX {
                 Box::new(midi.key_notes_all(key))
             } else {

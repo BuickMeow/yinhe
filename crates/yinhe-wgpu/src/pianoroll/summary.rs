@@ -313,7 +313,7 @@ pub fn build_key_summary_in_range(
 /// 共享聚合入口：按边界/隐藏过滤条件做编译期单态化，避免逐音符分支；
 /// 两种情况仍走同一段聚合与 `SummaryBuilder` 逻辑。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn aggregate_notes_in_range<'a, I>(
+fn aggregate_notes_in_range<I>(
     key: u8,
     notes: I,
     tick_start: u32,
@@ -324,7 +324,7 @@ fn aggregate_notes_in_range<'a, I>(
     scratch: &mut SummaryScratch,
 ) -> Vec<NoteInstance>
 where
-    I: Iterator<Item = &'a yinhe_types::Note>,
+    I: Iterator<Item = yinhe_types::Note>,
 {
     match (tick_start != 0, has_hidden) {
         (false, false) => aggregate_notes_in_range_with::<I, false, false>(
@@ -367,7 +367,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-fn aggregate_notes_in_range_with<'a, I, const CHECK_LEFT: bool, const HAS_HIDDEN: bool>(
+fn aggregate_notes_in_range_with<I, const CHECK_LEFT: bool, const HAS_HIDDEN: bool>(
     key: u8,
     notes: I,
     tick_start: u32,
@@ -377,7 +377,7 @@ fn aggregate_notes_in_range_with<'a, I, const CHECK_LEFT: bool, const HAS_HIDDEN
     scratch: &mut SummaryScratch,
 ) -> Vec<NoteInstance>
 where
-    I: Iterator<Item = &'a yinhe_types::Note>,
+    I: Iterator<Item = yinhe_types::Note>,
 {
     let block_ticks = block_ticks.max(1);
     let mut out = Vec::new();
@@ -393,7 +393,7 @@ where
         {
             continue;
         }
-        if HAS_HIDDEN && hidden_notes.is_hidden(note, key) {
+        if HAS_HIDDEN && hidden_notes.is_hidden(&note, key) {
             continue;
         }
         let block = note.start_tick / block_ticks;
@@ -436,7 +436,7 @@ fn build_key_summary_in_range_with(
     if covers_whole_song {
         return aggregate_notes_in_range(
             key,
-            midi.key_notes_all(key),
+            midi.key_notes_all_start_range(key, tick_start, tick_end),
             0,
             block_ticks,
             track_visible,
@@ -625,7 +625,7 @@ pub fn build_key_summaries_from_source(
         {
             continue;
         }
-        if has_hidden && hidden_notes.is_hidden(note, key) {
+        if has_hidden && hidden_notes.is_hidden(&note, key) {
             continue;
         }
         for l in 0..n {
@@ -731,7 +731,7 @@ pub(crate) fn build_key_summary_blocks_with(
             push_note(&mut builder, &mut out, &extras[ei]);
             ei += 1;
         }
-        push_note(&mut builder, &mut out, note);
+        push_note(&mut builder, &mut out, &note);
     }
     while ei < extras.len() {
         push_note(&mut builder, &mut out, &extras[ei]);

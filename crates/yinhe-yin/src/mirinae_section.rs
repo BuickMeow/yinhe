@@ -140,7 +140,7 @@ pub(crate) fn apply_mirinae_payload(
     }
     model.sync_next_region_id();
     model.bump_region_revision();
-    model.rebuild_region_views();
+    model.rebuild_region_stats();
     Ok(true)
 }
 
@@ -223,7 +223,7 @@ mod tests {
         assert!(model.regions.is_empty(), "重复 id 不得留下部分区域");
         assert_eq!(model.next_region_id, 1);
         assert_eq!(model.region_revision, 0);
-        assert!(model.region_views.iter().all(Option::is_none));
+        assert!(model.region_active_keys.iter().all(|&active| !active));
 
         // 已存在模型区域冲突：同样整段拒绝，不插入前面的新区域。
         model.regions.insert(RegionId(5), first.clone());

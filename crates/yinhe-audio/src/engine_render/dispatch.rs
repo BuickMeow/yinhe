@@ -1,7 +1,6 @@
 //! 事件分发：tick 域逐事件派发（CC/NoteOn/NoteOff）到合成后端/插件/DSP。
 
 use std::cmp::Reverse;
-use yinhe_types::NoteSource;
 
 use crate::audio_model::ChannelAudioEvent;
 use yinhe_mixer::PluginEvent;
@@ -210,14 +209,19 @@ impl AudioEngine {
                 && !self.synth.cpu_synth.has_keyswitches()
         });
         for key in 0..yinhe_types::KEY_COUNT {
-            let mut cursor = self.playback.note_cursor[key];
+            let mut cursor = std::mem::take(&mut self.playback.note_cursor[key]);
 
-            while let Some((nc, note)) = model.merged_peek(key as u8, cursor) {
-                cursor = nc;
+            while let Some((note, side)) = crate::playback_cursor::peek_merged(
+                &*model,
+                key as u8,
+                &mut cursor,
+                tick,
+                block_end_tick,
+            ) {
                 // 先做可听性判断：被力度阈值过滤的音符不是事件边界，
                 // 否则每个哑音都会多触发一次 dispatch（每次都要扫 256 个 key）。
                 let audible =
-                    crate::prepare_model::audible_end(&model, note, self.synth.ignore_velocity);
+                    crate::prepare_model::audible_end(&model, &note, self.synth.ignore_velocity);
                 if note.start_tick > tick {
                     if audible.is_none() {
                         // 哑音不是边界：本块内直接越过；到块尾就停，
@@ -225,7 +229,12 @@ impl AudioEngine {
                         if note.start_tick >= block_end_tick {
                             break;
                         }
-                        model.merged_advance(key as u8, &mut cursor);
+                        crate::playback_cursor::advance_merged(
+                            &*model,
+                            key as u8,
+                            &mut cursor,
+                            side,
+                        );
                         continue;
                     }
                     // 该桶下一个待处理**可听**音符 → 记录为边界候选
@@ -236,7 +245,7 @@ impl AudioEngine {
                 }
                 // start_tick ≤ tick 且可听 → dispatch NoteOn；被过滤则前进。
                 let Some(end_tick) = audible else {
-                    model.merged_advance(key as u8, &mut cursor);
+                    crate::playback_cursor::advance_merged(&*model, key as u8, &mut cursor, side);
                     continue;
                 };
                 let track = note.track as usize;
@@ -246,7 +255,7 @@ impl AudioEngine {
                     .as_ref()
                     .and_then(|m| m.track_channel(track))
                 else {
-                    model.merged_advance(key as u8, &mut cursor);
+                    crate::playback_cursor::advance_merged(&*model, key as u8, &mut cursor, side);
                     continue;
                 };
                 if !self
@@ -308,7 +317,7 @@ impl AudioEngine {
                         }
                     }
                 }
-                model.merged_advance(key as u8, &mut cursor);
+                crate::playback_cursor::advance_merged(&*model, key as u8, &mut cursor, side);
             }
             self.playback.note_cursor[key] = cursor;
         }

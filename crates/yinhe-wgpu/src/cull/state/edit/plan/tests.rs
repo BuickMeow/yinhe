@@ -23,10 +23,8 @@ fn raw_plan_direct_replace_clear_and_invalid_bounds() {
     let mut notes: Vec<Note> = model.notes[key as usize].iter().copied().collect();
     notes[0] = changed;
     set_notes(&mut model, key, notes);
-    let bucket = &model.notes[key as usize];
     // 力度变化不改变排序下标：直接写一项即可。
-    let direct =
-        plan_raw_key_edit(key, bucket, None, 2, 2, &[old], &[changed], true).expect("direct");
+    let direct = plan_raw_key_edit(&model, key, 2, 2, &[old], &[changed], true).expect("direct");
     match direct {
         RawEditPlan::Direct {
             inserted,
@@ -49,9 +47,8 @@ fn raw_plan_direct_replace_clear_and_invalid_bounds() {
     };
     let mut model = make_midi(vec![(key, 100, 120, 0, 80)]);
     set_notes(&mut model, key, vec![old, inserted_note]);
-    let bucket = &model.notes[key as usize];
     let replace =
-        plan_raw_key_edit(key, bucket, None, 1, 2, &[], &[inserted_note], true).expect("replace");
+        plan_raw_key_edit(&model, key, 1, 2, &[], &[inserted_note], true).expect("replace");
     match replace {
         RawEditPlan::Replace {
             new_count,
@@ -71,18 +68,17 @@ fn raw_plan_direct_replace_clear_and_invalid_bounds() {
 
     // 计数与净变化不自洽返回错误，不生成半成品计划。
     let model = make_midi(vec![(key, 100, 120, 0, 80), (key, 200, 220, 0, 90)]);
-    let bucket = &model.notes[key as usize];
     assert_eq!(
-        plan_raw_key_edit(key, bucket, None, 2, 2, &[old], &[], true).unwrap_err(),
+        plan_raw_key_edit(&model, key, 2, 2, &[old], &[], true).unwrap_err(),
         RawPlanError::OutOfBounds
     );
     assert!(matches!(
-        plan_raw_key_edit(key, bucket, None, 2, 0, &[old], &[], true).unwrap(),
+        plan_raw_key_edit(&model, key, 2, 0, &[old], &[], true).unwrap(),
         RawEditPlan::Clear
     ));
     // 排序抵消后无变化：不写 GPU。
     assert!(matches!(
-        plan_raw_key_edit(key, bucket, None, 2, 2, &[old], &[old], true).unwrap(),
+        plan_raw_key_edit(&model, key, 2, 2, &[old], &[old], true).unwrap(),
         RawEditPlan::Unchanged
     ));
 }
@@ -176,7 +172,61 @@ fn summary_plan_builds_patch_and_updates_presence_without_gpu() {
     assert_eq!(plan.new_total, 1);
 }
 
-/// 含区域派生桶时按双流计算下标与保守全键索引，不重新物化合并桶。
+/// 测试用双流数据源：普通桶 + 内存区域音符列表（按窗口切片，绝不合并整桶）。
+struct RegionSource {
+    key: u8,
+    raw: NoteBucket,
+    region: Vec<Note>,
+}
+
+impl NoteSource for RegionSource {
+    fn key_notes(&self, key: u8) -> &NoteBucket {
+        if key == self.key {
+            &self.raw
+        } else {
+            static EMPTY: std::sync::LazyLock<NoteBucket> =
+                std::sync::LazyLock::new(NoteBucket::default);
+            &EMPTY
+        }
+    }
+
+    fn duration(&self) -> f64 {
+        1.0
+    }
+
+    fn collect_region_notes_start_range(&self, key: u8, lo: u32, hi: u32, out: &mut Vec<Note>) {
+        if key == self.key {
+            out.extend(
+                self.region
+                    .iter()
+                    .filter(|n| n.start_tick >= lo && n.start_tick < hi)
+                    .copied(),
+            );
+        }
+    }
+
+    fn region_note_count(&self, key: u8) -> usize {
+        if key == self.key {
+            self.region.len()
+        } else {
+            0
+        }
+    }
+
+    fn region_notes_before(&self, key: u8, tick: u32) -> usize {
+        if key == self.key {
+            self.region.iter().filter(|n| n.start_tick < tick).count()
+        } else {
+            0
+        }
+    }
+
+    fn has_region_notes(&self, key: u8) -> bool {
+        self.region_note_count(key) > 0
+    }
+}
+
+/// 含区域生成音符时按双流计算下标与保守全键索引，不重新物化合并桶。
 #[test]
 fn raw_plan_with_region_streams_without_materializing_bucket() {
     let key = 60u8;
@@ -196,26 +246,21 @@ fn raw_plan_with_region_streams_without_materializing_bucket() {
         velocity: 90,
         track: 0,
     };
-    let raw_after = NoteBucket::from_sorted(vec![changed, later]);
-    let region = NoteBucket::from_sorted(vec![Note {
+    let region = vec![Note {
         id: 0,
         start_tick: 100,
         end_tick: 150,
         velocity: 70,
         track: 1,
-    }]);
-    // GPU 全序：start 升序、end 降序；同起点 region 更长排在下标 0，普通音符在下标 1。
-    let plan = plan_raw_key_edit(
+    }];
+    let source = RegionSource {
         key,
-        &raw_after,
-        Some(&region),
-        3,
-        3,
-        &[old],
-        &[changed],
-        true,
-    )
-    .expect("direct with region");
+        raw: NoteBucket::from_sorted(vec![changed, later]),
+        region: region.clone(),
+    };
+    // GPU 全序：start 升序、end 降序；同起点 region 更长排在下标 0，普通音符在下标 1。
+    let plan = plan_raw_key_edit(&source, key, 3, 3, &[old], &[changed], true)
+        .expect("direct with region");
     match plan {
         RawEditPlan::Direct {
             inserted,
@@ -237,40 +282,35 @@ fn raw_plan_with_region_streams_without_materializing_bucket() {
         velocity: 70,
         track: 0,
     };
-    let raw_new = NoteBucket::from_sorted(vec![
-        Note {
-            id: 3,
-            start_tick: 50,
-            end_tick: 60,
-            velocity: 70,
-            track: 0,
-        },
-        Note {
-            id: 1,
-            start_tick: 100,
-            end_tick: 120,
-            velocity: 80,
-            track: 0,
-        },
-        Note {
-            id: 2,
-            start_tick: 200,
-            end_tick: 220,
-            velocity: 90,
-            track: 0,
-        },
-    ]);
-    let plan = plan_raw_key_edit(
+    let source_new = RegionSource {
         key,
-        &raw_new,
-        Some(&region),
-        3,
-        4,
-        &[],
-        &[inserted_note],
-        true,
-    )
-    .expect("replace with region");
+        raw: NoteBucket::from_sorted(vec![
+            Note {
+                id: 3,
+                start_tick: 50,
+                end_tick: 60,
+                velocity: 70,
+                track: 0,
+            },
+            Note {
+                id: 1,
+                start_tick: 100,
+                end_tick: 120,
+                velocity: 80,
+                track: 0,
+            },
+            Note {
+                id: 2,
+                start_tick: 200,
+                end_tick: 220,
+                velocity: 90,
+                track: 0,
+            },
+        ]),
+        region: region.clone(),
+    };
+    let plan = plan_raw_key_edit(&source_new, key, 3, 4, &[], &[inserted_note], true)
+        .expect("replace with region");
     match plan {
         RawEditPlan::Replace {
             new_count,
@@ -286,7 +326,7 @@ fn raw_plan_with_region_streams_without_materializing_bucket() {
         }
         other => panic!("期望 Replace，实际 {other:?}"),
     }
-    // 区域桶保持只读且未被写回普通桶。
-    assert_eq!(region.len(), 1);
-    assert_eq!(raw_after.len(), 2);
+    // 区域流保持只读且未被写回普通桶。
+    assert_eq!(source.region.len(), 1);
+    assert_eq!(source.raw.len(), 2);
 }

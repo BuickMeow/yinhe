@@ -1,5 +1,5 @@
 use rayon::prelude::*;
-use yinhe_types::{KeySummary, NoteSource};
+use yinhe_types::NoteSource;
 
 #[cfg(test)]
 use std::collections::HashSet;
@@ -211,7 +211,7 @@ fn build_notes_range(
                     if !track_visible.get(ti).copied().unwrap_or(true) {
                         continue;
                     }
-                    if hidden_notes.is_hidden(note, key) {
+                    if hidden_notes.is_hidden(&note, key) {
                         continue;
                     }
                     track_buckets[ti - trk_first].push((
@@ -361,14 +361,22 @@ pub fn build_notes_culled(
                     merge_gap_ticks,
                 );
 
-                if let Some(block_ticks) = summary_block
-                    && let Some(summary) = midi.key_summary(key, block_ticks)
-                {
-                    push_summary(
+                if let Some(block_ticks) = summary_block {
+                    // 只按当前可见 tick 窗口构建摘要：高密度区域网格不会因
+                    // 全曲 LOD 聚合被整段物化。
+                    let segments = crate::pianoroll::build_key_summary_in_range(
+                        midi,
+                        key,
+                        tick_start,
+                        tick_end,
+                        block_ticks,
+                        track_visible,
+                        hidden_notes,
+                    );
+                    push_summary_segments(
                         &mut local,
                         &mut merges,
-                        &summary,
-                        block_ticks,
+                        &segments,
                         trk_first,
                         trk_last,
                         track_visible,
@@ -391,7 +399,7 @@ pub fn build_notes_culled(
                     if !track_visible.get(ti).copied().unwrap_or(true) {
                         continue;
                     }
-                    if hidden_notes.is_hidden(note, key) {
+                    if hidden_notes.is_hidden(&note, key) {
                         continue;
                     }
                     merges.push(
@@ -412,30 +420,24 @@ pub fn build_notes_culled(
     out.extend(key_instances.into_iter().flatten());
 }
 
-fn push_summary(
+fn push_summary_segments(
     out: &mut Vec<NoteInstance>,
     merges: &mut TrackMerges,
-    summary: &KeySummary,
-    block_ticks: u32,
+    segments: &[NoteInstance],
     trk_first: usize,
     trk_last: usize,
     track_visible: &[bool],
 ) {
     let tick_start = merges.tick_start;
     let tick_end = merges.tick_end;
-    let start_idx = summary.first_segment(tick_start.max(0.0) as u32, block_ticks);
-    let end_block = (tick_end.max(0.0) as u32) / block_ticks.max(1);
-    for seg in &summary.segments[start_idx..] {
-        if seg.block > end_block {
-            break;
-        }
+    for seg in segments {
         if (seg.end_tick as f64) < tick_start {
             continue;
         }
         if (seg.start_tick as f64) > tick_end {
             continue;
         }
-        let ti = seg.track as usize;
+        let ti = seg.track() as usize;
         if ti < trk_first || ti >= trk_last {
             continue;
         }
@@ -447,7 +449,7 @@ fn push_summary(
             ti - trk_first,
             seg.start_tick,
             seg.end_tick,
-            seg.velocity,
+            seg.velocity(),
         );
     }
 }
@@ -545,7 +547,7 @@ pub fn build_channel_notes(
                     if !track_visible.get(ti).copied().unwrap_or(true) {
                         continue;
                     }
-                    if hidden_notes.is_hidden(note, key) {
+                    if hidden_notes.is_hidden(&note, key) {
                         continue;
                     }
                     let Some(rows) = track_rows.get(ti) else {
@@ -937,7 +939,7 @@ mod tests {
         let slots = geometry.note_slots(480);
         assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 1, geometry, 90)));
         model.bump_region_revision();
-        model.rebuild_region_views();
+        model.rebuild_region_stats();
         assert_eq!(model.region_note_count as usize, slots.len());
 
         let view = ArrangementView::default();

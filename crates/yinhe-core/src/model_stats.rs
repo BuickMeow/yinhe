@@ -730,7 +730,7 @@ impl YinModel {
         model.rescale_region_ticks(scale);
         model.meta.ppq = new_ppq;
         if !model.regions.is_empty() {
-            model.rebuild_region_views();
+            model.rebuild_region_stats();
         }
         if let Ok(mut p) = progress.lock() {
             p.progress = 0.99;

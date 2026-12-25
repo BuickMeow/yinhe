@@ -11,7 +11,7 @@ pub(crate) mod plan;
 use std::collections::HashSet;
 
 use wgpu::*;
-use yinhe_types::{Note, NoteBucket, NoteSource};
+use yinhe_types::{Note, NoteSource};
 
 use super::CullState;
 use crate::cull::summary::PatchError;
@@ -74,11 +74,10 @@ impl CullState {
         let mut total = GpuEditStats::default();
         for edit in edits {
             let key = edit.key;
-            let raw = midi_src.key_notes(key);
-            let region = midi_src
-                .region_notes(key)
-                .filter(|bucket| !bucket.is_empty());
-            let current_count = raw.len() as u32 + region.map_or(0, NoteBucket::len) as u32;
+            let raw_len = midi_src.key_notes(key).len();
+            let current_count = raw_len
+                .saturating_add(midi_src.region_note_count(key))
+                .min(u32::MAX as usize) as u32;
             let old_count = self.raw.count(key);
             let expected_new =
                 old_count as i64 - edit.old_notes.len() as i64 + edit.new_notes.len() as i64;
@@ -91,9 +90,8 @@ impl CullState {
                 return None;
             }
             let plan = match plan_raw_key_edit(
+                midi_src,
                 key,
-                raw,
-                region,
                 old_count,
                 current_count,
                 &edit.old_notes,

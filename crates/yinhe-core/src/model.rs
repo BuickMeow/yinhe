@@ -10,7 +10,7 @@ use crate::clip::Clip;
 use crate::events::NoteEvent;
 use crate::tempo_map::{TempoMap, TempoSegment, mpq_from_bpm, recompute_tempo_start_times};
 use yinhe_types::{
-    ApGroupId, AutomationLane, AutomationTarget, KEY_COUNT, LogicalChannelId, MirinaeRegion, Note,
+    ApGroupId, AutomationLane, AutomationTarget, KEY_COUNT, LogicalChannelId, MirinaeRegion,
     NoteBucket, PcEvent, RackId, RegionId,
 };
 
@@ -912,10 +912,6 @@ pub struct YinModel {
     /// re-upload without rescanning all KEY_COUNT buckets.
     pub note_revisions: [u64; KEY_COUNT],
 
-    /// 低倍率 LOD 摘要（只保留当前块宽一档）。派生表示，不参与序列化；
-    /// 编辑通过 `note_revisions` 失效，见 [`crate::lod`]。
-    pub lod: crate::lod::LodCache,
-
     /// Per-bucket note count cache for O(D) incremental stats in `rebuild_dirty()`.
     /// Updated by `rebuild()`, `load_track_notes()`, and `rebuild_dirty()`.
     pub bucket_note_count: [u32; KEY_COUNT],
@@ -950,16 +946,14 @@ pub struct YinModel {
     pub regions: BTreeMap<RegionId, MirinaeRegion>,
     /// 全局 MIRINAE 区域 id 发号器（0 保留哨兵，实际从 1 开始）。
     pub next_region_id: u32,
-    /// 区域几何/属性变更计数（派生视图失效用）。
+    /// 区域几何/属性变更计数（统计与消费方失效用）。
     pub region_revision: u64,
-    /// 区域派生桶按 key 的版本：区域重建时推进受影响 key，普通编辑不动。
+    /// 区域派生内容按 key 的版本：区域统计同步时推进受影响 key，普通编辑不动。
     pub region_revisions: [u64; KEY_COUNT],
-    /// 区域展开后的只读派生桶：只包含区域生成音符，不复制普通音符。
-    /// 渲染/播放/导出通过 `NoteSource` 的双流 API 与 `notes` 合并消费；
-    /// 普通编辑仍只看 `notes`，不会把区域音符写回权威音符桶。
-    pub region_views: Box<[Option<Arc<NoteBucket>>; KEY_COUNT]>,
-    /// 上次构建 `region_views` 时对应的 `region_revision`。
-    pub region_views_region_revision: u64,
+    /// 上次同步区域统计时对应的 `region_revision`。
+    pub region_stats_revision: u64,
+    /// 当前含区域生成音符的 key 集合（统计同步时维护，不物化音符）。
+    pub region_active_keys: [bool; KEY_COUNT],
     /// 所有区域生成音符的最大 end_tick（无区域时为 0）。
     pub region_max_end_tick: u32,
     /// 所有区域生成的音符数量（分析统计，不计入权威 `note_count`）。
@@ -989,7 +983,6 @@ impl Default for YinModel {
             dirty_keys: [false; KEY_COUNT],
             dirty_stats_keys: [false; KEY_COUNT],
             note_revisions: [0; KEY_COUNT],
-            lod: crate::lod::LodCache::default(),
             bucket_note_count: [0; KEY_COUNT],
             bucket_track_stats: core::array::from_fn(|_| HashMap::new()),
             next_note_id: 1,
@@ -1001,8 +994,8 @@ impl Default for YinModel {
             next_region_id: 1,
             region_revision: 0,
             region_revisions: [0; KEY_COUNT],
-            region_views: Box::new(core::array::from_fn(|_| None)),
-            region_views_region_revision: 0,
+            region_stats_revision: 0,
+            region_active_keys: [false; KEY_COUNT],
             region_max_end_tick: 0,
             region_note_count: 0,
             mirinae_load_error: None,
@@ -1656,18 +1649,19 @@ impl YinModel {
         self.next_region_id = self.next_region_id.max(max.saturating_add(1)).max(1);
     }
 
-    /// 标记区域集合/几何变化，使派生视图在下一次同步时整体重建。
+    /// 标记区域集合/几何变化，使统计在下一次同步时刷新。
+    ///
+    /// 不物化任何区域音符；实际按窗口生成由渲染/播放/导出消费方按需完成。
     pub fn bump_region_revision(&mut self) {
         self.region_revision = self.region_revision.wrapping_add(1);
     }
 
-    /// 区域生成的只读 key 桶（不含普通音符）。
-    pub fn region_bucket(&self, key: u8) -> Option<&NoteBucket> {
-        self.region_views[key as usize].as_deref()
-    }
-
-    pub fn has_region_view(&self, key: u8) -> bool {
-        self.region_views[key as usize].is_some()
+    /// 该 key 当前是否有区域生成音符（不物化音符）。
+    pub fn has_region_notes(&self, key: u8) -> bool {
+        self.region_active_keys
+            .get(key as usize)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// 视图中的音符总数（原始音符 + 区域展开结果）。
@@ -1680,51 +1674,38 @@ impl YinModel {
         self.tick_length.max(u64::from(self.region_max_end_tick))
     }
 
-    /// 重建全部区域派生桶（区域几何/属性变化、加载或 ppq 缩放后调用）。
+    /// 同步区域统计：不生成音符，只更新总数量、最大结束 tick、有效 key 与
+    /// 受影响 key 的版本号。
     ///
-    /// 只物化区域自身生成音符，不再与 `notes` 合并；普通音符 LOD 与
-    /// GPU 上传按 `NoteSource::key_notes_all*` 双流消费。
-    pub fn rebuild_region_views(&mut self) {
+    /// 区域几何/属性变化、加载或 ppq 缩放后调用；普通音符编辑不触碰它。
+    pub fn rebuild_region_stats(&mut self) {
         let ppq = self.meta.ppq;
-        let mut affected_keys: Vec<usize> = (0..KEY_COUNT)
-            .filter(|&k| self.region_views[k].is_some())
-            .collect();
-        let mut generated: Vec<Vec<Note>> = (0..KEY_COUNT).map(|_| Vec::new()).collect();
-        for region in self.regions.values() {
-            for note in region.generated_notes(ppq) {
-                generated[note.key as usize].push(Note {
-                    id: 0,
-                    start_tick: note.start_tick,
-                    end_tick: note.end_tick,
-                    velocity: note.velocity,
-                    track: region.track,
-                });
-            }
-        }
+        let old_keys = self.region_active_keys;
+        let mut keys = [false; KEY_COUNT];
         let mut max_end = 0u32;
-        let mut count = 0u32;
-        for (key, notes) in generated.iter_mut().enumerate() {
-            count = count.saturating_add(notes.len() as u32);
-            if notes.is_empty() {
-                self.region_views[key] = None;
-                continue;
+        let mut count = 0u64;
+        for region in self.regions.values() {
+            let (region_count, region_max_end, active_keys) = region.generated_stats(ppq);
+            count = count.saturating_add(region_count);
+            max_end = max_end.max(region_max_end);
+            for key in active_keys {
+                if let Some(slot) = keys.get_mut(key as usize) {
+                    *slot = true;
+                }
             }
-            notes.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.velocity));
-            max_end = max_end.max(notes.iter().map(|n| n.end_tick).max().unwrap_or(0));
-            self.region_views[key] = Some(Arc::new(NoteBucket::from_sorted(std::mem::take(notes))));
-            affected_keys.push(key);
         }
-        affected_keys.sort_unstable();
-        affected_keys.dedup();
-        // 区域派生桶变化必须推进对应 key 的 note_revisions：GPU 上传计划
+        // 区域派生内容变化必须推进对应 key 的 note_revisions：GPU 上传计划
         // 与 LOD 缓存都按它判断脏 key；否则区域移动/删除后仍显示旧内容。
-        for key in affected_keys {
-            self.note_revisions[key] = self.note_revisions[key].wrapping_add(1);
-            self.region_revisions[key] = self.region_revisions[key].wrapping_add(1);
+        for key in 0..KEY_COUNT {
+            if old_keys[key] || keys[key] {
+                self.note_revisions[key] = self.note_revisions[key].wrapping_add(1);
+                self.region_revisions[key] = self.region_revisions[key].wrapping_add(1);
+            }
         }
+        self.region_active_keys = keys;
         self.region_max_end_tick = max_end;
-        self.region_note_count = count;
-        self.region_views_region_revision = self.region_revision;
+        self.region_note_count = count.min(u64::from(u32::MAX)) as u32;
+        self.region_stats_revision = self.region_revision;
     }
 
     /// 按视口/查询窗口增量生成区域音符（不重建全量派生桶）。
@@ -1759,10 +1740,10 @@ impl YinModel {
         out
     }
 
-    /// 增量同步区域派生桶：区域几何变更时重建；普通音符编辑不触碰它。
-    pub fn sync_region_views(&mut self) {
-        if self.region_revision != self.region_views_region_revision {
-            self.rebuild_region_views();
+    /// 增量同步区域统计：区域几何变更时刷新；普通音符编辑不触碰它。
+    pub fn sync_region_stats(&mut self) {
+        if self.region_revision != self.region_stats_revision {
+            self.rebuild_region_stats();
         }
     }
 
@@ -1866,7 +1847,7 @@ impl YinModel {
 mod tests {
     use super::*;
     use crate::model_stats::NoteLoader;
-    use yinhe_types::{AutomationEvent, SegmentShape};
+    use yinhe_types::{AutomationEvent, Note, SegmentShape};
 
     fn note(start: u32, end: u32, key: u8) -> NoteEvent {
         NoteEvent {
@@ -3317,11 +3298,13 @@ mod tests {
         let region = yinhe_types::MirinaeRegion::new(yinhe_types::RegionId(1), 0, geometry, 90);
         m.insert_region(region);
         m.bump_region_revision();
-        m.rebuild_region_views();
+        m.rebuild_region_stats();
         assert_eq!(m.note_count, 0, "区域不写回权威音符桶");
         assert!(m.notes[62].is_empty());
-        assert_eq!(m.region_bucket(62).unwrap().len(), 1);
-        assert_eq!(m.region_bucket(62).unwrap().first().unwrap().velocity, 90);
+        let mut region_notes = Vec::new();
+        yinhe_types::NoteSource::collect_region_notes(&m, 62, &mut region_notes);
+        assert_eq!(region_notes.len(), 1);
+        assert_eq!(region_notes[0].velocity, 90);
         assert_eq!(m.view_note_count(), 3, "62..=64 每行一颗");
         assert!(m.view_tick_length() > 0);
 
@@ -3337,15 +3320,14 @@ mod tests {
                 track: 0,
             },
         );
-        m.sync_region_views();
+        m.sync_region_stats();
         assert_eq!(
             m.region_revisions, region_revs_before,
             "普通音符编辑不得推进区域派生版本"
         );
         assert_eq!(m.notes[62].len(), 1, "权威桶只保留手工音符");
-        let merged: Vec<Note> = yinhe_types::NoteSource::key_notes_all(&m, 62)
-            .copied()
-            .collect();
+        let merged: Vec<yinhe_types::Note> =
+            yinhe_types::NoteSource::key_notes_all(&m, 62).collect();
         assert_eq!(merged.len(), 2);
         assert!(
             merged
@@ -3353,14 +3335,14 @@ mod tests {
                 .all(|w| w[0].start_tick <= w[1].start_tick)
         );
         assert!(merged.iter().any(|n| n.id == 77 && n.end_tick == 300));
-        assert_eq!(m.region_bucket(62).unwrap().len(), 1, "区域桶不含普通音符");
+        assert_eq!(region_notes.len(), 1, "区域流不含普通音符");
 
-        // 删除最后一个区域必须清理全部派生视图/长度/计数，并让 GPU 感知脏 key。
+        // 删除最后一个区域必须清理全部派生统计/长度/计数，并让 GPU 感知脏 key。
         let rev_before = m.note_revisions[63];
         m.remove_region(yinhe_types::RegionId(1));
         m.bump_region_revision();
-        m.rebuild_region_views();
-        assert!(m.region_views.iter().all(Option::is_none));
+        m.rebuild_region_stats();
+        assert!(m.region_active_keys.iter().all(|&active| !active));
         assert_eq!(m.region_note_count, 0);
         assert_eq!(m.region_max_end_tick, 0);
         assert!(m.note_revisions[63] > rev_before);
@@ -3387,8 +3369,10 @@ mod tests {
         region.links.push(link);
         m.insert_region(region);
         m.bump_region_revision();
-        m.rebuild_region_views();
-        let before = m.region_bucket(62).unwrap().len();
+        m.rebuild_region_stats();
+        let mut region_notes = Vec::new();
+        yinhe_types::NoteSource::collect_region_notes(&m, 62, &mut region_notes);
+        let before = region_notes.len();
         assert!(before > 0);
 
         m.rescale_ppq(960);
@@ -3397,10 +3381,9 @@ mod tests {
         assert_eq!(anchors[1].tick, 960.0);
         // 主/跟随段控制点偏移时间分量也按比例缩放。
         assert_eq!(r.links[0].offsets[0].0, 240.0);
-        assert!(
-            !m.region_bucket(62).unwrap().is_empty(),
-            "缩放后区域视图应重建"
-        );
+        let mut region_notes = Vec::new();
+        yinhe_types::NoteSource::collect_region_notes(&m, 62, &mut region_notes);
+        assert!(!region_notes.is_empty(), "缩放后区域统计应重建");
     }
 
     #[test]
@@ -3421,7 +3404,7 @@ mod tests {
             100,
         ));
         m.bump_region_revision();
-        m.rebuild_region_views();
+        m.rebuild_region_stats();
         let before: Vec<u64> = (60..=64).map(|k| m.note_revisions[k]).collect();
         assert!(
             before.iter().any(|&r| r > 0),
@@ -3433,13 +3416,13 @@ mod tests {
         moved.translate(0.0, 10.0);
         m.region_mut(yinhe_types::RegionId(1)).unwrap().geometry = moved;
         m.bump_region_revision();
-        m.rebuild_region_views();
+        m.rebuild_region_stats();
         for k in 60..=64 {
             assert!(m.note_revisions[k] > before[k - 60]);
             assert!(m.region_revisions[k] > 0);
-            assert!(!m.has_region_view(k as u8), "旧 key 视图应清空");
+            assert!(!m.has_region_notes(k as u8), "旧 key 统计应清空");
         }
-        assert!(m.has_region_view(70), "新 key 应生成视图");
+        assert!(m.has_region_notes(70), "新 key 应记录统计");
         assert!(m.note_revisions[70] > 0);
         assert!(m.region_revisions[70] > 0);
     }

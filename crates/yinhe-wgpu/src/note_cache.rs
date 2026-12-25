@@ -61,12 +61,11 @@ fn fit_prefetch(midi: &dyn NoteSource, mut window: NoteWindow, lo: u32, hi: u32)
     let rank = |tick| {
         (window.key_lo..=window.key_hi)
             .map(|key| {
-                let rank_of = |bucket: &yinhe_types::NoteBucket| {
-                    let c = bucket.cursor_at(tick);
+                let raw = {
+                    let c = midi.key_notes(key).cursor_at(tick);
                     u64::from(c.chunk) * yinhe_types::BUCKET_CHUNK_CAP as u64 + u64::from(c.idx)
                 };
-                let raw = rank_of(midi.key_notes(key));
-                let region = midi.region_notes(key).map_or(0, rank_of);
+                let region = midi.region_notes_before(key, tick) as u64;
                 raw.saturating_add(region)
             })
             .sum::<u64>()
@@ -1048,6 +1047,190 @@ mod tests {
         assert!(!update_cache(
             &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions
         ));
+    }
+
+    /// 转发到真实 YinModel 的测试源，同时记录是否有人走了全量区域生成。
+    struct WindowOnlySource<'a> {
+        model: &'a yinhe_core::YinModel,
+        full_region_collects: std::sync::atomic::AtomicUsize,
+    }
+
+    impl<'a> WindowOnlySource<'a> {
+        fn new(model: &'a yinhe_core::YinModel) -> Self {
+            Self {
+                model,
+                full_region_collects: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl NoteSource for WindowOnlySource<'_> {
+        fn key_notes(&self, key: u8) -> &yinhe_types::NoteBucket {
+            NoteSource::key_notes(self.model, key)
+        }
+        fn duration(&self) -> f64 {
+            NoteSource::duration(self.model)
+        }
+        fn ticks_per_beat(&self) -> Option<u32> {
+            NoteSource::ticks_per_beat(self.model)
+        }
+        fn tick_length(&self) -> Option<u64> {
+            NoteSource::tick_length(self.model)
+        }
+        fn time_sig_default(&self) -> (u8, u8) {
+            NoteSource::time_sig_default(self.model)
+        }
+        fn default_bpm(&self) -> f32 {
+            NoteSource::default_bpm(self.model)
+        }
+        fn time_sig_events(&self) -> &[yinhe_types::TimeSigEvent] {
+            NoteSource::time_sig_events(self.model)
+        }
+        fn max_note_len(&self) -> u32 {
+            NoteSource::max_note_len(self.model)
+        }
+        fn display_key_count(&self) -> u16 {
+            NoteSource::display_key_count(self.model)
+        }
+        fn region_revisions(&self) -> Option<&[u64; KEY_COUNT]> {
+            NoteSource::region_revisions(self.model)
+        }
+        fn collect_region_notes_in_range(
+            &self,
+            key: u8,
+            tick_start: u32,
+            tick_end: u32,
+            out: &mut Vec<yinhe_types::Note>,
+        ) {
+            NoteSource::collect_region_notes_in_range(self.model, key, tick_start, tick_end, out);
+        }
+        fn collect_region_notes_start_range(
+            &self,
+            key: u8,
+            lo: u32,
+            hi: u32,
+            out: &mut Vec<yinhe_types::Note>,
+        ) {
+            NoteSource::collect_region_notes_start_range(self.model, key, lo, hi, out);
+        }
+        fn collect_region_notes(&self, key: u8, out: &mut Vec<yinhe_types::Note>) {
+            self.full_region_collects
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            NoteSource::collect_region_notes(self.model, key, out);
+        }
+        fn region_note_count(&self, key: u8) -> usize {
+            NoteSource::region_note_count(self.model, key)
+        }
+        fn region_notes_before(&self, key: u8, tick: u32) -> usize {
+            NoteSource::region_notes_before(self.model, key, tick)
+        }
+        fn has_region_notes(&self, key: u8) -> bool {
+            NoteSource::has_region_notes(self.model, key)
+        }
+    }
+
+    #[test]
+    fn dense_region_grid_cache_builds_only_window_without_full_collect() {
+        use std::sync::Arc;
+        use yinhe_core::{ProjectMeta, TrackData, YinModel};
+        use yinhe_types::{MirinaeRegion, Region, RegionGrid, RegionGridAlign, RegionId};
+
+        let mut model = YinModel {
+            meta: ProjectMeta {
+                ppq: 480,
+                ..Default::default()
+            },
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        let geometry = Region {
+            contours: vec![yinhe_types::Contour {
+                anchors: vec![
+                    yinhe_types::Anchor::new(0.0, 60.0),
+                    yinhe_types::Anchor::new(100_000.0, 60.0),
+                    yinhe_types::Anchor::new(100_000.0, 60.0),
+                    yinhe_types::Anchor::new(0.0, 60.0),
+                ],
+                closed: true,
+            }],
+        };
+        let mut region = MirinaeRegion::new(RegionId(1), 0, geometry, 100);
+        region.grid = Some(RegionGrid::new(1, RegionGridAlign::Grid, 1.0));
+        assert!(model.insert_region(region));
+        model.bump_region_revision();
+        model.rebuild_region_stats();
+        assert_eq!(model.region_note_count, 100_000);
+        let source = WindowOnlySource::new(&model);
+
+        let mut view = make_view();
+        view.base.pixels_per_tick = 1.0;
+        view.base.scroll_x = 50_000.0;
+        view.base.scroll_y = (127.0 - 60.0) * f64::from(view.key_height);
+        let visible = vec![true];
+        let selected_tracks: HashSet<u16> = HashSet::new();
+        let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+        let mut cache = NoteLayerCache::new(1);
+        let changed = cache.update(&NoteCacheParams {
+            midi: &source,
+            view: &view,
+            width: 1000.0,
+            height: 100.0,
+            track_visible: &visible,
+            track_selected: &selected_tracks,
+            hidden_notes: &hidden,
+            hidden_hash: 0,
+            selection: None,
+            note_revisions: &model.note_revisions,
+            lod_enabled: false,
+            source_tag: 7,
+        });
+        assert!(changed);
+        let count = cache.instances().len();
+        assert!(
+            (1000..10_000).contains(&count),
+            "原始层只应构建视口预取窗口，不能物化整个 10 万音符区域: {count}"
+        );
+        assert!(
+            cache
+                .instances()
+                .iter()
+                .all(|n| n.key() == 60 && n.start_tick() >= 49_000 && n.start_tick() <= 52_000)
+        );
+        assert_eq!(
+            source
+                .full_region_collects
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "窗口渲染不得走全量区域收集"
+        );
+
+        // LOD 摘要档也只按窗口构建。
+        view.base.pixels_per_tick = 0.003;
+        view.base.scroll_x = 50_000.0 * 0.003;
+        let changed = cache.update(&NoteCacheParams {
+            midi: &source,
+            view: &view,
+            width: 1000.0,
+            height: 100.0,
+            track_visible: &visible,
+            track_selected: &selected_tracks,
+            hidden_notes: &hidden,
+            hidden_hash: 0,
+            selection: None,
+            note_revisions: &model.note_revisions,
+            lod_enabled: true,
+            source_tag: 7,
+        });
+        assert!(changed);
+        assert!(!cache.instances().is_empty());
+        assert!(cache.instances().len() < 2000);
+        assert_eq!(
+            source
+                .full_region_collects
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "LOD 摘要窗口也不得走全量区域收集"
+        );
     }
 
     #[test]
