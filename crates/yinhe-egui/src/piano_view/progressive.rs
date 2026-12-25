@@ -414,8 +414,10 @@ pub(crate) struct ProgressiveState {
     target_generation: u64,
     prev_scene: Option<SceneKey>,
     last_frame_start: Option<Instant>,
-    /// 当前渲染器是否支持并启用了 GPU Timestamp Query。
+    /// 当前渲染器是否支持并已确认能读回有效 GPU 时间戳。
     gpu_timing_enabled: bool,
+    /// 至少成功读回过一次有效时间戳；首次确认前仍用完成窗口兜底。
+    gpu_timing_confirmed: bool,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_frames: u32,
     diag_budget_sum: f64,
@@ -438,6 +440,7 @@ impl Default for ProgressiveState {
             prev_scene: None,
             last_frame_start: None,
             gpu_timing_enabled: false,
+            gpu_timing_confirmed: false,
             diag_frames: 0,
             diag_budget_sum: 0.0,
             diag_budget_min: f64::INFINITY,
@@ -478,12 +481,14 @@ impl ProgressiveState {
             self.diag_last_gap_ms = gap.as_secs_f64() * 1000.0;
         }
         let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
-        self.gpu_timing_enabled = req.renderer.supports_gpu_timestamps();
+        let timing_supported = req.renderer.supports_gpu_timestamps();
         if let Some(timing) = req.renderer.take_gpu_timing() {
+            self.gpu_timing_confirmed = true;
             self.diag_last_gpu_ms = Some(timing.total_ms);
             self.budget
                 .on_gpu_batch_time(timing.chunks, timing.total_ms);
         }
+        self.gpu_timing_enabled = timing_supported && self.gpu_timing_confirmed;
         self.finish_in_flight(frame_gap);
 
         if !req.renderer.supports_progressive_batches() {
