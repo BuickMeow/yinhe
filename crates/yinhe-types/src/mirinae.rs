@@ -322,88 +322,141 @@ impl MirinaeRegion {
         out
     }
 
-    /// 按当前网格与力度渐变生成音符槽位。
-    pub fn generated_notes_in_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<RegionNote> {
-        if !self.generator_is_current() {
-            return Vec::new();
+    /// 生成循环的统一实现：`window = Some((lo, hi))` 时只产出终点不早于
+    /// `lo`、起点早于 `hi` 的音符，且网格枚举只遍历与窗口相交的格。
+    fn for_each_generated(
+        &self,
+        ppq: u32,
+        key_lo: u8,
+        key_hi: u8,
+        window: Option<(u64, u64)>,
+        emit: &mut impl FnMut(RegionNote),
+    ) {
+        if !self.generator_is_current() || key_lo > key_hi {
+            return;
         }
         let base = self.base_slots_in_range(ppq, key_lo, key_hi);
-        let mut out = Vec::new();
         if let Some(grid) = self.grid.filter(|g| g.step_ticks > 0) {
             let step = u64::from(grid.step_ticks);
             let duty = grid.duty();
-            for &(key, start, end) in &base {
+            for (key, start, end) in base {
                 let e = u64::from(end);
+                let s = u64::from(start);
+                if s >= e {
+                    continue;
+                }
+                if let Some((wlo, whi)) = window
+                    && (e <= wlo || s >= whi)
+                {
+                    continue;
+                }
+                let mut push = |lo: u64, hi: u64| {
+                    if let Some((ns, ne)) = duty_bounds(lo, hi, duty)
+                        && window
+                            .is_none_or(|(wlo, whi)| u64::from(ne) > wlo && u64::from(ns) < whi)
+                    {
+                        let velocity = self.velocity_at_note(
+                            f64::from(ns),
+                            f64::from(key),
+                            f64::from(start),
+                            f64::from(end),
+                        );
+                        emit(RegionNote {
+                            key,
+                            start_tick: ns,
+                            end_tick: ne,
+                            velocity,
+                        });
+                    }
+                };
                 match grid.align {
                     RegionGridAlign::Grid => {
-                        let s = u64::from(start);
-                        let mut cell = (s / step) * step;
-                        while cell < e {
-                            let next = cell.saturating_add(step);
-                            let lo = cell.max(s);
-                            let hi = next.min(e);
-                            if let Some((ns, ne)) = duty_bounds(lo, hi, duty) {
-                                let velocity = self.velocity_at_note(
-                                    f64::from(ns),
-                                    f64::from(key),
-                                    f64::from(start),
-                                    f64::from(end),
-                                );
-                                out.push(RegionNote {
-                                    key,
-                                    start_tick: ns,
-                                    end_tick: ne,
-                                    velocity,
-                                });
+                        let first = s / step;
+                        let last = (e - 1) / step;
+                        let (k_min, k_max) = match window {
+                            Some((wlo, whi)) => {
+                                if whi == 0 {
+                                    continue;
+                                }
+                                (wlo / step, (whi - 1) / step)
                             }
-                            if next <= cell {
+                            None => (0, u64::MAX),
+                        };
+                        let begin = first.max(k_min);
+                        let finish = last.min(k_max);
+                        if begin > finish {
+                            continue;
+                        }
+                        let mut k = begin;
+                        while k <= finish {
+                            let cell = k.saturating_mul(step);
+                            let next = cell.saturating_add(step);
+                            push(cell.max(s), next.min(e));
+                            if k == u64::MAX {
                                 break;
                             }
-                            cell = next;
+                            k += 1;
                         }
                     }
                     RegionGridAlign::RowStart => {
-                        let mut pos = u64::from(start);
-                        while pos < e {
-                            let next = pos.saturating_add(step).min(e);
-                            if let Some((ns, ne)) = duty_bounds(pos, next, duty) {
-                                let velocity = self.velocity_at_note(
-                                    f64::from(ns),
-                                    f64::from(key),
-                                    f64::from(start),
-                                    f64::from(end),
-                                );
-                                out.push(RegionNote {
-                                    key,
-                                    start_tick: ns,
-                                    end_tick: ne,
-                                    velocity,
-                                });
+                        let cell_count = (e - s).div_ceil(step);
+                        let last = cell_count.saturating_sub(1);
+                        let (n_min, n_max) = match window {
+                            Some((wlo, whi)) => {
+                                if whi <= s {
+                                    continue;
+                                }
+                                let n_min = if wlo >= s { (wlo - s) / step } else { 0 };
+                                (n_min, (whi - 1 - s) / step)
                             }
-                            if next <= pos {
+                            None => (0, u64::MAX),
+                        };
+                        let finish = last.min(n_max);
+                        if n_min > finish {
+                            continue;
+                        }
+                        let mut n = n_min;
+                        while n <= finish {
+                            let pos = s.saturating_add(n.saturating_mul(step));
+                            let next = pos.saturating_add(step).min(e);
+                            push(pos, next);
+                            if n == u64::MAX {
                                 break;
                             }
-                            pos = next;
+                            n += 1;
                         }
                     }
                 }
             }
-            return out;
+            return;
         }
         for (key, start, end) in base {
+            let s = u64::from(start);
+            let e = u64::from(end);
+            if let Some((wlo, whi)) = window
+                && (e <= wlo || s >= whi)
+            {
+                continue;
+            }
             let velocity = self.velocity_at_note(
                 f64::from(start),
                 f64::from(key),
                 f64::from(start),
                 f64::from(end),
             );
-            out.push(RegionNote {
+            emit(RegionNote {
                 key,
                 start_tick: start,
                 end_tick: end,
                 velocity,
             });
         }
+    }
+
+    /// 按当前网格与力度渐变生成音符槽位。
+    pub fn generated_notes_in_range(&self, ppq: u32, key_lo: u8, key_hi: u8) -> Vec<RegionNote> {
+        let mut out = Vec::new();
+        self.for_each_generated(ppq, key_lo, key_hi, None, &mut |n| out.push(n));
         out
     }
 
@@ -413,6 +466,9 @@ impl MirinaeRegion {
     }
 
     /// 只生成与指定音高键范围/时间窗口相交的音符（增量/视口按需生成）。
+    ///
+    /// 窗口不仅过滤结果：网格枚举直接跳到与窗口相交的格，高密度网格下
+    /// 生成成本只取决于窗口内的音符数，而不是整个区域的总音符数。
     pub fn generated_notes_in_window(
         &self,
         ppq: u32,
@@ -424,10 +480,119 @@ impl MirinaeRegion {
         if !self.generator_is_current() || key_lo > key_hi || tick_lo >= tick_hi {
             return Vec::new();
         }
-        self.generated_notes_in_range(ppq, key_lo, key_hi)
-            .into_iter()
-            .filter(|n| n.end_tick > tick_lo && n.start_tick < tick_hi)
-            .collect()
+        let mut out = Vec::new();
+        self.for_each_generated(
+            ppq,
+            key_lo,
+            key_hi,
+            Some((u64::from(tick_lo), u64::from(tick_hi))),
+            &mut |n| out.push(n),
+        );
+        out
+    }
+
+    /// 不物化音符地统计生成结果：`(总数, 最大 end_tick, 含音符的 key 列表)`。
+    pub fn generated_stats(&self, ppq: u32) -> (u64, u32, Vec<u8>) {
+        if !self.generator_is_current() {
+            return (0, 0, Vec::new());
+        }
+        let base = self.base_slots_in_range(ppq, 0, crate::MAX_KEY);
+        let grid = self.grid.filter(|g| g.step_ticks > 0);
+        let mut count = 0u64;
+        let mut max_end = 0u32;
+        let mut keys = Vec::new();
+        for (key, start, end) in base {
+            if start >= end {
+                continue;
+            }
+            let s = u64::from(start);
+            let e = u64::from(end);
+            let Some(grid) = grid else {
+                count = count.saturating_add(1);
+                max_end = max_end.max(end);
+                keys.push(key);
+                continue;
+            };
+            let step = u64::from(grid.step_ticks);
+            let duty = grid.duty();
+            let (first_cell, last_cell) = match grid.align {
+                RegionGridAlign::Grid => (s / step, (e - 1) / step),
+                RegionGridAlign::RowStart => (0, (e - s).div_ceil(step).saturating_sub(1)),
+            };
+            if first_cell > last_cell {
+                continue;
+            }
+            count = count.saturating_add(last_cell - first_cell + 1);
+            // 最后一个格的终点决定该行的最大 end_tick。
+            let (lo, hi) = match grid.align {
+                RegionGridAlign::Grid => {
+                    let cell = last_cell.saturating_mul(step);
+                    (cell.max(s), cell.saturating_add(step).min(e))
+                }
+                RegionGridAlign::RowStart => {
+                    let pos = s.saturating_add(last_cell.saturating_mul(step));
+                    (pos, pos.saturating_add(step).min(e))
+                }
+            };
+            if let Some((_, last_end)) = duty_bounds(lo, hi, duty) {
+                max_end = max_end.max(last_end);
+            }
+            keys.push(key);
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        (count, max_end, keys)
+    }
+
+    /// 不物化音符地统计某 key 的生成总数。
+    pub fn generated_note_count(&self, ppq: u32, key: u8) -> u64 {
+        self.generated_note_count_before(ppq, key, None)
+    }
+
+    /// 某 key 中 start_tick < `tick` 的生成音符数量（`tick = None` = 全部）。
+    pub fn generated_note_count_before(&self, ppq: u32, key: u8, tick: Option<u32>) -> u64 {
+        if !self.generator_is_current() {
+            return 0;
+        }
+        let before = tick.map(u64::from);
+        let base = self.base_slots_in_range(ppq, key, key);
+        let grid = self.grid.filter(|g| g.step_ticks > 0);
+        let mut count = 0u64;
+        for (_, start, end) in base {
+            if start >= end {
+                continue;
+            }
+            let s = u64::from(start);
+            let e = u64::from(end);
+            let Some(grid) = grid else {
+                if before.is_none_or(|b| s < b) {
+                    count = count.saturating_add(1);
+                }
+                continue;
+            };
+            let step = u64::from(grid.step_ticks);
+            let (cell_first, cell_last) = match grid.align {
+                RegionGridAlign::Grid => (s / step, (e - 1) / step),
+                RegionGridAlign::RowStart => (0, (e - s).div_ceil(step).saturating_sub(1)),
+            };
+            let last = match before {
+                None => cell_last,
+                Some(b) => {
+                    if b <= s {
+                        continue;
+                    }
+                    let limit = match grid.align {
+                        RegionGridAlign::Grid => (b - 1) / step,
+                        RegionGridAlign::RowStart => (b - 1 - s) / step,
+                    };
+                    cell_last.min(limit)
+                }
+            };
+            if cell_first <= last {
+                count = count.saturating_add(last - cell_first + 1);
+            }
+        }
+        count
     }
 
     /// 展开当前区域的音符区间 `(key, start_tick, end_tick)`（含网格切割）。
@@ -631,5 +796,64 @@ mod tests {
         assert_eq!(v_before, v_after);
         let mirrored = region.generated_notes(480);
         assert_eq!(mirrored.len(), before.len());
+    }
+
+    #[test]
+    fn dense_grid_window_only_enumerates_intersecting_cells() {
+        for (align, expected_start) in [
+            (RegionGridAlign::Grid, 999_990u32),
+            (RegionGridAlign::RowStart, 999_990u32),
+        ] {
+            let mut region = MirinaeRegion::new(RegionId(1), 0, rect_region(0.0, 1_000_000.0), 100);
+            region.grid = Some(RegionGrid::new(1, align, 1.0));
+            let window = region.generated_notes_in_window(480, 60, 60, 999_990, 1_000_000);
+            assert_eq!(window.len(), 10, "窗口只返回 10 个格，不能展开整个百万格");
+            assert_eq!(window[0].start_tick, expected_start);
+            assert_eq!(window[9].end_tick, 1_000_000);
+            // 统计与窗口/前缀计数不物化音符且与生成语义一致。
+            let (count, max_end, keys) = region.generated_stats(480);
+            assert_eq!(count, 1_000_000);
+            assert_eq!(max_end, 1_000_000);
+            assert_eq!(keys, vec![60]);
+            assert_eq!(region.generated_note_count(480, 60), 1_000_000);
+            assert_eq!(
+                region.generated_note_count_before(480, 60, Some(999_995)),
+                999_995
+            );
+            region.grid = Some(RegionGrid::new(1, align, 0.5));
+            let (count, _, _) = region.generated_stats(480);
+            assert_eq!(count, 1_000_000);
+            assert_eq!(
+                region.generated_note_count_before(480, 60, Some(999_995)),
+                999_995
+            );
+        }
+    }
+
+    #[test]
+    fn window_and_prefix_counts_match_full_generation_across_boundaries() {
+        let mut region = MirinaeRegion::new(RegionId(1), 0, rect_region(15.0, 103.0), 100);
+        for align in [RegionGridAlign::Grid, RegionGridAlign::RowStart] {
+            region.grid = Some(RegionGrid::new(30, align, 0.5));
+            let full = region.generated_notes(480);
+            let (count, max_end, _) = region.generated_stats(480);
+            assert_eq!(count as usize, full.len());
+            assert_eq!(max_end, full.iter().map(|n| n.end_tick).max().unwrap_or(0));
+            for tick in [0u32, 15, 16, 30, 31, 45, 60, 88, 100, 103, 150] {
+                let want: Vec<_> = full
+                    .iter()
+                    .copied()
+                    .filter(|n| n.end_tick > tick && n.start_tick < tick.saturating_add(17))
+                    .collect();
+                let got = region.generated_notes_in_window(480, 60, 60, tick, tick + 17);
+                assert_eq!(got, want, "align={align:?} tick={tick}");
+                let want_before = full.iter().filter(|n| n.start_tick < tick).count() as u64;
+                assert_eq!(
+                    region.generated_note_count_before(480, 60, Some(tick)),
+                    want_before,
+                    "prefix align={align:?} tick={tick}"
+                );
+            }
+        }
     }
 }
