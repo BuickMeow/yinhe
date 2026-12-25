@@ -179,6 +179,8 @@ pub(crate) struct ProgressiveState {
     gpu_timing_enabled: bool,
     /// 至少成功读回过一次有效时间戳（诊断/能力判断，不决定是否保留完成窗口兜底）。
     gpu_timing_confirmed: bool,
+    /// 当前渲染器是否支持 GPU 时间戳（无完整帧样本时允许先直画一帧学习）。
+    gpu_timing_supported: bool,
     /// 已完成但时间戳尚未读回的提交，按顺序等待真实耗时或退回完成窗口。
     timed_fallbacks: Vec<TimedFallback>,
     /// 共享预算裁剪后的本帧 chunk 上限与最近真实每 chunk 耗时（ms）。
@@ -208,6 +210,11 @@ pub(crate) struct ProgressiveState {
     perf_full_gpu_count: u64,
     perf_estimated_gpu_ms_sum: f64,
     perf_estimated_gpu_count: u64,
+    /// 仅用真实完整帧样本估计每 chunk GPU 耗时：3 个样本取中位数，
+    /// 避免首次冷启动/单次抖动污染预测。样本不足时返回 None（先直画学习）。
+    full_gpu_calibration: [f32; 3],
+    full_gpu_calibration_len: usize,
+    full_gpu_calibration_next: usize,
     /// 当前纹理最近一次完整绘制或渐进启动的时刻（旧画面预览年龄起点）。
     front_changed_at: Option<Instant>,
     /// 本帧请求的完整内容指纹（用于判定当前显示是否精确属于当前内容）。
@@ -246,6 +253,7 @@ impl Default for ProgressiveState {
             last_frame_start: None,
             gpu_timing_enabled: false,
             gpu_timing_confirmed: false,
+            gpu_timing_supported: false,
             timed_fallbacks: Vec::new(),
             shared_chunk_cap: u64::MAX,
             gpu_ms_per_chunk: 0.0,
@@ -273,6 +281,9 @@ impl Default for ProgressiveState {
             perf_full_gpu_count: 0,
             perf_estimated_gpu_ms_sum: 0.0,
             perf_estimated_gpu_count: 0,
+            full_gpu_calibration: [0.0; 3],
+            full_gpu_calibration_len: 0,
+            full_gpu_calibration_next: 0,
             front_changed_at: None,
             last_content_sig: 0,
             diag_progressive_starts: 0,
@@ -451,7 +462,7 @@ impl ProgressiveState {
         self.diag_preview_age_count = self.diag_preview_age_count.saturating_add(1);
     }
 
-    pub(super) fn record_full_gpu_ms(&mut self, ms: f64) {
+    pub(super) fn record_full_gpu_ms(&mut self, ms: f64, chunks: u64) {
         if !ms.is_finite() || ms < 0.0 {
             return;
         }
@@ -471,13 +482,34 @@ impl ProgressiveState {
         self.diag_full_gpu_ms_sum += ms;
         self.diag_full_gpu_ms_max = self.diag_full_gpu_ms_max.max(ms);
         self.diag_full_gpu_ms_count = self.diag_full_gpu_ms_count.saturating_add(1);
+        if chunks > 0 {
+            let sample = (ms / chunks as f64) as f32;
+            if sample.is_finite() && sample >= 0.0 {
+                let cap = self.full_gpu_calibration.len();
+                self.full_gpu_calibration[self.full_gpu_calibration_next % cap] = sample;
+                self.full_gpu_calibration_next = (self.full_gpu_calibration_next + 1) % cap;
+                self.full_gpu_calibration_len = (self.full_gpu_calibration_len + 1).min(cap);
+            }
+        }
+    }
+
+    pub(super) fn estimate_full_gpu_ms(&self, chunks: u64) -> Option<f64> {
+        if chunks == 0 || self.full_gpu_calibration_len < self.full_gpu_calibration.len() {
+            return None;
+        }
+        let mut samples = self.full_gpu_calibration;
+        samples.sort_by(|a, b| a.total_cmp(b));
+        let per_chunk = f64::from(samples[samples.len() / 2]);
+        if !per_chunk.is_finite() || per_chunk <= 0.0 {
+            return None;
+        }
+        Some(chunks as f64 * per_chunk)
     }
 
     pub(super) fn record_estimated_work(&mut self, chunks: u64) {
-        if chunks == 0 || !self.gpu_ms_per_chunk.is_finite() || self.gpu_ms_per_chunk <= 0.0 {
+        let Some(ms) = self.estimate_full_gpu_ms(chunks) else {
             return;
-        }
-        let ms = chunks as f64 * self.gpu_ms_per_chunk;
+        };
         self.perf_estimated_gpu_ms_sum += ms;
         self.perf_estimated_gpu_count = self.perf_estimated_gpu_count.saturating_add(1);
         self.diag_estimated_gpu_ms_sum += ms;

@@ -22,6 +22,7 @@ impl ProgressiveState {
     /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
     pub(crate) fn frame(&mut self, req: FrameRequest<'_>) -> FrameOutput {
         // 先轮询设备，让完成回调推进；只在 GPU Cull 间接绘制路径启用。
+        self.gpu_timing_supported = req.renderer.supports_gpu_timestamps();
         let now = Instant::now();
         let frame_gap = self
             .last_frame_start
@@ -206,7 +207,7 @@ impl ProgressiveState {
                 None => return false,
             }
         };
-        placement.has_valid_overlap()
+        placement.has_valid_overlap() && placement.covers_current_center()
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
@@ -248,9 +249,12 @@ impl ProgressiveState {
         if chunks == 0 {
             return true;
         }
-        if self.gpu_ms_per_chunk.is_finite() && self.gpu_ms_per_chunk > 0.0 {
-            let estimated_ms = chunks as f64 * self.gpu_ms_per_chunk;
+        if let Some(estimated_ms) = self.estimate_full_gpu_ms(chunks) {
             estimated_ms <= paint_budget.available_ms(crate::paint_budget::CanvasKind::Pr)
+        } else if self.gpu_timing_supported {
+            // 时间戳可用但尚无完整帧样本：先直画一帧学习真实完整耗时，
+            // 避免被小批次含固定开销的估算长期误导为超预算。
+            true
         } else {
             (chunks as f64) <= self.budget_chunks() as f64
         }

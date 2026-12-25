@@ -69,7 +69,7 @@ impl ProgressiveState {
         paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     ) {
         let supported = renderer.supports_gpu_timestamps();
-        let mut full_gpu_ms: Option<f64> = None;
+        let mut full_gpu_ms: Option<(f64, u64)> = None;
         match renderer.poll_gpu_timing() {
             GpuTimingPoll::Ready(timing) => {
                 self.gpu_timing_confirmed = true;
@@ -85,10 +85,10 @@ impl ProgressiveState {
                     .filter(|f| f.gpu_timed && !f.timing_applied);
                 if let Some(f) = matched_inflight {
                     f.timing_applied = true;
-                    if f.full_frame {
-                        full_gpu_ms = Some(timing.total_ms);
-                    }
                     let chunks = f.chunks.max(timing.chunks);
+                    if f.full_frame {
+                        full_gpu_ms = Some((timing.total_ms, chunks));
+                    }
                     if f.update_budget && chunks > 0 {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
                     }
@@ -98,10 +98,10 @@ impl ProgressiveState {
                     paint_budget.record_gpu(crate::paint_budget::CanvasKind::Pr, timing.total_ms);
                 } else if let Some(fb) = self.timed_fallbacks.first().copied() {
                     self.timed_fallbacks.remove(0);
-                    if fb.full_frame {
-                        full_gpu_ms = Some(timing.total_ms);
-                    }
                     let chunks = fb.chunks.max(timing.chunks);
+                    if fb.full_frame {
+                        full_gpu_ms = Some((timing.total_ms, chunks));
+                    }
                     if fb.update_budget && chunks > 0 {
                         self.budget.on_gpu_batch_time(chunks, timing.total_ms);
                     }
@@ -141,8 +141,8 @@ impl ProgressiveState {
                 self.gpu_timing_enabled = supported && self.gpu_timing_confirmed;
             }
         }
-        if let Some(ms) = full_gpu_ms {
-            self.record_full_gpu_ms(ms);
+        if let Some((ms, chunks)) = full_gpu_ms {
+            self.record_full_gpu_ms(ms, chunks);
         }
     }
 

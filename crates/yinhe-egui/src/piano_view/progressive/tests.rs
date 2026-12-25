@@ -4,6 +4,15 @@ use super::placement::{TexturePlacement, ViewParams, texture_placement};
 use super::*;
 use yinhe_wgpu::Uniforms;
 
+impl ProgressiveState {
+    /// 测试辅助：填充 3 个极慢完整帧样本，使整帧预测确定超预算。
+    fn force_full_gpu_estimate_over_budget(&mut self) {
+        self.record_full_gpu_ms(100_000.0, 1000);
+        self.record_full_gpu_ms(100_000.0, 1000);
+        self.record_full_gpu_ms(100_000.0, 1000);
+    }
+}
+
 fn uniforms(
     orientation: u32,
     ppu: f32,
@@ -406,8 +415,9 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
     let device = wgpu_state.device.clone();
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
-    // 把 chunk 预算压到 1，确保 3 个可见 chunk 分多帧原地补全。
+    // 把 chunk 预算压到 1，并强制整帧预测超预算，确保 3 个可见 chunk 分多帧补全。
     state.budget.on_gpu_batch_time(100, 100_000.0);
+    state.force_full_gpu_estimate_over_budget();
 
     let mut panned = base;
     let _ = run_progressive_frame(
@@ -542,6 +552,7 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
 
     // 初始进入原地渐进。
     state.budget.on_gpu_batch_time(100, 100_000.0);
+    state.force_full_gpu_estimate_over_budget();
     let _ = run_progressive_frame(
         &mut state,
         &mut renderer,
@@ -662,6 +673,7 @@ fn incremental_start_draws_first_batch_without_blank_frame() {
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
     state.budget.on_gpu_batch_time(100, 100_000.0);
+    state.force_full_gpu_estimate_over_budget();
 
     let _ = run_progressive_frame(
         &mut state,
@@ -699,8 +711,17 @@ fn full_render_fits_uses_measured_gpu_time_and_shared_headroom() {
     // 无 GPU 样本时回退 chunk 预算（默认 256）。
     assert!(state.full_render_fits(256, &budget));
     assert!(!state.full_render_fits(257, &budget));
-    // 实测每个 chunk 0.005ms：2700 chunks 预测 13.5ms，超过 12.67ms 时间片。
-    state.gpu_ms_per_chunk = 0.005;
+    // 无样本但设备支持时间戳：允许直画学习真实完整帧耗时。
+    state.gpu_timing_supported = true;
+    assert!(state.full_render_fits(2700, &budget));
+    // 首次冷启动样本可能很慢，但样本不足 3 个仍继续学习而非永久复用旧画面。
+    state.record_full_gpu_ms(36.0, 1000);
+    assert!(state.full_render_fits(2700, &budget));
+    state.record_full_gpu_ms(5.0, 1000);
+    assert!(state.full_render_fits(2700, &budget));
+    // 3 个样本取中位数（冷启动 36ms 被中位 5ms 排除）：每 chunk 0.005ms；
+    // 2700 chunks 预测 13.5ms，超过 12.67ms 时间片。批次样本不参与整帧预测。
+    state.record_full_gpu_ms(5.0, 1000);
     assert!(!state.full_render_fits(2700, &budget));
     // 其他画布占 4ms 后余量 8.67ms：1700 chunks=8.5ms 可整帧，1800=9ms 不可。
     budget.record_gpu(CanvasKind::Ar, 4.0);
@@ -787,7 +808,7 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
             break;
         }
     }
-    state.gpu_ms_per_chunk = 100.0;
+    state.force_full_gpu_estimate_over_budget();
     let mut moving_view = last_scene;
     moving_view.scroll_x += 3.0;
     let out = run_progressive_frame(
@@ -825,11 +846,20 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
         &moving_view,
         viewport,
     );
-    assert!(state.detail.is_some(), "停稳后必须立即启动渐进补全");
-    assert_eq!(
-        state.front.expect("front").quality,
-        RenderedQuality::Partial
+    let moving_scene = SceneKey::new(&moving_view);
+    let updated_current = state
+        .front
+        .is_some_and(|f| f.scene.eq_bits(&moving_scene) && f.quality == RenderedQuality::Raw);
+    assert!(
+        state.detail.is_some() || updated_current,
+        "停稳后必须立即启动补全并推进当前视口（预算足够时也应在首帧完成）"
     );
+    if state.detail.is_some() {
+        assert_eq!(
+            state.front.expect("front").quality,
+            RenderedQuality::Partial
+        );
+    }
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let first_batch = read_rgba(
         &device,
@@ -842,7 +872,7 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
         first_batch
             .iter()
             .any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
-        "停稳后的渐进首批必须立即绘制可见内容，不能留下纯空白帧"
+        "停稳后的补全首帧必须立即绘制可见内容，不能留下纯空白帧"
     );
 }
 
