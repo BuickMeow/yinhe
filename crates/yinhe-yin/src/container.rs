@@ -161,6 +161,12 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
     } else {
         None
     };
+    // v12 起尾部可能带区域段；前序可选段损坏时无法确认区域段是否存在/完整，
+    // 必须进入受保护恢复流程，否则损坏的前序段会导致跳过区域段后被允许覆盖保存。
+    if optional_damaged && version >= 12 && regions_error.is_none() {
+        regions_error =
+            Some("区域段之前的前序可选段损坏，无法确认 MIRINAE 区域数据完整性".to_string());
+    }
     Ok((
         version,
         Sections {
@@ -242,5 +248,42 @@ mod tests {
         assert_eq!(sections.data, b"note-data");
         assert!(sections.mixer.is_none());
         assert!(sections.audio.is_none());
+    }
+
+    #[test]
+    fn prior_optional_damage_protects_v12_regions_but_not_old_versions() {
+        let sections = Sections {
+            project_json: b"{}".to_vec(),
+            mapping_json: b"{}".to_vec(),
+            data: b"data".to_vec(),
+            mixer: None,
+            audio: None,
+            cover: Some(vec![1, 2, 3]),
+            regions: Some(vec![9, 9, 9]),
+            regions_error: None,
+        };
+        let mut bytes = pack(sections);
+        // 定位 cover 长度字段：header(6) + project len+data + mapping len+data + data len+data + mixer len(0) + audio len(0)。
+        let mut off = 6usize;
+        for _ in 0..3 {
+            let len = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
+            off += 4 + len;
+        }
+        off += 4; // zero-length mixer
+        off += 4; // zero-length audio
+        bytes[off..off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let (version, parsed) = unpack(&bytes).expect("工程本体应可读");
+        assert_eq!(version, VERSION);
+        assert!(parsed.cover.is_none());
+        assert!(parsed.regions.is_none());
+        assert!(
+            parsed.regions_error.is_some(),
+            "v12 前序可选段损坏必须保护区域段"
+        );
+
+        // 旧版本没有区域段语义：同样损坏不应误报区域受保护。
+        bytes[4..6].copy_from_slice(&11u16.to_le_bytes());
+        let (_, old) = unpack(&bytes).expect("旧版本工程本体可读");
+        assert!(old.regions_error.is_none());
     }
 }

@@ -100,6 +100,15 @@ impl SelRectState {
         self.preview_rects = None;
     }
 
+    /// 批量对象移动后让已提交选框跟随同一个实际位移。
+    pub fn offset_by(&mut self, dt: i64, dk: i32) {
+        let pitch = PitchShift::Semitones(dk);
+        for r in &mut self.rects {
+            *r = Self::offset_rect(*r, dt, &pitch);
+        }
+        self.preview_rects = None;
+    }
+
     pub fn push_rect(&mut self, rect: (f64, f64, u8, u8), auto_vertical: bool) {
         self.rects.push(rect);
         self.auto_vertical.push(auto_vertical);

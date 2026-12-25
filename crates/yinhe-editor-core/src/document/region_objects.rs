@@ -46,38 +46,78 @@ pub fn region_start_in_rect(
     tick >= tick_start && tick < tick_end && key >= f64::from(lo_key) && key <= f64::from(hi_key)
 }
 
-/// 围绕某个目标点的平移量：整体夹在 `tick >= 0`、`key ∈ [0, MAX_KEY]`，
-/// 保持几何形状不变（不逐点夹紧导致轮廓变形）。
-fn clamped_translation(
-    region: &MirinaeRegion,
-    delta_ticks: i64,
-    delta_keys: i32,
-) -> Option<(f64, f64)> {
-    let (min_tick, _max_tick, min_key, max_key) = region.geometry.rough_bounds()?;
-    let mut dt = delta_ticks as f64;
-    if min_tick + dt < 0.0 {
-        dt = -min_tick;
-    }
-    let lo = -min_key;
-    let hi = f64::from(MAX_KEY) - max_key;
-    let mut dk = delta_keys as f64;
-    if lo <= hi {
-        dk = dk.clamp(lo, hi);
-    } else {
-        dk = 0.0;
-    }
-    Some((dt, dk))
+/// 所有选中对象的整体边界（tick 用 f64 兼容区域几何，key 用 f64）。
+#[derive(Clone, Copy, Debug)]
+struct ObjectBounds {
+    min_tick: f64,
+    max_tick: f64,
+    min_key: f64,
+    max_key: f64,
 }
 
-fn translated_region(
+impl ObjectBounds {
+    fn empty() -> Self {
+        Self {
+            min_tick: f64::INFINITY,
+            max_tick: f64::NEG_INFINITY,
+            min_key: f64::INFINITY,
+            max_key: f64::NEG_INFINITY,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.min_tick.is_finite()
+    }
+
+    fn include(&mut self, min_t: f64, max_t: f64, min_k: f64, max_k: f64) {
+        self.min_tick = self.min_tick.min(min_t);
+        self.max_tick = self.max_tick.max(max_t);
+        self.min_key = self.min_key.min(min_k);
+        self.max_key = self.max_key.max(max_k);
+    }
+
+    fn points_region(&mut self, region: &MirinaeRegion) -> bool {
+        let Some((min_t, max_t, min_k, max_k)) = region.geometry.rough_bounds() else {
+            return false;
+        };
+        self.include(min_t, max_t, min_k, max_k);
+        true
+    }
+}
+
+/// 根据所有目标共同边界计算实际整数位移：所有对象（含普通音符与选框）
+/// 必须应用相同位移，保持彼此相对位置；tick 上界 u32::MAX、key 0..=MAX_KEY。
+fn common_translation(bounds: &ObjectBounds, delta_ticks: i64, delta_keys: i32) -> (i64, i32) {
+    if bounds.is_empty() {
+        return (0, 0);
+    }
+    let dt_low = (-bounds.min_tick).ceil() as i64;
+    let dt_high = (f64::from(u32::MAX) - bounds.max_tick).floor() as i64;
+    let dt = if dt_low <= dt_high {
+        delta_ticks.clamp(dt_low, dt_high)
+    } else {
+        0
+    };
+    let dk_low = (-bounds.min_key).ceil() as i32;
+    let dk_high = (f64::from(MAX_KEY) - bounds.max_key).floor() as i32;
+    let dk = if dk_low <= dk_high {
+        delta_keys.clamp(dk_low, dk_high)
+    } else {
+        0
+    };
+    (dt, dk)
+}
+
+fn translated_region_by(
     region: &MirinaeRegion,
     delta_ticks: i64,
     delta_keys: i32,
-) -> Option<MirinaeRegion> {
-    let (dt, dk) = clamped_translation(region, delta_ticks, delta_keys)?;
+) -> MirinaeRegion {
     let mut updated = region.clone();
-    updated.geometry.translate(dt, dk);
-    Some(updated)
+    updated
+        .geometry
+        .translate(delta_ticks as f64, delta_keys as f64);
+    updated
 }
 
 fn combine_actions(actions: impl IntoIterator<Item = UndoAction>) -> Option<UndoAction> {
@@ -194,10 +234,12 @@ impl Document {
         Some(before)
     }
 
-    fn selected_notes_have_any_and_unlocked(&self) -> Option<bool> {
+    /// 扫描选中笔记：返回是否有点选、是否遇到锁定轨、以及整体边界。
+    fn selected_notes_info(&self) -> Result<(bool, Option<ObjectBounds>), ()> {
         let mut any = false;
         let mut locked = false;
-        batch_ops::for_each_selected(&self.data.model, &self.edit.selected, |n, _| {
+        let mut bounds = ObjectBounds::empty();
+        batch_ops::for_each_selected(&self.data.model, &self.edit.selected, |n, key| {
             any = true;
             if self
                 .edit
@@ -208,8 +250,22 @@ impl Document {
             {
                 locked = true;
             }
+            bounds.include(
+                f64::from(n.start_tick),
+                f64::from(n.end_tick),
+                f64::from(key),
+                f64::from(key),
+            );
         });
-        if locked { None } else { Some(any) }
+        if locked {
+            Err(())
+        } else {
+            Ok((any, (!bounds.is_empty()).then_some(bounds)))
+        }
+    }
+
+    fn selected_notes_have_any_and_unlocked(&self) -> Option<bool> {
+        self.selected_notes_info().ok().map(|(any, _)| any)
     }
 
     /// 一次性应用区域集合增量：一次 bump 区域版本、一次刷新派生视图。
@@ -242,25 +298,52 @@ impl Document {
         Some(self.apply_region_objects_delta(before, Vec::new()))
     }
 
-    /// 批量整体平移区域（一次刷新、一次撤销）。坐标按整体边界夹紧，保持形状。
+    /// 计算区域集合的共同边界。
+    fn region_bounds(regions: &[MirinaeRegion]) -> Option<ObjectBounds> {
+        let mut bounds = ObjectBounds::empty();
+        for region in regions {
+            if !bounds.points_region(region) {
+                return None;
+            }
+        }
+        (!bounds.is_empty()).then_some(bounds)
+    }
+
+    /// 批量整体平移区域（一次刷新、一次撤销）。所有区域按共同边界应用同一
+    /// 实际位移保持相对位置；实际位移为 0 时返回 None（不写历史/不刷新）。
     pub fn translate_regions_batch(
         &mut self,
         ids: &BTreeSet<RegionId>,
         delta_ticks: i64,
         delta_keys: i32,
     ) -> Option<UndoAction> {
+        self.translate_regions_batch_actual(ids, delta_ticks, delta_keys)
+            .map(|(action, _, _)| action)
+    }
+
+    fn translate_regions_batch_actual(
+        &mut self,
+        ids: &BTreeSet<RegionId>,
+        delta_ticks: i64,
+        delta_keys: i32,
+    ) -> Option<(UndoAction, i64, i32)> {
         if ids.is_empty() || (delta_ticks == 0 && delta_keys == 0) {
             return None;
         }
         let before = self.validate_region_targets(ids)?;
-        let mut after = Vec::with_capacity(before.len());
-        for region in &before {
-            after.push(translated_region(region, delta_ticks, delta_keys)?);
+        let bounds = Self::region_bounds(&before)?;
+        let (dt, dk) = common_translation(&bounds, delta_ticks, delta_keys);
+        if dt == 0 && dk == 0 {
+            return None;
         }
-        Some(self.apply_region_objects_delta(before, after))
+        let after: Vec<MirinaeRegion> = before
+            .iter()
+            .map(|region| translated_region_by(region, dt, dk))
+            .collect();
+        Some((self.apply_region_objects_delta(before, after), dt, dk))
     }
 
-    /// 批量复制区域到偏移位置；新 RegionId 连续分配，选区跟随新副本。
+    /// 批量复制区域到共同实际偏移位置；新 RegionId 连续分配，选区跟随新副本。
     pub fn duplicate_regions_batch(
         &mut self,
         ids: &BTreeSet<RegionId>,
@@ -271,9 +354,11 @@ impl Document {
             return None;
         }
         let before = self.validate_region_targets(ids)?;
+        let bounds = Self::region_bounds(&before)?;
+        let (dt, dk) = common_translation(&bounds, delta_ticks, delta_keys);
         let mut copies = Vec::with_capacity(before.len());
         for region in &before {
-            copies.push(translated_region(region, delta_ticks, delta_keys)?);
+            copies.push(translated_region_by(region, dt, dk));
         }
         let model = Arc::make_mut(&mut self.data.model);
         let saved_next = model.next_region_id;
@@ -301,14 +386,18 @@ impl Document {
         Some(action)
     }
 
-    /// 按当前显式区域选区批量平移（仅区域对象）。
+    /// 按当前显式区域选区批量平移；选框使用实际位移跟随。
     pub fn translate_selected_regions(
         &mut self,
         delta_ticks: i64,
         delta_keys: i32,
     ) -> Option<UndoAction> {
         let ids = self.edit.selected.region_members().clone();
-        self.translate_regions_batch(&ids, delta_ticks, delta_keys)
+        let (action, dt, dk) =
+            self.translate_regions_batch_actual(&ids, delta_ticks, delta_keys)?;
+        self.edit.selected.offset(dt, dk);
+        self.edit.sel_rect.offset_by(dt, dk);
+        Some(action)
     }
 
     /// 删除选中对象（普通音符 + MIRINAE 区域），一次撤销、任一类失败不改半份。
@@ -344,7 +433,8 @@ impl Document {
         )
     }
 
-    /// 整体移动选中对象（普通音符 + MIRINAE 区域）。音符与区域共用同一 delta。
+    /// 整体移动选中对象（普通音符 + MIRINAE 区域）。所有对象按共同边界应用
+    /// 同一实际位移；实际位移为 0 时返回 None（不写历史/不刷新）。
     pub fn move_selected_objects(
         &mut self,
         delta_ticks: i64,
@@ -357,13 +447,22 @@ impl Document {
         if delta_ticks == 0 && delta_keys == 0 {
             return None;
         }
-        self.validate_region_targets(&region_ids)?;
-        let has_notes = self.selected_notes_have_any_and_unlocked()?;
+        let before_regions = self.validate_region_targets(&region_ids)?;
+        let region_bounds = Self::region_bounds(&before_regions)?;
+        let (has_notes, note_bounds) = self.selected_notes_info().ok()?;
+        let mut bounds = region_bounds;
+        if let Some(nb) = note_bounds {
+            bounds.include(nb.min_tick, nb.max_tick, nb.min_key, nb.max_key);
+        }
+        let (dt, dk) = common_translation(&bounds, delta_ticks, delta_keys);
+        if dt == 0 && dk == 0 {
+            return None;
+        }
         let model_before = self.data.model.clone();
         let selected_before = self.edit.selected.clone();
         let sel_rect_before = self.edit.sel_rect.clone();
         let note_action = if has_notes {
-            self.move_selected_notes(delta_ticks, delta_keys)
+            self.move_selected_notes(dt, dk)
         } else {
             None
         };
@@ -371,13 +470,16 @@ impl Document {
             self.restore_mixed_rollback(model_before, selected_before, sel_rect_before);
             return None;
         }
-        let region_action = self.translate_regions_batch(&region_ids, delta_ticks, delta_keys);
+        let region_action = self
+            .translate_regions_batch_actual(&region_ids, dt, dk)
+            .map(|(action, _, _)| action);
         let Some(region_action) = region_action else {
             self.restore_mixed_rollback(model_before, selected_before, sel_rect_before);
             return None;
         };
         if note_action.is_none() {
-            self.edit.selected.offset(delta_ticks, delta_keys);
+            self.edit.selected.offset(dt, dk);
+            self.edit.sel_rect.offset_by(dt, dk);
         }
         combine_actions(
             note_action
@@ -386,7 +488,7 @@ impl Document {
         )
     }
 
-    /// 复制选中对象到偏移位置（Ctrl 拖动复制 / 复制粘贴核心），选区跟随副本。
+    /// 复制选中对象到共同实际偏移位置（Ctrl 拖动复制核心），选区跟随副本。
     pub fn duplicate_selected_objects(
         &mut self,
         delta_ticks: i64,
@@ -396,13 +498,19 @@ impl Document {
         if region_ids.is_empty() {
             return self.duplicate_selected_to(delta_ticks, delta_keys);
         }
-        self.validate_region_targets(&region_ids)?;
-        let has_notes = self.selected_notes_have_any_and_unlocked()?;
+        let before_regions = self.validate_region_targets(&region_ids)?;
+        let region_bounds = Self::region_bounds(&before_regions)?;
+        let (has_notes, note_bounds) = self.selected_notes_info().ok()?;
+        let mut bounds = region_bounds;
+        if let Some(nb) = note_bounds {
+            bounds.include(nb.min_tick, nb.max_tick, nb.min_key, nb.max_key);
+        }
+        let (dt, dk) = common_translation(&bounds, delta_ticks, delta_keys);
         let model_before = self.data.model.clone();
         let selected_before = self.edit.selected.clone();
         let sel_rect_before = self.edit.sel_rect.clone();
         let note_action = if has_notes {
-            self.duplicate_selected_to(delta_ticks, delta_keys)
+            self.duplicate_selected_to(dt, dk)
         } else {
             None
         };
@@ -410,7 +518,7 @@ impl Document {
             self.restore_mixed_rollback(model_before, selected_before, sel_rect_before);
             return None;
         }
-        let region_action = self.duplicate_regions_batch(&region_ids, delta_ticks, delta_keys);
+        let region_action = self.duplicate_regions_batch(&region_ids, dt, dk);
         let Some((_new_ids, region_action)) = region_action else {
             self.restore_mixed_rollback(model_before, selected_before, sel_rect_before);
             return None;
@@ -777,5 +885,119 @@ mod tests {
             region_rev + 3,
             "移动 + undo + redo 各刷新一次"
         );
+    }
+
+    #[test]
+    fn batch_move_uses_common_bounds_and_noop_skips_history_and_refresh() {
+        let mut doc = Document::empty();
+        let geom_a = Region::swept_line((10.0, 60.0), (20.0, 61.0), 10.0);
+        let geom_b = Region::swept_line((100.0, 60.0), (110.0, 61.0), 10.0);
+        let (a, _) = doc.create_region(1, geom_a, Vec::new(), 100).unwrap();
+        let (b, _) = doc.create_region(1, geom_b, Vec::new(), 100).unwrap();
+        let ids: BTreeSet<RegionId> = [a, b].into_iter().collect();
+        doc.edit.selected.set_region_members(ids.iter().copied());
+
+        let action = doc.translate_regions_batch(&ids, -20, 0).expect("共同位移");
+        assert_eq!(
+            doc.data.model.region(a).unwrap().geometry.start_point(),
+            Some((0.0, 60.0))
+        );
+        assert_eq!(
+            doc.data.model.region(b).unwrap().geometry.start_point(),
+            Some((90.0, 60.0))
+        );
+        assert_eq!(
+            doc.data
+                .model
+                .region(b)
+                .unwrap()
+                .geometry
+                .start_point()
+                .unwrap()
+                .0
+                - 0.0,
+            90.0
+        );
+        assert!(matches!(action, UndoAction::Regions(_)));
+
+        // 已在边界：再向左/向上/向下越界移动 → 实际位移 0，不写历史、不推进版本。
+        let region_rev = doc.data.model.region_revision;
+        let data_rev = doc.data.revision;
+        doc.edit.selected.set_region_members([a]);
+        assert!(
+            doc.translate_regions_batch(&[a].into_iter().collect(), -100, 0)
+                .is_none()
+        );
+        assert_eq!(doc.data.model.region_revision, region_rev);
+        assert_eq!(doc.data.revision, data_rev);
+        assert_eq!(
+            doc.data.model.region(a).unwrap().geometry.start_point(),
+            Some((0.0, 60.0))
+        );
+
+        // 上界：所有区域共享夹紧，相对位置不变。
+        let near_max = f64::from(u32::MAX) - 20.0;
+        let geom_c = Region::swept_line((near_max, 60.0), (near_max + 10.0, 61.0), 5.0);
+        let (c, _) = doc.create_region(1, geom_c, Vec::new(), 100).unwrap();
+        let ids_cb: BTreeSet<RegionId> = [c, b].into_iter().collect();
+        doc.translate_regions_batch(&ids_cb, 100, 0)
+            .expect("上界夹紧");
+        let c0 = doc
+            .data
+            .model
+            .region(c)
+            .unwrap()
+            .geometry
+            .start_point()
+            .unwrap()
+            .0;
+        let b0 = doc
+            .data
+            .model
+            .region(b)
+            .unwrap()
+            .geometry
+            .start_point()
+            .unwrap()
+            .0;
+        assert_eq!(c0, near_max + 5.0, "被夹到共同上界");
+        assert_eq!(b0, 95.0, "另一区域应用同一实际位移 +5（90 → 95）");
+
+        // 混合对象：音符与区域共用实际位移（非各自夹紧）。
+        let mut doc = Document::empty();
+        let (a, _) = doc
+            .create_region(
+                1,
+                Region::swept_line((10.0, 60.0), (20.0, 61.0), 10.0),
+                Vec::new(),
+                100,
+            )
+            .unwrap();
+        doc.add_note(
+            1,
+            NoteEvent {
+                start_tick: 100,
+                end_tick: 200,
+                key: 64,
+                velocity: 100,
+                id: 0,
+            },
+        );
+        let note_id = doc.data.model.notes[64].iter().next().unwrap().id;
+        doc.edit.selected.add_rect_track(100, 101, 64, 64, 1, 1);
+        doc.edit.selected.set_members([note_id]);
+        doc.edit.selected.set_region_members([a]);
+        doc.move_selected_objects(-50, 0).expect("混合共同位移");
+        assert_eq!(
+            doc.data.model.region(a).unwrap().geometry.start_point(),
+            Some((0.0, 60.0)),
+            "区域被共同最小边界夹紧到 0"
+        );
+        let note = doc.data.model.notes[64].iter().next().unwrap();
+        assert_eq!(
+            note.start_tick, 90,
+            "普通音符应用相同实际位移 -10，而不是 -50"
+        );
+        assert_eq!(note.end_tick, 190);
     }
 }
