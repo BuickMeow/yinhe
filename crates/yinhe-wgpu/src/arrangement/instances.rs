@@ -323,10 +323,10 @@ pub fn plan_arr_window(view: &ArrangementView, w: f32) -> (f64, f64) {
     }
     let span = (hi - lo).max(1.0);
     let pad = span * 0.5;
-    let start = ((lo - pad) / span).floor() * span;
-    let end = ((hi + pad) / span).ceil() * span;
-    let start = start.max(0.0);
-    let end = end.max(start + 1.0);
+    // 向外对齐到整数 tick：span 由 f64 可见范围相减得到，末位可能随滚动抖动；
+    // 窗口端点保留小数位会让缓存键每帧变化，导致 AR 音符层反复重建。
+    let start = ((((lo - pad) / span).floor() * span).floor()).max(0.0);
+    let end = (((hi + pad) / span).ceil() * span).ceil().max(start + 1.0);
     (start, end)
 }
 
@@ -801,6 +801,28 @@ mod tests {
         assert_ne!((w0f.to_bits(), w1f.to_bits()), before);
         let (lo2, hi2) = view.visible_tick_range(2000.0);
         assert!(w0f <= lo2 && w1f >= hi2);
+    }
+
+    #[test]
+    fn plan_arr_window_quantizes_endpoints_against_f64_jitter() {
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 0.069396;
+        view.base.left_panel_width = 0.0;
+        view.base.scroll_x = 1_234_567.891;
+        let (w0, w1) = plan_arr_window(&view, 1280.0);
+        assert_eq!(
+            w0,
+            w0.floor(),
+            "窗口端点应为整数 tick，避免 f64 末位抖动进缓存键"
+        );
+        assert_eq!(w1, w1.floor());
+        let before = (w0.to_bits(), w1.to_bits());
+        // 1 像素内亚像素滚动不应改变对齐后的窗口端点。
+        for _ in 0..8 {
+            view.base.scroll_x -= 0.1;
+            let (a, b) = plan_arr_window(&view, 1280.0);
+            assert_eq!((a.to_bits(), b.to_bits()), before);
+        }
     }
 
     #[test]
