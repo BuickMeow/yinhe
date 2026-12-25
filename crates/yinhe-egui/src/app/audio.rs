@@ -366,6 +366,9 @@ impl App {
                     .clear_sticky_key("toast.audio_switch_failed");
 
                 self.audio.state.handle = Some(audio);
+                // 新引擎没有旧的实时 MIDI 直通状态：下一帧重发目标并重建直通。
+                self.audio.midi_live_target_sent = None;
+                self.audio.midi_thru_keys.clear();
                 self.audio.state.loop_sent = None;
                 self.audio.state.active_doc = Some(idx);
                 self.audio.state.last_channel_layout = pending_layout;
@@ -1394,85 +1397,12 @@ impl App {
         }
     }
 
-    /// 在指定试听会话内提交单条 MIDI 直通音符（独立会话，按力度设置过滤）。
-    pub(crate) fn send_preview_session_notes(
-        &mut self,
-        session: yinhe_audio::PreviewSession,
-        previews: &[crate::piano_view::NotePreview],
-    ) {
-        let ignore_velocity = self.settings.audio().ignore_velocity;
-        let active_doc = self.docs.workspace().active_doc;
-        let Some(idx) = active_doc else {
-            return;
-        };
-        let doc = &self.docs.workspace().documents[idx];
-        let mut notes = Vec::with_capacity(previews.len());
-        for p in previews {
-            let Some(track) = doc.data.model.tracks.get(p.track as usize) else {
-                continue;
-            };
-            let velocity = p
-                .velocity
-                .unwrap_or_else(|| doc.edit.default_velocity(p.track));
-            if velocity <= ignore_velocity {
-                continue;
-            }
-            notes.push(yinhe_audio::PreviewNoteParams {
-                track: p.track,
-                channel: track.global_channel(),
-                key: p.key,
-                velocity,
-                target_tick: p.target_tick,
-                duration_ticks: p.duration_ticks,
-            });
-        }
-        if notes.is_empty() {
-            return;
-        }
-        if let Some(audio) = self.audio.state.handle.as_ref() {
-            audio
-                .handle
-                .send(yinhe_audio::AudioCommand::PreviewNotes { session, notes });
-        }
-    }
-
-    /// 开始一个 MIDI 直通单键会话并发送持续音。
-    pub(crate) fn begin_midi_preview(&mut self, key: u8, preview: crate::piano_view::NotePreview) {
-        let session = self.audio.previews.begin_midi(key);
-        self.send_preview_session_notes(session, &[preview]);
-    }
-
-    /// 结束指定 MIDI 键的试听会话（只影响该键，不误伤 PR 或其他按键）。
-    pub(crate) fn end_midi_preview_key(&mut self, key: u8) {
-        let Some(session) = self.audio.previews.end_midi(key) else {
-            return;
-        };
-        if let Some(audio) = self.audio.state.handle.as_ref() {
-            audio
-                .handle
-                .send(yinhe_audio::AudioCommand::PreviewEnd { session });
-        }
-    }
-
-    /// 结束所有 MIDI 直通会话（设备断开/切换、文档切换用）。
-    pub(crate) fn end_all_midi_previews(&mut self) {
-        let sessions = self.audio.previews.end_all_midi();
-        if sessions.is_empty() {
-            return;
-        }
-        if let Some(audio) = self.audio.state.handle.as_ref() {
-            for session in sessions {
-                audio
-                    .handle
-                    .send(yinhe_audio::AudioCommand::PreviewEnd { session });
-            }
-        }
-    }
-
-    /// 清空试听会话归属（引擎重建/切文档后新引擎从零开始）。
+    /// 清空试听会话语义（引擎重建/切文档后新引擎从零开始）。
+    /// 实时 MIDI 直通目标也要重新下发（新引擎没有旧目标）。
     pub(crate) fn reset_preview_sessions(&mut self) {
         self.audio.previews.reset();
         self.audio.midi_thru_keys.clear();
+        self.audio.midi_live_target_sent = None;
     }
 
     /// Tear down audio (e.g. on new project or settings change).

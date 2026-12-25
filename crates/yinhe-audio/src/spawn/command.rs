@@ -96,6 +96,19 @@ pub enum AudioCommand {
     },
     /// 结束全部试听会话（走带 seek/stop/切文档等安全兜底）。
     PreviewStopAll,
+    /// 设置实体 MIDI 输入直通目标（当前写入轨道 + 目标位置自动化采样点）。
+    MidiInputTarget {
+        track: u16,
+        /// 工程全局通道（port << 4 | channel）。
+        channel: u8,
+        target_tick: u32,
+    },
+    /// 一批实时 MIDI 输入消息（顺序即到达顺序）。
+    MidiInputMessages {
+        messages: Vec<crate::MidiInputMessage>,
+    },
+    /// 释放并复位全部实时 MIDI 直通音与插件透传状态。
+    MidiInputPanic,
     /// 全量同步混音台参数（引擎 spawn / 工程加载后由 UI 推一次；Box 避免命令枚举过大）。
     SetMixerParams {
         params: Box<MixerParams>,
@@ -231,6 +244,9 @@ impl AudioCommand {
             AudioCommand::PreviewNotes { .. } => ("PreviewNotes", true),
             AudioCommand::PreviewEnd { .. } => ("PreviewEnd", true),
             AudioCommand::PreviewStopAll => ("PreviewStopAll", true),
+            AudioCommand::MidiInputTarget { .. } => ("MidiInputTarget", true),
+            AudioCommand::MidiInputMessages { .. } => ("MidiInputMessages", true),
+            AudioCommand::MidiInputPanic => ("MidiInputPanic", true),
             AudioCommand::SetMixerParams { .. } => ("SetMixerParams", true),
             AudioCommand::SetNodeStrip { .. } => ("SetNodeStrip", false),
             AudioCommand::SetMasterParams { .. } => ("SetMasterParams", false),

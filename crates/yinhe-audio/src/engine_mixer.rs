@@ -392,6 +392,9 @@ impl AudioEngine {
         // 乐器宿主上的插件链发生变化：该宿主的在途试听音符全部失效，
         // 避免旧预览的 NoteOff 落到新处理器或残留卡音。
         self.plugins.plugin_previews.retain(|p| p.dense != dense);
+        // 实时 MIDI 直通的“内置实例 / 插件透传”选择也可能因此翻转：
+        // 释放旧路径的在途音符并丢弃实例，下一次输入按最新插件状态重建。
+        self.on_live_midi_source_changed();
         if dense >= self.plugins.instruments.len() {
             // 命令与模型不同步（dense 越界）：直接退回，不越界写。
             if let Some(p) = processor {

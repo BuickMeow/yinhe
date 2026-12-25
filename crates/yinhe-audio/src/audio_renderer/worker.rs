@@ -166,6 +166,9 @@ impl AudioRenderer {
                     }
                     // GPU 路径：首次加载音色库时初始化 GpuSynth，逐通道登记；
                     // 样本统一在最后一组完成时上传一次（避免逐通道全量重传）。
+                    // 实时 MIDI 直通的独立实例也依赖主引擎 key map；音色库切换后
+                    // 丢弃旧实例，下一次输入按新音色库重建。
+                    self.engine.on_live_midi_source_changed();
                     // 主引擎/预览都已切到新音色库：清理进程级 key map 缓存里
                     // 已无引用的旧库（含整库样本），避免切换音色库后内存只增不减。
                     yinhe_synth::sweep_key_map_cache();

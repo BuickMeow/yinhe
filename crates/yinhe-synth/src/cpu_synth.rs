@@ -304,6 +304,31 @@ impl CpuSynth {
     ) -> Result<(), String> {
         let maps =
             crate::sf_cache::load_key_maps_merged(paths, self.sample_rate, self.interpolation)?;
+        self.install_dense_key_map(denses, maps);
+        Ok(())
+    }
+
+    /// 某 dense 通道当前的 key map（Arc 共享，未加载或空库返回 `None`）。
+    pub fn dense_key_map(&self, dense: u32) -> Option<Arc<Vec<KeyMapEntry>>> {
+        self.port_key_maps
+            .get(dense as usize)
+            .filter(|maps| !maps.is_empty())
+            .cloned()
+    }
+
+    /// 某 dense 通道当前的工程级音源参数。
+    pub fn synth_params(&self, dense: u32) -> yinhe_types::SynthParams {
+        self.channels
+            .get(dense as usize)
+            .map(|ch| ch.synth)
+            .unwrap_or_default()
+    }
+
+    /// 把已解析的 key map 登记到一组 dense 槽位。
+    ///
+    /// 与 [`Self::load_dense_soundfonts_many`] 共用；供独立合成实例直接复用
+    /// 主引擎已加载的 key map（同一份 `Arc`，不重复解析/占用样本内存）。
+    pub fn install_dense_key_map(&mut self, denses: &[u32], maps: Arc<Vec<KeyMapEntry>>) {
         // 通道默认 CC（`<control> set_ccN=v`）：必须在 note_on 之前生效。
         let cc_defaults: Vec<(u8, u8)> = maps
             .iter()
@@ -324,17 +349,23 @@ impl CpuSynth {
                 continue;
             }
             self.port_key_maps[slot] = Arc::clone(&maps);
+            self.channel_cc_defaults[slot].clear();
             if !cc_defaults.is_empty() {
                 self.channel_cc_defaults[slot] = cc_defaults.clone();
                 for &(cc, v) in &cc_defaults {
                     self.channels[slot].cc[cc as usize] = v;
                 }
             }
+            self.sw_ranges[slot].clear();
             if !sw_ranges.is_empty() {
                 self.sw_ranges[slot] = sw_ranges.clone();
             }
         }
-        Ok(())
+    }
+
+    /// 是否存在尚未结束的效果尾音（合唱/混响）。
+    pub fn has_fx_tails(&self) -> bool {
+        self.fx_tail.iter().any(|&tail| tail > 0)
     }
 
     /// 批量加载事件（**要求按 sample 有序**，调用方负责），重置渲染位置到 0。

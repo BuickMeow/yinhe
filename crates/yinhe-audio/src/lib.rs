@@ -19,6 +19,7 @@ mod engine_state;
 pub mod export;
 pub mod freeze;
 mod instrument;
+mod midi_live;
 mod onsets;
 mod playback_cursor;
 mod prepare_model;
@@ -41,6 +42,7 @@ pub use builtin_insert::BuiltinInsert;
 pub use clap_insert::ClapInsert;
 pub use diagnostics::VoiceDiagnostics;
 pub use engine::MAX_ENGINE_BLOCK_FRAMES;
+pub use midi_live::MidiInputMessage;
 pub use spawn::{
     AudioCommand, AudioHandle, CpalAudioHandle, InsertTarget, PreviewNoteParams, PreviewSession,
     channels_for_model, discover_sample_rates, list_input_devices, list_output_devices,

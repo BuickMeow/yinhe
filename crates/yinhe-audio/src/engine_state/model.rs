@@ -49,6 +49,7 @@ impl AudioEngine {
         self.playback.model = Some(audio_model);
         self.apply_all_synth_params(model);
         self.sync_track_lc_routing();
+        self.on_live_midi_source_changed();
     }
 
     /// 应用某全局通道的工程级音源参数（含默认值，确保换工程时清空旧覆盖）。
@@ -58,6 +59,7 @@ impl AudioEngine {
             return;
         }
         self.synth.cpu_synth.set_synth_params(dense, params);
+        self.apply_live_midi_synth_params(channel, params);
     }
 
     /// 全量应用工程里的音源参数（加载/切歌后调用）。
@@ -110,6 +112,7 @@ impl AudioEngine {
                 t.elapsed()
             ));
         }
+        self.on_live_midi_source_changed();
     }
 
     /// 方案 A：只应用音符更新（`UpdateNotes` 路径）。

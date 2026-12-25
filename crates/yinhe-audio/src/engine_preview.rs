@@ -35,6 +35,7 @@ impl AudioEngine {
     pub(crate) fn previewing(&self) -> bool {
         self.synth.preview.as_ref().is_some_and(|p| p.previewing())
             || !self.plugins.plugin_previews.is_empty()
+            || self.live_midi_needs_render()
     }
 
     /// 设置/替换一个试听会话的音符组。

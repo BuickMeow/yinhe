@@ -56,6 +56,22 @@ fn structural_commands_use_reliable_channel() {
     // 试听会话控制必须保序必达（松手停止不能因有界通道满被丢弃）。
     assert!(AudioCommand::PreviewEnd { session: 1 }.is_reliable());
     assert!(AudioCommand::PreviewStopAll.is_reliable());
+    // 实时 MIDI 直通：目标、消息批、panic 都必须保序必达。
+    assert!(
+        AudioCommand::MidiInputTarget {
+            track: 0,
+            channel: 0,
+            target_tick: 0,
+        }
+        .is_reliable()
+    );
+    assert!(
+        AudioCommand::MidiInputMessages {
+            messages: Vec::new(),
+        }
+        .is_reliable()
+    );
+    assert!(AudioCommand::MidiInputPanic.is_reliable());
     // 可重发/可合并的普通命令仍走有界通道（满了丢弃、下一次操作自愈）。
     assert!(!AudioCommand::RefreshLatency.is_reliable());
 }
@@ -135,6 +151,23 @@ fn command_meta_classifies_every_variant() {
         ),
         (AudioCommand::PreviewEnd { session: 1 }, "PreviewEnd", true),
         (AudioCommand::PreviewStopAll, "PreviewStopAll", true),
+        (
+            AudioCommand::MidiInputTarget {
+                track: 0,
+                channel: 0,
+                target_tick: 0,
+            },
+            "MidiInputTarget",
+            true,
+        ),
+        (
+            AudioCommand::MidiInputMessages {
+                messages: Vec::new(),
+            },
+            "MidiInputMessages",
+            true,
+        ),
+        (AudioCommand::MidiInputPanic, "MidiInputPanic", true),
         (
             AudioCommand::SetMixerParams {
                 params: Box::new(MixerParams::default()),

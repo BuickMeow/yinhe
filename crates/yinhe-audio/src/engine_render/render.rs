@@ -116,6 +116,14 @@ impl AudioEngine {
             }
         }
 
+        // 实时 MIDI 直通混在通道 DSP 之后：独立通道处理段已处理其 CC7/10/11，
+        // 不被工程通道状态/暂停淡出/冻结捕获影响；导出模式内 `inject` 返回 None。
+        if let Some(dense) = self.inject_live_midi(frames)
+            && dense < active.len()
+        {
+            active[dense] = true;
+        }
+
         let (master_l, master_r) = self.mix.mixer.process_with_active(Some(&active));
         self.meter.channel_active = active;
         write_master(output, master_l, master_r);
@@ -377,6 +385,7 @@ impl AudioEngine {
         self.inject_preview(frames);
         // 内置预览同样经过通道 DSP（CC7/10/11/71/74），与播放和纯预览路径一致。
         self.render_channel_dsp(frames, &[]);
+        self.inject_live_midi(frames);
         let (master_l, master_r) = self.mix.mixer.process();
         write_master(output, master_l, master_r);
     }
@@ -399,6 +408,7 @@ impl AudioEngine {
         self.mix.mixer.clear_channel_buffers();
         self.inject_preview(frames);
         self.render_channel_dsp(frames, &[]);
+        self.inject_live_midi(frames);
         let (master_l, master_r) = self.mix.mixer.process();
         write_master(output, master_l, master_r);
     }

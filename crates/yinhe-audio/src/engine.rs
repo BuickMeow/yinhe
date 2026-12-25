@@ -169,6 +169,8 @@ pub(crate) struct AudioEngine {
     /// 创建后定型，若 model 结构变化必须 teardown + 重建引擎。
     pub(crate) channel_layout: ChannelLayout,
     pub(crate) sample_rate: u32,
+    /// 实体 MIDI 输入实时直通状态（独立合成实例/插件透传，不跟走带）。
+    pub(crate) midi_live: crate::midi_live::MidiLiveState,
 }
 
 /// 循环回绕用的控制状态快照。
@@ -326,6 +328,7 @@ impl AudioEngine {
                 preview_clock: 0,
                 channel_layout: layout,
                 sample_rate,
+                midi_live: Default::default(),
             }
         })
     }
@@ -493,6 +496,7 @@ impl AudioEngine {
             preview.set_max_voices(self.synth.max_voices);
             preview.set_key_voice_limit(limits.per_key_limit());
         }
+        self.apply_live_midi_polyphony(limits);
         // 用户显式改上限：清掉自适应状态，预算回到新上限。
         self.synth.voice_budget.reset(self.synth.max_voices);
     }
@@ -625,6 +629,19 @@ impl AudioEngine {
             }
             AudioCommand::PreviewStopAll => {
                 self.stop_preview_all();
+            }
+            AudioCommand::MidiInputTarget {
+                track,
+                channel,
+                target_tick,
+            } => {
+                self.set_midi_input_target(track, channel, target_tick);
+            }
+            AudioCommand::MidiInputMessages { messages } => {
+                self.handle_midi_input_messages(messages);
+            }
+            AudioCommand::MidiInputPanic => {
+                self.panic_midi_input();
             }
             // 导出由渲染器执行（导出模式状态机 + WAV 写盘），引擎层忽略。
             AudioCommand::FreezeStart { .. } => {
