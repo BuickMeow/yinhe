@@ -155,13 +155,18 @@ impl App {
                 midi_only_automation,
                 audio_edit_enabled,
             };
-            let (renderer, render_ctx) = if floating {
+            let (renderer, render_ctx, arr_scheduler) = if floating {
                 (
                     &mut self.gpu.float_arr_renderer,
                     &mut self.gpu.float_arr_ctx,
+                    &mut self.gpu.float_arr_scheduler,
                 )
             } else {
-                (&mut self.gpu.arr_renderer, &mut self.gpu.arr_ctx)
+                (
+                    &mut self.gpu.arr_renderer,
+                    &mut self.gpu.arr_ctx,
+                    &mut self.gpu.arr_scheduler,
+                )
             };
             arrange::show(
                 ui,
@@ -174,6 +179,7 @@ impl App {
                 },
                 renderer,
                 render_ctx,
+                arr_scheduler,
                 &mut self.gpu.paint_budget,
                 cfg,
                 &mut self.last_cursor_tick,

@@ -315,6 +315,8 @@ impl App {
                 arr_renderer: yinhe_wgpu::InstanceRenderer::new(device, queue, format),
                 float_arr_ctx: float_arr_render_ctx,
                 float_arr_renderer,
+                arr_scheduler: Default::default(),
+                float_arr_scheduler: Default::default(),
                 paint_budget: Default::default(),
                 controller: Vec::new(),
             },

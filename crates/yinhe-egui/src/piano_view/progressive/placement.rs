@@ -209,7 +209,7 @@ pub(crate) struct TexturePlacement {
 }
 
 impl TexturePlacement {
-    pub(super) fn identity(view: &ViewParams, uv_max: (f32, f32)) -> Self {
+    pub(crate) fn identity(view: &ViewParams, uv_max: (f32, f32)) -> Self {
         let insets = view_content_insets(view);
         Self {
             min_x: 0.0,
@@ -323,6 +323,50 @@ impl TexturePlacement {
         out
     }
 
+    /// 旧纹理的有效音乐内容区与当前视口有效内容区是否仍有重叠。
+    /// 无重叠意味着旧画面已完全失去有效覆盖，继续复用只会整片 Clamp，
+    /// 必须立即推进新画面；有重叠时允许移动期间临时重投影旧画面。
+    pub(crate) fn has_valid_overlap(&self) -> bool {
+        if self.size_x <= 0.0
+            || self.size_y <= 0.0
+            || self.old_w <= 0.0
+            || self.old_h <= 0.0
+            || self.view_w <= 0.0
+            || self.view_h <= 0.0
+            || !self.min_x.is_finite()
+            || !self.min_y.is_finite()
+            || !self.size_x.is_finite()
+            || !self.size_y.is_finite()
+        {
+            return false;
+        }
+        let old = self.old_insets;
+        let new = self.new_insets;
+        let old_x0 = f64::from(old.left);
+        let old_x1 = f64::from(old.view_w - old.right);
+        let old_y0 = f64::from(old.top);
+        let old_y1 = f64::from(old.view_h - old.bottom);
+        if old_x1 <= old_x0 || old_y1 <= old_y0 {
+            return false;
+        }
+        let map_x =
+            |x: f64| f64::from(self.min_x) + x / f64::from(self.old_w) * f64::from(self.size_x);
+        let map_y =
+            |y: f64| f64::from(self.min_y) + y / f64::from(self.old_h) * f64::from(self.size_y);
+        let new_x0 = f64::from(new.left);
+        let new_x1 = f64::from(new.view_w - new.right);
+        let new_y0 = f64::from(new.top);
+        let new_y1 = f64::from(new.view_h - new.bottom);
+        if new_x1 <= new_x0 || new_y1 <= new_y0 {
+            return false;
+        }
+        let eps = 1e-3;
+        map_x(old_x1) > new_x0 + eps
+            && map_x(old_x0) < new_x1 - eps
+            && map_y(old_y1) > new_y0 + eps
+            && map_y(old_y0) < new_y1 - eps
+    }
+
     /// 统一的最终合成：有效音乐内容区逐片段显示；缺失边缘对称 Clamp 到
     /// 最近有效内容列/行，不扫描或显示固定控制区域。
     pub(crate) fn paint(
@@ -339,7 +383,7 @@ impl TexturePlacement {
 
 /// 影响一张纹理像素映射的视口参数（来自 GPU uniforms）。
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ViewParams {
+pub(crate) struct ViewParams {
     pub(super) width: f32,
     pub(super) height: f32,
     pub(super) scroll_x: f32,
@@ -357,7 +401,7 @@ pub(super) struct ViewParams {
 }
 
 impl ViewParams {
-    pub(super) fn from_uniforms(u: &Uniforms) -> Self {
+    pub(crate) fn from_uniforms(u: &Uniforms) -> Self {
         Self {
             width: u.width,
             height: u.height,
@@ -376,7 +420,7 @@ impl ViewParams {
         }
     }
 
-    pub(super) fn bits_eq(&self, o: &Self) -> bool {
+    pub(crate) fn bits_eq(&self, o: &Self) -> bool {
         self.width.to_bits() == o.width.to_bits()
             && self.height.to_bits() == o.height.to_bits()
             && self.scroll_x.to_bits() == o.scroll_x.to_bits()
@@ -395,7 +439,15 @@ impl ViewParams {
 
     /// 平移/缩放旧纹理只在这组布局身份不变时才线性成立；音高布局折叠、横竖切换
     /// 会改变行/轴的对应关系，必须重新渲染而不是硬套旧纹理。
-    pub(super) fn transform_compatible(&self, o: &Self) -> bool {
+    pub(crate) fn transform_compatible(&self, o: &Self) -> bool {
+        let pitch_ok = if self.mode == 1 {
+            self.key_height.is_finite()
+                && o.key_height.is_finite()
+                && self.key_height > 0.0
+                && o.key_height > 0.0
+        } else {
+            true
+        };
         self.orientation == o.orientation
             && self.mode == o.mode
             && self.key_count == o.key_count
@@ -406,10 +458,7 @@ impl ViewParams {
             && o.pixels_per_tick.is_finite()
             && self.pixels_per_tick > 0.0
             && o.pixels_per_tick > 0.0
-            && self.key_height.is_finite()
-            && o.key_height.is_finite()
-            && self.key_height > 0.0
-            && o.key_height > 0.0
+            && pitch_ok
             && self.width.is_finite()
             && self.height.is_finite()
             && o.width.is_finite()
@@ -441,7 +490,7 @@ fn view_content_insets(v: &ViewParams) -> ContentInsets {
 /// 计算旧纹理逻辑矩形到当前视口局部坐标的贴合变换。
 ///
 /// `old_uv_max` 是旧纹理物理尺寸被设备上限裁剪后的有效 UV 范围。
-pub(super) fn texture_placement(
+pub(crate) fn texture_placement(
     old: &ViewParams,
     new: &ViewParams,
     old_uv_max: (f32, f32),
@@ -449,7 +498,24 @@ pub(super) fn texture_placement(
     if !old.transform_compatible(new) {
         return None;
     }
-    let (ax, bx, ay, by) = if old.orientation == 0 {
+    let (ax, bx, ay, by) = if old.mode == 2 {
+        if old.orientation != 0 {
+            return None;
+        }
+        // AR：时间轴 X 按 ppu 缩放，轨道纵向是轨道像素坐标，只受 scroll_y 平移。
+        let ax = f64::from(new.pixels_per_tick) / f64::from(old.pixels_per_tick);
+        let bx = f64::from(new.keyboard_width) * (1.0 - ax)
+            + (f64::from(old.tick_origin) - f64::from(new.tick_origin))
+                * f64::from(new.pixels_per_tick)
+            + f64::from(old.scroll_x) * ax
+            - f64::from(new.scroll_x);
+        (
+            ax,
+            bx,
+            1.0,
+            f64::from(old.scroll_y) - f64::from(new.scroll_y),
+        )
+    } else if old.orientation == 0 {
         // 横向：时间沿 X，音高沿 Y。
         let ax = f64::from(new.pixels_per_tick) / f64::from(old.pixels_per_tick);
         let bx = f64::from(new.keyboard_width) * (1.0 - ax)

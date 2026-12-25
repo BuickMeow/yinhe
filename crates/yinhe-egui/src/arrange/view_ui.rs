@@ -22,6 +22,7 @@ pub fn show(
     available: egui::Vec2,
     renderer: &mut InstanceRenderer,
     render_ctx: &mut RenderContext,
+    scheduler: &mut super::ArrScheduler,
     paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     view: &mut ArrangementView,
     row_layout: &ArRowLayout,
@@ -29,9 +30,6 @@ pub fn show(
     edit: &mut super::ArrangeEdit<'_>,
     cfg: &mut super::ArrangeViewCfg<'_>,
 ) {
-    if let yinhe_wgpu::GpuTimingPoll::Ready(timing) = renderer.poll_gpu_timing() {
-        paint_budget.record_gpu(crate::paint_budget::CanvasKind::Ar, timing.total_ms);
-    }
     let _arrange_total_start = if yinhe_memtrace::perf_probe::enabled() {
         Some(std::time::Instant::now())
     } else {
@@ -293,6 +291,7 @@ pub fn show(
     }
     let folded_previews =
         render::collect_folded_previews(row_layout, &data, scroll_y, h as f32, lh);
+    let had_am_ghost = am_ghost.is_some();
     render::prepare_automation(
         renderer,
         view,
@@ -330,7 +329,82 @@ pub fn show(
         &data,
         midi_clip_edit::preview(ui),
     );
-    render_ctx.paint(renderer, pw, ph, "arrangement_frame", &painter, rect, true);
+    // AR 单纹理调度：保持一致时零 GPU 工作；移动/缩放先重投影旧画面，
+    // 忙时复用，能整帧完成或停稳/旧画面将失去覆盖时再提交整帧。
+    let model_id = data
+        .model
+        .map(|m| m as *const yinhe_core::YinModel as usize as u64)
+        .unwrap_or(0);
+    let hidden_hash = yinhe_types::HiddenFilter::hidden_hash(&hidden_notes);
+    let mut data_sig = crate::piano_view::progressive::ContentSignature::new();
+    data_sig.u64(model_id);
+    data_sig.u64(cfg.revision);
+    data_sig.u64(tv_hash);
+    data_sig.u64(offsets_hash);
+    data_sig.u64(row_layout.total_rows() as u64);
+    data_sig.u64(hidden_hash);
+    data_sig.u64(yinhe_wgpu::hash_bools(data.track_visible));
+    data_sig.u32(uniforms.mode);
+    data_sig.u32(uniforms.key_count);
+    data_sig.u32(uniforms.row_count);
+    data_sig.u32(uniforms.layout_hash);
+    data_sig.f32(uniforms.lane_height);
+    let data_sig = data_sig.finish();
+    let mut csig = crate::piano_view::progressive::ContentSignature::new();
+    csig.u64(data_sig);
+    csig.uniforms_content(&uniforms);
+    csig.u64(tc_colors.len() as u64);
+    for color in &tc_colors {
+        for &c in color {
+            csig.f32(c);
+        }
+    }
+    csig.u64(edit.selected.state_hash());
+    let mut ts: Vec<u16> = edit.track_selected.iter().copied().collect();
+    ts.sort_unstable();
+    csig.u64(ts.len() as u64);
+    for t in ts {
+        csig.u32(u32::from(t));
+    }
+    let mut lane_sel = 0u64;
+    for view in edit.arr_am_views.values() {
+        lane_sel ^= view.anchor_selection().state_hash().rotate_left(17);
+    }
+    csig.u64(lane_sel);
+    csig.u32(*cfg.active_tool as u32);
+    csig.bool(cfg.midi_only_automation);
+    csig.u64(ghost_notes.len() as u64);
+    for &(s, e, k, t) in &ghost_notes {
+        csig.u32(s);
+        csig.u32(e);
+        csig.u32(u32::from(k));
+        csig.u32(u32::from(t));
+    }
+    csig.bool(had_am_ghost);
+    let content_sig = csig.finish();
+    let transient = !ghost_notes.is_empty() || !hidden_notes.is_empty() || had_am_ghost;
+    let out = scheduler.frame(super::scheduler::ArrFrameRequest {
+        render_ctx,
+        renderer,
+        uniforms: &uniforms,
+        content_sig,
+        data_sig,
+        force_redraw: transient,
+        requested_physical: (pw, ph),
+        paint_budget,
+    });
+    match out.paint {
+        crate::piano_view::progressive::PaintPlan::Preview(placement) => {
+            placement.paint(render_ctx, &painter, rect);
+        }
+        crate::piano_view::progressive::PaintPlan::Blank => {}
+        crate::piano_view::progressive::PaintPlan::LegacyDraw => {
+            render_ctx.paint(renderer, pw, ph, "arrangement_frame", &painter, rect, true);
+        }
+    }
+    if out.repaint {
+        ui.ctx().request_repaint();
+    }
     // 永久 MIRINAE 区域对象：按轨道行画占用范围带/选中高亮/拖动预览。
     render::draw_regions(
         &painter,

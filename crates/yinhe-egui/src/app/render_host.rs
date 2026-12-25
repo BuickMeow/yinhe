@@ -9,6 +9,8 @@
 
 use yinhe_wgpu::{InstanceRenderer, NoteLayerCache, RenderThreadHandle};
 
+use crate::arrange::ArrScheduler;
+
 use crate::piano_view::gpu_upload::UploadSyncState;
 use crate::piano_view::progressive::ProgressiveState;
 use crate::render_context::RenderContext;
@@ -30,6 +32,9 @@ pub(crate) struct RenderHost {
     pub arr_renderer: InstanceRenderer,
     pub float_arr_ctx: RenderContext,
     pub float_arr_renderer: InstanceRenderer,
+    /// 普通 AR / 浮动 AR 共用的单纹理重投影调度状态。
+    pub arr_scheduler: ArrScheduler,
+    pub float_arr_scheduler: ArrScheduler,
     /// PR / AR / AM 共享帧预算协调器。
     pub paint_budget: crate::paint_budget::SharedFrameBudget,
 
@@ -49,5 +54,7 @@ impl RenderHost {
         self.pr_cache = NoteLayerCache::new(2);
         self.upload_sync = UploadSyncState::default();
         self.pr_progressive.reset();
+        self.arr_scheduler.reset();
+        self.float_arr_scheduler.reset();
     }
 }

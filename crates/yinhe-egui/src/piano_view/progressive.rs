@@ -25,8 +25,8 @@ mod state;
 mod tests;
 
 use budget::{BudgetController, FRAME_BUDGET_NS};
-pub(crate) use placement::{ContentSignature, TexturePlacement};
-use placement::{SceneKey, ViewParams, texture_placement};
+use placement::SceneKey;
+pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, texture_placement};
 
 /// 当前帧由 GPU Cull 路径返回给覆盖层的绘制计划。
 ///

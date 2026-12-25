@@ -28,7 +28,9 @@ use yinhe_core::YinModel;
 use yinhe_types::{ArrangementView, KEY_COUNT, NoteSource, TimelineViewBase};
 use yinhe_wgpu::{InstanceRenderer, Uniforms};
 
-use crate::paint_budget::{CanvasKind, SharedFrameBudget};
+use crate::arrange::ArrScheduler;
+use crate::arrange::scheduler::{ArrFrameRequest, ArrPerfSnapshot};
+use crate::paint_budget::SharedFrameBudget;
 use crate::piano_view::progressive::{FrameRequest, ProgressivePerfSnapshot, ProgressiveState};
 use crate::render_context::RenderContext;
 
@@ -333,16 +335,10 @@ struct Stats {
     work_ms_sum: f64,
     over_16: u64,
     over_33: u64,
-    ar_gpu_valid: u64,
-    ar_gpu_attempts: u64,
-    ar_gpu_total_ms: f64,
-    ar_gpu_compute_ms: f64,
-    ar_gpu_render_ms: f64,
     frames: u64,
     elapsed_s: f64,
     note_layer_rebuilds: u64,
     note_layer_build_ms: f64,
-    ar_full_redraws: u32,
 }
 
 impl Stats {
@@ -364,14 +360,14 @@ impl Stats {
         }
     }
 
-    fn print(&self, name: &str, visible: usize, pr: PrDiff) {
+    fn print(&self, name: &str, visible: usize, pr: PrDiff, ar: ArDiff) {
         let work_avg = if self.frames > 0 {
             self.work_ms_sum / self.frames as f64
         } else {
             0.0
         };
-        let gpu_valid = pr.ready + self.ar_gpu_valid;
-        let gpu_attempts = pr.ready + pr.invalid + self.ar_gpu_attempts;
+        let gpu_valid = pr.ready + ar.gpu_ready;
+        let gpu_attempts = pr.ready + pr.invalid + ar.gpu_ready + ar.gpu_invalid;
         let ts_valid = if gpu_attempts > 0 {
             gpu_valid as f64 / gpu_attempts as f64
         } else {
@@ -384,12 +380,10 @@ impl Stats {
                 0.0
             }
         };
-        let gpu_total_avg = avg(pr.total_ms_sum + self.ar_gpu_total_ms);
-        let gpu_compute_avg = avg(pr.compute_ms_sum + self.ar_gpu_compute_ms);
-        let gpu_render_avg = avg(pr.render_ms_sum + self.ar_gpu_render_ms);
-        let tex_updates = pr
-            .tex_updates
-            .saturating_add(u64::from(self.ar_full_redraws));
+        let gpu_total_avg = avg(pr.total_ms_sum + ar.gpu_total_ms_sum);
+        let gpu_compute_avg = avg(pr.compute_ms_sum);
+        let gpu_render_avg = avg(pr.render_ms_sum + ar.gpu_total_ms_sum);
+        let tex_updates = pr.tex_updates.saturating_add(ar.texture_updates);
         let updates_per_s = if self.elapsed_s > 0.0 {
             tex_updates as f64 / self.elapsed_s
         } else {
@@ -400,7 +394,7 @@ impl Stats {
         } else {
             0.0
         };
-        let full_redraws = pr.full_redraws.saturating_add(self.ar_full_redraws);
+        let full_redraws = u64::from(pr.full_redraws).saturating_add(ar.draws);
         let gpu_idle_avg = if pr.idle_count > 0 {
             pr.idle_ms_sum / pr.idle_count as f64
         } else {
@@ -422,7 +416,7 @@ impl Stats {
             0.0
         };
         println!(
-            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
+            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | ar(draws={} exact={} busy={} deferred={}) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
             self.frames,
             self.percentile(0.50),
             self.percentile(0.95),
@@ -451,6 +445,10 @@ impl Stats {
             pr.full_gpu_count,
             estimated_gpu_avg,
             pr.estimated_gpu_count,
+            ar.draws,
+            ar.exact_frames,
+            ar.busy_reuse_frames,
+            ar.deferred_frames,
             gpu_idle_avg,
             pr.idle_count,
             pr.inflight_waits,
@@ -522,33 +520,29 @@ fn diff_progressive(a: ProgressivePerfSnapshot, b: ProgressivePerfSnapshot) -> P
     }
 }
 
-fn poll_ar_timing(
-    renderer: &mut InstanceRenderer,
-    device: &wgpu::Device,
-    stats: &mut Stats,
-) -> Option<yinhe_wgpu::GpuPassTiming> {
-    for _ in 0..6 {
-        match renderer.poll_gpu_timing() {
-            yinhe_wgpu::GpuTimingPoll::Ready(t) => {
-                stats.ar_gpu_attempts += 1;
-                stats.ar_gpu_valid += 1;
-                stats.ar_gpu_total_ms += t.total_ms;
-                stats.ar_gpu_compute_ms += t.compute_ms;
-                stats.ar_gpu_render_ms += t.render_ms;
-                return Some(t);
-            }
-            yinhe_wgpu::GpuTimingPoll::Invalid => {
-                stats.ar_gpu_attempts += 1;
-                return None;
-            }
-            yinhe_wgpu::GpuTimingPoll::Pending => {
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            }
-            yinhe_wgpu::GpuTimingPoll::Idle => return None,
-        }
+#[derive(Clone, Copy, Default)]
+struct ArDiff {
+    draws: u64,
+    texture_updates: u64,
+    exact_frames: u64,
+    busy_reuse_frames: u64,
+    deferred_frames: u64,
+    gpu_ready: u64,
+    gpu_invalid: u64,
+    gpu_total_ms_sum: f64,
+}
+
+fn diff_arr(a: ArrPerfSnapshot, b: ArrPerfSnapshot) -> ArDiff {
+    ArDiff {
+        draws: b.draws.saturating_sub(a.draws),
+        texture_updates: b.texture_updates.saturating_sub(a.texture_updates),
+        exact_frames: b.exact_frames.saturating_sub(a.exact_frames),
+        busy_reuse_frames: b.busy_reuse_frames.saturating_sub(a.busy_reuse_frames),
+        deferred_frames: b.deferred_frames.saturating_sub(a.deferred_frames),
+        gpu_ready: b.gpu_ready.saturating_sub(a.gpu_ready),
+        gpu_invalid: b.gpu_invalid.saturating_sub(a.gpu_invalid),
+        gpu_total_ms_sum: (b.gpu_total_ms_sum - a.gpu_total_ms_sum).max(0.0),
     }
-    stats.ar_gpu_attempts += 1;
-    None
 }
 
 fn wait_gpu(device: &wgpu::Device) {
@@ -630,6 +624,7 @@ impl PrDriver {
 struct ArDriver {
     renderer: InstanceRenderer,
     ctx: RenderContext,
+    scheduler: ArrScheduler,
     viewport: (u32, u32),
     last_layer_key: Option<u64>,
 }
@@ -644,6 +639,7 @@ impl ArDriver {
         Self {
             renderer,
             ctx,
+            scheduler: ArrScheduler::default(),
             viewport,
             last_layer_key: None,
         }
@@ -691,35 +687,21 @@ impl ArDriver {
         stats.note_layer_build_ms += t.elapsed().as_secs_f64() * 1000.0;
     }
 
-    fn render_full(&mut self, uniforms: &Uniforms) {
-        self.renderer.upload_uniforms(*uniforms);
-        let device = self.ctx.device().clone();
-        let queue = self.ctx.queue().clone();
-        let mut enc = device.create_command_encoder(&Default::default());
-        self.renderer.draw(
-            &mut enc,
-            self.ctx.preview_view(),
-            self.viewport.0,
-            self.viewport.1,
-        );
-        queue.submit([enc.finish()]);
-        self.renderer.notify_submitted();
+    fn frame(&mut self, uniforms: &Uniforms, budget: &mut SharedFrameBudget) {
+        let _ = self.scheduler.frame(ArrFrameRequest {
+            render_ctx: &mut self.ctx,
+            renderer: &mut self.renderer,
+            uniforms,
+            content_sig: 1,
+            data_sig: 1,
+            force_redraw: false,
+            requested_physical: self.viewport,
+            paint_budget: budget,
+        });
     }
 
-    fn seed_full(&mut self, uniforms: &Uniforms) {
-        self.render_full(uniforms);
-    }
-
-    /// AR 单纹理直接整帧绘制（与生产 AR 路径一致）。
-    fn frame(
-        &mut self,
-        uniforms: &Uniforms,
-        _budget: &mut SharedFrameBudget,
-        stats: &mut Stats,
-    ) -> bool {
-        self.render_full(uniforms);
-        stats.ar_full_redraws = stats.ar_full_redraws.saturating_add(1);
-        true
+    fn snapshot(&self) -> ArrPerfSnapshot {
+        self.scheduler.perf_snapshot()
     }
 }
 
@@ -781,7 +763,8 @@ fn run_scenario(
         let mut driver = ArDriver::new(wgpu_state, renderer, ar_vp);
         driver.prepare_layer(&scene.model, &ar_view, scene.pr_w, scene.ar_h, &mut stats);
         let uniforms = make_ar_uniforms(&scene.model, &ar_view, scene.pr_w, scene.ar_h);
-        driver.seed_full(&uniforms);
+        budget.begin_frame();
+        driver.frame(&uniforms, &mut budget);
         Some(driver)
     } else {
         None
@@ -792,6 +775,7 @@ fn run_scenario(
     let mut deadline = Instant::now();
     let mut record_started: Option<Instant> = None;
     let mut pr_start = ProgressivePerfSnapshot::default();
+    let mut ar_start = ArrPerfSnapshot::default();
     for frame_idx in 0..(warmup + frames) {
         let now = Instant::now();
         if now < deadline {
@@ -803,6 +787,7 @@ fn run_scenario(
                 pr.reset_perf_window();
             }
             pr_start = pr_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
+            ar_start = ar_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
         }
         let frame_start = Instant::now();
         deadline += Duration::from_nanos(16_667_000);
@@ -816,15 +801,10 @@ fn run_scenario(
             ar_view.base.scroll_x = scroll_x;
             ar.prepare_layer(&scene.model, &ar_view, scene.pr_w, scene.ar_h, &mut stats);
             let uniforms = make_ar_uniforms(&scene.model, &ar_view, scene.pr_w, scene.ar_h);
-            let _ = ar.frame(&uniforms, &mut budget, &mut stats);
+            ar.frame(&uniforms, &mut budget);
         }
         wait_gpu(&device);
         let work_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
-        if let Some(ar) = ar_driver.as_mut()
-            && let Some(t) = poll_ar_timing(&mut ar.renderer, &device, &mut stats)
-        {
-            budget.record_gpu(CanvasKind::Ar, t.total_ms);
-        }
         if frame_idx >= warmup {
             let vsync_gap = if work_ms > FRAME_MS {
                 (work_ms / FRAME_MS).ceil() * FRAME_MS
@@ -847,10 +827,12 @@ fn run_scenario(
         .unwrap_or(0.0);
 
     let pr_end = pr_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
+    let ar_end = ar_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
     stats.print(
         name,
         scene.visible_notes_est,
         diff_progressive(pr_start, pr_end),
+        diff_arr(ar_start, ar_end),
     );
 
     if let Some(d) = pr_driver.take() {

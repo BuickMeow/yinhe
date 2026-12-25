@@ -2,10 +2,12 @@ pub(crate) mod actions;
 pub(crate) mod am_lanes;
 mod edit_cmds;
 mod layout;
+pub(crate) mod scheduler;
 mod types;
 mod view;
 pub(crate) use am_lanes::lane_label;
 pub(crate) use edit_cmds::{apply_audio_edit_commands, apply_clip_edit_commands};
+pub(crate) use scheduler::ArrScheduler;
 pub(crate) use types::{
     ArrDragDelta, ArrSelRect, ArrangeData, ArrangeEdit, ArrangeLayout, ArrangeViewCfg,
 };
