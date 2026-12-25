@@ -497,7 +497,7 @@ impl App {
         }
 
         self.audio.state.active_doc = Some(idx);
-        self.audio.state.playback_anchor = None;
+        self.audio.state.playback_clock = None;
         self.audio.state.natural_end = false;
         self.audio.state.pending_playback = false;
         let underrun_now = audio.handle.underrun_samples();
@@ -1166,7 +1166,7 @@ impl App {
         }
 
         // 光标推进交给 interpolate_playback_cursor 独占处理～
-        // 这里千万不要每帧重置 playback_anchor，不然插值会被压成一帧、变得一卡一卡的喵！
+        // 这里千万不要每帧重置 playback_clock，否则连续时钟会被反复重新锚定。
     }
 
     /// Between audio callback updates, interpolate the cursor position
@@ -1182,7 +1182,7 @@ impl App {
         };
         let handle = &audio.handle;
         if !handle.is_playing() {
-            self.audio.state.playback_anchor = None;
+            self.audio.state.playback_clock = None;
             self.audio.state.last_playback_tick = None;
             self.audio.state.natural_end = false;
             if let Some(start) = self.audio.state.pending_return_tick.take() {
@@ -1245,7 +1245,7 @@ impl App {
                 .tick_to_seconds(user_tick.max(0.0) as u64)
                 * sr) as u64;
             handle.send(yinhe_audio::AudioCommand::Seek { sample });
-            self.audio.state.playback_anchor = None;
+            self.audio.state.playback_clock = None;
             self.audio.state.last_playback_tick = Some(user_tick);
             self.audio.state.natural_end = false;
             return;
@@ -1254,23 +1254,15 @@ impl App {
         let now = std::time::Instant::now();
         let engine_sample = handle.sample_position();
 
-        // Anchor = the last time the engine's atomic sample position actually
-        // changed.  We only refresh it when engine_sample differs from the
-        // anchored sample, so `elapsed` accumulates the true wall-clock time
-        // since the audio callback last advanced the position.  Resetting the
-        // anchor every frame would collapse `elapsed` to a single frame and
-        // kill the interpolation (cursor would step once per callback).
-        let interpolated_sample = match self.audio.state.playback_anchor {
-            Some((anchor_sample, anchor_time)) if engine_sample == anchor_sample => {
-                // Atomic unchanged — extrapolate from the anchor.
-                let elapsed = now.saturating_duration_since(anchor_time);
-                anchor_sample as f64 + elapsed.as_secs_f64() * sr
-            }
-            _ => {
-                // Atomic advanced (or first frame) — re-anchor to it.
-                self.audio.state.playback_anchor = Some((engine_sample, now));
-                engine_sample as f64
-            }
+        // 连续时钟估计：音频消费位置作权威相位、单调墙钟做帧间推进，
+        // 音频回调更新时平滑融合误差，避免按缓冲块边界一跳一跳。
+        let interpolated_sample = {
+            let clock = self
+                .audio
+                .state
+                .playback_clock
+                .get_or_insert_with(|| crate::app::playback_clock::PlaybackClock::new(sr));
+            clock.update(engine_sample, now)
         };
 
         // 指示线不允许超过渲染器已产出的位置：Play/Seek 清空 ring 后，
@@ -1317,7 +1309,7 @@ impl App {
             self.audio.state.underrun_alert_at = None;
             self.audio.state.underrun_recovered_at = None;
             doc.edit.playback.stop();
-            self.audio.state.playback_anchor = None;
+            self.audio.state.playback_clock = None;
             if handle.voice_count() == 0 {
                 handle.send(yinhe_audio::AudioCommand::Pause);
             }
@@ -1480,7 +1472,7 @@ impl App {
         self.audio.state.paused = false;
         self.audio.state.ended = false;
         self.audio.state.pending_playback_since = None;
-        self.audio.state.playback_anchor = None;
+        self.audio.state.playback_clock = None;
         self.audio.state.last_playback_tick = None;
         self.audio.state.reset_underrun_state();
         if let Some(idx) = bound_doc.or(self.docs.workspace_mut().active_doc)

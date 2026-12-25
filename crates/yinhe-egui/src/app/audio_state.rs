@@ -88,9 +88,8 @@ pub(crate) struct AudioState {
     /// `None` 表示引擎尚未 spawn，下一帧 `rebuild_audio_if_needed` 会用新 model
     /// 重新算 layout 并填入此字段。
     pub last_channel_layout: Option<ChannelLayout>,
-    /// Last known sample position from the audio engine, and the instant we read it.
-    /// Used to interpolate cursor position between callback updates.
-    pub playback_anchor: Option<(u64, std::time::Instant)>,
+    /// 播放头连续时钟估计：音频消费位置作相位基准，帧间用单调墙钟平滑外推。
+    pub playback_clock: Option<crate::app::playback_clock::PlaybackClock>,
     /// 上一帧插值写入的播放头 tick。用户播放中点击标尺/输入时间码改
     /// `cursor_tick` 时据此检测，并向引擎发 Seek（否则下一帧就被覆盖）。
     pub last_playback_tick: Option<f64>,
@@ -194,7 +193,7 @@ impl AudioState {
             engine_key: None,
             engine_sf_configs: Vec::new(),
             last_channel_layout: None,
-            playback_anchor: None,
+            playback_clock: None,
             last_playback_tick: None,
             play_start_tick: None,
             pending_return_tick: None,

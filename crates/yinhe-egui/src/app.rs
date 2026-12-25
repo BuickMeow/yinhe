@@ -31,6 +31,7 @@ pub(crate) mod midi_import;
 pub(crate) mod midi_input;
 pub(crate) mod mix_host;
 pub(crate) mod platform_state;
+pub(crate) mod playback_clock;
 pub(crate) mod plugin_automation;
 pub(crate) mod poll;
 pub(crate) mod render_host;
