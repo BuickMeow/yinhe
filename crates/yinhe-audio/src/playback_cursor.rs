@@ -226,4 +226,31 @@ mod tests {
         let (next, _) = peek_merged(&model, 60, &mut cursor, 50_000, len).expect("after 后缀");
         assert_eq!(next.start_tick, 50_001);
     }
+
+    /// 性能基准：100 万高密度区域音符经音频播放游标跨窗口顺序消费。
+    ///
+    /// 运行：`cargo test --release -p yinhe-audio --lib bench_dense_region_playback_cursor -- --ignored --nocapture`
+    #[test]
+    #[ignore = "性能基准，手动运行"]
+    fn bench_dense_region_playback_cursor() {
+        let len = 1_000_000u32;
+        let model = dense_model(len);
+        let t0 = std::time::Instant::now();
+        let mut cursor = PlaybackNoteCursor::default();
+        let mut count = 0u32;
+        let mut last = 0u32;
+        while let Some((note, side)) = peek_merged(&model, 60, &mut cursor, 0, len) {
+            assert_eq!(side, MergedSide::Region);
+            assert!(note.start_tick >= last);
+            last = note.start_tick;
+            advance_merged(&model, 60, &mut cursor, side);
+            count += 1;
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(count, len);
+        println!(
+            "[bench_dense_region_playback] region={len} notes consumed={count} elapsed={ms:.3}ms ({:.1}ns/note)",
+            ms * 1e6 / f64::from(len)
+        );
+    }
 }

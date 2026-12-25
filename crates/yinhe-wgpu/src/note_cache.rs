@@ -1129,8 +1129,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dense_region_grid_cache_builds_only_window_without_full_collect() {
+    fn dense_region_model(len: u32) -> yinhe_core::YinModel {
         use std::sync::Arc;
         use yinhe_core::{ProjectMeta, TrackData, YinModel};
         use yinhe_types::{MirinaeRegion, Region, RegionGrid, RegionGridAlign, RegionId};
@@ -1147,8 +1146,8 @@ mod tests {
             contours: vec![yinhe_types::Contour {
                 anchors: vec![
                     yinhe_types::Anchor::new(0.0, 60.0),
-                    yinhe_types::Anchor::new(100_000.0, 60.0),
-                    yinhe_types::Anchor::new(100_000.0, 60.0),
+                    yinhe_types::Anchor::new(f64::from(len), 60.0),
+                    yinhe_types::Anchor::new(f64::from(len), 60.0),
                     yinhe_types::Anchor::new(0.0, 60.0),
                 ],
                 closed: true,
@@ -1159,7 +1158,13 @@ mod tests {
         assert!(model.insert_region(region));
         model.bump_region_revision();
         model.rebuild_region_stats();
-        assert_eq!(model.region_note_count, 100_000);
+        assert_eq!(model.region_note_count, len);
+        model
+    }
+
+    #[test]
+    fn dense_region_grid_cache_builds_only_window_without_full_collect() {
+        let model = dense_region_model(100_000);
         let source = WindowOnlySource::new(&model);
 
         let mut view = make_view();
@@ -1230,6 +1235,114 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             0,
             "LOD 摘要窗口也不得走全量区域收集"
+        );
+    }
+
+    /// 性能基准：高密度区域 100 万音符的 PR 缓存窗口构建与全量基线。
+    ///
+    /// 运行：`cargo test --release -p yinhe-wgpu --lib bench_dense_region_cache_window -- --ignored --nocapture`
+    #[test]
+    #[ignore = "性能基准，手动运行"]
+    fn bench_dense_region_cache_window_consumption() {
+        let len = 1_000_000u32;
+        let model = dense_region_model(len);
+        let source = WindowOnlySource::new(&model);
+        let visible = [true];
+        let selected_tracks: HashSet<u16> = HashSet::new();
+        let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+
+        // 全量生成基线（旧 rebuild_region_views 每轮都会做的工作）。
+        let t0 = std::time::Instant::now();
+        let mut full = Vec::new();
+        NoteSource::collect_region_notes(&model, 60, &mut full);
+        let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(full.len(), len as usize);
+        drop(full);
+
+        let mut view = make_view();
+        view.base.pixels_per_tick = 1.0;
+        view.base.scroll_x = 500_000.0;
+        view.base.scroll_y = (127.0 - 60.0) * f64::from(view.key_height);
+        let mut cache = NoteLayerCache::new(1);
+        let iterations = 100usize;
+        let mut instances = 0usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..iterations {
+            view.base.scroll_x = 500_000.0 + i as f64 * 1000.0;
+            let changed = cache.update(&NoteCacheParams {
+                midi: &source,
+                view: &view,
+                width: 1000.0,
+                height: 100.0,
+                track_visible: &visible,
+                track_selected: &selected_tracks,
+                hidden_notes: &hidden,
+                hidden_hash: 0,
+                selection: None,
+                note_revisions: &model.note_revisions,
+                lod_enabled: false,
+                source_tag: 7,
+            });
+            instances += usize::from(changed);
+            std::hint::black_box(cache.instances().len());
+        }
+        let window_us = t0.elapsed().as_secs_f64() * 1e6 / iterations as f64;
+        assert_eq!(instances, iterations);
+
+        // LOD 摘要窗口（ppu=0.1 选 16 tick 块，可见约 10000 tick）。
+        view.base.pixels_per_tick = 0.1;
+        view.base.scroll_x = 500_000.0 * 0.1;
+        let t0 = std::time::Instant::now();
+        assert!(cache.update(&NoteCacheParams {
+            midi: &source,
+            view: &view,
+            width: 1000.0,
+            height: 100.0,
+            track_visible: &visible,
+            track_selected: &selected_tracks,
+            hidden_notes: &hidden,
+            hidden_hash: 0,
+            selection: None,
+            note_revisions: &model.note_revisions,
+            lod_enabled: true,
+            source_tag: 7,
+        }));
+        let summary_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let summary_instances = cache.instances().len();
+        assert_eq!(
+            source
+                .full_region_collects
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        // 全曲 LOD 摘要：摘要块覆盖整首，用于观察整键区域的扫描成本边界。
+        view.base.pixels_per_tick = 0.001;
+        view.base.scroll_x = 0.0;
+        let t0 = std::time::Instant::now();
+        assert!(cache.update(&NoteCacheParams {
+            midi: &source,
+            view: &view,
+            width: 1000.0,
+            height: 100.0,
+            track_visible: &visible,
+            track_selected: &selected_tracks,
+            hidden_notes: &hidden,
+            hidden_hash: 0,
+            selection: None,
+            note_revisions: &model.note_revisions,
+            lod_enabled: true,
+            source_tag: 7,
+        }));
+        let whole_summary_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let whole_summary_instances = cache.instances().len();
+        assert_eq!(
+            source
+                .full_region_collects
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        println!(
+            "[bench_dense_region_cache] region={len} notes full={full_ms:.3}ms window={window_us:.1}us/次 summary_window={summary_ms:.3}ms/{summary_instances} whole_summary={whole_summary_ms:.3}ms/{whole_summary_instances}"
         );
     }
 

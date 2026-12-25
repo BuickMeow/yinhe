@@ -8,8 +8,12 @@
 //! `YIN_BENCH_NOTES=100000000 cargo bench -p yinhe-core --bench model_1e8_bench`
 //!
 //! 参数：
-//! - `YIN_BENCH_NOTES`   音符数，默认 20_000_000
-//! - `YIN_BENCH_TRACKS`  轨道数，默认 16
+//! - `YIN_BENCH_NOTES`          普通音符数，默认 20_000_000
+//! - `YIN_BENCH_TRACKS`         轨道数，默认 16
+//! - `YIN_BENCH_REGIONS`        高密度网格区域数，默认 8
+//! - `YIN_BENCH_REGION_TICKS`   每个高密度区域跨度（tick），默认 500_000
+//! - `YIN_BENCH_REGION_STEP`    高密度网格步长（tick），默认 1
+//! - `YIN_BENCH_WINDOW_TICKS`   窗口查询跨度（tick），默认 4096
 //!
 //! 内存量级（1 亿）：模型 1.6 GB（每音符 16 B），生成期 Vec 再占 1.6 GB，
 //! 全选位图约 12.5 MB。32 GB 机器可单段跑完；同时保存/undo 时另行预算。
@@ -18,7 +22,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use yinhe_core::{NoteEvent, TrackData, YinModel};
-use yinhe_types::{MirinaeRegion, NoteSource, Region, RegionId};
+use yinhe_types::{
+    Anchor, Contour, MirinaeRegion, NoteSource, Region, RegionGrid, RegionGridAlign, RegionId,
+};
 
 /// 时间轴长度：与 note_hotpath_bench 一致，1 亿音符摊开后密度仍然稀疏。
 const MAX_TICK: u32 = 10_000_000;
@@ -42,6 +48,32 @@ fn env_usize(name: &str, default: usize) -> usize {
 fn print_time(label: &str, secs: f64, notes: usize) {
     let per_note_ns = secs * 1e9 / notes.max(1) as f64;
     println!("  {label:<28} {secs:>9.3} s  ({per_note_ns:>7.1} ns/音符)");
+}
+
+fn rect_region(start_tick: f64, end_tick: f64, key: f64) -> Region {
+    Region {
+        contours: vec![Contour {
+            anchors: vec![
+                Anchor::new(start_tick, key),
+                Anchor::new(end_tick, key),
+                Anchor::new(end_tick, key),
+                Anchor::new(start_tick, key),
+            ],
+            closed: true,
+        }],
+    }
+}
+
+fn grid_window_cells(ticks: u32, step: u32, lo: u32, hi: u32) -> u64 {
+    let step = u64::from(step.max(1));
+    let last = (u64::from(ticks) - 1) / step;
+    let first = (u64::from(lo) / step).min(last);
+    let finish = ((u64::from(hi) - 1) / step).max(first).min(last);
+    if finish < first {
+        0
+    } else {
+        finish - first + 1
+    }
 }
 
 fn main() {
@@ -100,7 +132,7 @@ fn main() {
         count as u64 + region_slots.len() as u64
     );
     println!(
-        "  小区域 rebuild_region_views {region_ms:>8.3} ms（区域 {} 音符 ≈ {} B；普通桶零复制）",
+        "  小区域 rebuild_region_stats {region_ms:>8.3} ms（区域 {} 音符 ≈ {} B；不物化音符）",
         model.region_note_count,
         model.region_note_count as usize * std::mem::size_of::<yinhe_types::Note>()
     );
@@ -111,6 +143,105 @@ fn main() {
     let summary_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert!(!summary.is_empty(), "窗口区域查询应返回生成音符");
     println!("  key62 窗口区域查询           {summary_ms:>8.3} ms");
+
+    // ── 多区域 + 高密度网格：统计/窗口路径 vs 全量生成基线 ──
+    let dense_regions = env_usize("YIN_BENCH_REGIONS", 8).clamp(1, 64);
+    let dense_ticks =
+        env_usize("YIN_BENCH_REGION_TICKS", 500_000).clamp(1, u32::MAX as usize) as u32;
+    let dense_step = env_usize("YIN_BENCH_REGION_STEP", 1).clamp(1, u32::MAX as usize) as u32;
+    let dense_key_start = 32u16;
+    let small_region_notes = model.region_note_count;
+    let mut expected_dense = 0u64;
+    for i in 0..dense_regions {
+        let key = dense_key_start + i as u16;
+        let mut region = MirinaeRegion::new(
+            RegionId((i + 2) as u32),
+            (i % tracks) as u16,
+            rect_region(0.0, f64::from(dense_ticks), f64::from(key)),
+            100,
+        );
+        region.grid = Some(RegionGrid::new(dense_step, RegionGridAlign::Grid, 1.0));
+        assert!(model.insert_region(region));
+        expected_dense += grid_window_cells(dense_ticks, dense_step, 0, dense_ticks);
+    }
+    let expected_total = u64::from(small_region_notes) + expected_dense;
+    model.bump_region_revision();
+    let t0 = Instant::now();
+    model.rebuild_region_stats();
+    let dense_stats_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(u64::from(model.region_note_count), expected_total);
+    println!(
+        "  高密度区域统计同步          {dense_stats_ms:>8.3} ms（{} 区域，概念生成 {} 音符，零物化）",
+        dense_regions, expected_dense
+    );
+
+    // 基线：旧路径每次区域同步都会全量展开所有区域音符。
+    let t0 = Instant::now();
+    let mut materialized = 0u64;
+    for region in model.regions.values() {
+        materialized += region.generated_notes(model.meta.ppq).len() as u64;
+    }
+    let baseline_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(materialized, expected_total);
+    let baseline_ns_per_note = baseline_ms * 1e6 / materialized.max(1) as f64;
+    let stats_speedup = if dense_stats_ms > 0.0 {
+        baseline_ms / dense_stats_ms
+    } else {
+        f64::INFINITY
+    };
+    println!(
+        "  全量生成基线                {baseline_ms:>8.3} ms（{} 音符，{:.1} ns/音符；统计快 {:.0}x）",
+        materialized, baseline_ns_per_note, stats_speedup
+    );
+    drop(std::mem::take(&mut model.regions));
+    // 仅保留用于窗口验证的高密度区域集合，避免普通查询被额外区域干扰。
+    for i in 0..dense_regions {
+        let key = dense_key_start + i as u16;
+        let mut region = MirinaeRegion::new(
+            RegionId((i + 2) as u32),
+            (i % tracks) as u16,
+            rect_region(0.0, f64::from(dense_ticks), f64::from(key)),
+            100,
+        );
+        region.grid = Some(RegionGrid::new(dense_step, RegionGridAlign::Grid, 1.0));
+        assert!(model.insert_region(region));
+    }
+    model.bump_region_revision();
+    model.rebuild_region_stats();
+    let window_ticks =
+        env_usize("YIN_BENCH_WINDOW_TICKS", 4096).clamp(1, dense_ticks as usize) as u32;
+    let win_lo = dense_ticks / 3;
+    let win_hi = win_lo.saturating_add(window_ticks).min(dense_ticks);
+    let expected_window =
+        (dense_regions as u64) * grid_window_cells(dense_ticks, dense_step, win_lo, win_hi);
+    let t0 = Instant::now();
+    let mut window_hits = 0usize;
+    for i in 0..dense_regions {
+        let key = dense_key_start + i as u16;
+        let mut out = Vec::new();
+        model.collect_region_notes_in_range(key as u8, win_lo, win_hi, &mut out);
+        window_hits += out.len();
+    }
+    let window_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(window_hits as u64, expected_window);
+    println!(
+        "  高密度区域窗口查询          {window_ms:>8.3} ms（命中 {} / {} 音符，窗口 [{win_lo},{win_hi})）",
+        window_hits, expected_dense
+    );
+    drop(std::mem::take(&mut model.regions));
+    model.bump_region_revision();
+    model.rebuild_region_stats();
+
+    // 恢复小区域，用于合并流窗口对照。
+    let region_geometry = Region::swept_line((0.0, 62.0), (480.0, 64.0), 120.0);
+    let region_slots = region_geometry.note_slots(model.meta.ppq);
+    assert!(model.insert_region(MirinaeRegion::new(RegionId(1), 0, region_geometry, 90)));
+    model.bump_region_revision();
+    model.rebuild_region_stats();
+    assert_eq!(
+        u64::from(model.region_note_count),
+        region_slots.len() as u64
+    );
 
     // 窗口查询对照：读合并流不得额外复制普通音符桶。
     let window_lo = 0u32;

@@ -1000,4 +1000,60 @@ mod tests {
         assert_eq!(packed_track(out[0].packed), 3);
         assert!(out[0].is_ghost(), "ghost 实例统一带 GHOST_BIT");
     }
+
+    /// 高密度区域网格的 AR CPU 路径只生成/输出可见 tick 窗口。
+    #[test]
+    fn dense_region_grid_culled_only_emits_visible_window() {
+        use std::sync::Arc;
+        use yinhe_core::{ProjectMeta, TrackData, YinModel};
+        use yinhe_types::{MirinaeRegion, Region, RegionGrid, RegionGridAlign, RegionId};
+
+        let mut model = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            meta: ProjectMeta {
+                ppq: 480,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let geometry = Region {
+            contours: vec![yinhe_types::Contour {
+                anchors: vec![
+                    yinhe_types::Anchor::new(0.0, 60.0),
+                    yinhe_types::Anchor::new(100_000.0, 60.0),
+                    yinhe_types::Anchor::new(100_000.0, 60.0),
+                    yinhe_types::Anchor::new(0.0, 60.0),
+                ],
+                closed: true,
+            }],
+        };
+        let mut region = MirinaeRegion::new(RegionId(1), 0, geometry, 100);
+        region.grid = Some(RegionGrid::new(3, RegionGridAlign::Grid, 0.3));
+        assert!(model.insert_region(region));
+        model.bump_region_revision();
+        model.rebuild_region_stats();
+
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 1.0;
+        view.base.scroll_x = 50_000.0;
+        let mut out = Vec::new();
+        build_notes_culled(
+            &mut out,
+            1000.0,
+            &model,
+            &view,
+            (0, 1),
+            &[true],
+            &HashSet::new(),
+        );
+        assert!(
+            (300..=400).contains(&out.len()),
+            "只应输出 1000 tick 可见窗口内的网格音符: {}",
+            out.len()
+        );
+        assert!(
+            out.iter()
+                .all(|n| n.start_tick() >= 50_000 && n.start_tick() < 51_000)
+        );
+    }
 }
