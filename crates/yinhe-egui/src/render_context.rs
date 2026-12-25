@@ -359,6 +359,12 @@ impl RenderContext {
         &self.front.view
     }
 
+    /// 测试读取单纹理像素用。
+    #[cfg(test)]
+    pub(crate) fn front_texture(&self) -> &wgpu::Texture {
+        &self.front.texture
+    }
+
     /// Render to the offscreen texture and paint it into egui.
     ///
     /// When `render_thread` is `Some`, GPU rendering is done asynchronously
