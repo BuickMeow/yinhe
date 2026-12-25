@@ -1404,7 +1404,44 @@ impl InstanceRenderer {
         phase: ProgressivePhase,
         finish: bool,
     ) -> bool {
-        if segments.is_empty() && !finish {
+        self.render_progressive_batch_phase_impl(
+            target, width, height, uniforms, layer, segments, phase, finish, false,
+        )
+    }
+
+    /// 单纹理渐进首批：在同一次提交/首个 RenderPass 中完成清空、静态层与
+    /// 首批音符绘制（LoadOp::Clear），消除专门的清空空白帧。
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    pub fn render_progressive_first_batch_phase(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        uniforms: &Uniforms,
+        layer: ProgressiveLayer,
+        segments: &[KeyChunkRange],
+        phase: ProgressivePhase,
+        finish: bool,
+    ) -> bool {
+        self.render_progressive_batch_phase_impl(
+            target, width, height, uniforms, layer, segments, phase, finish, true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    fn render_progressive_batch_phase_impl(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+        uniforms: &Uniforms,
+        layer: ProgressiveLayer,
+        segments: &[KeyChunkRange],
+        phase: ProgressivePhase,
+        finish: bool,
+        clear_target: bool,
+    ) -> bool {
+        if segments.is_empty() && !finish && !clear_target {
             return true;
         }
         if width == 0 || height == 0 {
@@ -1448,7 +1485,7 @@ impl InstanceRenderer {
         }
         let mut calls = 0u32;
         let mut entries = 0u32;
-        if has_work {
+        if clear_target || has_work {
             let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
                 query_set: qs,
                 beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
@@ -1461,20 +1498,27 @@ impl InstanceRenderer {
                 &self.render.bind_group,
                 width,
                 height,
-                false,
+                clear_target,
                 notes_ts,
             );
-            let (c, e) = self.cull.draw_progressive_batch_indirect(
-                &mut pass,
-                &self.render.note_pipeline,
-                &self.render.bind_group,
-                &self.render.index_buffer,
-                layer,
-                segments,
-                phase,
-            );
-            calls += c;
-            entries += e;
+            if clear_target {
+                let (c, e) = self.draw_static_layers(&mut pass);
+                calls += c;
+                entries += e;
+            }
+            if has_work {
+                let (c, e) = self.cull.draw_progressive_batch_indirect(
+                    &mut pass,
+                    &self.render.note_pipeline,
+                    &self.render.bind_group,
+                    &self.render.index_buffer,
+                    layer,
+                    segments,
+                    phase,
+                );
+                calls += c;
+                entries += e;
+            }
             drop(pass);
         }
         if let Some(ghost) = finish

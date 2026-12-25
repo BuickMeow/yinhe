@@ -638,3 +638,52 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
     let diff = got.iter().zip(want.iter()).filter(|(a, b)| a != b).count();
     assert_eq!(diff, 0, "单纹理渐进最终画面必须与完整绘制逐像素一致");
 }
+
+/// 超预算启动渐进时，清空必须在同一提交中绘制首批音符，不能出现纯空白帧。
+#[test]
+fn incremental_start_draws_first_batch_without_blank_frame() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = single_texture_fixture(viewport) else {
+        return;
+    };
+    let SingleTextureFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+        ..
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.budget.on_gpu_batch_time(100, 100_000.0);
+
+    let _ = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+    );
+    assert!(state.detail.is_some(), "预算 1 应停在中途渐进状态");
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let pixels = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let bright = pixels
+        .iter()
+        .filter(|px| px[0] > 8 || px[1] > 8 || px[2] > 8)
+        .count();
+    assert!(
+        bright > 0,
+        "启动渐进的当帧必须已绘制首批音符，而不是只清空纹理留下空白帧"
+    );
+}

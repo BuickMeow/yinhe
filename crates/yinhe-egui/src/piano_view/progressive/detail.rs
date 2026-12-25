@@ -73,10 +73,7 @@ impl ProgressiveState {
         self.output(paint, false)
     }
 
-    /// 清空当前单纹理并启动原地渐进补全。
-    ///
-    /// 没有第二张纹理可保留完整旧画面：清空后由可见静态层 + 逐帧批次逐步填充，
-    /// 批次全部按同一个锚定视口绘制，移动/缩放时通过纹理重投影显示。
+    /// 清空当前单纹理并在同一提交中绘制静态层与首批音符，启动原地渐进补全。
     fn start_detail(
         &mut self,
         req: FrameRequest<'_>,
@@ -85,18 +82,6 @@ impl ProgressiveState {
         layer: yinhe_wgpu::ProgressiveLayer,
         work: yinhe_wgpu::ProgressiveWork,
     ) -> FrameOutput {
-        let (width, height) = req.render_ctx.actual_size();
-        let front_view = req.render_ctx.preview_view().clone();
-        req.renderer
-            .clear_progressive_target(&front_view, width, height);
-        self.note_texture_update();
-        self.front = Some(FrontInfo {
-            content_sig: req.content_sig,
-            data_sig: req.data_sig,
-            scene,
-            quality: RenderedQuality::Partial,
-            uv_max,
-        });
         let selected_phase =
             req.selected_has_notes && req.renderer.progressive_has_selected_tracks();
         let phase = if selected_phase {
@@ -104,6 +89,13 @@ impl ProgressiveState {
         } else {
             yinhe_wgpu::ProgressivePhase::Both
         };
+        self.front = Some(FrontInfo {
+            content_sig: req.content_sig,
+            data_sig: req.data_sig,
+            scene,
+            quality: RenderedQuality::Partial,
+            uv_max,
+        });
         self.detail = Some(DetailFill {
             content_sig: req.content_sig,
             data_sig: req.data_sig,
@@ -116,8 +108,7 @@ impl ProgressiveState {
             selected_phase,
             phase,
         });
-        let paint = self.plan_for_front(req.data_sig, &req);
-        self.output(paint, true)
+        self.render_detail_batch(req, true)
     }
 
     pub(super) fn start_summary_detail(
@@ -154,9 +145,15 @@ impl ProgressiveState {
     }
 
     pub(super) fn advance_detail(&mut self, req: FrameRequest<'_>) -> FrameOutput {
+        self.render_detail_batch(req, false)
+    }
+
+    /// 推进一批原地渐进绘制；`clear_target` 为 true 时首屏由同一 RenderPass
+    /// 的清空 + 静态层 + 首批完成，不再有单独的纯清空提交。
+    fn render_detail_batch(&mut self, req: FrameRequest<'_>, clear_target: bool) -> FrameOutput {
         let (width, height) = req.render_ctx.actual_size();
         let budget = self.budget_chunks();
-        let Some(detail) = self.detail.as_mut() else {
+        let Some(mut detail) = self.detail.take() else {
             return self.output(PaintPlan::Blank, true);
         };
         let selected_phase = detail.selected_phase;
@@ -178,18 +175,32 @@ impl ProgressiveState {
         // 单纹理原地补全期间若直接沿用会把锚定批次画成当前视口，重投影后错位。
         req.renderer.upload_uniforms(uniforms);
         let target_view = req.render_ctx.preview_view().clone();
-        let ok = req.renderer.render_progressive_batch_phase(
-            &target_view,
-            width,
-            height,
-            &uniforms,
-            layer,
-            &segments,
-            phase,
-            finish,
-        );
+        let ok = if clear_target {
+            req.renderer.render_progressive_first_batch_phase(
+                &target_view,
+                width,
+                height,
+                &uniforms,
+                layer,
+                &segments,
+                phase,
+                finish,
+            )
+        } else {
+            req.renderer.render_progressive_batch_phase(
+                &target_view,
+                width,
+                height,
+                &uniforms,
+                layer,
+                &segments,
+                phase,
+                finish,
+            )
+        };
         if !ok {
             self.detail = None;
+            self.front = None;
             return FrameOutput {
                 paint: PaintPlan::LegacyDraw,
                 repaint: false,
@@ -219,10 +230,11 @@ impl ProgressiveState {
             let repaint = matches!(layer, yinhe_wgpu::ProgressiveLayer::Summary(_)) || scene_moved;
             return self.output(paint, repaint);
         }
-        if switch_to_selected && let Some(detail) = self.detail.as_mut() {
+        if switch_to_selected {
             detail.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
             detail.cursor = yinhe_wgpu::ProgressiveCursor::default();
         }
+        self.detail = Some(detail);
         let gpu_timed = req.renderer.last_submit_gpu_timed();
         self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed);
         let current_scene = SceneKey::new(req.uniforms);
