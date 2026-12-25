@@ -330,6 +330,9 @@ pub(crate) struct FrameRequest<'a> {
     /// 请求的物理纹理尺寸（纹理被设备上限裁剪前）。
     pub requested_physical: (u32, u32),
     pub lod_enabled: bool,
+    /// 选中轨集合中是否至少有一条可见且有音符的轨道；空置顶轨（如无音符
+    /// 的 Master）不触发第二轮 SelectedOnly 完整裁剪。
+    pub selected_has_notes: bool,
 }
 
 /// 每帧调度结果。
@@ -998,7 +1001,8 @@ impl ProgressiveState {
         let back_view = req.render_ctx.ensure_back_view();
         req.renderer
             .clear_progressive_target(&back_view, width, height);
-        let selected_phase = req.renderer.progressive_has_selected_tracks();
+        let selected_phase =
+            req.selected_has_notes && req.renderer.progressive_has_selected_tracks();
         let phase = if selected_phase {
             yinhe_wgpu::ProgressivePhase::UnselectedOnly
         } else {
@@ -1068,7 +1072,8 @@ impl ProgressiveState {
             req.renderer
                 .clear_progressive_target(&back_view, width, height);
         }
-        let selected_phase = req.renderer.progressive_has_selected_tracks();
+        let selected_phase =
+            req.selected_has_notes && req.renderer.progressive_has_selected_tracks();
         let phase = if selected_phase {
             yinhe_wgpu::ProgressivePhase::UnselectedOnly
         } else {
@@ -1124,7 +1129,8 @@ impl ProgressiveState {
             req.renderer
                 .clear_progressive_target(&back_view, width, height);
         }
-        let selected_phase = req.renderer.progressive_has_selected_tracks();
+        let selected_phase =
+            req.selected_has_notes && req.renderer.progressive_has_selected_tracks();
         let phase = if selected_phase {
             yinhe_wgpu::ProgressivePhase::UnselectedOnly
         } else {

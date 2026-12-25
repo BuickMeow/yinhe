@@ -61,6 +61,24 @@ fn build_pr_ghost_layer(
     }
 }
 
+/// 选中轨集合中是否至少有一条可见、可绘制且有音符的音轨。
+fn selected_tracks_have_notes(
+    midi_arc: Option<&Arc<YinModel>>,
+    z_selected: &HashSet<u16>,
+    track_visible: &[bool],
+) -> bool {
+    midi_arc.is_some_and(|model| {
+        z_selected.iter().any(|&t| {
+            track_visible.get(t as usize).copied().unwrap_or(false)
+                && model
+                    .tracks
+                    .get(t as usize)
+                    .is_some_and(|tr| tr.kind == yinhe_core::TrackKind::Midi)
+                && model.track_note_count.get(t as usize).copied().unwrap_or(0) > 0
+        })
+    })
+}
+
 /// 上传并准备 GPU 数据（原 `piano_view.rs` 241-376 段）。
 ///
 /// 参数覆盖任务要求的全集：`pianoroll, render_ctx, render_thread, view, midi,
@@ -313,6 +331,7 @@ pub(crate) fn upload_and_prepare(
         } else {
             sig.bool(false);
         }
+        let selected_has_notes = selected_tracks_have_notes(midi_arc, &z_selected, track_visible);
         let out = progressive.frame(FrameRequest {
             render_ctx,
             renderer: pianoroll,
@@ -321,6 +340,7 @@ pub(crate) fn upload_and_prepare(
             data_sig,
             requested_physical: (pw, ph),
             lod_enabled,
+            selected_has_notes,
         });
         paint = out.paint;
         repaint = out.repaint;
@@ -417,5 +437,50 @@ pub(crate) fn upload_and_prepare(
         theme,
         paint,
         repaint,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_core::TrackData;
+
+    fn model_with_counts(counts: &[u32]) -> Arc<YinModel> {
+        let tracks = counts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Arc::new(TrackData::new(i as u8, i as u8)))
+            .collect();
+        Arc::new(YinModel {
+            tracks,
+            track_note_count: counts.to_vec(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn empty_selected_track_skips_selected_phase() {
+        // Master 轨存在但无音符：选中它不应触发第二轮 SelectedOnly 裁剪。
+        let model = model_with_counts(&[0, 120]);
+        let mut selected = HashSet::new();
+        selected.insert(0);
+        assert!(!selected_tracks_have_notes(
+            Some(&model),
+            &selected,
+            &[true, true]
+        ));
+        selected.insert(1);
+        assert!(selected_tracks_have_notes(
+            Some(&model),
+            &selected,
+            &[true, true]
+        ));
+        // 隐藏轨也不触发选中置顶阶段。
+        assert!(!selected_tracks_have_notes(
+            Some(&model),
+            &[1].into_iter().collect(),
+            &[true, false]
+        ));
+        assert!(!selected_tracks_have_notes(None, &selected, &[true, true]));
     }
 }
