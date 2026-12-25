@@ -16,16 +16,9 @@ use yinhe_wgpu::{SUMMARY_BLOCK_TICKS, Uniforms};
 
 use crate::render_context::RenderContext;
 
-/// 60 Hz 帧预算（纳秒）。
-const FRAME_BUDGET_NS: u64 = 16_667_000;
-/// 预留给 egui 合成与呈现的安全时间（纳秒）。
-const PRESENT_RESERVE_NS: u64 = 4_000_000;
-/// 首次保守的候选 chunk 数（1 chunk = 256 个候选音符）；随后完全按实测 GPU
-/// 完成耗时自适应，不是固定的数据规模阈值。
-const INITIAL_CHUNK_BUDGET: f64 = 256.0;
-/// 预算控制器的上下限，仅用于避免单帧估计跳变造成极端提交。
-const MIN_CHUNK_BUDGET: f64 = 1.0;
-const MAX_CHUNK_BUDGET: f64 = 1_000_000.0;
+/// 渐进式渲染调度（拆分出的纯预算控制器）。
+mod budget;
+use budget::{BudgetController, FRAME_BUDGET_NS};
 
 /// 当前帧由 GPU Cull 路径返回给覆盖层的绘制计划。
 ///
@@ -306,6 +299,7 @@ struct InFlight {
     started: Instant,
     chunks: u64,
     update_budget: bool,
+    waited_frames: u32,
 }
 
 /// 每帧传给渐进调度器的输入。
@@ -416,12 +410,18 @@ pub(crate) struct ProgressiveState {
     front: Option<FrontInfo>,
     detail: Option<DetailFill>,
     in_flight: Option<InFlight>,
-    chunk_budget: f64,
+    budget: BudgetController,
     target_generation: u64,
     prev_scene: Option<SceneKey>,
     last_frame_start: Option<Instant>,
-    #[cfg(test)]
-    budget_updates: Vec<(u64, u64, u64)>,
+    // ── YIN_PERF=1 运行时调度诊断窗口 ──
+    diag_frames: u32,
+    diag_budget_sum: f64,
+    diag_budget_min: f64,
+    diag_last_gap_ms: f64,
+    diag_last_submitted: u64,
+    diag_last_observed_ms: f64,
+    diag_last_waited: u32,
 }
 
 impl Default for ProgressiveState {
@@ -430,12 +430,17 @@ impl Default for ProgressiveState {
             front: None,
             detail: None,
             in_flight: None,
-            chunk_budget: INITIAL_CHUNK_BUDGET,
+            budget: BudgetController::default(),
             target_generation: 0,
             prev_scene: None,
             last_frame_start: None,
-            #[cfg(test)]
-            budget_updates: Vec::new(),
+            diag_frames: 0,
+            diag_budget_sum: 0.0,
+            diag_budget_min: f64::INFINITY,
+            diag_last_gap_ms: 0.0,
+            diag_last_submitted: 0,
+            diag_last_observed_ms: 0.0,
+            diag_last_waited: 0,
         }
     }
 }
@@ -464,6 +469,9 @@ impl ProgressiveState {
             .last_frame_start
             .map(|last| now.saturating_duration_since(last));
         self.last_frame_start = Some(now);
+        if let Some(gap) = frame_gap {
+            self.diag_last_gap_ms = gap.as_secs_f64() * 1000.0;
+        }
         let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
         self.finish_in_flight(frame_gap);
 
@@ -516,6 +524,15 @@ impl ProgressiveState {
         {
             self.detail = None;
         }
+        // 视口移动不清空进行中的任务；但若布局/方向已不兼容，或旧视口与
+        // 当前可见 tick 窗口完全无交集（已经离开屏幕），取消尚未提交的部分。
+        let current_view = ViewParams::from_uniforms(req.uniforms);
+        if self.detail.as_ref().is_some_and(|d| {
+            !d.scene.view.transform_compatible(&current_view)
+                || !tick_spans_overlap(&d.uniforms, req.uniforms)
+        }) {
+            self.detail = None;
+        }
 
         let busy = self.in_flight.is_some();
         let front_exact = self
@@ -548,7 +565,7 @@ impl ProgressiveState {
                 req.uniforms,
             );
             let fits = summary_work.total_chunks == 0
-                || (summary_work.total_chunks as f64) <= self.chunk_budget;
+                || (summary_work.total_chunks as f64) <= self.budget_chunks() as f64;
             if busy {
                 return self.output(on_plane, true);
             }
@@ -572,8 +589,8 @@ impl ProgressiveState {
         let raw_work = req
             .renderer
             .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
-        let raw_fits =
-            raw_work.total_chunks == 0 || (raw_work.total_chunks as f64) <= self.chunk_budget;
+        let raw_fits = raw_work.total_chunks == 0
+            || (raw_work.total_chunks as f64) <= self.budget_chunks() as f64;
 
         if raw_fits {
             if busy {
@@ -610,7 +627,7 @@ impl ProgressiveState {
                 req.uniforms,
             );
             let overview_fits = overview_work.total_chunks == 0
-                || (overview_work.total_chunks as f64) <= self.chunk_budget;
+                || (overview_work.total_chunks as f64) <= self.budget_chunks() as f64;
             if overview_fits {
                 return self.start_overview_and_detail(req, scene, uv_max, level, raw_work);
             }
@@ -636,13 +653,57 @@ impl ProgressiveState {
     }
 
     fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
+        self.record_diag();
         FrameOutput { paint, repaint }
     }
 
+    /// YIN_PERF=1 时每 60 个 UI 帧输出一行 PR 渐进调度诊断。
+    fn record_diag(&mut self) {
+        if !yinhe_memtrace::perf_probe::enabled() {
+            return;
+        }
+        let budget = self.budget.chunk_budget();
+        self.diag_frames += 1;
+        self.diag_budget_sum += budget;
+        self.diag_budget_min = self.diag_budget_min.min(budget);
+        if self.diag_frames < 60 {
+            return;
+        }
+        let (total, remaining, layer, phase, visible) = self
+            .detail
+            .as_ref()
+            .map(|d| {
+                (
+                    d.work.total_chunks,
+                    d.work.remaining_chunks(&d.cursor),
+                    format!("{:?}", d.layer),
+                    format!("{:?}", d.phase),
+                    d.visible,
+                )
+            })
+            .unwrap_or((0, 0, "-".to_string(), "-".to_string(), false));
+        eprintln!(
+            "[yin_perf][pr_sched] budget_avg={:.1} budget_min={:.1} target_batch_ms={:.2} submitted_chunks={} total_chunks={} remaining_chunks={} frame_gap_ms={:.2} observed_ms={:.2} waited_frames={} layer={} phase={} visible={}",
+            self.diag_budget_sum / f64::from(self.diag_frames),
+            self.diag_budget_min,
+            BudgetController::target_batch_ns() as f64 / 1_000_000.0,
+            self.diag_last_submitted,
+            total,
+            remaining,
+            self.diag_last_gap_ms,
+            self.diag_last_observed_ms,
+            self.diag_last_waited,
+            layer,
+            phase,
+            visible,
+        );
+        self.diag_frames = 0;
+        self.diag_budget_sum = 0.0;
+        self.diag_budget_min = f64::INFINITY;
+    }
+
     fn budget_chunks(&self) -> u64 {
-        self.chunk_budget
-            .round()
-            .clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET) as u64
+        self.budget.budget_chunks()
     }
 
     fn paint_for_current(
@@ -674,51 +735,35 @@ impl ProgressiveState {
         self.paint_for_current(data_sig, &current_scene, req)
     }
 
-    /// 消费已完成回调、更新帧预算。只用一个在途提交，保证 GPU 队列不积累。
+    /// 消费在途批次：只有「到下一帧检查时仍未完成」才说明 GPU 落后并收缩；
+    /// 已完成但帧间隔偏大（vsync/UI 忙碌/用户空闲）只冻结增长，不误判为 GPU 耗时。
     fn finish_in_flight(&mut self, frame_gap: Option<Duration>) {
-        let Some(f) = self.in_flight.as_ref() else {
-            return;
-        };
-        if !f.done.load(Ordering::Acquire) {
-            return;
-        }
-        // 回调在 device.poll 时触发，不能用它的触发时刻精确当 GPU 耗时；
-        // 改用「提交到本帧的墙钟间隔」与「帧间隔是否仍接近 60Hz」共同判断。
-        let elapsed = f.started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        let gap = frame_gap
+        let gap_ns = frame_gap
             .map(|g| g.as_nanos().min(u64::MAX as u128) as u64)
             .unwrap_or(FRAME_BUDGET_NS);
+        let Some(f) = self.in_flight.as_mut() else {
+            return;
+        };
+        let observed_ms = f.started.elapsed().as_secs_f64() * 1000.0;
+        self.diag_last_observed_ms = observed_ms;
+        if !f.done.load(Ordering::Acquire) {
+            if f.update_budget && f.chunks > 0 {
+                let chunks = f.chunks;
+                f.waited_frames = f.waited_frames.saturating_add(1);
+                self.diag_last_waited = f.waited_frames;
+                self.budget.on_batch_still_busy(chunks);
+            }
+            return;
+        }
         let chunks = f.chunks;
         let update = f.update_budget;
+        let waited_frames = f.waited_frames;
+        self.diag_last_waited = waited_frames;
         self.in_flight = None;
-        if update && elapsed > 0 && chunks > 0 {
-            self.update_budget(chunks, elapsed, gap);
+        if update && chunks > 0 {
+            self.budget
+                .on_batch_completed(chunks, gap_ns, waited_frames);
         }
-    }
-
-    fn update_budget(&mut self, chunks: u64, elapsed_ns: u64, frame_gap_ns: u64) {
-        let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
-        // 严格以 60 Hz 帧预算为界：任何超过 16.67 ms 的帧间隔都不得再增加
-        // 工作量，避免已经掉到 40 FPS 仍继续加压。
-        let frame_gap = frame_gap_ns.max(1);
-        let elapsed = elapsed_ns.max(1);
-        let frame_ok = frame_gap <= FRAME_BUDGET_NS && elapsed <= FRAME_BUDGET_NS;
-        if frame_ok {
-            // 保守放大：一次最多 +25%，避免把下一个批次推到掉帧区。
-            self.chunk_budget =
-                (self.chunk_budget * 1.25).clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
-        } else {
-            // 超预算时用实际提交的 chunk 数估算单批真实吞吐：同一批里音符
-            // 密度/过绘不同，chunk 数相同也可能耗时不同，因此按本批实测反推。
-            let span = elapsed.max(frame_gap);
-            let submitted = chunks.max(1) as f64;
-            let fit = submitted * (target_ns as f64 / span as f64);
-            self.chunk_budget = fit
-                .min(self.chunk_budget)
-                .clamp(MIN_CHUNK_BUDGET, MAX_CHUNK_BUDGET);
-        }
-        #[cfg(test)]
-        self.budget_updates.push((chunks, elapsed_ns, frame_gap_ns));
     }
 
     fn watch_submit(&mut self, render_ctx: &RenderContext, chunks: u64, update_budget: bool) {
@@ -727,11 +772,13 @@ impl ProgressiveState {
         render_ctx
             .queue()
             .on_submitted_work_done(move || done2.store(true, Ordering::Release));
+        self.diag_last_submitted = chunks;
         self.in_flight = Some(InFlight {
             done,
             started: Instant::now(),
             chunks,
             update_budget,
+            waited_frames: 0,
         });
     }
 
@@ -1056,6 +1103,43 @@ impl ProgressiveState {
     }
 }
 
+/// 视口在时间轴的可见 tick 区间（与着色器映射一致）。
+fn visible_tick_span(u: &Uniforms) -> Option<(f64, f64)> {
+    if !u.pixels_per_tick.is_finite() || u.pixels_per_tick <= 0.0 {
+        return None;
+    }
+    let ppu = f64::from(u.pixels_per_tick);
+    let origin = f64::from(u.tick_origin);
+    let (lo, hi) = if u.orientation == 1 {
+        let scroll = f64::from(u.scroll_y);
+        (
+            origin + scroll / ppu,
+            origin + (scroll + f64::from(u.height)) / ppu,
+        )
+    } else {
+        let scroll = f64::from(u.scroll_x);
+        let width = (f64::from(u.width) - f64::from(u.keyboard_width)).max(0.0);
+        (origin + scroll / ppu, origin + (scroll + width) / ppu)
+    };
+    if lo.is_finite() && hi.is_finite() && hi > lo {
+        Some((lo, hi))
+    } else {
+        None
+    }
+}
+
+/// 锚定任务视口窗口与当前视口窗口是否仍有时间交集；完全无交集时旧任务
+/// 已经离开屏幕，应取消尚未提交的工作让新视口优先。
+fn tick_spans_overlap(a: &Uniforms, b: &Uniforms) -> bool {
+    if a.orientation != b.orientation {
+        return false;
+    }
+    let (Some((a0, a1)), Some((b0, b1))) = (visible_tick_span(a), visible_tick_span(b)) else {
+        return false;
+    };
+    a0 < b1 && b0 < a1
+}
+
 fn natural_summary_level(
     renderer: &yinhe_wgpu::InstanceRenderer,
     uniforms: &Uniforms,
@@ -1226,39 +1310,21 @@ mod tests {
     }
 
     #[test]
-    fn budget_controller_grows_within_frame_and_shrinks_on_overrun() {
-        let mut state = ProgressiveState::default();
-        let start = state.chunk_budget;
-        // 一帧内完成、帧间隔未超 60 Hz 预算：保守增长 25%。
-        state.update_budget(100, FRAME_BUDGET_NS, FRAME_BUDGET_NS);
-        assert!((state.chunk_budget - start * 1.25).abs() < 1.0);
-        // 20ms/24ms 已掉到 60 FPS 以下（旧实现 25ms 内仍会增长）：必须收缩。
-        for gap_ms in [20.0_f64, 24.0] {
-            let mut state = ProgressiveState::default();
-            let before = state.chunk_budget;
-            let gap_ns = (gap_ms * 1_000_000.0) as u64;
-            let chunks = 100u64;
-            state.update_budget(chunks, gap_ns, gap_ns);
-            assert!(
-                state.chunk_budget < before,
-                "{gap_ms}ms 超 60Hz 预算时不得继续加压"
-            );
-            let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
-            let expected = (chunks as f64) * (target_ns as f64 / gap_ns as f64);
-            assert!((state.chunk_budget - expected).abs() < 1.0);
-        }
-        // 远超一帧（200ms）才完成：按实际提交 chunk 数估算吞吐并收缩。
-        let before = state.chunk_budget;
-        let slow = FRAME_BUDGET_NS * 12;
-        state.update_budget(100, slow, slow);
-        assert!(state.chunk_budget < before);
-        let target_ns = FRAME_BUDGET_NS - PRESENT_RESERVE_NS;
-        let expected = 100.0 * (target_ns as f64 / slow as f64);
-        assert!((state.chunk_budget - expected).abs() < 1.0);
-        assert_eq!(state.budget_updates.len(), 2);
-        // 被限制的比例不会让控制量降到 1 以下。
-        state.update_budget(100, u64::MAX / 2, u64::MAX / 2);
-        assert!(state.chunk_budget >= MIN_CHUNK_BUDGET);
+    fn tick_window_overlap_cancels_only_when_old_job_left_screen() {
+        let old = uniforms(0, 0.1, 0.0, 0.0, 12.0, 0);
+        let mut moved = old;
+        moved.scroll_x = 100.0;
+        assert!(tick_spans_overlap(&old, &moved), "小幅平移仍应保留锚定任务");
+        let mut far = old;
+        far.scroll_x = 100_000.0; // 10 万 tick 之外，窗口无交集
+        assert!(!tick_spans_overlap(&old, &far), "旧视口完全离开屏幕应取消");
+        let mut vertical_old = uniforms(1, 0.1, 0.0, 0.0, 12.0, 0);
+        vertical_old.height = 600.0;
+        let mut vertical_new = vertical_old;
+        vertical_new.scroll_y = 120.0;
+        assert!(tick_spans_overlap(&vertical_old, &vertical_new));
+        vertical_new.scroll_y = 1_000_000.0;
+        assert!(!tick_spans_overlap(&vertical_old, &vertical_new));
     }
 
     #[test]
