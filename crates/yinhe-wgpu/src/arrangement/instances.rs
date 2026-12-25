@@ -362,16 +362,17 @@ pub fn build_notes_culled(
                 );
 
                 if let Some(block_ticks) = summary_block {
-                    // 只按当前可见 tick 窗口构建摘要：高密度区域网格不会因
-                    // 全曲 LOD 聚合被整段物化。
-                    let segments = crate::pianoroll::build_key_summary_in_range(
+                    // AR 每轨独立行，必须按 (track, block) 聚合；只构建当前可见
+                    // tick 窗口涉及的块，保留区域音符窗口查询能力。
+                    let segments = super::summary::build_key_track_summary_in_range(
                         midi,
                         key,
                         tick_start,
                         tick_end,
                         block_ticks,
+                        trk_first,
+                        trk_last,
                         track_visible,
-                        hidden_notes,
                     );
                     push_summary_segments(
                         &mut local,
@@ -714,6 +715,99 @@ mod tests {
         );
         let starts: Vec<u32> = out.iter().map(|n| n.start_tick).collect();
         assert_eq!(starts, vec![900], "只应产出视口 800..1200 内的音符");
+    }
+
+    /// 回归：AR 的 LOD 摘要必须按 (track, block) 分组，不能复用 PR 的
+    /// 「每块选一个主导轨」语义，否则同音高、同时间块的其余轨道会消失。
+    #[test]
+    fn culled_lod_summary_preserves_each_track() {
+        let mut notes = Vec::new();
+        for i in 0..100u32 {
+            notes.push((60u8, i * 30, i * 30 + 25, 0u16, 100u8));
+        }
+        for i in 0..50u32 {
+            notes.push((60, i * 60, i * 60 + 40, 1, 90));
+        }
+        for i in 0..30u32 {
+            notes.push((60, i * 80, i * 80 + 60, 2, 80));
+        }
+        for i in 0..20u32 {
+            notes.push((60, i * 100, i * 100 + 80, 3, 70));
+        }
+        let midi = make_midi(notes);
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 0.0005; // 4096 tick 摘要档
+        view.base.scroll_x = 0.0;
+        view.base.left_panel_width = 0.0;
+        assert!(crate::pianoroll::select_summary_level(0.0005).is_some());
+        let mut out = Vec::new();
+        build_notes_culled(
+            &mut out,
+            2000.0,
+            &midi,
+            &view,
+            (0, 4),
+            &[true, true, true, true],
+            &HashSet::new(),
+        );
+        let mut tracks: Vec<u16> = out.iter().map(|n| n.track()).collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        assert_eq!(
+            tracks,
+            vec![0, 1, 2, 3],
+            "同块同音高的四条轨道都必须保留摘要段: {out:?}"
+        );
+        // 各轨聚合包络仍覆盖自己的音符，力度取段内最大值。
+        for (track, max_end, max_vel) in [
+            (0u16, 2995u32, 100u8),
+            (1, 2980, 90),
+            (2, 2380, 80),
+            (3, 1980, 70),
+        ] {
+            let seg = out
+                .iter()
+                .find(|n| n.track() == track)
+                .unwrap_or_else(|| panic!("缺少轨道 {track}: {out:?}"));
+            assert_eq!(seg.start_tick(), 0);
+            assert_eq!(seg.end_tick(), max_end);
+            assert_eq!(seg.velocity(), max_vel);
+        }
+    }
+
+    /// 回归：主导轨在可见轨道范围之外时，旧 PR 摘要会让该块所有音符被
+    /// 过滤掉；AR 逐轨摘要仍应输出范围内其他轨道。
+    #[test]
+    fn culled_lod_summary_keeps_visible_tracks_when_dominant_outside_range() {
+        let mut notes = Vec::new();
+        for i in 0..100u32 {
+            notes.push((60u8, i * 20, i * 20 + 10, 0u16, 100u8));
+        }
+        for i in 0..20u32 {
+            notes.push((60, i * 50, i * 50 + 30, 1, 90));
+        }
+        for i in 0..10u32 {
+            notes.push((60, i * 80, i * 80 + 50, 2, 80));
+        }
+        let midi = make_midi(notes);
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 0.0005;
+        view.base.scroll_x = 0.0;
+        view.base.left_panel_width = 0.0;
+        let mut out = Vec::new();
+        build_notes_culled(
+            &mut out,
+            2000.0,
+            &midi,
+            &view,
+            (1, 3),
+            &[true, true, true],
+            &HashSet::new(),
+        );
+        let mut tracks: Vec<u16> = out.iter().map(|n| n.track()).collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        assert_eq!(tracks, vec![1, 2], "轨道 0 主导时不能挤掉轨道 1/2: {out:?}");
     }
 
     fn packed_track(packed: u32) -> u16 {
