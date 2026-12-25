@@ -4,7 +4,187 @@ use eframe::egui;
 use yinhe_wgpu::Uniforms;
 
 use crate::render_context::RenderContext;
-use crate::ring_canvas::{ContentInsets, content_insets_parts};
+
+/// 固定控制区域（键盘/轨道标题/AM 下拉列）在逻辑坐标中的占位。
+///
+/// 只有 `[left..view_w-right] × [top..view_h-bottom]` 是有效音乐内容区；
+/// 重投影/边缘钳制不得采样或铺满固定控制区域。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ContentInsets {
+    pub view_w: f32,
+    pub view_h: f32,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+pub(crate) fn content_insets_parts(
+    orientation: u32,
+    width: f32,
+    height: f32,
+    keyboard_width: f32,
+) -> ContentInsets {
+    let view_w = width.max(0.0);
+    let view_h = height.max(0.0);
+    let fixed = keyboard_width.max(0.0);
+    if orientation == 1 {
+        // 纵向瀑布流：键盘横条固定在底部。
+        ContentInsets {
+            view_w,
+            view_h,
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: fixed.min(view_h),
+        }
+    } else {
+        // 横向：PR 键盘列 / AR 轨道标题 / AM 固定控制列都在左侧。
+        ContentInsets {
+            view_w,
+            view_h,
+            left: fixed.min(view_w),
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AxisOut {
+    pub f0: f64,
+    pub f1: f64,
+    pub u0: f64,
+    pub u1: f64,
+}
+
+fn push_const_axis(out: &mut Vec<AxisOut>, fa: f64, fb: f64, sample: f64, modulus: f64) {
+    if fb > fa + 1e-12 {
+        let u = sample.rem_euclid(modulus) / modulus;
+        out.push(AxisOut {
+            f0: fa,
+            f1: fb,
+            u0: u,
+            u1: u,
+        });
+    }
+}
+
+/// 把域坐标 `[d_start, d_end]` 线性映射到目标分数与源坐标；源落在
+/// `[valid_lo, valid_hi]` 之外时按最近的有效内容列/行对称钳制采样。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn clamped_axis(
+    d_start: f64,
+    d_end: f64,
+    frac_start: f64,
+    frac_end: f64,
+    src_start: f64,
+    src_end: f64,
+    valid_lo: f64,
+    valid_hi: f64,
+    modulus: f64,
+    sample_epsilon: f64,
+) -> Vec<AxisOut> {
+    if !d_start.is_finite()
+        || !d_end.is_finite()
+        || !frac_start.is_finite()
+        || !frac_end.is_finite()
+        || !src_start.is_finite()
+        || !src_end.is_finite()
+        || d_end <= d_start
+        || modulus <= 0.0
+        || valid_hi <= valid_lo
+    {
+        return Vec::new();
+    }
+    let dlen = d_end - d_start;
+    let frac = |d: f64| frac_start + (d - d_start) / dlen * (frac_end - frac_start);
+    let src = |d: f64| src_start + (d - d_start) / dlen * (src_end - src_start);
+    let slope = (src_end - src_start) / dlen;
+    if !slope.is_finite() {
+        return Vec::new();
+    }
+    let mid = 0.5 * (valid_lo + valid_hi);
+    let eps = if sample_epsilon.is_finite() && sample_epsilon > 0.0 {
+        sample_epsilon
+    } else {
+        0.5
+    };
+    let sample_lo = if valid_hi - valid_lo > eps * 2.0 {
+        valid_lo + eps
+    } else {
+        mid
+    };
+    let sample_hi = if valid_hi - valid_lo > eps * 2.0 {
+        valid_hi - eps
+    } else {
+        mid
+    };
+    let mut out = Vec::new();
+    if slope.abs() < 1e-12 {
+        let sample = if src_start < valid_lo {
+            sample_lo
+        } else if src_start > valid_hi {
+            sample_hi
+        } else {
+            src_start
+        };
+        push_const_axis(&mut out, frac(d_start), frac(d_end), sample, modulus);
+        return out;
+    }
+    if slope < 0.0 {
+        // 现有调用方（平移、正比例缩放重投影）均为递增映射；异常输入直接回退。
+        return Vec::new();
+    }
+    let d_lo = d_start + (valid_lo - src_start) / slope;
+    let d_hi = d_start + (valid_hi - src_start) / slope;
+    if d_start < d_lo {
+        let b = d_end.min(d_lo);
+        if b > d_start {
+            push_const_axis(&mut out, frac(d_start), frac(b), sample_lo, modulus);
+        }
+    }
+    let mid_a = d_start.max(d_lo);
+    let mid_b = d_end.min(d_hi);
+    if mid_b > mid_a + 1e-12 {
+        let sa = src(mid_a).clamp(valid_lo, valid_hi);
+        let sb = src(mid_b).clamp(valid_lo, valid_hi);
+        if sb > sa + 1e-12 {
+            let inv = |s: f64| d_start + (s - src_start) / slope;
+            let mut cur = sa;
+            while cur < sb - 1e-12 {
+                let p0 = cur.rem_euclid(modulus);
+                let seg = (modulus - p0).min(sb - cur);
+                if seg <= 1e-12 {
+                    break;
+                }
+                let da = inv(cur).clamp(d_start, d_end);
+                let db = inv(cur + seg).clamp(d_start, d_end);
+                let fa = frac(da);
+                let fb = frac(db);
+                if fb > fa + 1e-12 {
+                    out.push(AxisOut {
+                        f0: fa,
+                        f1: fb,
+                        u0: p0 / modulus,
+                        u1: (p0 + seg) / modulus,
+                    });
+                }
+                cur += seg;
+            }
+        } else {
+            push_const_axis(&mut out, frac(mid_a), frac(mid_b), sa, modulus);
+        }
+    }
+    if d_end > d_hi {
+        let a = d_start.max(d_hi);
+        if d_end > a {
+            push_const_axis(&mut out, frac(a), frac(d_end), sample_hi, modulus);
+        }
+    }
+    out
+}
 
 /// 旧纹理逻辑矩形到当前内容区局部坐标的仿射变换（轴对齐）。
 ///
@@ -92,7 +272,7 @@ impl TexturePlacement {
         let old_y_at = |new_y: f64| -> f64 {
             (new_y - f64::from(self.min_y)) / f64::from(self.size_y) * f64::from(self.old_h)
         };
-        let xs = crate::ring_canvas::clamped_axis(
+        let xs = clamped_axis(
             new_x0,
             new_x1,
             fx0,
@@ -104,7 +284,7 @@ impl TexturePlacement {
             f64::from(self.old_w),
             1e-4,
         );
-        let ys = crate::ring_canvas::clamped_axis(
+        let ys = clamped_axis(
             new_y0,
             new_y1,
             fy0,

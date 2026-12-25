@@ -635,7 +635,7 @@ pub fn show(
     // 这里把 Arc 共享给各 AM renderer（只读，不触发重建）。
     if let Some(ctx) = auto_ctx.as_mut() {
         let summary = pianoroll.velocity_snapshot();
-        for (renderer, _, _) in ctx.renderers.iter_mut() {
+        for (renderer, _) in ctx.renderers.iter_mut() {
             renderer.set_velocity_summary_shared(summary.clone());
         }
     }

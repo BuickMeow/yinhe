@@ -1,10 +1,9 @@
-//! PR GPU Cull 渐进式渲染调度（实验原型）。
+//! PR GPU Cull 单纹理渐进式渲染调度。
 //!
-//! 目标：把「实时交互」放在「完整渲染」之前。当前实现聚焦 GPU Cull 路径：
-//! - 双缓冲离屏纹理：前缓冲始终展示一张完整、可用的画面；后缓冲逐步补全原始层。
-//! - 视图变化/数据变化时先画最轻的已就绪摘要概览，再按帧预算分批补全原始音符。
-//! - 同一时刻最多只允许一个渐进提交在 GPU 在途；忙时复用前缓冲做平移/缩放，
-//!   避免一次性提交大任务把呈现队列堵死。
+//! 目标：把「实时交互」放在「完整渲染」之前，同时不额外分配离屏缓冲：
+//! - 只用一张离屏纹理原地绘制；视口变化先通过纹理重投影 + 边缘钳制继续显示。
+//! - 工作量在帧预算内直接整帧绘制；极端负载按帧预算分批原地补全可见内容。
+//! - 同一时刻最多只允许一个渐进提交在 GPU 在途，避免堵死呈现队列。
 //! - 只在「视口或内容变化」时工作；纯平移/缩放不会重新上传音符数据。
 
 use std::sync::Arc;
@@ -20,13 +19,11 @@ mod detail;
 mod diag;
 mod feedback;
 mod placement;
-mod ring;
 mod state;
 
 #[cfg(test)]
 mod tests;
 
-use crate::ring_canvas::RingState;
 use budget::{BudgetController, FRAME_BUDGET_NS};
 pub(crate) use placement::{ContentSignature, TexturePlacement};
 use placement::{SceneKey, ViewParams, texture_placement};
@@ -39,12 +36,8 @@ use placement::{SceneKey, ViewParams, texture_placement};
 pub(crate) enum PaintPlan {
     /// 沿用旧路径：由覆盖层调用 `RenderContext::paint` 同步绘制并显示。
     LegacyDraw,
-    /// 有效前缓冲：按 placement 重投影，缺失区域由 ClampToEdge 自动补齐。
+    /// 当前纹理按 placement 重投影显示，缺失区域由 ClampToEdge 自动补齐。
     Preview(TexturePlacement),
-    /// 环形增量画布：按环形偏移分段采样，已正确绘制的像素复用。
-    Ring(crate::ring_canvas::RingDisplay),
-    /// 环形旧画面按线性贴合重投影（缩放/布局过渡帧）。
-    RingPlaced(crate::ring_canvas::RingPlaced),
     /// 没有有效内容（切换文档/数据失效且 GPU 仍忙）：本帧不画旧内容。
     Blank,
 }
@@ -64,10 +57,6 @@ struct FrontInfo {
     scene: SceneKey,
     quality: RenderedQuality,
     uv_max: (f32, f32),
-    /// 该画面锚定的完整 uniforms（环形种子/平移计算用）。
-    uniforms: Uniforms,
-    /// 画面是否位于独立环形目标（否则位于 RenderContext front）。
-    in_ring: bool,
 }
 
 struct DetailFill {
@@ -82,8 +71,6 @@ struct DetailFill {
     layer: yinhe_wgpu::ProgressiveLayer,
     work: yinhe_wgpu::ProgressiveWork,
     cursor: yinhe_wgpu::ProgressiveCursor,
-    /// true = 直接分批绘制到前缓冲（无隐藏概览可用时）；false = 后缓冲完成后交换。
-    visible: bool,
     /// 存在选中轨道时先画全部未选中、再画全部选中，保持跨批选中置顶。
     selected_phase: bool,
     phase: yinhe_wgpu::ProgressivePhase,
@@ -149,12 +136,6 @@ pub(crate) struct ProgressivePerfSnapshot {
     pub gpu_total_ms_sum: f64,
     pub gpu_compute_ms_sum: f64,
     pub gpu_render_ms_sum: f64,
-    pub ring_hits: u32,
-    pub ring_miss_content: u32,
-    pub ring_miss_layout: u32,
-    pub ring_miss_busy: u32,
-    pub ring_miss_correct: u32,
-    pub ring_miss_fail: u32,
     pub full_redraws: u32,
     pub texture_updates: u64,
     pub gpu_idle_ms_sum: f64,
@@ -177,23 +158,9 @@ pub(crate) struct ProgressiveState {
     gpu_timing_confirmed: bool,
     /// 已完成但时间戳尚未读回的提交，按顺序等待真实耗时或退回完成窗口。
     timed_fallbacks: Vec<TimedFallback>,
-    /// 环形增量画布状态（PR）。
-    ring: RingState,
-    /// 超预算的小条带拆分后待跨帧补完的计划（PR）。
-    ring_pending: Option<ring::RingPending>,
     /// 共享预算裁剪后的本帧 chunk 上限与最近真实每 chunk 耗时（ms）。
     shared_chunk_cap: u64,
     gpu_ms_per_chunk: f64,
-    diag_ring_seeds: u32,
-    diag_ring_frames: u32,
-    diag_ring_groups: usize,
-    diag_ring_chunks: u64,
-    diag_ring_hits: u32,
-    diag_ring_miss_content: u32,
-    diag_ring_miss_layout: u32,
-    diag_ring_miss_busy: u32,
-    diag_ring_miss_correct: u32,
-    diag_ring_miss_fail: u32,
     diag_full_redraws: u32,
     diag_gpu_idle_ms_sum: f64,
     diag_gpu_idle_count: u32,
@@ -229,20 +196,8 @@ impl Default for ProgressiveState {
             gpu_timing_enabled: false,
             gpu_timing_confirmed: false,
             timed_fallbacks: Vec::new(),
-            ring: RingState::default(),
-            ring_pending: None,
             shared_chunk_cap: u64::MAX,
             gpu_ms_per_chunk: 0.0,
-            diag_ring_seeds: 0,
-            diag_ring_frames: 0,
-            diag_ring_groups: 0,
-            diag_ring_chunks: 0,
-            diag_ring_hits: 0,
-            diag_ring_miss_content: 0,
-            diag_ring_miss_layout: 0,
-            diag_ring_miss_busy: 0,
-            diag_ring_miss_correct: 0,
-            diag_ring_miss_fail: 0,
             diag_full_redraws: 0,
             diag_gpu_idle_ms_sum: 0.0,
             diag_gpu_idle_count: 0,
@@ -312,12 +267,6 @@ impl ProgressiveState {
             gpu_total_ms_sum: self.perf_gpu_total_ms_sum,
             gpu_compute_ms_sum: self.perf_gpu_compute_ms_sum,
             gpu_render_ms_sum: self.perf_gpu_render_ms_sum,
-            ring_hits: self.diag_ring_hits,
-            ring_miss_content: self.diag_ring_miss_content,
-            ring_miss_layout: self.diag_ring_miss_layout,
-            ring_miss_busy: self.diag_ring_miss_busy,
-            ring_miss_correct: self.diag_ring_miss_correct,
-            ring_miss_fail: self.diag_ring_miss_fail,
             full_redraws: self.diag_full_redraws,
             texture_updates: self.perf_texture_updates,
             gpu_idle_ms_sum: self.diag_gpu_idle_ms_sum,

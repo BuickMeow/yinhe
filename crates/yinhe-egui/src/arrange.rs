@@ -6,13 +6,11 @@ mod types;
 mod view;
 pub(crate) use am_lanes::lane_label;
 pub(crate) use edit_cmds::{apply_audio_edit_commands, apply_clip_edit_commands};
-pub(crate) use incremental::ArrIncremental;
 pub(crate) use types::{
     ArrDragDelta, ArrSelRect, ArrangeData, ArrangeEdit, ArrangeLayout, ArrangeViewCfg,
 };
 pub use view::show;
 pub(crate) mod context_menu;
-pub(crate) mod incremental;
 pub(crate) mod track_panel;
 pub(crate) mod view_ui;
 

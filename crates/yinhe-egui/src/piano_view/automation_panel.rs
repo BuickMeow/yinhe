@@ -200,7 +200,7 @@ pub fn show_panels(
         let markers = state
             .renderers
             .get(i)
-            .map(|(r, _, _)| r.velocity_markers())
+            .map(|(r, _)| r.velocity_markers())
             .unwrap_or(&[]);
         let out = dispatch_edit_interaction(
             ui,
@@ -280,13 +280,12 @@ pub fn show_panels(
 
         if gw > 0
             && gh > 0
-            && let Some((renderer, render_ctx, incremental)) = state.renderers.get_mut(i)
+            && let Some((renderer, render_ctx)) = state.renderers.get_mut(i)
         {
             render::render_panel_content(
                 ui,
                 renderer,
                 render_ctx,
-                incremental,
                 panel,
                 grid_rect,
                 gpw,

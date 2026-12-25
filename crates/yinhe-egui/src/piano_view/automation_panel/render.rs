@@ -14,7 +14,6 @@ pub(crate) fn render_panel_content(
     ui: &mut egui::Ui,
     renderer: &mut InstanceRenderer,
     render_ctx: &mut RenderContext,
-    incremental: &mut crate::ring_canvas::CanvasIncremental,
     panel: &mut AutomationPanelView,
     grid_rect: egui::Rect,
     gpw: u32,
@@ -52,7 +51,6 @@ pub(crate) fn render_panel_content(
             .copied()
             .collect()
     };
-    let transient = panel_ghost.is_some();
     let gpu_dirty = prepare_automation(
         renderer,
         0,
@@ -77,7 +75,7 @@ pub(crate) fn render_panel_content(
         exclude_table,
         exclude_mask,
     );
-    let _ = gpu_dirty;
+    let content_changed = panel.dirty || gpu_dirty;
     panel.dirty = false;
     let painter = ui.painter();
     let theme = renderer.theme();
@@ -123,87 +121,15 @@ pub(crate) fn render_panel_content(
             yinhe_types::Orientation::Horizontal,
         );
     }
-    let viewport = render_ctx.actual_size();
-    let mut painted_ring = false;
-    if let Some(uniforms) = renderer.current_uniforms() {
-        let mut csig = crate::piano_view::progressive::ContentSignature::new();
-        csig.u64(revision);
-        csig.uniforms_content(&uniforms);
-        csig.u64(track_colors.len() as u64);
-        for color in track_colors {
-            for &c in color {
-                csig.f32(c);
-            }
-        }
-        csig.u64(yinhe_wgpu::hash_bools(track_visible));
-        csig.u64(selection.map(|s| s.state_hash()).unwrap_or(0));
-        csig.u64(panel.anchor_selection().state_hash());
-        use std::hash::{Hash, Hasher};
-        let mut target_hasher = std::collections::hash_map::DefaultHasher::new();
-        panel.selected_target.hash(&mut target_hasher);
-        csig.u64(target_hasher.finish());
-        csig.bool(panel.show_velocity);
-        csig.u32(max_val_f.to_bits());
-        csig.bool(show_anchors);
-        csig.u32(exclude_mask);
-        csig.u64(exclude_table.len() as u64);
-        for pair in exclude_table {
-            csig.u32(pair[0]);
-            csig.u32(pair[1]);
-        }
-        let mut ts: Vec<u16> = track_selected.iter().copied().collect();
-        ts.sort_unstable();
-        csig.u64(ts.len() as u64);
-        for t in ts {
-            csig.u32(u32::from(t));
-        }
-        let content_sig = csig.finish();
-        if let Some(display) = incremental.try_incremental(
-            renderer,
-            render_ctx,
-            &uniforms,
-            viewport,
-            content_sig,
-            transient,
-            paint_budget.has_headroom(),
-        ) {
-            display.paint(render_ctx, painter, grid_rect);
-            painted_ring = true;
-        }
-        if !painted_ring {
-            render_ctx.paint(
-                renderer,
-                gpw,
-                gph,
-                &format!("auto_panel_{}", panel_index),
-                painter,
-                grid_rect,
-                true,
-            );
-            incremental.seed_after_full_render(
-                render_ctx,
-                &uniforms,
-                viewport,
-                content_sig,
-                transient,
-            );
-            painted_ring = true;
-        }
-        if incremental.needs_repaint() {
-            ui.ctx().request_repaint();
-        }
-    }
-    if !painted_ring {
-        render_ctx.paint(
-            renderer,
-            gpw,
-            gph,
-            &format!("auto_panel_{}", panel_index),
-            painter,
-            grid_rect,
-            true,
-        );
-    }
+    render_ctx.paint(
+        renderer,
+        gpw,
+        gph,
+        &format!("auto_panel_{}", panel_index),
+        painter,
+        grid_rect,
+        content_changed,
+    );
 }
 pub(crate) fn draw_panel_overlay(
     ui: &mut egui::Ui,

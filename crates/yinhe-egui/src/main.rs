@@ -31,7 +31,6 @@ mod plugin_scan;
 mod plugin_supervisor;
 mod render_context;
 mod right_panel;
-mod ring_canvas;
 mod scaling;
 mod selection;
 mod shortcuts;

@@ -9,7 +9,6 @@
 
 use yinhe_wgpu::{InstanceRenderer, NoteLayerCache, RenderThreadHandle};
 
-use crate::arrange::ArrIncremental;
 use crate::piano_view::gpu_upload::UploadSyncState;
 use crate::piano_view::progressive::ProgressiveState;
 use crate::render_context::RenderContext;
@@ -23,7 +22,7 @@ pub(crate) struct RenderHost {
     pub render_thread: Option<RenderThreadHandle>,
     /// 上传同步状态：已写入 mask 与已完成版本分开记录。
     pub upload_sync: UploadSyncState,
-    /// GPU Cull 渐进式渲染调度（双缓冲纹理 + 分批补全 + 帧预算）。
+    /// GPU Cull 单纹理渐进调度（原地分批补全 + 帧预算）。
     pub pr_progressive: ProgressiveState,
 
     // ── AR ──
@@ -33,18 +32,9 @@ pub(crate) struct RenderHost {
     pub float_arr_renderer: InstanceRenderer,
     /// PR / AR / AM 共享帧预算协调器。
     pub paint_budget: crate::paint_budget::SharedFrameBudget,
-    /// AR / 浮动 AR 环形增量状态（各自独立纹理与视图）。
-    pub arr_incremental: ArrIncremental,
-    pub float_arr_incremental: ArrIncremental,
 
     // ── Automation panel（每文档、每面板）──
-    pub controller: Vec<
-        Vec<(
-            InstanceRenderer,
-            RenderContext,
-            crate::ring_canvas::CanvasIncremental,
-        )>,
-    >,
+    pub controller: Vec<Vec<(InstanceRenderer, RenderContext)>>,
 }
 
 impl RenderHost {
@@ -59,7 +49,5 @@ impl RenderHost {
         self.pr_cache = NoteLayerCache::new(2);
         self.upload_sync = UploadSyncState::default();
         self.pr_progressive.reset();
-        self.arr_incremental.invalidate_texture();
-        self.float_arr_incremental.invalidate_texture();
     }
 }

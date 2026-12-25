@@ -8,18 +8,15 @@
 //! `YIN_BENCH_SCENARIOS`（逗号过滤）、`YIN_BENCH_MANUAL_PX`（默认 24）、
 //! `YIN_BENCH_NO_GPU_WAIT=1`。
 //!
-//! 口径：headless 直接驱动生产 `ProgressiveState`（PR 完整渐进/环形/收敛调度）
-//! 与 `CanvasIncremental`（AR 环形增量/停止收敛），共享同一个
-//! `SharedFrameBudget`；AR 保留 200px 左侧轨道标题面板。不含 egui UI 构建、
-//! AR CPU 数据准备与音频合成（所有场景均为无音源渲染对照）。
+//! 口径：headless 直接驱动生产 `ProgressiveState`（PR 单纹理原地渐进/重投影调度）
+//! 与 AR 整帧绘制，共享同一个 `SharedFrameBudget`；AR 保留 200px 左侧轨道标题
+//! 面板。不含 egui UI 构建、AR CPU 数据准备与音频合成（全部场景均为无音源渲染对照）。
 //! 每帧等待 GPU 完成并以 16.667ms 节拍起帧；帧间隔按实测 CPU+GPU 工作耗时
 //! 是否超过 60Hz/30Hz 呈现预算计算（超过则记为错过的垂直同步帧）。
 //!
 //! 指标口径：
-//! - `ring_hit`：PR/AR 生产调度器成功复用环形画布帧占比；括号内为回退原因计数
-//!   （内容变化/布局缩放不兼容/在途等待/亚像素精确校正/渲染失败）。
-//! - `full_redraws`：生产渐进调度实际执行整帧绘制的次数（PR+AR 回退）。
-//! - `tex_updates`：真实提交条带/整帧纹理更新的次数每秒与每帧。
+//! - `full_redraws`：生产调度实际执行整帧绘制的次数（PR 整帧 + AR 每帧整帧）。
+//! - `tex_updates`：真实提交批次/整帧纹理更新的次数每秒与每帧。
 //! - `gpu_idle_avg`：PR 生产调度器从 GPU 完成回调到下一次提交的平均空闲间隔。
 //! - GPU 耗时/有效率来自生产调度器的 Timestamp Query 读回；失效样本不计入均值。
 
@@ -34,7 +31,6 @@ use yinhe_wgpu::{InstanceRenderer, Uniforms};
 use crate::paint_budget::{CanvasKind, SharedFrameBudget};
 use crate::piano_view::progressive::{FrameRequest, ProgressivePerfSnapshot, ProgressiveState};
 use crate::render_context::RenderContext;
-use crate::ring_canvas::{CanvasIncremental, CanvasPerfSnapshot};
 
 const TARGET_VISIBLE_NOTES: usize = 689_725;
 const FRAME_MS: f64 = 16.667;
@@ -368,8 +364,7 @@ impl Stats {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn print(&self, name: &str, visible: usize, pr: PrDiff, ar: ArDiff) {
+    fn print(&self, name: &str, visible: usize, pr: PrDiff) {
         let work_avg = if self.frames > 0 {
             self.work_ms_sum / self.frames as f64
         } else {
@@ -392,7 +387,9 @@ impl Stats {
         let gpu_total_avg = avg(pr.total_ms_sum + self.ar_gpu_total_ms);
         let gpu_compute_avg = avg(pr.compute_ms_sum + self.ar_gpu_compute_ms);
         let gpu_render_avg = avg(pr.render_ms_sum + self.ar_gpu_render_ms);
-        let tex_updates = pr.tex_updates + ar.tex_updates;
+        let tex_updates = pr
+            .tex_updates
+            .saturating_add(u64::from(self.ar_full_redraws));
         let updates_per_s = if self.elapsed_s > 0.0 {
             tex_updates as f64 / self.elapsed_s
         } else {
@@ -403,26 +400,14 @@ impl Stats {
         } else {
             0.0
         };
-        let ring_hits = pr.hits + ar.hits;
-        let miss_content = pr.miss_content + ar.miss_content;
-        let miss_layout = pr.miss_layout + ar.miss_layout;
-        let miss_busy = pr.miss_busy;
-        let miss_correct = pr.miss_correct + ar.miss_correct;
-        let miss_fail = pr.miss_fail + ar.miss_fail;
-        let miss_total = miss_content + miss_layout + miss_busy + miss_correct + miss_fail;
-        let ring_hit_pct = if ring_hits + miss_total > 0 {
-            ring_hits as f64 / (ring_hits + miss_total) as f64 * 100.0
-        } else {
-            0.0
-        };
-        let full_redraws = pr.full_redraws + self.ar_full_redraws;
+        let full_redraws = pr.full_redraws.saturating_add(self.ar_full_redraws);
         let gpu_idle_avg = if pr.idle_count > 0 {
             pr.idle_ms_sum / pr.idle_count as f64
         } else {
             0.0
         };
         println!(
-            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | ring_hit={:.1}% hits={} miss(content={},layout={},busy={},correct={},fail={}) full_redraws={} | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
+            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
             self.frames,
             self.percentile(0.50),
             self.percentile(0.95),
@@ -436,13 +421,6 @@ impl Stats {
             ts_valid * 100.0,
             updates_per_s,
             updates_per_frame,
-            ring_hit_pct,
-            ring_hits,
-            miss_content,
-            miss_layout,
-            miss_busy,
-            miss_correct,
-            miss_fail,
             full_redraws,
             gpu_idle_avg,
             pr.idle_count,
@@ -465,12 +443,6 @@ struct PrDiff {
     total_ms_sum: f64,
     compute_ms_sum: f64,
     render_ms_sum: f64,
-    hits: u32,
-    miss_content: u32,
-    miss_layout: u32,
-    miss_busy: u32,
-    miss_correct: u32,
-    miss_fail: u32,
     full_redraws: u32,
     tex_updates: u64,
     idle_ms_sum: f64,
@@ -485,38 +457,11 @@ fn diff_progressive(a: ProgressivePerfSnapshot, b: ProgressivePerfSnapshot) -> P
         total_ms_sum: (b.gpu_total_ms_sum - a.gpu_total_ms_sum).max(0.0),
         compute_ms_sum: (b.gpu_compute_ms_sum - a.gpu_compute_ms_sum).max(0.0),
         render_ms_sum: (b.gpu_render_ms_sum - a.gpu_render_ms_sum).max(0.0),
-        hits: b.ring_hits.saturating_sub(a.ring_hits),
-        miss_content: b.ring_miss_content.saturating_sub(a.ring_miss_content),
-        miss_layout: b.ring_miss_layout.saturating_sub(a.ring_miss_layout),
-        miss_busy: b.ring_miss_busy.saturating_sub(a.ring_miss_busy),
-        miss_correct: b.ring_miss_correct.saturating_sub(a.ring_miss_correct),
-        miss_fail: b.ring_miss_fail.saturating_sub(a.ring_miss_fail),
         full_redraws: b.full_redraws.saturating_sub(a.full_redraws),
         tex_updates: b.texture_updates.saturating_sub(a.texture_updates),
         idle_ms_sum: (b.gpu_idle_ms_sum - a.gpu_idle_ms_sum).max(0.0),
         idle_count: b.gpu_idle_count.saturating_sub(a.gpu_idle_count),
         inflight_waits: b.in_flight_waits.saturating_sub(a.in_flight_waits),
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct ArDiff {
-    hits: u32,
-    miss_content: u32,
-    miss_layout: u32,
-    miss_correct: u32,
-    miss_fail: u32,
-    tex_updates: u64,
-}
-
-fn diff_canvas(a: CanvasPerfSnapshot, b: CanvasPerfSnapshot) -> ArDiff {
-    ArDiff {
-        hits: b.hits.saturating_sub(a.hits),
-        miss_content: b.miss_content.saturating_sub(a.miss_content),
-        miss_layout: b.miss_layout.saturating_sub(a.miss_layout),
-        miss_correct: b.miss_correct.saturating_sub(a.miss_correct),
-        miss_fail: b.miss_fail.saturating_sub(a.miss_fail),
-        tex_updates: u64::from(b.texture_updates.saturating_sub(a.texture_updates)),
     }
 }
 
@@ -624,7 +569,6 @@ impl PrDriver {
 struct ArDriver {
     renderer: InstanceRenderer,
     ctx: RenderContext,
-    incremental: CanvasIncremental,
     viewport: (u32, u32),
     last_layer_key: Option<u64>,
 }
@@ -639,7 +583,6 @@ impl ArDriver {
         Self {
             renderer,
             ctx,
-            incremental: CanvasIncremental::default(),
             viewport,
             last_layer_key: None,
         }
@@ -704,42 +647,18 @@ impl ArDriver {
 
     fn seed_full(&mut self, uniforms: &Uniforms) {
         self.render_full(uniforms);
-        self.incremental
-            .seed_after_full_render(&mut self.ctx, uniforms, self.viewport, 1, false);
     }
 
-    /// 走生产 CanvasIncremental；返回是否发生整帧回退重绘。
+    /// AR 单纹理直接整帧绘制（与生产 AR 路径一致）。
     fn frame(
         &mut self,
         uniforms: &Uniforms,
-        budget: &mut SharedFrameBudget,
+        _budget: &mut SharedFrameBudget,
         stats: &mut Stats,
     ) -> bool {
-        self.renderer.upload_uniforms(*uniforms);
-        if self
-            .incremental
-            .try_incremental(
-                &mut self.renderer,
-                &mut self.ctx,
-                uniforms,
-                self.viewport,
-                1,
-                false,
-                budget.has_headroom(),
-            )
-            .is_some()
-        {
-            return false;
-        }
         self.render_full(uniforms);
-        self.incremental
-            .seed_after_full_render(&mut self.ctx, uniforms, self.viewport, 1, false);
         stats.ar_full_redraws = stats.ar_full_redraws.saturating_add(1);
         true
-    }
-
-    fn snapshot(&self) -> CanvasPerfSnapshot {
-        self.incremental.perf_snapshot()
     }
 }
 
@@ -812,7 +731,6 @@ fn run_scenario(
     let mut deadline = Instant::now();
     let mut record_started: Option<Instant> = None;
     let mut pr_start = ProgressivePerfSnapshot::default();
-    let mut ar_start = CanvasPerfSnapshot::default();
     for frame_idx in 0..(warmup + frames) {
         let now = Instant::now();
         if now < deadline {
@@ -821,7 +739,6 @@ fn run_scenario(
         if frame_idx == warmup {
             record_started = Some(Instant::now());
             pr_start = pr_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
-            ar_start = ar_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
         }
         let frame_start = Instant::now();
         deadline += Duration::from_nanos(16_667_000);
@@ -866,12 +783,10 @@ fn run_scenario(
         .unwrap_or(0.0);
 
     let pr_end = pr_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
-    let ar_end = ar_driver.as_ref().map(|d| d.snapshot()).unwrap_or_default();
     stats.print(
         name,
         scene.visible_notes_est,
         diff_progressive(pr_start, pr_end),
-        diff_canvas(ar_start, ar_end),
     );
 
     if let Some(d) = pr_driver.take() {

@@ -22,7 +22,6 @@ pub fn show(
     available: egui::Vec2,
     renderer: &mut InstanceRenderer,
     render_ctx: &mut RenderContext,
-    incremental: &mut super::ArrIncremental,
     paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     view: &mut ArrangementView,
     row_layout: &ArRowLayout,
@@ -292,7 +291,6 @@ pub fn show(
             view.base.dirty = true;
         }
     }
-    let had_am_ghost = am_ghost.is_some();
     let folded_previews =
         render::collect_folded_previews(row_layout, &data, scroll_y, h as f32, lh);
     render::prepare_automation(
@@ -312,40 +310,6 @@ pub fn show(
         cfg.revision,
         *cfg.active_tool,
     );
-    // 环形增量：仅在无拖拽 ghost/隐藏过滤时复用已绘制像素；标签一致性由内容
-    // 指纹（文档 revision/显隐/轨道色/选区/lane 选择/布局与样式 uniforms）保证。
-    let transient = !ghost_notes.is_empty() || !hidden_notes.is_empty() || had_am_ghost;
-    let mut csig = crate::piano_view::progressive::ContentSignature::new();
-    csig.u64(cfg.revision);
-    csig.u64(tv_hash);
-    csig.u64(offsets_hash);
-    csig.u64(row_layout.total_rows() as u64);
-    csig.uniforms_content(&uniforms);
-    csig.u64(tc_colors.len() as u64);
-    for color in &tc_colors {
-        for &c in color {
-            csig.f32(c);
-        }
-    }
-    csig.u64(yinhe_wgpu::hash_bools(data.track_visible));
-    csig.u64(edit.selected.state_hash());
-    let mut ts: Vec<u16> = edit.track_selected.iter().copied().collect();
-    ts.sort_unstable();
-    csig.u64(ts.len() as u64);
-    for t in ts {
-        csig.u32(u32::from(t));
-    }
-    let mut lane_sel = 0u64;
-    for view in edit.arr_am_views.values() {
-        lane_sel ^= view.anchor_selection().state_hash().rotate_left(17);
-    }
-    csig.u64(lane_sel);
-    csig.u32(*cfg.active_tool as u32);
-    csig.bool(cfg.midi_only_automation);
-    let content_sig = csig.finish();
-    let viewport = render_ctx.actual_size();
-    let mut painted_ring = false;
-    let content_changed = true;
     render::draw_track_lanes(
         &painter,
         rect,
@@ -366,33 +330,7 @@ pub fn show(
         &data,
         midi_clip_edit::preview(ui),
     );
-    if let Some(display) = incremental.try_incremental(
-        renderer,
-        render_ctx,
-        &uniforms,
-        viewport,
-        content_sig,
-        transient,
-        paint_budget.has_headroom(),
-    ) {
-        display.paint(render_ctx, &painter, rect);
-        painted_ring = true;
-    }
-    if !painted_ring {
-        render_ctx.paint(
-            renderer,
-            pw,
-            ph,
-            "arrangement_frame",
-            &painter,
-            rect,
-            content_changed,
-        );
-        incremental.seed_after_full_render(render_ctx, &uniforms, viewport, content_sig, transient);
-    }
-    if incremental.needs_repaint() {
-        ui.ctx().request_repaint();
-    }
+    render_ctx.paint(renderer, pw, ph, "arrangement_frame", &painter, rect, true);
     // 永久 MIRINAE 区域对象：按轨道行画占用范围带/选中高亮/拖动预览。
     render::draw_regions(
         &painter,

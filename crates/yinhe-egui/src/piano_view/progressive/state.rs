@@ -1,4 +1,4 @@
-//! 渐进调度主流程与小工具：帧入口、前缓冲合成计划、预算查询。
+//! 渐进调度主流程与小工具：帧入口、单纹理合成计划、预算查询。
 
 use super::*;
 
@@ -16,12 +16,10 @@ impl ProgressiveState {
         self.detail = None;
         self.in_flight = None;
         self.prev_scene = None;
-        self.ring.reset();
-        self.ring_pending = None;
     }
 
     /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
-    pub(crate) fn frame(&mut self, mut req: FrameRequest<'_>) -> FrameOutput {
+    pub(crate) fn frame(&mut self, req: FrameRequest<'_>) -> FrameOutput {
         // 先轮询设备，让完成回调推进；只在 GPU Cull 间接绘制路径启用。
         let now = Instant::now();
         let frame_gap = self
@@ -54,8 +52,6 @@ impl ProgressiveState {
             self.front = None;
             self.detail = None;
             self.prev_scene = None;
-            self.ring.reset();
-            self.ring_pending = None;
         }
 
         let (actual_w, actual_h) = req.render_ctx.actual_size();
@@ -81,8 +77,6 @@ impl ProgressiveState {
             .is_some_and(|f| f.content_sig != req.content_sig && f.data_sig != req.data_sig)
         {
             self.front = None;
-            self.ring.reset();
-            self.ring_pending = None;
         }
         // 数据/样式变化后旧进度失效；**视口移动不清空 detail**：任务绑定开始时的
         // 锚定视口继续推进，避免持续移动时进度永远归零。
@@ -105,43 +99,10 @@ impl ProgressiveState {
 
         let busy = self.in_flight.is_some();
         let natural_summary = natural_summary_level(req.renderer, req.uniforms, req.lod_enabled);
-        let desired_quality = match natural_summary {
-            Some(level) => RenderedQuality::Summary(level),
-            None => RenderedQuality::Raw,
-        };
-        // 环形增量：内容/布局兼容的平移只补新增条带；同一视口重复帧零 GPU 工作。
-        if self.detail.is_none()
-            && let Some(out) = self.try_incremental_pan(&mut req, desired_quality)
-        {
-            return out;
-        }
-        // 环形前缓冲遇到缩放时保留旧环画面作重投影预览，由常规渐进路径在
-        // 后缓冲补全精确画面后替换；仅布局/内容不兼容且无法重投影时丢弃。
-        if self.detail.is_none() && self.front.as_ref().is_some_and(|f| f.in_ring) {
-            let current = ViewParams::from_uniforms(req.uniforms);
-            let front = *self.front.as_ref().expect("checked above");
-            let can_preview =
-                front.scene.eq_bits(&scene) || front.scene.view.transform_compatible(&current);
-            if !can_preview
-                || front.data_sig != req.data_sig
-                || front.content_sig != req.content_sig
-            {
-                if busy {
-                    let on_plane = self.paint_for_current(req.data_sig, &scene, &req);
-                    return self.output(on_plane, true);
-                }
-                self.ring.reset();
-                self.ring_pending = None;
-                self.front = None;
-            }
-        }
-        let ring_needs_exact = self.front.as_ref().is_some_and(|f| f.in_ring)
-            && self.ring.needs_exact_correction(req.uniforms);
-        let front_exact = !ring_needs_exact
-            && self
-                .front
-                .as_ref()
-                .is_some_and(|f| f.content_sig == req.content_sig && f.scene.eq_bits(&scene));
+        let front_exact = self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.content_sig == req.content_sig && f.scene.eq_bits(&scene));
         let on_plane = self.paint_for_current(req.data_sig, &scene, &req);
 
         // 进行中的分批任务即使视口仍在移动也必须持续推进，避免任务饥饿。
@@ -174,7 +135,7 @@ impl ProgressiveState {
             if fits {
                 return self.draw_full_to_front(req, scene, uv_max, true, level);
             }
-            return self.start_summary_detail(req, scene, uv_max, level, summary_work, on_plane);
+            return self.start_summary_detail(req, scene, uv_max, level, summary_work);
         }
 
         // 自然选择是原始层。
@@ -187,7 +148,6 @@ impl ProgressiveState {
             return self.output(self.plan_for_front(req.data_sig, &req), false);
         }
 
-        // 没有任何可用的当前画面：判断原始层工作量，决定直接画还是概览/可见分批。
         let raw_work = req
             .renderer
             .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
@@ -198,60 +158,23 @@ impl ProgressiveState {
             if busy {
                 return self.output(on_plane, true);
             }
-            // 原始层本身在预算内：沿用整帧绘制。
+            // 原始层本身在预算内：直接整帧绘制。
             return self.draw_full_to_front(req, scene, uv_max, false, 0);
         }
         if busy {
             return self.output(on_plane, true);
         }
 
-        // 只有 LOD 开启且存在已就绪摘要时，才把摘要当作过渡概览；关闭 LOD
-        // 不阻止原始层分批补全（两者语义解耦）。
-        let overview_level = if req.lod_enabled {
-            req.renderer
-                .pick_progressive_overview_level(req.uniforms, self.budget_chunks())
-        } else {
-            None
-        };
-
-        if let Some(level) = overview_level {
-            // 当前前缓冲已经是本视图的完整摘要概览：直接开始补原始层。
-            if front_exact
-                && self
-                    .front
-                    .as_ref()
-                    .is_some_and(|f| f.quality == RenderedQuality::Summary(level))
-            {
-                return self.start_raw_detail(req, scene, uv_max, raw_work, on_plane);
-            }
-            let overview_work = req.renderer.progressive_visible_work(
-                yinhe_wgpu::ProgressiveLayer::Summary(level),
-                req.uniforms,
-            );
-            let overview_fits = overview_work.total_chunks == 0
-                || (overview_work.total_chunks as f64) <= self.budget_chunks() as f64;
-            if overview_fits {
-                return self.start_overview_and_detail(req, scene, uv_max, level, raw_work);
-            }
-            return self.start_summary_detail(req, scene, uv_max, level, overview_work, on_plane);
-        }
-
-        // 无摘要可作概览（LOD 关闭或摘要未就绪）：原始层可见渐进补全。
-        // 仅幽灵/选区样式变化时沿用整帧更新，避免样式变化每帧清空重画原始层。
+        // 样式变化（幽灵/选区）沿用整帧更新，避免每帧清空重画原始层。
         let style_only = self
             .front
             .as_ref()
             .is_some_and(|f| f.data_sig == req.data_sig && f.content_sig != req.content_sig);
         if style_only {
-            if busy {
-                return self.output(on_plane, true);
-            }
             return self.draw_full_to_front(req, scene, uv_max, false, 0);
         }
-        if busy {
-            return self.output(on_plane, true);
-        }
-        self.start_raw_detail(req, scene, uv_max, raw_work, on_plane)
+        // 单纹理原地渐进：清空当前画面后按帧预算分批补全可见原始层。
+        self.start_raw_detail(req, scene, uv_max, raw_work)
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
@@ -259,7 +182,6 @@ impl ProgressiveState {
         FrameOutput { paint, repaint }
     }
 
-    /// YIN_PERF=1 时每 60 个 UI 帧输出一行 PR 渐进调度诊断。
     pub(super) fn budget_chunks(&self) -> u64 {
         self.budget.budget_chunks().min(self.shared_chunk_cap)
     }
@@ -275,42 +197,6 @@ impl ProgressiveState {
         };
         // 数据层失效时绝不显示旧几何；只有样式指纹不同的旧画面可作为过渡。
         if front.data_sig != data_sig {
-            return PaintPlan::Blank;
-        }
-        if front.in_ring {
-            let Some(ring_size) = req.render_ctx.ring_size() else {
-                return PaintPlan::Blank;
-            };
-            let viewport = req.render_ctx.actual_size();
-            if front.scene.eq_bits(scene) {
-                return self
-                    .ring
-                    .display(req.uniforms, viewport, ring_size)
-                    .map(PaintPlan::Ring)
-                    .unwrap_or(PaintPlan::Blank);
-            }
-            if let Some(display) = self.ring.preview_display(req.uniforms, viewport, ring_size) {
-                return PaintPlan::Ring(display);
-            }
-            // 缩放/音高缩放：把旧环画面按线性贴合重投影作为过渡预览，常规渐进
-            // 路径可在后缓冲分批补全精确画面再替换。
-            let current = ViewParams::from_uniforms(req.uniforms);
-            if let Some(placement) = texture_placement(&front.scene.view, &current, front.uv_max)
-                && let Some(display) = self.ring.display(&front.uniforms, viewport, ring_size)
-            {
-                let placed = display.placed(
-                    placement.min_x,
-                    placement.min_y,
-                    placement.size_x,
-                    placement.size_y,
-                    front.uniforms.width,
-                    front.uniforms.height,
-                    req.uniforms.width,
-                    req.uniforms.height,
-                    crate::ring_canvas::content_insets(req.uniforms),
-                );
-                return PaintPlan::RingPlaced(placed);
-            }
             return PaintPlan::Blank;
         }
         let current = ViewParams::from_uniforms(req.uniforms);

@@ -110,13 +110,9 @@ fn preview_uv_max(
 /// Manages the wgpu device/queue shared with eframe, and an offscreen render target.
 pub struct RenderContext {
     wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
-    /// 当前显示/渲染的目标。
+    /// 唯一显示/渲染目标（单纹理原地渐进绘制）。
     front: RenderTarget,
-    /// 可选第二目标（双缓冲 back），按需通过 `ensure_back_view` 创建。
-    back: Option<RenderTarget>,
-    /// 环形增量画布目标（比视口略大，按需创建；独立于 front/back 渐进缓冲）。
-    ring: Option<RenderTarget>,
-    /// 每次实际重建目标（`recreate_target`）递增；尺寸未变和 front/back 交换不递增。
+    /// 每次实际重建目标（`recreate_target`）递增；尺寸未变不递增。
     target_generation: u64,
     width: u32,
     height: u32,
@@ -163,8 +159,6 @@ impl RenderContext {
         Self {
             wgpu_state,
             front,
-            back: None,
-            ring: None,
             target_generation: 1,
             width,
             height,
@@ -200,8 +194,6 @@ impl RenderContext {
         Self {
             wgpu_state,
             front,
-            back: None,
-            ring: None,
             target_generation: 1,
             width,
             height,
@@ -287,22 +279,13 @@ impl RenderContext {
             let device = &self.wgpu_state.device;
             let mut egui_renderer = self.wgpu_state.renderer.write();
             egui_renderer.free_texture(&self.front.texture_id);
-            let mut old_size_bytes = self.front.size_bytes;
-            if let Some(back) = self.back.take() {
-                egui_renderer.free_texture(&back.texture_id);
-                old_size_bytes = old_size_bytes.saturating_add(back.size_bytes);
-            }
-            if let Some(ring) = self.ring.take() {
-                egui_renderer.free_texture(&ring.texture_id);
-                old_size_bytes = old_size_bytes.saturating_add(ring.size_bytes);
-            }
+            let old_size_bytes = self.front.size_bytes;
 
-            // The old textures are about to be dropped; subtract their tracked
+            // The old texture is about to be dropped; subtract its tracked
             // size before the new one is created.
             yinhe_memtrace::sub_gpu_resource(old_size_bytes);
 
             self.front = Self::create_target(device, &mut egui_renderer, format, width, height);
-            self.back = None;
             self.width = width;
             self.height = height;
             self.needs_render = true; // fresh texture, must re-render
@@ -337,157 +320,9 @@ impl RenderContext {
         (self.width, self.height)
     }
 
-    /// 目标代次：每次实际重建纹理（`recreate_target`）递增；尺寸未变和
-    /// front/back 交换不递增。
+    /// 目标代次：每次实际重建纹理（`recreate_target`）递增；尺寸未变不递增。
     pub fn target_generation(&self) -> u64 {
         self.target_generation
-    }
-
-    /// 确保 `back` 目标存在（按当前 `width`/`height`/格式创建并注册 egui 纹理，
-    /// 计入 memtrace），返回其视图的克隆。
-    ///
-    /// `device_lost` 时无法安全创建新纹理，回退返回当前 `front` 的视图克隆，
-    /// 调用方不应在设备丢失后使用该结果做渲染；此时 `swap_front_back` 也是 no-op。
-    pub fn ensure_back_view(&mut self) -> wgpu::TextureView {
-        if self.device_lost.load(Ordering::Relaxed) {
-            return self.front.view.clone();
-        }
-        if let Some(back) = &self.back {
-            return back.view.clone();
-        }
-
-        let format = self.wgpu_state.target_format;
-        let device = &self.wgpu_state.device;
-        let mut egui_renderer = self.wgpu_state.renderer.write();
-        let back = Self::create_target(device, &mut egui_renderer, format, self.width, self.height);
-        let view = back.view.clone();
-        self.back = Some(back);
-        view
-    }
-
-    /// 确保 `back` 存在后交换 `front`/`back`（纹理、view、texture_id、size_bytes
-    /// 全部交换）。`device_lost` 或无 `back` 时 no-op。
-    ///
-    /// swap 不改变 `target_generation`（两个目标同尺寸、同格式），也不改变
-    /// `needs_render`，由调用方决定交换后的缓冲是否需要重新渲染。
-    ///
-    /// 注意：任何持有 `preview_view()` 克隆的外部线程（例如 `render_thread`）
-    /// 必须在 swap 后重新获取并更新目标，否则会继续写入旧的 front 纹理。
-    pub fn swap_front_back(&mut self) {
-        if self.device_lost.load(Ordering::Relaxed) {
-            return;
-        }
-        self.ensure_back_view();
-        if self.device_lost.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(next_front) = self.back.take() else {
-            return;
-        };
-        self.back = Some(std::mem::replace(&mut self.front, next_front));
-    }
-
-    /// 确保环形增量目标存在且尺寸匹配（按设备上限裁剪后返回实际尺寸）。
-    ///
-    /// 独立于 front/back：渐进路径仍用 front/back，增量条带路径使用 ring；
-    /// 两者互不覆盖。设备丢失或尺寸为 0 时返回 `(0, 0)`。
-    pub fn ensure_ring_target(&mut self, width: u32, height: u32) -> (u32, u32) {
-        if width == 0 || height == 0 || self.device_lost.load(Ordering::Relaxed) {
-            return (0, 0);
-        }
-        let max_dim = self.wgpu_state.device.limits().max_texture_dimension_2d;
-        let width = width.min(max_dim).max(1);
-        let height = height.min(max_dim).max(1);
-        if let Some(ring) = &self.ring
-            && ring.texture.width() == width
-            && ring.texture.height() == height
-        {
-            return (width, height);
-        }
-        let format = self.wgpu_state.target_format;
-        let device = &self.wgpu_state.device;
-        let mut egui_renderer = self.wgpu_state.renderer.write();
-        let mut old_bytes = 0u64;
-        if let Some(old) = self.ring.take() {
-            egui_renderer.free_texture(&old.texture_id);
-            old_bytes = old.size_bytes;
-        }
-        if old_bytes > 0 {
-            yinhe_memtrace::sub_gpu_resource(old_bytes);
-        }
-        let ring = Self::create_target(device, &mut egui_renderer, format, width, height);
-        self.ring = Some(ring);
-        (width, height)
-    }
-
-    pub fn ring_size(&self) -> Option<(u32, u32)> {
-        self.ring
-            .as_ref()
-            .map(|r| (r.texture.width(), r.texture.height()))
-    }
-
-    pub fn ring_view(&self) -> Option<&wgpu::TextureView> {
-        self.ring.as_ref().map(|r| &r.view)
-    }
-
-    /// 把 front 视口的物理像素区域复制到 ring 顶部（bias=0 的环形初始内容）。
-    ///
-    /// 仅在伪影验证为同尺寸/同格式时执行；不阻塞等待 GPU。
-    pub fn copy_front_to_ring(&self) -> bool {
-        let Some(ring) = self.ring.as_ref() else {
-            return false;
-        };
-        if self.device_lost.load(Ordering::Relaxed) {
-            return false;
-        }
-        let width = self.width.min(ring.texture.width());
-        let height = self.height.min(ring.texture.height());
-        if width == 0 || height == 0 {
-            return false;
-        }
-        let mut enc = self
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ring_seed_from_front"),
-            });
-        enc.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.front.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &ring.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue().submit(std::iter::once(enc.finish()));
-        true
-    }
-
-    /// 在 ring 纹理上按多个目标/UV 片段绘制（用于环形位图的无缝采样）。
-    pub fn paint_ring_pieces(
-        &self,
-        painter: &egui::Painter,
-        content_rect: egui::Rect,
-        pieces: &[(egui::Rect, egui::Rect)],
-    ) {
-        let Some(ring) = self.ring.as_ref() else {
-            return;
-        };
-        let clip = content_rect.intersect(painter.clip_rect());
-        let p = painter.with_clip_rect(clip);
-        for (dest, uv) in pieces {
-            p.image(ring.texture_id, *dest, *uv, egui::Color32::WHITE);
-        }
     }
 
     pub fn preview_texture_id(&self) -> egui::TextureId {
@@ -519,10 +354,7 @@ impl RenderContext {
         }
     }
 
-    /// 当前 `front` 目标的视图。
-    ///
-    /// 外部渲染线程若持有该视图的克隆，必须在 `swap_front_back` 后重新获取
-    /// 并更新目标。
+    /// 当前目标的视图。
     pub fn preview_view(&self) -> &wgpu::TextureView {
         &self.front.view
     }

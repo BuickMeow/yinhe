@@ -34,11 +34,7 @@ pub struct AutomationEditCtx<'a> {
 /// 面板集合渲染状态（panels 与 renderers 一一对应）。
 pub(crate) struct PanelsState<'a> {
     pub panels: &'a mut Vec<AutomationPanelView>,
-    pub renderers: &'a mut Vec<(
-        InstanceRenderer,
-        RenderContext,
-        crate::ring_canvas::CanvasIncremental,
-    )>,
+    pub renderers: &'a mut Vec<(InstanceRenderer, RenderContext)>,
     pub wgpu_state: &'a Arc<eframe::egui_wgpu::RenderState>,
     pub show_panels: &'a mut bool,
 }
