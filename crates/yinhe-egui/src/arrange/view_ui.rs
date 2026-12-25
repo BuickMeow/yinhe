@@ -335,6 +335,16 @@ pub fn show(
         rect,
         content_changed,
     );
+    // 永久 MIRINAE 区域对象：按轨道行画占用范围带/选中高亮/拖动预览。
+    render::draw_regions(
+        &painter,
+        rect,
+        view,
+        row_layout,
+        &data,
+        edit.selected,
+        edit.region_preview.map(|(dt, dtr)| (dt, dtr)),
+    );
     // 音频片段（波形/淡入淡出/素材名）画在 GPU 音符层之上、播放光标之下。
     render::draw_audio_clips(
         &painter,
@@ -561,7 +571,7 @@ fn arrange_context_menu(
         let ctx = TimelineMenuCtx {
             doc: crate::context_menu_target::active_doc_identity(ui.ctx()),
             inside_selection,
-            has_selection: !edit.selected.is_empty(),
+            has_selection: edit.selected.has_any_object(),
             track,
             can_new_clip,
             tick,
@@ -640,7 +650,9 @@ mod tests {
                     let row_layout = yinhe_types::ArRowLayout::new([0u32]);
                     let data = super::super::ArrangeData {
                         midi: None,
+                        model: None,
                         track_visible: &track_visible,
+                        track_locked: &[],
                         track_colors: &track_colors,
                         track_info: &track_info,
                         quantize: yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 16),
@@ -673,6 +685,7 @@ mod tests {
                     let mut audio_commands = Vec::new();
                     let mut clip_commands = Vec::new();
                     let mut menu_actions = Vec::new();
+                    let mut region_preview = None;
                     let mut edit = super::super::ArrangeEdit {
                         selected: &mut selected,
                         cursor_tick,
@@ -691,6 +704,7 @@ mod tests {
                         audio_commands: &mut audio_commands,
                         clip_commands: &mut clip_commands,
                         menu_actions: &mut menu_actions,
+                        region_preview: &mut region_preview,
                     };
                     super::arrange_context_menu(
                         ui,

@@ -229,7 +229,7 @@ impl Document {
     /// 返回是否实际改变了选区。
     pub fn select_all_ar(&mut self) -> bool {
         let model = &self.data.model;
-        let max_end = model.tick_length as u32;
+        let max_end = model.view_tick_length().min(u32::MAX as u64) as u32;
         if max_end == 0 {
             return false;
         }
@@ -266,6 +266,21 @@ impl Document {
         }
 
         self.edit.selected.clear();
+        // AR 全选同时纳入可编辑轨道上的 MIRINAE 永久区域（按首锚点 tick 判定）。
+        let region_ids: Vec<RegionId> = self
+            .data
+            .model
+            .regions
+            .values()
+            .filter(|r| {
+                usable.contains(&r.track)
+                    && r.geometry
+                        .start_point()
+                        .is_some_and(|(tick, _)| tick >= 0.0 && tick < f64::from(max_end) + 1.0)
+            })
+            .map(|r| r.id)
+            .collect();
+        self.edit.selected.set_region_members(region_ids);
         let mut run_start: Option<u16> = None;
         let mut run_end: u16 = 0;
         for &t in &usable {

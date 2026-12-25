@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use yinhe_types::AutomationEvent;
+use yinhe_types::{AutomationEvent, MirinaeRegion};
 
 use crate::batch_ops;
-use crate::history::{AutomationDelta, NoteDelta, UndoAction};
+use crate::history::{AutomationDelta, NoteDelta, RegionDelta, UndoAction};
 
 use super::Document;
 
@@ -25,7 +25,7 @@ impl Document {
         delta_ticks: i64,
         delta_tracks: i32,
     ) -> Option<UndoAction> {
-        if self.edit.selected.is_empty() {
+        if !self.edit.selected.has_any_object() {
             return None;
         }
         if delta_ticks == 0 && delta_tracks == 0 {
@@ -33,6 +33,26 @@ impl Document {
         }
 
         let mut sub_actions: Vec<UndoAction> = Vec::new();
+        // 区域对象：先收集副本，轨道/锁定校验与音符/自动化共用同一套 capable 规则。
+        let selected_regions: Vec<MirinaeRegion> = self
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .filter_map(|id| self.data.model.region(*id).cloned())
+            .collect();
+        let track_locked = self.edit.track_locked.clone();
+        let region_capable: Vec<bool> = self
+            .data
+            .model
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                t.kind == yinhe_core::TrackKind::Midi
+                    && !track_locked.get(i).copied().unwrap_or(false)
+            })
+            .collect();
         let num_tracks = self.data.model.tracks.len() as i32;
         let selection = self.edit.selected.clone();
         let allow_overlap = self.edit.allow_overlapping_notes;
@@ -292,7 +312,54 @@ impl Document {
             }
         }
 
-        // ── 3. Offset selection rects to follow ──
+        // ── 3. Move region objects (same tick delta + cross-track resolution) ──
+        if !selected_regions.is_empty() {
+            let mut region_before: Vec<MirinaeRegion> = Vec::new();
+            let mut region_after: Vec<MirinaeRegion> = Vec::new();
+            for source in &selected_regions {
+                let Some(target_track_idx) = yinhe_core::resolve_capable_track(
+                    &region_capable,
+                    source.track as usize,
+                    delta_tracks,
+                ) else {
+                    continue;
+                };
+                let target_track = target_track_idx as u16;
+                let shift = if delta_ticks == 0 {
+                    0.0
+                } else {
+                    let min_tick = source
+                        .geometry
+                        .rough_bounds()
+                        .map(|b| b.0)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0);
+                    let clamped = delta_ticks.max(-(min_tick.floor() as i64));
+                    clamped as f64
+                };
+                if target_track == source.track && shift == 0.0 {
+                    continue;
+                }
+                let mut moved = source.clone();
+                moved.track = target_track;
+                moved.translate(shift, 0.0);
+                region_before.push(source.clone());
+                region_after.push(moved);
+            }
+            if !region_after.is_empty() {
+                for region in &region_after {
+                    model.regions.insert(region.id, region.clone());
+                }
+                model.sync_next_region_id();
+                model.bump_region_revision();
+                sub_actions.push(UndoAction::Regions(RegionDelta {
+                    before: region_before,
+                    after: region_after,
+                }));
+            }
+        }
+
+        // ── 4. Offset selection rects to follow ──
         // 可视选框由各调用方平移：移动端 commit_move / 桌面拖动预览已处理，
         // 这里只平移选中成员矩形，避免重复偏移。
         self.edit.selected.offset_ticks(delta_ticks);
@@ -322,7 +389,7 @@ impl Document {
         delta_ticks: i64,
         delta_tracks: i32,
     ) -> Option<UndoAction> {
-        if self.edit.selected.is_empty() {
+        if !self.edit.selected.has_any_object() {
             return None;
         }
         if delta_ticks == 0 && delta_tracks == 0 {
@@ -330,6 +397,25 @@ impl Document {
         }
 
         let mut sub_actions: Vec<UndoAction> = Vec::new();
+        let selected_regions: Vec<MirinaeRegion> = self
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .filter_map(|id| self.data.model.region(*id).cloned())
+            .collect();
+        let track_locked = self.edit.track_locked.clone();
+        let region_capable: Vec<bool> = self
+            .data
+            .model
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                t.kind == yinhe_core::TrackKind::Midi
+                    && !track_locked.get(i).copied().unwrap_or(false)
+            })
+            .collect();
         let note_capable: Vec<bool> = self
             .data
             .model
@@ -346,6 +432,39 @@ impl Document {
             .collect();
         let model = Arc::make_mut(&mut self.data.model);
         let selection = self.edit.selected.clone();
+
+        // 区域副本先分配新 RegionId，分配失败时回滚发号器且尚未写入任何对象。
+        let saved_next_region_id = model.next_region_id;
+        let mut region_before: Vec<MirinaeRegion> = Vec::new();
+        let mut region_copies: Vec<MirinaeRegion> = Vec::new();
+        for source in &selected_regions {
+            let Some(target_track_idx) = yinhe_core::resolve_capable_track(
+                &region_capable,
+                source.track as usize,
+                delta_tracks,
+            ) else {
+                continue;
+            };
+            let Some(new_id) = model.alloc_region_id() else {
+                model.next_region_id = saved_next_region_id;
+                return None;
+            };
+            let mut copy = source.clone();
+            copy.id = new_id;
+            copy.track = target_track_idx as u16;
+            if delta_ticks != 0 {
+                let min_tick = source
+                    .geometry
+                    .rough_bounds()
+                    .map(|b| b.0)
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let shift = delta_ticks.max(-(min_tick.floor() as i64));
+                copy.translate(shift as f64, 0.0);
+            }
+            region_before.push(source.clone());
+            region_copies.push(copy);
+        }
 
         // ── 1. 复制音符（原音符保留，副本平移到新 tick/新轨）──
         let selected_data = batch_ops::collect_selected(model, &self.edit.selected);
@@ -516,6 +635,18 @@ impl Document {
             }
         }
 
+        if !region_copies.is_empty() {
+            for region in &region_copies {
+                model.regions.insert(region.id, region.clone());
+            }
+            model.sync_next_region_id();
+            model.bump_region_revision();
+            sub_actions.push(UndoAction::Regions(RegionDelta {
+                before: region_before,
+                after: region_copies.clone(),
+            }));
+        }
+
         if sub_actions.is_empty() {
             // 全部被「禁止重叠」拦下：不移动选区
             model.rebuild_dirty();
@@ -536,6 +667,12 @@ impl Document {
         // 自动化同理：选区跟随副本事件（新 id）。
         if !dup_event_ids.is_empty() {
             self.edit.selected.set_automation_members(dup_event_ids);
+        }
+        // 区域副本同样成为当前区域选区，落点原对象不纳入。
+        if !region_copies.is_empty() {
+            self.edit
+                .selected
+                .set_region_members(region_copies.iter().map(|r| r.id));
         }
 
         model.rebuild_dirty();
@@ -1241,5 +1378,61 @@ mod tests {
             dst.events
         );
         assert_eq!(dst.events[0].tick, 100);
+    }
+
+    #[test]
+    fn arrange_move_and_duplicate_include_regions_with_notes_and_automation() {
+        let mut doc = make_doc_tracks(2);
+        doc.edit.track_locked = vec![false, false];
+        add(&mut doc, 100, 200, 60);
+        let (rid, _) = doc
+            .create_region(
+                0,
+                yinhe_types::Region::swept_line((100.0, 60.0), (200.0, 60.0), 60.0),
+                Vec::new(),
+                90,
+            )
+            .unwrap();
+        add_cc_lane(&mut doc, 0, vec![(1, 120)]);
+        doc.edit
+            .selected
+            .add_rect_track(100, 201, 0, yinhe_types::MAX_KEY, 0, 0);
+        doc.edit.selected.set_region_members([rid]);
+        doc.edit
+            .selected
+            .materialize_automation_pending(&doc.data.model.tracks);
+
+        let action = doc.move_selected_arrange(50, 1).expect("混合 AR 移动");
+        assert!(matches!(action, UndoAction::Composite(_)));
+        assert_eq!(doc.data.model.notes[60][0].track, 1);
+        assert_eq!(doc.data.model.notes[60][0].start_tick, 150);
+        {
+            let region = doc.region(rid).unwrap();
+            assert_eq!(region.track, 1);
+            assert_eq!(region.geometry.start_point().unwrap().0, 150.0);
+        }
+        assert!(doc.edit.selected.region_members_contains(rid));
+
+        // 跨轨复制：副本获得新 RegionId 且选区跟随副本，原区域/原音符保留。
+        let dup = doc
+            .duplicate_selected_arrange(0, -1)
+            .expect("混合 AR 跨轨复制");
+        assert!(matches!(dup, UndoAction::Composite(_)));
+        assert_eq!(doc.data.model.regions.len(), 2);
+        let new_region_id = doc
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .next()
+            .copied()
+            .expect("选区跟随区域副本");
+        assert_ne!(new_region_id, rid);
+        let copy = doc.region(new_region_id).unwrap();
+        assert_eq!(doc.region(rid).unwrap().track, 1, "原区域留在源轨");
+        assert_eq!(copy.track, 0, "副本跨轨到目标轨");
+        assert_eq!(copy.geometry.start_point().unwrap().0, 150.0);
+        assert_eq!(doc.data.model.notes[60].len(), 2);
+        assert!(doc.region(rid).is_some());
     }
 }

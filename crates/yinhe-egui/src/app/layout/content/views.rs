@@ -242,9 +242,30 @@ impl App {
                 track_hi as u16,
             );
             if let Some(idx) = self.docs.workspace_mut().active_doc {
-                self.docs.workspace_mut().documents[idx].edit.selected = sel;
+                let doc = &mut self.docs.workspace_mut().documents[idx];
+                let folder_visible = doc.data.model.folder_visible_mask();
+                let effective_visible: Vec<bool> = doc
+                    .edit
+                    .track_visible
+                    .iter()
+                    .zip(folder_visible.iter())
+                    .map(|(v, f)| *v && *f)
+                    .collect();
+                let region_ids = yinhe_editor_core::document::region_objects::regions_in_start_rect(
+                    &doc.data.model,
+                    t_start,
+                    t_end,
+                    0,
+                    yinhe_types::MAX_KEY,
+                    track_lo as u16,
+                    track_hi as u16,
+                    &effective_visible,
+                    &doc.edit.track_locked,
+                );
+                sel.set_region_members(region_ids);
+                doc.edit.selected = sel;
                 self.with_undo(t!("undo.eraser_arrange").as_ref(), |doc| {
-                    doc.delete_selected()
+                    doc.delete_selected_objects()
                 });
             }
         }

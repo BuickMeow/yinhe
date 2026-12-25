@@ -701,7 +701,9 @@ mod tests {
         fn data(&self) -> ArrangeData<'_> {
             ArrangeData {
                 midi: None,
+                model: None,
                 track_visible: &self.visible,
+                track_locked: &[],
                 track_colors: &self.colors,
                 track_info: &[],
                 quantize: QuantizePreset::Fraction(1, 4),

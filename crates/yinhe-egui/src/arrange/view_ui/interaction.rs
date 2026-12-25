@@ -25,6 +25,7 @@ pub(crate) fn sel_drag_frame_arrange(
     let mut ghost_notes: Vec<GhostNote> = Vec::new();
     let mut hidden_notes = HiddenNotes::default();
     let mut drag_rect: Option<egui::Rect> = None;
+    *edit.region_preview = None;
     let sel_id = ui.scope_id().with("sel_drag_arr");
     let mut drag: Option<((f64, f32), egui::Pos2)> =
         ui.data_mut(|d| d.get_persisted(sel_id)).unwrap_or(None);
@@ -195,11 +196,30 @@ pub(crate) fn sel_drag_frame_arrange(
                 .iter()
                 .map(|r| r.0)
                 .fold(f64::INFINITY, f64::min);
+            // 选区含区域对象时，拖动左界还要受区域几何最早 tick 约束。
+            if let Some(model) = data.model {
+                for id in edit.selected.region_members() {
+                    if let Some(region) = model.region(*id)
+                        && let Some((min_t, _, _, _)) = region.geometry.rough_bounds()
+                        && min_t.is_finite()
+                    {
+                        move_min_tick = move_min_tick.min(min_t);
+                    }
+                }
+            }
             let origin = (click_tick, click_track_f);
             let alt = ui.input(|i| i.modifiers.alt);
             move_drag = Some((origin, origin, alt));
-            // 选框内空白单击：松手未拖动时取消选择；命中已选音符保留选区。
-            move_blank = !ar_pointer_hits_note(data, view, row_layout, local);
+            // 选框内空白单击：松手未拖动时取消选择；命中已选音符/区域保留选区。
+            move_blank = !ar_pointer_hits_note(data, view, row_layout, local)
+                && !ar_pointer_hits_region(
+                    data,
+                    edit.selected,
+                    view,
+                    row_layout,
+                    content_rect,
+                    local,
+                );
             move_had_moved = false;
             drag = None;
         } else {
@@ -209,6 +229,7 @@ pub(crate) fn sel_drag_frame_arrange(
             if !additive {
                 edit.arr_sel_rect.clear();
                 edit.selected.clear_rects();
+                edit.selected.clear_region_selection();
             }
         }
     }
@@ -396,6 +417,7 @@ pub(crate) fn sel_drag_frame_arrange(
         if dt != 0 || dtr != 0 {
             move_had_moved = true;
         }
+        *edit.region_preview = Some((dt, dtr));
         {
             let (g, h) = build_ghosts_for_move_selected(
                 view,
@@ -435,6 +457,7 @@ pub(crate) fn sel_drag_frame_arrange(
             };
             if should_trigger {
                 *edit.arr_drag_delta = Some((delta_ticks, delta_tracks, alt));
+                *edit.region_preview = Some((delta_ticks, delta_tracks));
                 *edit.arr_sel_rect = move_orig_sel
                     .iter()
                     .map(|&(t_start, t_end, track_lo, track_hi)| {
@@ -554,6 +577,22 @@ pub(crate) fn sel_drag_frame_arrange(
                     }
                     // 自动化事件同理（id 成员集）。
                     edit.selected.materialize_automation_pending(data.tracks);
+                    // 区域对象：按首锚点 tick 与所属轨道行判定（显式 RegionId 成员）。
+                    if let Some(model) = data.model {
+                        let ids =
+                            yinhe_editor_core::document::region_objects::regions_in_start_rect(
+                                model,
+                                b.t_start,
+                                b.t_end,
+                                0,
+                                yinhe_types::MAX_KEY,
+                                b.track_lo as u16,
+                                b.track_hi as u16,
+                                data.track_visible,
+                                data.track_locked,
+                            );
+                        edit.selected.add_region_members(ids);
+                    }
                     edit.arr_sel_rect
                         .push((b.t_start, b.t_end, b.track_lo, b.track_hi));
                 } else if !additive {
@@ -627,6 +666,43 @@ fn ar_pointer_hits_note(
         }
     }
     false
+}
+
+/// 指针是否落在某个已选区域的 AR 占用范围内（行对应轨道、x 对应 tick 范围）。
+fn ar_pointer_hits_region(
+    data: &crate::arrange::ArrangeData<'_>,
+    selected: &yinhe_core::Selection,
+    view: &ArrangementView,
+    row_layout: &ArRowLayout,
+    content_rect: egui::Rect,
+    local: egui::Pos2,
+) -> bool {
+    let Some(model) = data.model else {
+        return false;
+    };
+    if selected.region_members().is_empty() {
+        return false;
+    }
+    let tick = view.x_to_tick(local.x);
+    let Some(track) = row_layout
+        .hit_at_music_y(
+            (f64::from(local.y) + view.base.scroll_y) as f32,
+            view.lane_height(),
+        )
+        .and_then(|h| h.track_opt())
+    else {
+        return false;
+    };
+    let _ = content_rect;
+    selected.region_members().iter().any(|id| {
+        model.region(*id).is_some_and(|region| {
+            region.track as usize == track
+                && region
+                    .geometry
+                    .rough_bounds()
+                    .is_some_and(|(min_t, max_t, _, _)| tick >= min_t && tick <= max_t)
+        })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -741,6 +817,11 @@ fn arr_single_rect(
 
 #[cfg(test)]
 mod tests {
+    use super::sel_drag_frame_arrange;
+    use eframe::egui;
+    use yinhe_core::Selection;
+    use yinhe_editor_core::quantize::QuantizePreset;
+    use yinhe_types::ArrangementView;
 
     #[test]
     fn ar_tool_mode_mapping_has_no_gate() {
@@ -751,5 +832,291 @@ mod tests {
         assert_eq!(M::for_tool(Tool::Transform, false), None);
         assert_eq!(M::for_tool(Tool::Riff, true), Some(M::Riff));
         assert_eq!(M::for_tool(Tool::Select, false), Some(M::Gate));
+    }
+
+    fn region_arrange_fixture() -> (yinhe_core::YinModel, YinheArrangeTestData) {
+        use std::sync::Arc;
+        use yinhe_core::{TrackData, YinModel};
+        use yinhe_types::{MirinaeRegion, Region, RegionId};
+        let mut model = YinModel::new_empty_with_16_tracks();
+        model.meta.ppq = 480;
+        model.tracks = vec![
+            Arc::new(TrackData::new(0, 0)),
+            Arc::new(TrackData::new(0, 1)),
+        ];
+        assert!(model.insert_region(MirinaeRegion::new(
+            RegionId(1),
+            0,
+            Region::swept_line((100.0, 60.0), (200.0, 60.0), 60.0),
+            100,
+        )));
+        model.bump_region_revision();
+        model.rebuild_region_views();
+        (model, YinheArrangeTestData::new())
+    }
+
+    struct YinheArrangeTestData {
+        visible: [bool; 2],
+        locked: [bool; 2],
+        colors: [[f32; 4]; 2],
+        tracks_info: Vec<yinhe_core::TrackInfo>,
+        tempo_lane: yinhe_types::AutomationLane,
+        tempo_map: yinhe_core::TempoMap,
+        library: crate::app::audio_library::AudioLibrary,
+    }
+
+    impl YinheArrangeTestData {
+        fn new() -> Self {
+            Self {
+                visible: [true, true],
+                locked: [false, false],
+                colors: [[0.8, 0.8, 0.8, 1.0]; 2],
+                tracks_info: vec![
+                    yinhe_core::TrackInfo {
+                        index: 0,
+                        name: "T0".into(),
+                        note_count: 0,
+                        event_count: 0,
+                        port: 0,
+                        channel: 0,
+                    },
+                    yinhe_core::TrackInfo {
+                        index: 1,
+                        name: "T1".into(),
+                        note_count: 0,
+                        event_count: 0,
+                        port: 1,
+                        channel: 1,
+                    },
+                ],
+                tempo_lane: yinhe_types::AutomationLane {
+                    target: yinhe_types::AutomationTarget::Tempo,
+                    track: 0,
+                    events: Vec::new(),
+                },
+                tempo_map: yinhe_core::TempoMap::default(),
+                library: crate::app::audio_library::AudioLibrary::new(),
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn region_arrange_frame(
+        ctx: &egui::Context,
+        raw: egui::RawInput,
+        view: &mut ArrangementView,
+        row_layout: &yinhe_types::ArRowLayout,
+        model: &yinhe_core::YinModel,
+        fixture: &YinheArrangeTestData,
+        selected: &mut yinhe_core::Selection,
+        arr_sel_rect: &mut Vec<(f64, f64, usize, usize)>,
+        arr_drag_delta: &mut Option<crate::arrange::ArrDragDelta>,
+        region_preview: &mut Option<(i64, i32)>,
+    ) {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut cursor_tick = None;
+        let mut arr_eraser_rect = None;
+        let mut arr_scale_span = None;
+        let mut arr_riff_steps = None;
+        let mut track_selected = std::collections::HashSet::new();
+        let mut selection_anchor = None;
+        let mut info_content = None;
+        let mut arr_am_views = std::collections::HashMap::new();
+        let mut am_edits = Vec::new();
+        let mut right_tab = None;
+        let mut selected_audio_clips = std::collections::HashSet::new();
+        let mut audio_commands = Vec::new();
+        let mut clip_commands = Vec::new();
+        let mut menu_actions = Vec::new();
+        ctx.run_ui(raw, |ui| {
+            let data = crate::arrange::ArrangeData {
+                midi: Some(model as &dyn yinhe_types::NoteSource),
+                model: Some(model),
+                track_visible: &fixture.visible,
+                track_locked: &fixture.locked,
+                track_colors: &fixture.colors,
+                track_info: &fixture.tracks_info,
+                quantize: QuantizePreset::Off,
+                ppq: 480,
+                bar_line_data: None,
+                total_ticks: 1000.0,
+                num_tracks: 2,
+                tracks: &model.tracks,
+                tempo_lane: &fixture.tempo_lane,
+                track_mixer_lanes: &[],
+                conductor_track_idx: None,
+                tempo_map: &fixture.tempo_map,
+                audio_library: &fixture.library,
+                audio_sources: &[],
+                clip_enabled: false,
+            };
+            let mut edit = crate::arrange::ArrangeEdit {
+                selected,
+                cursor_tick: &mut cursor_tick,
+                arr_sel_rect,
+                arr_drag_delta,
+                arr_eraser_rect: &mut arr_eraser_rect,
+                arr_scale_span: &mut arr_scale_span,
+                arr_riff_steps: &mut arr_riff_steps,
+                track_selected: &mut track_selected,
+                selection_anchor: &mut selection_anchor,
+                info_content: &mut info_content,
+                arr_am_views: &mut arr_am_views,
+                am_edits: &mut am_edits,
+                right_tab: &mut right_tab,
+                selected_audio_clips: &mut selected_audio_clips,
+                audio_commands: &mut audio_commands,
+                clip_commands: &mut clip_commands,
+                menu_actions: &mut menu_actions,
+                region_preview,
+            };
+            let _ = sel_drag_frame_arrange(
+                ui,
+                rect,
+                rect,
+                view,
+                row_layout,
+                &data,
+                &mut edit,
+                false,
+                crate::widgets::selection_actions::SelectionDragMode::Scale,
+            );
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn arrange_box_selects_region_by_start_and_drag_previews_move() {
+        use yinhe_types::RegionId;
+        let ctx = egui::Context::default();
+        let (model, fixture) = region_arrange_fixture();
+        let mut view = ArrangementView::with_base(yinhe_types::TimelineViewBase {
+            pixels_per_tick: 1.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            left_panel_width: 0.0,
+            dirty: false,
+            track_panel_row_height: 40.0,
+            track_panel_scroll_y: 0.0,
+            follow_target: None,
+            follow_anim_start: 0.0,
+            follow_anim_elapsed: 0.0,
+        });
+        let row_layout = yinhe_types::ArRowLayout::new(vec![0u32, 0u32]);
+        let mut selected = Selection::default();
+        let mut arr_sel_rect = Vec::new();
+        let mut arr_drag_delta = None;
+        let mut region_preview = None;
+        let press = |pos| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            raw
+        };
+        let move_to = |pos| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw
+        };
+        let release = |pos| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            raw
+        };
+        // 框选：tick 50..150 覆盖起点 tick=100、轨 0；不覆盖轨道 1。
+        region_arrange_frame(
+            &ctx,
+            press(egui::pos2(50.0, 10.0)),
+            &mut view,
+            &row_layout,
+            &model,
+            &fixture,
+            &mut selected,
+            &mut arr_sel_rect,
+            &mut arr_drag_delta,
+            &mut region_preview,
+        );
+        region_arrange_frame(
+            &ctx,
+            move_to(egui::pos2(150.0, 30.0)),
+            &mut view,
+            &row_layout,
+            &model,
+            &fixture,
+            &mut selected,
+            &mut arr_sel_rect,
+            &mut arr_drag_delta,
+            &mut region_preview,
+        );
+        region_arrange_frame(
+            &ctx,
+            release(egui::pos2(150.0, 30.0)),
+            &mut view,
+            &row_layout,
+            &model,
+            &fixture,
+            &mut selected,
+            &mut arr_sel_rect,
+            &mut arr_drag_delta,
+            &mut region_preview,
+        );
+        assert!(
+            selected.region_members_contains(RegionId(1)),
+            "AR 框选应按起点 tick 与轨道选中区域"
+        );
+        assert_eq!(arr_sel_rect.len(), 1);
+
+        // 选区内部拖动：提交 delta 并通过区域预览偏移跟随。
+        region_arrange_frame(
+            &ctx,
+            press(egui::pos2(100.0, 20.0)),
+            &mut view,
+            &row_layout,
+            &model,
+            &fixture,
+            &mut selected,
+            &mut arr_sel_rect,
+            &mut arr_drag_delta,
+            &mut region_preview,
+        );
+        region_arrange_frame(
+            &ctx,
+            move_to(egui::pos2(150.0, 20.0)),
+            &mut view,
+            &row_layout,
+            &model,
+            &fixture,
+            &mut selected,
+            &mut arr_sel_rect,
+            &mut arr_drag_delta,
+            &mut region_preview,
+        );
+        assert_eq!(region_preview, Some((50, 0)));
+        region_arrange_frame(
+            &ctx,
+            release(egui::pos2(150.0, 20.0)),
+            &mut view,
+            &row_layout,
+            &model,
+            &fixture,
+            &mut selected,
+            &mut arr_sel_rect,
+            &mut arr_drag_delta,
+            &mut region_preview,
+        );
+        let delta = arr_drag_delta.expect("AR 松手应提交位移");
+        assert_eq!((delta.0, delta.1, delta.2), (50, 0, false));
     }
 }

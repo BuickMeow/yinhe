@@ -9,7 +9,10 @@ pub(crate) type ArrSelRect = (f64, f64, usize, usize);
 /// Arrange 视图的只读模型数据（同一帧内不变）。
 pub(crate) struct ArrangeData<'a> {
     pub midi: Option<&'a dyn yinhe_types::NoteSource>,
+    /// 完整模型（区域对象渲染/框选/预览读取）。
+    pub model: Option<&'a yinhe_core::YinModel>,
     pub track_visible: &'a [bool],
+    pub track_locked: &'a [bool],
     pub track_colors: &'a [[f32; 4]],
     pub track_info: &'a [yinhe_core::TrackInfo],
     pub quantize: QuantizePreset,
@@ -63,6 +66,8 @@ pub(crate) struct ArrangeEdit<'a> {
     pub clip_commands: &'a mut Vec<view_ui::ClipEditCmd>,
     /// 时间线右键菜单动作（由调用方 `App` 落地）。
     pub menu_actions: &'a mut Vec<context_menu::TimelineMenuAction>,
+    /// AR 区域拖动预览位移 `(delta_ticks, delta_tracks)`；None = 无预览。
+    pub region_preview: &'a mut Option<(i64, i32)>,
 }
 
 /// Arrange 视图/播放/渲染配置（layout.rs 每帧构造）。

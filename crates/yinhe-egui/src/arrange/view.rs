@@ -112,7 +112,7 @@ pub fn show(
     // arrangement_view_ui::show) stays at the boundary — producing a visible
     // "bounce-back" effect on the ruler labels.
     let total_ticks = crate::view_interaction::total_ticks_padded(
-        doc.data.model.tick_length,
+        doc.data.model.view_tick_length(),
         doc.data.model.meta.ppq,
     );
     let num_tracks = doc.edit.track_visible.len();
@@ -890,6 +890,7 @@ fn draw_arrangement_view<'a>(
     // 片段交互命令：同一帧出 scope 后应用（含 undo）。
     let mut audio_commands: Vec<view_ui::AudioEditCmd> = Vec::new();
     let mut clip_commands: Vec<view_ui::ClipEditCmd> = Vec::new();
+    let mut region_preview: Option<(i64, i32)> = None;
     // 折叠文件夹的子轨对 GPU/命中测试不可见；与用户手动 eye 显隐合并。
     let folder_visible = doc.data.model.folder_visible_mask();
     let effective_visible: Vec<bool> = doc
@@ -905,7 +906,9 @@ fn draw_arrangement_view<'a>(
         let (def_num, def_den) = model.tempo_map.time_sig_default;
         let data = ArrangeData {
             midi: Some(model as &dyn yinhe_types::NoteSource),
+            model: Some(model),
             track_visible: &effective_visible,
+            track_locked: &doc.edit.track_locked,
             track_colors: &doc.edit.track_cache.colors,
             track_info: &doc.edit.track_cache.info,
             quantize: doc.edit.quantize_arrange.resolved_with_time_sig(
@@ -951,6 +954,7 @@ fn draw_arrangement_view<'a>(
             audio_commands: &mut audio_commands,
             clip_commands: &mut clip_commands,
             menu_actions,
+            region_preview: &mut region_preview,
         };
         view_ui::show(
             ui,

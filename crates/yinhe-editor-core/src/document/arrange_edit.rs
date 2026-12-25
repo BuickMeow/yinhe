@@ -59,13 +59,28 @@ impl Document {
         out
     }
 
-    /// 音符选区的 tick 范围（与 `scale_selected_span` / 水平翻转同源）。
+    /// 选中对象的 tick 范围（音符选框 + 显式选中区域共同边界）。
     fn selection_tick_bounds(&self) -> Option<(u32, u32)> {
         let mut t0 = u32::MAX;
         let mut t1 = 0u32;
         for &(ts, te, _, _, _, _) in &self.edit.selected.rects {
             t0 = t0.min(ts);
             t1 = t1.max(te);
+        }
+        for id in self.edit.selected.region_members() {
+            let Some(region) = self.data.model.region(*id) else {
+                continue;
+            };
+            let Some((min_t, max_t, _, _)) = region.geometry.rough_bounds() else {
+                continue;
+            };
+            if !min_t.is_finite() || !max_t.is_finite() {
+                continue;
+            }
+            let lo = min_t.floor().max(0.0).min(f64::from(u32::MAX)) as u32;
+            let hi = max_t.ceil().max(0.0).min(f64::from(u32::MAX)) as u32;
+            t0 = t0.min(lo);
+            t1 = t1.max(hi);
         }
         (t0 != u32::MAX && t1 > t0).then_some((t0, t1))
     }
@@ -125,7 +140,7 @@ impl Document {
                 tick: e.event.tick,
             })
             .collect();
-        let note = self.delete_selected();
+        let note = self.delete_selected_objects();
         let auto = self.apply_automation_edits(edits);
         Self::combine_undo(note, auto)
     }
@@ -452,5 +467,57 @@ mod tests {
         assert_eq!(cc_ticks(&doc), vec![0, 240, 480, 720]);
         assert_eq!(doc.edit.arr_sel_rect[0].0, 480.0);
         assert_eq!(doc.edit.arr_sel_rect[0].1, 960.0);
+    }
+
+    #[test]
+    fn ar_delete_and_duplicate_include_region_only_selection() {
+        use yinhe_types::{MirinaeRegion, Region, RegionId};
+        let mut doc = make_doc();
+        let (rid, action) = doc
+            .create_region(
+                1,
+                Region::swept_line((100.0, 60.0), (200.0, 60.0), 60.0),
+                Vec::new(),
+                88,
+            )
+            .expect("创建区域");
+        let before = doc.capture_snapshot();
+        doc.push_undo(action, "create", before);
+        doc.edit.selected.clear();
+        doc.edit.selected.set_region_members([rid]);
+
+        // 仅区域选区：重复偏移按区域跨度 160，并分配新 ID。
+        let dup = doc
+            .duplicate_selected_with_automation()
+            .expect("仅区域 AR 重复");
+        assert!(matches!(dup, crate::history::UndoAction::Regions(_)));
+        let copy_id = doc
+            .edit
+            .selected
+            .region_members()
+            .iter()
+            .next()
+            .copied()
+            .unwrap();
+        assert_ne!(copy_id, rid);
+        assert_eq!(
+            doc.region(copy_id)
+                .unwrap()
+                .geometry
+                .start_point()
+                .unwrap()
+                .0,
+            260.0
+        );
+
+        // 删除副本：一次撤销恢复原位置/原 ID。
+        let before_del = doc.capture_snapshot();
+        let del = doc.delete_selected_with_automation().expect("删除区域");
+        doc.push_undo(del, "delete", before_del);
+        assert!(doc.region(copy_id).is_none());
+        assert!(doc.undo());
+        let restored = doc.region(copy_id).expect("撤销恢复区域副本");
+        assert_eq!(restored, doc.data.model.regions.get(&copy_id).unwrap());
+        let _ = (MirinaeRegion::new(RegionId(1), 1, Region::default(), 100),);
     }
 }

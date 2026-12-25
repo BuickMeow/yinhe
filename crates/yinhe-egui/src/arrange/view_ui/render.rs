@@ -255,6 +255,91 @@ fn draw_clip_block(
     }
 }
 
+/// 绘制 AR 中的永久 MIRINAE 区域对象：按轨道行画占用范围带、首锚点标记与
+/// 选中高亮；拖动中的区域按预览位移偏移（原对象仍保留投影）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_regions(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: &ArrangementView,
+    row_layout: &ArRowLayout,
+    data: &crate::arrange::ArrangeData<'_>,
+    selected: &yinhe_core::Selection,
+    preview: Option<(i64, i32)>,
+) {
+    let Some(model) = data.model else {
+        return;
+    };
+    let lh = view.lane_height();
+    let scroll_y = view.base.scroll_y;
+    let accent = crate::theme::accent();
+    for region in model.regions.values() {
+        let track_idx = region.track as usize;
+        if model
+            .tracks
+            .get(track_idx)
+            .is_none_or(|t| t.kind != yinhe_core::TrackKind::Midi)
+            || !data.track_visible.get(track_idx).copied().unwrap_or(true)
+        {
+            continue;
+        }
+        let Some((min_t, max_t, _, _)) = region.geometry.rough_bounds() else {
+            continue;
+        };
+        if !min_t.is_finite() || !max_t.is_finite() {
+            continue;
+        }
+        let is_selected = selected.region_members_contains(region.id);
+        let (dt, dtr) = if is_selected {
+            preview.unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
+        let target_track = (region.track as i64 + i64::from(dtr))
+            .clamp(0, data.num_tracks.saturating_sub(1) as i64) as usize;
+        let y_top = (f64::from(rect.min.y) + f64::from(row_layout.track_y(target_track, lh))
+            - scroll_y) as f32;
+        if y_top >= rect.max.y || y_top + lh <= rect.min.y {
+            continue;
+        }
+        let x0 = rect.min.x + view.tick_to_x(min_t + dt as f64);
+        let x1 = rect.min.x + view.tick_to_x(max_t + dt as f64);
+        if x1 < rect.min.x || x0 > rect.max.x {
+            continue;
+        }
+        let color = data
+            .track_colors
+            .get(track_idx)
+            .copied()
+            .map(rgb)
+            .unwrap_or(accent);
+        let fill_alpha = if is_selected { 64 } else { 28 };
+        let r = egui::Rect::from_min_max(
+            egui::pos2(x0, y_top + 2.0),
+            egui::pos2(x1.max(x0 + 2.0), y_top + lh - 2.0),
+        );
+        let fill =
+            egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), fill_alpha);
+        painter.rect_filled(r, 2.0, fill);
+        let stroke = if is_selected {
+            egui::Stroke::new(2.0, accent)
+        } else {
+            egui::Stroke::new(1.0, color.gamma_multiply(0.75))
+        };
+        painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
+        // 首锚点位置标记（AR 框选按起点 tick 判定，视觉提示起点）。
+        if let Some((start_tick, _)) = region.geometry.start_point() {
+            let sx = rect.min.x + view.tick_to_x(start_tick + dt as f64);
+            if sx >= rect.min.x && sx <= rect.max.x {
+                painter.line_segment(
+                    [egui::pos2(sx, r.min.y), egui::pos2(sx, r.max.y)],
+                    egui::Stroke::new(if is_selected { 2.0 } else { 1.0 }, stroke.color),
+                );
+            }
+        }
+    }
+}
+
 /// 绘制音频轨道片段：块背景 + 波形 + 淡入淡出斜线 + 素材名 + 选中高亮。
 ///
 /// 在 GPU 音符层贴图之后调用（音频轨没有音符，不与音符层冲突）。
@@ -613,7 +698,9 @@ mod tests {
         let (def_num, def_den) = model.tempo_map.time_sig_default;
         let data = crate::arrange::ArrangeData {
             midi: Some(&**model as &dyn NoteSource),
+            model: Some(model),
             track_visible: &doc.edit.track_visible,
+            track_locked: &doc.edit.track_locked,
             track_colors: &doc.edit.track_cache.colors,
             track_info: &doc.edit.track_cache.info,
             quantize,

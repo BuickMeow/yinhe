@@ -15,8 +15,10 @@ pub(crate) struct PrevSelection {
     /// PR 自动化面板 + AR 展开 lane。
     pub am: usize,
     pub chan_ar: usize,
-    /// 共享 `Selection` 是否非空（用于识别“本帧点击空白清空了选择”）。
+    /// 共享 `Selection` 是否非空（含区域成员，用于识别“本帧点击空白清空了选择”）。
     pub nonempty: bool,
+    /// 显式选中的区域数量（用于识别 PR 仅点选区域时切走 AR 选框）。
+    pub regions: usize,
 }
 
 impl PrevSelection {
@@ -40,7 +42,8 @@ impl PrevSelection {
             pr: doc.edit.sel_rect.rects.len(),
             am,
             chan_ar: doc.edit.chan_ar_sel.len(),
-            nonempty: !doc.edit.selected.is_empty(),
+            nonempty: doc.edit.selected.has_any_object(),
+            regions: doc.edit.selected.region_member_count(),
         }
     }
 }

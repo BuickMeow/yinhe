@@ -51,14 +51,26 @@ impl App {
         let chan_ar_count = doc.edit.chan_ar_sel.len();
         let chan_ar_gained = chan_ar_count > self.prev_sel.chan_ar;
         // AR/PR/通道 AR 在 press 开始新框选/空白点击时会清空 selected。
-        let selection_cleared = doc.edit.selected.is_empty() && self.prev_sel.nonempty;
+        let selection_cleared = !doc.edit.selected.has_any_object() && self.prev_sel.nonempty;
+        // PR 单击区域只改变显式 RegionId 成员、不新增 PR 选框；若旧 AR 选框还在，
+        // 视为切回 PR 选择并清掉 AR 框，避免共享选区同时指向两个视图。
+        let regions_gained = doc.edit.selected.region_member_count() > self.prev_sel.regions;
+        let region_only_pr_switch = regions_gained
+            && arr_count > 0
+            && !arr_gained
+            && !pr_gained
+            && !am_gained
+            && !chan_ar_gained;
 
         // 新选框只可能来自一个视图（单鼠标交互），各清除条件互不重叠。
         // 例外：Ctrl+A 的 `select_all_ar` 会同时填充 AR 与通道 AR 两套框
         //（程序性设置），不能把它们当作互相竞争的新选框清掉。
         let select_all_both = arr_gained && chan_ar_gained;
-        let clear_arr =
-            selection_cleared || pr_gained || am_gained || (chan_ar_gained && !select_all_both);
+        let clear_arr = selection_cleared
+            || pr_gained
+            || am_gained
+            || (chan_ar_gained && !select_all_both)
+            || region_only_pr_switch;
         let clear_pr = selection_cleared || arr_gained || am_gained || chan_ar_gained;
         let clear_am = selection_cleared || arr_gained || pr_gained || chan_ar_gained;
         let clear_chan_ar =
