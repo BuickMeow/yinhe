@@ -119,6 +119,12 @@ impl App {
                 TimelineCommand::OpenClipInPr { track, clip_start } => {
                     self.open_midi_clip_in_pr(track, clip_start);
                 }
+                TimelineCommand::RegionSetGrid { grid } => {
+                    self.set_selected_regions_grid(grid);
+                }
+                TimelineCommand::RegionSetVelocityPreset { preset } => {
+                    self.apply_selected_regions_velocity_preset(preset);
+                }
             }
         }
     }
@@ -215,6 +221,13 @@ impl App {
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
+            A::RasterizeRegions => self.rasterize_selected_regions(),
+            A::MirrorCopyHorizontal => {
+                self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Horizontal)
+            }
+            A::MirrorCopyVertical => {
+                self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Vertical)
+            }
             _ => {}
         }
     }

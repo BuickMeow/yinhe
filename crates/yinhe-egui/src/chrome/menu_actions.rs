@@ -217,10 +217,16 @@ pub enum EditAction {
     FlipVertical,
     /// 网格切割：按当前量化切分选框内音符（清空选框）。
     GridSplit,
+    /// 栅格化：把选中区域转换为普通音符。
+    RasterizeRegions,
+    /// 水平镜像复制选中对象。
+    MirrorCopyHorizontal,
+    /// 垂直镜像复制选中对象。
+    MirrorCopyVertical,
 }
 
 impl EditAction {
-    pub const ALL: [EditAction; 24] = [
+    pub const ALL: [EditAction; 27] = [
         EditAction::Undo,
         EditAction::Redo,
         EditAction::Cut,
@@ -245,6 +251,9 @@ impl EditAction {
         EditAction::FlipHorizontal,
         EditAction::FlipVertical,
         EditAction::GridSplit,
+        EditAction::RasterizeRegions,
+        EditAction::MirrorCopyHorizontal,
+        EditAction::MirrorCopyVertical,
     ];
 
     pub const fn pinned_index(self) -> usize {
@@ -274,6 +283,9 @@ impl EditAction {
             EditAction::GridSplit => 22,
             // 新增项追加在末尾，保证旧 pin 持久化数据不错位。
             EditAction::Deselect => 23,
+            EditAction::RasterizeRegions => 24,
+            EditAction::MirrorCopyHorizontal => 25,
+            EditAction::MirrorCopyVertical => 26,
         }
     }
 
@@ -303,6 +315,9 @@ impl EditAction {
             EditAction::FlipHorizontal => shortcuts::ACTION_FLIP_HORIZONTAL,
             EditAction::FlipVertical => shortcuts::ACTION_FLIP_VERTICAL,
             EditAction::GridSplit => shortcuts::ACTION_GRID_SPLIT,
+            EditAction::RasterizeRegions => shortcuts::ACTION_RASTERIZE_REGIONS,
+            EditAction::MirrorCopyHorizontal => shortcuts::ACTION_MIRROR_COPY_HORIZONTAL,
+            EditAction::MirrorCopyVertical => shortcuts::ACTION_MIRROR_COPY_VERTICAL,
         }
     }
 
@@ -332,6 +347,9 @@ impl EditAction {
             EditAction::FlipHorizontal => ICON_FLIP,
             EditAction::FlipVertical => ICON_FLIP,
             EditAction::GridSplit => ICON_GRID_ON,
+            EditAction::RasterizeRegions => ICON_GRID_ON,
+            EditAction::MirrorCopyHorizontal => ICON_FLIP,
+            EditAction::MirrorCopyVertical => ICON_FLIP,
         }
     }
 
@@ -363,9 +381,10 @@ impl PopupRow for EditAction {
         use std::f32::consts::{FRAC_PI_2, PI};
         match self {
             EditAction::TransposeUp => PI,
-            EditAction::LengthDouble | EditAction::LengthHalf | EditAction::FlipVertical => {
-                FRAC_PI_2
-            }
+            EditAction::LengthDouble
+            | EditAction::LengthHalf
+            | EditAction::FlipVertical
+            | EditAction::MirrorCopyVertical => FRAC_PI_2,
             _ => 0.0,
         }
     }
@@ -390,6 +409,9 @@ impl PopupRow for EditAction {
                 | EditAction::FlipHorizontal
                 | EditAction::FlipVertical
                 | EditAction::GridSplit
+                | EditAction::RasterizeRegions
+                | EditAction::MirrorCopyHorizontal
+                | EditAction::MirrorCopyVertical
         )
     }
     fn is_enabled(self, has_active: bool, _loading: bool) -> bool {
@@ -788,6 +810,8 @@ pub const OPERATION_GROUPS: [MenuGroup<'static, EditAction>; 4] = [
             EditAction::LengthDouble,
             EditAction::FlipHorizontal,
             EditAction::FlipVertical,
+            EditAction::MirrorCopyHorizontal,
+            EditAction::MirrorCopyVertical,
         ],
     ),
     MenuGroup::titled(
@@ -797,6 +821,7 @@ pub const OPERATION_GROUPS: [MenuGroup<'static, EditAction>; 4] = [
             EditAction::FillGaps,
             EditAction::MergeNotes,
             EditAction::GridSplit,
+            EditAction::RasterizeRegions,
         ],
     ),
     MenuGroup::titled("menu.operation.group.dedup", &[EditAction::OverlapRemover]),

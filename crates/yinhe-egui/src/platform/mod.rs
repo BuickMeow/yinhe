@@ -53,6 +53,12 @@ pub enum MenuAction {
     FlipVertical,
     /// 编辑菜单「网格切割」：按当前量化切分选框内音符。
     GridSplit,
+    /// 操作菜单「栅格化为音符」。
+    RasterizeRegions,
+    /// 操作菜单「水平镜像复制」。
+    MirrorCopyHorizontal,
+    /// 操作菜单「垂直镜像复制」。
+    MirrorCopyVertical,
     /// 轨道菜单「编组选中轨」。
     TrackGroup,
     /// 插入菜单动作（透传；含弹窗类）。

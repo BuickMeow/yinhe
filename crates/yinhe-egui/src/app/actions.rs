@@ -18,6 +18,7 @@ mod target;
 mod timecode;
 mod timeline_menu;
 
+pub(crate) use history::undo_action_region_count;
 pub(crate) use save::SaveSnapshot;
 
 /// Actions detected from keyboard input in the current frame.

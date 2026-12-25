@@ -402,13 +402,43 @@ impl App {
             i64::from(k1) + 1,
             extent_y,
         ) {
+            let has_regions = crate::app::actions::undo_action_region_count(&action) > 0;
             // 副本落在“原选区 + 重复范围”里：松手后选框和选中集合同步扩到
             // 这个范围，继续拖 Riff 时有正确的起点。
             let (tr_lo, tr_hi) = crate::selection::drag::pr_track_range(&doc.edit.track_selected);
             doc.set_pr_selection_rect(new_t0, new_t1, new_k0, new_k1, tr_lo, tr_hi);
+            if has_regions {
+                // Riff 扩框后区域选择同步覆盖扩展范围（含所有重复副本）。
+                let visible: Vec<bool> = doc
+                    .edit
+                    .pr_visible()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        *v && (doc.edit.track_selected.is_empty()
+                            || doc.edit.track_selected.contains(&(i as u16)))
+                    })
+                    .collect();
+                let ids = yinhe_editor_core::document::region_objects::regions_in_start_rect(
+                    &doc.data.model,
+                    new_t0,
+                    new_t1,
+                    new_k0,
+                    new_k1,
+                    tr_lo,
+                    tr_hi,
+                    &visible,
+                    &doc.edit.track_locked,
+                );
+                doc.edit.selected.set_region_members(ids);
+            }
             doc.edit.pianoroll_view.base.dirty = true;
             doc.push_undo(action, t!("undo.duplicate_notes").as_ref(), before);
-            self.notify_notes_changed();
+            if has_regions {
+                self.notify_audio_model_changed();
+            } else {
+                self.notify_notes_changed();
+            }
         }
     }
 
@@ -523,8 +553,13 @@ impl App {
             extent_y,
         ) {
             doc.edit.arrange_view.base.dirty = true;
+            let has_regions = crate::app::actions::undo_action_region_count(&action) > 0;
             doc.push_undo(action, t!("undo.duplicate_notes").as_ref(), before);
-            self.notify_notes_changed();
+            if has_regions {
+                self.notify_audio_model_changed();
+            } else {
+                self.notify_notes_changed();
+            }
         }
     }
 }

@@ -763,6 +763,7 @@ pub fn show(
         music_rect,
         view,
         midi,
+        midi_arc.map(|m| m.as_ref()),
         selected,
         sel_rect,
         track_visible,

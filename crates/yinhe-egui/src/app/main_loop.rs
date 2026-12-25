@@ -76,6 +76,9 @@ fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
             | M::FlipHorizontal
             | M::FlipVertical
             | M::GridSplit
+            | M::RasterizeRegions
+            | M::MirrorCopyHorizontal
+            | M::MirrorCopyVertical
             | M::TrackGroup
             | M::Insert(_)
     )
@@ -460,6 +463,18 @@ impl eframe::App for App {
                 }
                 MenuAction::GridSplit => {
                     self.handle_edit_action(action_bar::EditAction::GridSplit, ui_ctx);
+                    continue;
+                }
+                MenuAction::RasterizeRegions => {
+                    self.handle_edit_action(action_bar::EditAction::RasterizeRegions, ui_ctx);
+                    continue;
+                }
+                MenuAction::MirrorCopyHorizontal => {
+                    self.handle_edit_action(action_bar::EditAction::MirrorCopyHorizontal, ui_ctx);
+                    continue;
+                }
+                MenuAction::MirrorCopyVertical => {
+                    self.handle_edit_action(action_bar::EditAction::MirrorCopyVertical, ui_ctx);
                     continue;
                 }
                 MenuAction::TrackGroup => {

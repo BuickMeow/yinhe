@@ -70,6 +70,12 @@ pub const ACTION_FLIP_HORIZONTAL: &str = "flip_horizontal";
 pub const ACTION_FLIP_VERTICAL: &str = "flip_vertical";
 /// 网格切割：按当前量化切分选框内音符。
 pub const ACTION_GRID_SPLIT: &str = "grid_split";
+/// 栅格化：把选中 MIRINAE 区域转换为普通音符。
+pub const ACTION_RASTERIZE_REGIONS: &str = "rasterize_regions";
+/// 镜像复制：水平镜像生成副本。
+pub const ACTION_MIRROR_COPY_HORIZONTAL: &str = "mirror_copy_horizontal";
+/// 镜像复制：垂直镜像生成副本。
+pub const ACTION_MIRROR_COPY_VERTICAL: &str = "mirror_copy_vertical";
 
 pub const ACTION_TOGGLE_PLAY: &str = "toggle_play";
 pub const ACTION_STOP: &str = "stop";
@@ -185,6 +191,9 @@ pub const ALL_ACTION_IDS: &[&str] = &[
     ACTION_FLIP_HORIZONTAL,
     ACTION_FLIP_VERTICAL,
     ACTION_GRID_SPLIT,
+    ACTION_RASTERIZE_REGIONS,
+    ACTION_MIRROR_COPY_HORIZONTAL,
+    ACTION_MIRROR_COPY_VERTICAL,
     ACTION_TOGGLE_PLAY,
     ACTION_STOP,
     ACTION_TOOL_SELECT,
@@ -303,6 +312,9 @@ fn default_combo(action_id: &str) -> Option<KeyCombo> {
         ACTION_HUMANIZE => None,
         ACTION_FILL_GAPS => None,
         ACTION_MERGE_NOTES => None,
+        ACTION_RASTERIZE_REGIONS => combo(true, true, false, "R"),
+        ACTION_MIRROR_COPY_HORIZONTAL => None,
+        ACTION_MIRROR_COPY_VERTICAL => None,
         ACTION_TOGGLE_PLAY => combo(false, false, false, "Space"),
         // Esc 专用于分层取消（菜单/模态/文本/手势/取消选择）；停止不再默认占用 Esc。
         ACTION_STOP => None,

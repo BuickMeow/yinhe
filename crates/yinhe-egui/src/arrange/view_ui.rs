@@ -576,6 +576,10 @@ fn arrange_context_menu(
             can_new_clip,
             tick,
             am_insert: None,
+            grid_step: {
+                let step = data.quantize.tick_interval(data.ppq);
+                if step > 0 { step } else { data.ppq.max(1) / 4 }
+            },
         };
         if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
             // 右键命中自动化锚点：编辑字段 popup 融合原时间线菜单，不另开第二个菜单。

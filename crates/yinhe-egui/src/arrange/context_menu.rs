@@ -12,7 +12,9 @@ use crate::chrome::insert_actions::InsertAction;
 use crate::widgets::action_menu::PopupRow;
 
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
+use yinhe_editor_core::document::mirinae_edit::RegionVelocityPreset;
 use yinhe_types::AutomationTarget;
+use yinhe_types::{RegionGrid, RegionGridAlign};
 
 /// 时间线右键菜单动作：携带打开菜单时的文档身份，执行前复核。
 #[derive(Clone)]
@@ -76,6 +78,10 @@ pub(crate) enum TimelineCommand {
     MergeMidiClip { track: u16, clip_id: u32 },
     /// AR MIDI Clip：切到 PR 的 CLIP 模式编辑该轨该 Clip。
     OpenClipInPr { track: u16, clip_start: u32 },
+    /// 区域对象：设置/清除非破坏性网格。
+    RegionSetGrid { grid: Option<RegionGrid> },
+    /// 区域对象：应用力度渐变预设。
+    RegionSetVelocityPreset { preset: RegionVelocityPreset },
 }
 
 /// PR / AM 右键菜单产生的动作队列（egui 临时数据，由 App 在视图渲染后统一取走落地）。
@@ -121,6 +127,8 @@ pub(crate) struct TimelineMenuCtx {
     pub tick: f64,
     /// AM 空白处右键时记录的新建锚点位置；锚点 popup 或其它菜单为 None。
     pub am_insert: Option<AmInsertPoint>,
+    /// 当前 AR 量化网格步长（区域网格参数菜单使用）。
+    pub grid_step: u32,
 }
 
 /// AM 右键空白处要插入的新锚点：绑定当前面板 target 与点击值。
@@ -252,6 +260,20 @@ pub(crate) fn build(
             EditAction::FlipVertical,
             tick,
         );
+        push_edit(
+            &mut menu,
+            ctx.doc,
+            t!("sel.mirror_copy_horizontal"),
+            EditAction::MirrorCopyHorizontal,
+            tick,
+        );
+        push_edit(
+            &mut menu,
+            ctx.doc,
+            t!("sel.mirror_copy_vertical"),
+            EditAction::MirrorCopyVertical,
+            tick,
+        );
         menu.separator();
         push_edit(
             &mut menu,
@@ -281,6 +303,14 @@ pub(crate) fn build(
             EditAction::GridSplit,
             tick,
         );
+        push_edit(
+            &mut menu,
+            ctx.doc,
+            t!("menu.rasterize_regions"),
+            EditAction::RasterizeRegions,
+            tick,
+        );
+        push_region_generation_menu(&mut menu, ctx.doc, ctx.grid_step);
         menu.separator();
         menu.item(MenuItem::new(
             t!("panel.tab.batch"),
@@ -378,6 +408,70 @@ pub(crate) fn build(
         );
     }
     menu
+}
+
+/// 区域对象的非破坏性网格与力度渐变预设子菜单（PR/AR 共用）。
+fn push_region_generation_menu(
+    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    doc: MenuDocIdentity,
+    grid_step: u32,
+) {
+    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+    let step = grid_step.max(1);
+    let mut region = Menu::new();
+    region.item(MenuItem::new(
+        t!("menu.region.grid_none"),
+        TimelineMenuAction::new(doc, TimelineCommand::RegionSetGrid { grid: None }),
+    ));
+    region.separator();
+    region.item(MenuItem::new(
+        t!("menu.region.grid_global"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 1.0)),
+            },
+        ),
+    ));
+    region.item(MenuItem::new(
+        t!("menu.region.grid_row"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 1.0)),
+            },
+        ),
+    ));
+    region.item(MenuItem::new(
+        t!("menu.region.grid_global_half"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 0.5)),
+            },
+        ),
+    ));
+    region.item(MenuItem::new(
+        t!("menu.region.grid_row_half"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 0.5)),
+            },
+        ),
+    ));
+    region.separator();
+    for (label, preset) in [
+        ("menu.region.velocity_fixed", RegionVelocityPreset::Fixed),
+        ("menu.region.velocity_linear", RegionVelocityPreset::Linear),
+        ("menu.region.velocity_row", RegionVelocityPreset::Row),
+    ] {
+        region.item(MenuItem::new(
+            t!(label),
+            TimelineMenuAction::new(doc, TimelineCommand::RegionSetVelocityPreset { preset }),
+        ));
+    }
+    menu.submenu(Submenu::new(t!("menu.region.group").as_ref(), region));
 }
 
 fn push_am_edit(
@@ -543,6 +637,7 @@ mod tests {
             can_new_clip: false,
             tick: 0.0,
             am_insert: None,
+            grid_step: 120,
         };
         let menu = build_am(&selected);
         let labels = menu.item_labels();

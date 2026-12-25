@@ -42,6 +42,7 @@ pub(crate) struct PrMenuCtx {
     pub(crate) gate: u32,
     pub(crate) has_selection: bool,
     pub(crate) kind: PrMenuKind,
+    pub(crate) grid_step: u32,
 }
 
 fn item_icon(action: EditAction) -> egui_material_icons::MaterialIcon {
@@ -85,6 +86,73 @@ fn note_edit(
     .icon(item_icon(action))
     .icon_rotation(action.icon_rotation())
     .enabled(target.id != 0)
+}
+
+fn push_region_generation(
+    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    doc: MenuDocIdentity,
+    grid_step: u32,
+    tick: f64,
+) {
+    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+    use yinhe_editor_core::document::mirinae_edit::RegionVelocityPreset;
+    use yinhe_types::{RegionGrid, RegionGridAlign};
+    let step = grid_step.max(1);
+    let mut region = Menu::new();
+    region.item(MenuItem::new(
+        t!("menu.region.grid_none"),
+        TimelineMenuAction::new(doc, TimelineCommand::RegionSetGrid { grid: None }),
+    ));
+    region.separator();
+    region.item(MenuItem::new(
+        t!("menu.region.grid_global"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 1.0)),
+            },
+        ),
+    ));
+    region.item(MenuItem::new(
+        t!("menu.region.grid_row"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 1.0)),
+            },
+        ),
+    ));
+    region.item(MenuItem::new(
+        t!("menu.region.grid_global_half"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 0.5)),
+            },
+        ),
+    ));
+    region.item(MenuItem::new(
+        t!("menu.region.grid_row_half"),
+        TimelineMenuAction::new(
+            doc,
+            TimelineCommand::RegionSetGrid {
+                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 0.5)),
+            },
+        ),
+    ));
+    region.separator();
+    for (label, preset) in [
+        ("menu.region.velocity_fixed", RegionVelocityPreset::Fixed),
+        ("menu.region.velocity_linear", RegionVelocityPreset::Linear),
+        ("menu.region.velocity_row", RegionVelocityPreset::Row),
+    ] {
+        region.item(MenuItem::new(
+            t!(label),
+            TimelineMenuAction::new(doc, TimelineCommand::RegionSetVelocityPreset { preset }),
+        ));
+    }
+    let _ = tick;
+    menu.submenu(Submenu::new(t!("menu.region.group").as_ref(), region));
 }
 
 fn classify_pr_target(
@@ -220,6 +288,11 @@ pub(crate) fn build_menu(
                 ("menu.length_half", EditAction::LengthHalf),
                 ("sel.flip_horizontal", EditAction::FlipHorizontal),
                 ("sel.flip_vertical", EditAction::FlipVertical),
+                (
+                    "sel.mirror_copy_horizontal",
+                    EditAction::MirrorCopyHorizontal,
+                ),
+                ("sel.mirror_copy_vertical", EditAction::MirrorCopyVertical),
             ] {
                 transform.item(selection_edit(doc, t!(label), action, tick));
             }
@@ -233,6 +306,7 @@ pub(crate) fn build_menu(
                 ("menu.fill_gaps", EditAction::FillGaps),
                 ("menu.merge_notes", EditAction::MergeNotes),
                 ("menu.grid_split", EditAction::GridSplit),
+                ("menu.rasterize_regions", EditAction::RasterizeRegions),
             ] {
                 cleanup.item(selection_edit(doc, t!(label), action, tick));
             }
@@ -240,6 +314,7 @@ pub(crate) fn build_menu(
                 t!("menu.operation.group.cleanup").as_ref(),
                 cleanup,
             ));
+            push_region_generation(&mut menu, doc, ctx.grid_step, tick);
             menu.separator();
             menu.item(MenuItem::new(
                 t!("panel.tab.batch"),
@@ -324,6 +399,7 @@ pub(crate) fn show_pr_context_menu(
     music_rect: egui::Rect,
     view: &PianoRollView,
     midi: Option<&dyn yinhe_types::NoteSource>,
+    model: Option<&yinhe_core::YinModel>,
     selected: &yinhe_core::Selection,
     sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     track_visible: &[bool],
@@ -358,8 +434,40 @@ pub(crate) fn show_pr_context_menu(
         let in_sel_rect = sel_rect.effective_rects().iter().any(|&(t0, t1, k0, k1)| {
             crate::selection::drag::music_sel_to_pixel_rect(view, t0, t1, k0, k1).contains(local)
         });
-        let has_selection = !selected.is_empty() || !sel_rect.is_empty();
-        let kind = classify_pr_target(hit.as_ref(), selected, in_sel_rect, has_selection);
+        let has_selection = selected.has_any_object() || !sel_rect.is_empty();
+        let region_hit = model.and_then(|model| {
+            super::region_objects::hit_region(
+                model,
+                view,
+                content_rect,
+                local,
+                ppq,
+                track_visible,
+                track_locked,
+                track_selected,
+            )
+        });
+        let selected_region_hit = model.is_some_and(|model| {
+            selected.has_region_members()
+                && (region_hit.is_some_and(|id| selected.region_members_contains(id))
+                    || super::region_objects::selected_region_at_point(
+                        model,
+                        selected.region_members(),
+                        view,
+                        content_rect,
+                        local,
+                        ppq,
+                        track_visible,
+                        track_locked,
+                        track_selected,
+                    )
+                    .is_some())
+        });
+        let kind = if selected_region_hit {
+            PrMenuKind::Selection
+        } else {
+            classify_pr_target(hit.as_ref(), selected, in_sel_rect, has_selection)
+        };
         let (_, cross_px) = main_cross_x_y(view, (local.x, local.y));
         let key = view.cross_px_to_key(cross_px);
         let raw_tick = if view.is_vertical() {
@@ -384,6 +492,7 @@ pub(crate) fn show_pr_context_menu(
             gate,
             has_selection,
             kind,
+            grid_step: quantize.tick_interval(ppq).max(1),
         };
         if matches!(kind, PrMenuKind::Note(_) | PrMenuKind::Selection) {
             let count = selected.explicit_member_count().map(|n| n as usize);
@@ -462,6 +571,7 @@ pub(crate) fn show_am_context_menu(
                 tick: tick.max(0.0) as u32,
                 value,
             }),
+            grid_step: quantize.tick_interval(ppq).max(1),
         };
         if hit_anchor {
             // 右键命中锚点：原 AM 菜单并入锚点编辑 popup。
@@ -510,6 +620,7 @@ mod tests {
                         screen,
                         screen,
                         &view,
+                        None,
                         None,
                         &selected,
                         &sel_rect,
@@ -655,6 +766,7 @@ mod tests {
                         screen,
                         &view,
                         None,
+                        None,
                         &selected,
                         &sel_rect,
                         &[],
@@ -770,6 +882,7 @@ mod tests {
             gate: 120,
             has_selection: true,
             kind: PrMenuKind::Background,
+            grid_step: 120,
         };
         let bg = labels(&build_menu(&base));
         assert!(

@@ -126,13 +126,44 @@ impl App {
         }
     }
 
+    /// 设置/清除选中区域的非破坏性网格参数。
+    pub(crate) fn set_selected_regions_grid(&mut self, grid: Option<yinhe_types::RegionGrid>) {
+        self.with_undo(t!("undo.region_edit").as_ref(), |doc| {
+            doc.set_selected_regions_grid(grid)
+        });
+    }
+
+    /// 应用选中区域的力度渐变预设。
+    pub(crate) fn apply_selected_regions_velocity_preset(
+        &mut self,
+        preset: yinhe_editor_core::document::mirinae_edit::RegionVelocityPreset,
+    ) {
+        self.with_undo(t!("undo.region_edit").as_ref(), |doc| {
+            doc.apply_selected_regions_velocity_preset(preset)
+        });
+    }
+
+    /// 栅格化选中 MIRINAE 区域为普通音符（混合选区保留普通音符身份）。
+    pub(crate) fn rasterize_selected_regions(&mut self) {
+        self.with_undo(t!("undo.region_rasterize").as_ref(), |doc| {
+            doc.rasterize_selected_regions()
+        });
+    }
+
+    /// 镜像复制选中对象（普通音符 + 区域）到同一外接边界内。
+    pub(crate) fn mirror_copy_selected_objects(&mut self, axis: yinhe_editor_core::FlipAxis) {
+        self.with_undo(t!("undo.mirror_copy").as_ref(), |doc| {
+            doc.duplicate_selected_objects_mirrored(axis)
+        });
+    }
+
     /// Flip selected notes horizontally (tick) or vertically (key).
     pub(crate) fn flip_selected_notes(&mut self, axis: yinhe_editor_core::FlipAxis) {
         let label = match axis {
             yinhe_editor_core::FlipAxis::Horizontal => t!("undo.flip_horizontal"),
             yinhe_editor_core::FlipAxis::Vertical => t!("undo.flip_vertical"),
         };
-        self.with_undo(label.as_ref(), |doc| doc.flip_selected_notes(axis));
+        self.with_undo(label.as_ref(), |doc| doc.flip_selected_objects(axis));
     }
 
     /// 变速：仅缩放选中音符跨度。

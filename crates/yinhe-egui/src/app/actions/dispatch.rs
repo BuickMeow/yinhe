@@ -255,6 +255,13 @@ impl App {
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
+            A::RasterizeRegions => self.rasterize_selected_regions(),
+            A::MirrorCopyHorizontal => {
+                self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Horizontal)
+            }
+            A::MirrorCopyVertical => {
+                self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Vertical)
+            }
             A::Undo | A::Redo | A::Deselect | A::OverlapRemover => {}
         }
     }
@@ -288,6 +295,13 @@ impl App {
             A::FillGaps => self.handle_selection_action(S::FillGaps, ctx),
             A::MergeNotes => self.handle_selection_action(S::MergeNotes, ctx),
             A::GridSplit => self.handle_selection_action(S::GridConfirm, ctx),
+            A::RasterizeRegions => self.rasterize_selected_regions(),
+            A::MirrorCopyHorizontal => {
+                self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Horizontal)
+            }
+            A::MirrorCopyVertical => {
+                self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Vertical)
+            }
             A::Undo | A::Redo | A::Deselect | A::OverlapRemover => {}
         }
     }
@@ -322,6 +336,9 @@ impl App {
             | A::FillGaps
             | A::MergeNotes
             | A::GridSplit
+            | A::RasterizeRegions
+            | A::MirrorCopyHorizontal
+            | A::MirrorCopyVertical
             | A::OverlapRemover => {}
         }
     }
