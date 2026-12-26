@@ -67,6 +67,49 @@ impl CullState {
         uniforms: &Uniforms,
         timestamps: Option<&QuerySet>,
     ) -> bool {
+        self.dispatch_progressive_batch_inner(
+            encoder, queue, layer, segments, uniforms, timestamps, None,
+        )
+    }
+
+    /// 同 `dispatch_progressive_batch`，但把本批 dispatch args 写入共享 staging
+    /// 缓冲的指定槽位，并在命令编码器内拷贝到 cull 的 dispatch args 缓冲。
+    /// 用于同一提交内连续编码多个不同 uniforms 的局部批次：queue.write_buffer
+    /// 的 host 写入会在 submit 前全部生效，不能直接覆盖共享参数缓冲。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dispatch_progressive_batch_staged(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        queue: &Queue,
+        layer: ProgressiveLayer,
+        segments: &[KeyChunkRange],
+        uniforms: &Uniforms,
+        timestamps: Option<&QuerySet>,
+        staging: &Buffer,
+        staging_offset: u64,
+    ) -> bool {
+        self.dispatch_progressive_batch_inner(
+            encoder,
+            queue,
+            layer,
+            segments,
+            uniforms,
+            timestamps,
+            Some((staging, staging_offset)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_progressive_batch_inner(
+        &mut self,
+        encoder: &mut CommandEncoder,
+        queue: &Queue,
+        layer: ProgressiveLayer,
+        segments: &[KeyChunkRange],
+        uniforms: &Uniforms,
+        timestamps: Option<&QuerySet>,
+        args_staging: Option<(&Buffer, u64)>,
+    ) -> bool {
         if !self.shared.use_indirect() {
             return false;
         }
@@ -177,7 +220,19 @@ impl CullState {
             info[slot + 4] = seg.c_lo;
             info[slot + 5] = seg.chunks;
         }
-        queue.write_buffer(self.shared.dispatch_args(), 0, bytemuck::cast_slice(&info));
+        let info_bytes = bytemuck::cast_slice(&info);
+        if let Some((staging, staging_offset)) = args_staging {
+            queue.write_buffer(staging, staging_offset, info_bytes);
+            encoder.copy_buffer_to_buffer(
+                staging,
+                staging_offset,
+                self.shared.dispatch_args(),
+                0,
+                info_bytes.len() as u64,
+            );
+        } else {
+            queue.write_buffer(self.shared.dispatch_args(), 0, info_bytes);
+        }
 
         let bindings = self.shared.bindings(&uniform_buffer);
         let mut bgs: Vec<(u8, BindGroup, bool)> = Vec::with_capacity(active_segments);

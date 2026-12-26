@@ -89,6 +89,18 @@ pub struct CullWorkspaceStats {
     pub last_slot_bytes: u64,
 }
 
+/// 单纹理局部矩形渐进批次（一次提交可包含多个任务共用同一目标纹理）。
+#[derive(Clone)]
+pub struct ProgressiveRectBatch {
+    pub rect: (u32, u32, u32, u32),
+    pub clear_rect: bool,
+    pub uniforms: Uniforms,
+    pub layer: ProgressiveLayer,
+    pub segments: Vec<KeyChunkRange>,
+    pub phase: ProgressivePhase,
+    pub finish: bool,
+}
+
 /// 当前 GPU 力度实例层覆盖语义：数据身份 + 真实 tick 范围。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VelocityGeometry {
@@ -136,6 +148,8 @@ pub struct InstanceRenderer {
     last_draw_entries: u32,
     /// 最近一次提交是否已启动 GPU 时间戳查询（用于上层按提交粒度反馈预算）。
     last_submit_gpu_timed: bool,
+    /// 单提交多任务局部批次的 command staging（复用扩容，不承载画布图像）。
+    progressive_staging: Option<TrackedBuffer>,
 }
 
 /// Generates a typed `upload_*_layer` method for one layer variant.
@@ -261,6 +275,7 @@ impl InstanceRenderer {
                 last_draw_calls: 0,
                 last_draw_entries: 0,
                 last_submit_gpu_timed: false,
+                progressive_staging: None,
             }
         })
     }
@@ -282,18 +297,23 @@ impl InstanceRenderer {
     ///
     /// `cached_uniforms` 继续保存调用方的逻辑 uniforms（供比较/查询），GPU
     /// buffer 则携带片元重建局部坐标所需的比例字段。
-    fn scaled_viewport_uniforms(
-        &mut self,
-        uniforms: &Uniforms,
-        width: u32,
-        height: u32,
-    ) -> Uniforms {
+    fn scaled_uniforms(uniforms: &Uniforms, width: u32, height: u32) -> Uniforms {
         let mut u = *uniforms;
         if u.width > 0.0 && u.height > 0.0 && width > 0 && height > 0 {
             // 片元坐标(物理像素) → shader 逻辑坐标：逻辑/物理。
             u.viewport_scale_x = u.width / width as f32;
             u.viewport_scale_y = u.height / height as f32;
         }
+        u
+    }
+
+    fn scaled_viewport_uniforms(
+        &mut self,
+        uniforms: &Uniforms,
+        width: u32,
+        height: u32,
+    ) -> Uniforms {
+        let u = Self::scaled_uniforms(uniforms, width, height);
         self.queue
             .write_buffer(&self.render.uniform_buffer, 0, bytemuck::bytes_of(&u));
         self.upload_stats.uniform_bytes += bytemuck::bytes_of(&u).len() as u64;
@@ -1370,6 +1390,48 @@ impl InstanceRenderer {
         true
     }
 
+    /// 单提交多任务批次：只在整笔提交开始写一次时间戳起点，避免多 pass 重写
+    /// 同一 query 槽位；compute 时间槽保持 0，由读回侧按 render 窗口计总耗时。
+    fn encode_timing_begin(
+        &self,
+        encoder: &mut CommandEncoder,
+        target: &TextureView,
+        qs: &QuerySet,
+    ) {
+        let Some(timer) = self.gpu_timer.as_ref() else {
+            return;
+        };
+        if timer.supports_inside_encoders() {
+            encoder.write_timestamp(qs, TS_RENDER_BEGIN);
+        } else {
+            let begin_ts = RenderPassTimestampWrites {
+                query_set: qs,
+                beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+                end_of_pass_write_index: None,
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("gpu_ts_begin_marker"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: Some(begin_ts),
+                ..Default::default()
+            });
+            pass.set_viewport(0.0, 0.0, 1.0, 1.0, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, 1, 1);
+            pass.set_pipeline(&self.render.timestamp_pipeline);
+            pass.set_bind_group(0, &self.render.bind_group, &[]);
+            pass.draw(0..6, 0..1);
+        }
+    }
+
     /// 编码整帧/批次收尾时间戳并 resolve 到 readback 缓冲。
     fn encode_timing_end(&self, encoder: &mut CommandEncoder, target: &TextureView, qs: &QuerySet) {
         let Some(timer) = self.gpu_timer.as_ref() else {
@@ -1749,6 +1811,221 @@ impl InstanceRenderer {
         self.last_draw_entries = entries;
         self.cached_uniforms = None;
         self.upload_uniforms(restore);
+        true
+    }
+
+    /// 在一次 GPU 提交内顺序执行多个局部矩形渐进批次（同一目标纹理）。
+    ///
+    /// 每个任务可带不同渲染 uniforms 与局部矩形：任务 uniforms/dispatch args 先
+    /// 写入持久 staging，再在编码器内按任务顺序 copy 到共享 binding 缓冲，
+    /// 确保 GPU 实际执行每个 compute/render pass 时读到各自参数。Workspace
+    /// 缓冲在同一编码器内按 pass 顺序复用（命令顺序 + 自动 barrier 保证读写
+    /// 隔离）。整笔只做一次 queue.submit / in-flight 跟踪。
+    pub fn render_progressive_rect_batches(
+        &mut self,
+        target: &TextureView,
+        viewport: (u32, u32),
+        restore_uniforms: &Uniforms,
+        batches: &[ProgressiveRectBatch],
+    ) -> bool {
+        if batches.is_empty() {
+            return true;
+        }
+        if batches.len() == 1 {
+            let b = &batches[0];
+            return self.render_progressive_rect_batch_phase(
+                target,
+                viewport,
+                b.rect,
+                b.clear_rect,
+                &b.uniforms,
+                restore_uniforms,
+                b.layer,
+                &b.segments,
+                b.phase,
+                b.finish,
+            );
+        }
+        if viewport.0 == 0 || viewport.1 == 0 {
+            return false;
+        }
+        let has_ghost_layer = self
+            .layers
+            .iter()
+            .rfind(|l| l.kind() == LayerKind::Note)
+            .is_some();
+        let active: Vec<usize> = batches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.rect.2 > 0
+                    && b.rect.3 > 0
+                    && (b.clear_rect || !b.segments.is_empty() || (b.finish && has_ghost_layer))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if active.is_empty() {
+            return true;
+        }
+        if !self.cull.use_indirect() {
+            return false;
+        }
+        let any_work = active.iter().any(|&i| !batches[i].segments.is_empty());
+        let work_tasks = active
+            .iter()
+            .filter(|&&i| !batches[i].segments.is_empty())
+            .count();
+        let total_chunks: u64 = active
+            .iter()
+            .flat_map(|&i| batches[i].segments.iter())
+            .map(|s| u64::from(s.chunks))
+            .sum();
+        let uniform_size = std::mem::size_of::<Uniforms>() as u64;
+        let uniform_stride = uniform_size.div_ceil(256) * 256;
+        let args_stride = (KEY_COUNT * 64 * 4) as u64;
+        let needed = active.len() as u64 * uniform_stride + work_tasks as u64 * args_stride;
+        if self
+            .progressive_staging
+            .as_ref()
+            .is_none_or(|buf| buf.size() < needed)
+        {
+            let cap = needed.next_power_of_two().max(64 * 1024);
+            self.progressive_staging = Some(TrackedBuffer::new(
+                &self.device,
+                &BufferDescriptor {
+                    label: Some("progressive_rect_batch_staging"),
+                    size: cap,
+                    usage: BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            ));
+        }
+        let Some(staging) = self
+            .progressive_staging
+            .as_ref()
+            .map(|buf| buf.inner().clone())
+        else {
+            return false;
+        };
+        let uniform_buffer = self.render.uniform_buffer.inner().clone();
+        let query = if total_chunks > 0 {
+            self.gpu_timer
+                .as_mut()
+                .and_then(|timer| timer.start(total_chunks))
+        } else {
+            None
+        };
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("progressive_rect_batch_multi"),
+            });
+        if let Some(qs) = query.as_ref() {
+            self.encode_timing_begin(&mut enc, target, qs);
+        }
+        let mut calls = 0u32;
+        let mut entries = 0u32;
+        let mut uniform_offset = 0u64;
+        let mut args_offset = active.len() as u64 * uniform_stride;
+        for &index in &active {
+            let b = &batches[index];
+            let scaled = Self::scaled_uniforms(&b.uniforms, viewport.0, viewport.1);
+            self.queue
+                .write_buffer(&staging, uniform_offset, bytemuck::bytes_of(&scaled));
+            enc.copy_buffer_to_buffer(&staging, uniform_offset, &uniform_buffer, 0, uniform_size);
+            self.upload_stats.uniform_bytes += uniform_size;
+            self.upload_stats.uniform_calls += 1;
+            uniform_offset += uniform_stride;
+            let has_work = !b.segments.is_empty();
+            if has_work {
+                let dispatched = self.cull.dispatch_progressive_batch_staged(
+                    &mut enc,
+                    &self.queue,
+                    b.layer,
+                    &b.segments,
+                    &scaled,
+                    None,
+                    &staging,
+                    args_offset,
+                );
+                if !dispatched {
+                    if query.is_some()
+                        && let Some(timer) = self.gpu_timer.as_mut()
+                    {
+                        timer.cancel_recording();
+                    }
+                    self.last_submit_gpu_timed = false;
+                    self.cached_uniforms = None;
+                    self.upload_uniforms(*restore_uniforms);
+                    return false;
+                }
+                args_offset += args_stride;
+                self.upload_stats.args_bytes += args_stride;
+                self.upload_stats.args_calls += 1;
+            }
+            let mut pass = crate::util::begin_pianoroll_pass_rect_load_ts(
+                &mut enc,
+                target,
+                &self.render.clear_pipeline,
+                &self.render.bind_group,
+                viewport,
+                b.rect,
+                None,
+            );
+            if b.clear_rect {
+                pass.draw(0..6, 0..1);
+            }
+            if has_work {
+                let (c, e) = self.cull.draw_progressive_batch_indirect(
+                    &mut pass,
+                    &self.render.note_pipeline,
+                    &self.render.bind_group,
+                    &self.render.index_buffer,
+                    b.layer,
+                    &b.segments,
+                    b.phase,
+                );
+                calls += c;
+                entries += e;
+            }
+            if b.finish
+                && has_ghost_layer
+                && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
+            {
+                pass.set_pipeline(&self.render.note_direct_pipeline);
+                pass.set_bind_group(0, &self.render.bind_group, &[]);
+                let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                calls += n;
+                entries += n;
+            }
+            drop(pass);
+            if b.finish {
+                self.last_lod_block = match b.layer {
+                    ProgressiveLayer::Raw => None,
+                    ProgressiveLayer::Summary(level) => {
+                        crate::pianoroll::SUMMARY_BLOCK_TICKS.get(level).copied()
+                    }
+                };
+            }
+        }
+        if let Some(qs) = query.as_ref() {
+            self.encode_timing_end(&mut enc, target, qs);
+            self.mark_gpu_timing_encoded();
+            self.last_submit_gpu_timed = true;
+        } else {
+            self.last_submit_gpu_timed = false;
+        }
+        self.queue.submit([enc.finish()]);
+        if query.is_some() {
+            self.notify_submitted();
+        }
+        if any_work {
+            self.cull.workspace().frame_submitted(&self.queue);
+        }
+        self.last_draw_calls = calls;
+        self.last_draw_entries = entries;
+        self.cached_uniforms = None;
+        self.upload_uniforms(*restore_uniforms);
         true
     }
 
