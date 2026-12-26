@@ -326,6 +326,7 @@ impl TexturePlacement {
     /// 旧纹理的有效音乐内容区与当前视口有效内容区是否仍有重叠。
     /// 无重叠意味着旧画面已完全失去有效覆盖，继续复用只会整片 Clamp，
     /// 必须立即推进新画面；有重叠时允许移动期间临时重投影旧画面。
+    #[cfg(test)]
     pub(crate) fn has_valid_overlap(&self) -> bool {
         if self.size_x <= 0.0
             || self.size_y <= 0.0
