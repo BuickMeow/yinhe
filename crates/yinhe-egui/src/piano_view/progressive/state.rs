@@ -123,8 +123,12 @@ impl ProgressiveState {
         let current_view = ViewParams::from_uniforms(&ctx.uniforms);
         if let Some(d) = &self.detail
             && (!d.scene.view.transform_compatible(&current_view)
+                || !d.scene.view.same_projection_scale(&current_view)
                 || !tick_spans_overlap(&d.uniforms, &ctx.uniforms))
         {
+            // Latest Request Wins：缩放/布局变化后旧锚定任务不可能再产出当前
+            // 视口的精确像素，立即丢弃未提交的旧工作；已提交的一批仍由
+            // in_flight 正常完成，不再排队等待旧全曲扫描。
             self.detail = None;
         }
         if self.horizontal.as_ref().is_some_and(|c| {
@@ -197,6 +201,9 @@ impl ProgressiveState {
             if self.full_render_fits(work.total_chunks) {
                 return self.draw_full_to_front(renderer, ctx, true, level);
             }
+            if self.view_changed {
+                return false;
+            }
             return self.start_detail(
                 renderer,
                 ctx,
@@ -230,6 +237,11 @@ impl ProgressiveState {
             .is_some_and(|f| f.data_sig == ctx.data_sig && f.content_sig != ctx.content_sig);
         if style_only {
             return self.draw_full_to_front(renderer, ctx, false, 0);
+        }
+        if self.view_changed {
+            // 视图仍在变化且整帧超预算：先保留旧纹理预览，停稳后再启动最新
+            // 视口的渐近补全，避免逐帧清空重启造成饥饿。
+            return false;
         }
         self.start_detail(
             renderer,

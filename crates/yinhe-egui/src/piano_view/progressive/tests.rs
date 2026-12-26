@@ -1940,5 +1940,6 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
     drop(pump);
 }
 
+mod latest_request;
 mod low_load;
 mod zoom_scheduling;

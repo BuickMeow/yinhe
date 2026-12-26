@@ -440,6 +440,15 @@ impl ViewParams {
 
     /// 平移/缩放旧纹理只在这组布局身份不变时才线性成立；音高布局折叠、横竖切换
     /// 会改变行/轴的对应关系，必须重新渲染而不是硬套旧纹理。
+    /// 最新视口是否保持同一投影比例/音高布局。纯平移允许继续锚定任务，
+    /// 任何缩放（时间轴 ppu、行高或键盘宽度）都意味着旧渐进画面已不能满足
+    /// 当前请求的精确像素，应让最新视口优先。
+    pub(crate) fn same_projection_scale(&self, o: &Self) -> bool {
+        self.pixels_per_tick.to_bits() == o.pixels_per_tick.to_bits()
+            && self.key_height.to_bits() == o.key_height.to_bits()
+            && self.keyboard_width.to_bits() == o.keyboard_width.to_bits()
+    }
+
     pub(crate) fn transform_compatible(&self, o: &Self) -> bool {
         let pitch_ok = if self.mode == 1 {
             self.key_height.is_finite()
