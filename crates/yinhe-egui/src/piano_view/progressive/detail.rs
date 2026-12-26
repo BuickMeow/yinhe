@@ -13,6 +13,7 @@ impl ProgressiveState {
     ) -> FrameOutput {
         let (width, height) = req.render_ctx.actual_size();
         self.horizontal = None;
+        self.horizontal_zoom = None;
         let target = req.render_ctx.preview_view().clone();
         let ok = if force_summary {
             req.renderer
@@ -108,6 +109,7 @@ impl ProgressiveState {
             uv_max,
         });
         self.horizontal = None;
+        self.horizontal_zoom = None;
         self.detail = Some(DetailFill {
             content_sig: req.content_sig,
             data_sig: req.data_sig,

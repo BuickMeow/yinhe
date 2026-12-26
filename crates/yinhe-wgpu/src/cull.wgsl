@@ -64,8 +64,8 @@ struct Uniforms {
     unfilled_factor: f32,
     viewport_scale_x: f32,
     viewport_scale_y: f32,
-    reserved0: u32,
-    reserved1: u32,
+    cull_clip_min_x: f32,
+    cull_clip_max_x: f32,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 };
@@ -222,6 +222,11 @@ fn main(
                 if u.mode == 1u {
                     let note_w = max(f32(end_tick - start_tick) * ppu, 2.0);
                     x_visible = pixel_x + note_w > u.keyboard_width && pixel_x < u.width;
+                    if u.cull_clip_max_x > u.cull_clip_min_x {
+                        x_visible = x_visible
+                            && pixel_x + note_w > u.cull_clip_min_x
+                            && pixel_x < u.cull_clip_max_x;
+                    }
                 }
 
                 if x_visible {

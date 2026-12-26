@@ -86,8 +86,8 @@ struct Uniforms {
     unfilled_factor: f32, // PR 力度未填充背景亮度系数（1=与音符本色相同）
     viewport_scale_x: f32, // 物理像素 / 逻辑像素，供片元精确重建局部坐标
     viewport_scale_y: f32,
-    reserved0: u32,
-    reserved1: u32,
+    cull_clip_min_x: f32,
+    cull_clip_max_x: f32,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 }

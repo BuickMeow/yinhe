@@ -15,9 +15,12 @@ impl ProgressiveState {
         self.front = None;
         self.detail = None;
         self.horizontal = None;
+        self.horizontal_zoom = None;
         self.in_flight = None;
         self.prev_scene = None;
         self.front_changed_at = None;
+        self.horizontal_zoom = None;
+        self.last_frame_had_pending = false;
     }
 
     /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
@@ -40,6 +43,11 @@ impl ProgressiveState {
             self.gpu_ms_per_chunk,
         );
         self.finish_in_flight(frame_gap);
+        if self.last_frame_had_pending && self.in_flight.is_none() {
+            let gap_ms = frame_gap.map(|g| g.as_secs_f64() * 1000.0).unwrap_or(0.0);
+            self.perf_idle_with_pending_ms += gap_ms;
+            self.diag_idle_with_pending_ms += gap_ms;
+        }
 
         if !req.renderer.supports_progressive_batches() {
             self.invalidate_texture();
@@ -55,6 +63,7 @@ impl ProgressiveState {
             self.front = None;
             self.detail = None;
             self.horizontal = None;
+            self.horizontal_zoom = None;
             self.prev_scene = None;
             self.front_changed_at = None;
         }
@@ -189,16 +198,57 @@ impl ProgressiveState {
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
-        let is_horizontal = matches!(paint, PaintPlan::Horizontal(_));
-        if let PaintPlan::Preview(_) | PaintPlan::Horizontal(_) = paint
+        let is_horizontal = matches!(
+            paint,
+            PaintPlan::Horizontal(_) | PaintPlan::HorizontalPieces(_)
+        );
+        if let PaintPlan::Horizontal(display) = &paint {
+            let (left, right, ratio) = display.clamp_metrics();
+            self.perf_clamp_left_px = self.perf_clamp_left_px.max(left);
+            self.perf_clamp_right_px = self.perf_clamp_right_px.max(right);
+            self.perf_clamp_ratio = self.perf_clamp_ratio.max(ratio);
+            self.diag_clamp_left_px = self.diag_clamp_left_px.max(left);
+            self.diag_clamp_right_px = self.diag_clamp_right_px.max(right);
+            self.diag_clamp_ratio = self.diag_clamp_ratio.max(ratio);
+        }
+        let mut mask = 0u32;
+        if self.front.is_some() {
+            mask |= 1;
+        }
+        if self.detail.is_some() {
+            mask |= 2;
+        }
+        if self.horizontal.is_some() {
+            mask |= 4;
+        }
+        if self.horizontal_zoom.is_some() {
+            mask |= 8;
+        }
+        if self.in_flight.is_some() {
+            mask |= 16;
+        }
+        self.perf_active_canvas_mask = mask;
+        if let Some(at) = self.front_changed_at {
+            let age = Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
+            let age = if age.is_finite() { age as f32 } else { 0.0 };
+            self.perf_content_age_ms = age;
+            self.perf_content_age_ms_max = self.perf_content_age_ms_max.max(age);
+            self.diag_content_age_ms_max = self.diag_content_age_ms_max.max(age);
+        }
+        self.last_frame_had_pending = self.detail.is_some()
+            || self.horizontal.as_ref().is_some_and(|c| c.has_pending())
+            || self.horizontal_zoom.is_some();
+        if let PaintPlan::Preview(_) | PaintPlan::Horizontal(_) | PaintPlan::HorizontalPieces(_) =
+            paint
             && let Some(front) = self.front
         {
             let scene_exact = self
                 .prev_scene
                 .is_some_and(|scene| front.scene.eq_bits(&scene));
             let content_exact = front.content_sig == self.last_content_sig;
-            let horizontal_partial =
-                is_horizontal && self.horizontal.as_ref().is_some_and(|c| c.has_pending());
+            let horizontal_partial = is_horizontal
+                && (self.horizontal_zoom.is_some()
+                    || self.horizontal.as_ref().is_some_and(|c| c.has_pending()));
             let partial = self.detail.is_some()
                 || horizontal_partial
                 || front.quality == RenderedQuality::Partial
@@ -217,7 +267,18 @@ impl ProgressiveState {
     }
 
     pub(super) fn budget_chunks(&self) -> u64 {
-        self.budget.budget_chunks().min(self.shared_chunk_cap)
+        let adaptive = self.budget.budget_chunks().min(self.shared_chunk_cap);
+        match self.forced_budget_chunks {
+            Some(forced) => forced.max(1),
+            None => adaptive,
+        }
+    }
+
+    /// 基准/回归测试可显式锁定每帧 chunk 预算，避免自适应增长掩盖分批行为。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn force_chunk_budget(&mut self, chunks: u64) {
+        self.forced_budget_chunks = Some(chunks.max(1));
+        self.gpu_ms_per_chunk = 0.0;
     }
 
     /// 整帧绘制是否适合本帧时间片：有实测每 chunk 耗时后直接预测整帧 GPU

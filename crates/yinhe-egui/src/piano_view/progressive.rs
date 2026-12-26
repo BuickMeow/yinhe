@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+use eframe::egui;
+
 use yinhe_wgpu::{SUMMARY_BLOCK_TICKS, Uniforms};
 
 use crate::render_context::RenderContext;
@@ -19,6 +21,7 @@ mod detail;
 mod diag;
 mod feedback;
 mod horizontal;
+mod horizontal_zoom;
 mod placement;
 mod state;
 
@@ -33,7 +36,7 @@ pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, textu
 ///
 /// 所有有效预览纹理统一走 `Preview(TexturePlacement)` 合成：后台任务只生产
 /// 音符纹理，覆盖层每帧独立计算视口变换并执行边缘钳制，不依赖任务进度。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PaintPlan {
     /// 沿用旧路径：由覆盖层调用 `RenderContext::paint` 同步绘制并显示。
     LegacyDraw,
@@ -41,6 +44,8 @@ pub(crate) enum PaintPlan {
     Preview(TexturePlacement),
     /// 横向纯平移：单纹理循环寻址合成，只补画新增列。
     Horizontal(horizontal::HorizontalDisplay),
+    /// 横向缩放/过渡：按音高带混合旧画面拉伸与新画面（归一化目标/UV 片段）。
+    HorizontalPieces(Vec<(egui::Rect, egui::Rect)>),
     /// 没有有效内容（切换文档/数据失效且 GPU 仍忙）：本帧不画旧内容。
     Blank,
 }
@@ -168,6 +173,23 @@ pub(crate) struct ProgressivePerfSnapshot {
     /// 基于每 chunk 实测耗时预测的完整绘制耗时。
     pub estimated_gpu_ms_sum: f64,
     pub estimated_gpu_count: u64,
+    /// GPU 空闲但仍有待更新内容的累计/最近耗时（ms）。
+    pub idle_with_pending_ms: f64,
+    /// 因预算/中心覆盖策略主动推迟提交的次数（清理后应恒为 0）。
+    pub deferred_by_budget: u64,
+    pub deferred_by_center: u64,
+    /// 横向循环合成左右 Clamp 的最大像素宽度与占比。
+    pub clamp_left_px: f32,
+    pub clamp_right_px: f32,
+    pub clamp_ratio: f32,
+    /// 当前/最大旧画面年龄（ms）。
+    pub content_age_ms: f32,
+    pub content_age_ms_max: f32,
+    /// 活跃画布/阶段掩码：front/detail/pan/zoom/in_flight。
+    pub active_canvas_mask: u32,
+    /// 最近一次 GPU 提交间隔与窗口均值（ms）。
+    pub gpu_submit_interval_ms: f32,
+    pub gpu_submit_interval_avg_ms: f32,
 }
 
 /// 渐进式 GPU Cull 调度器（随 PR 渲染宿主常驻）。
@@ -175,6 +197,7 @@ pub(crate) struct ProgressiveState {
     front: Option<FrontInfo>,
     detail: Option<DetailFill>,
     horizontal: Option<horizontal::HorizontalCanvas>,
+    horizontal_zoom: Option<horizontal_zoom::HorizontalZoom>,
     in_flight: Option<InFlight>,
     budget: BudgetController,
     target_generation: u64,
@@ -190,6 +213,8 @@ pub(crate) struct ProgressiveState {
     timed_fallbacks: Vec<TimedFallback>,
     /// 共享预算裁剪后的本帧 chunk 上限与最近真实每 chunk 耗时（ms）。
     shared_chunk_cap: u64,
+    /// 基准/测试显式锁定的 chunk 预算（None = 使用自适应预算）。
+    forced_budget_chunks: Option<u64>,
     gpu_ms_per_chunk: f64,
     diag_full_redraws: u32,
     diag_gpu_idle_ms_sum: f64,
@@ -244,6 +269,25 @@ pub(crate) struct ProgressiveState {
     diag_last_observed_ms: f64,
     diag_last_gpu_ms: Option<f64>,
     diag_last_waited: u32,
+    // 新增诊断窗口
+    perf_idle_with_pending_ms: f64,
+    diag_idle_with_pending_ms: f64,
+    perf_clamp_left_px: f32,
+    perf_clamp_right_px: f32,
+    perf_clamp_ratio: f32,
+    diag_clamp_left_px: f32,
+    diag_clamp_right_px: f32,
+    diag_clamp_ratio: f32,
+    perf_content_age_ms: f32,
+    perf_content_age_ms_max: f32,
+    diag_content_age_ms_max: f32,
+    perf_active_canvas_mask: u32,
+    perf_gpu_submit_interval_ms: f32,
+    perf_gpu_submit_interval_sum: f64,
+    perf_gpu_submit_interval_count: u64,
+    diag_gpu_submit_interval_ms: f32,
+    last_submit_at: Option<Instant>,
+    last_frame_had_pending: bool,
 }
 
 impl Default for ProgressiveState {
@@ -252,6 +296,7 @@ impl Default for ProgressiveState {
             front: None,
             detail: None,
             horizontal: None,
+            horizontal_zoom: None,
             in_flight: None,
             budget: BudgetController::default(),
             target_generation: 0,
@@ -262,6 +307,7 @@ impl Default for ProgressiveState {
             gpu_timing_supported: false,
             timed_fallbacks: Vec::new(),
             shared_chunk_cap: u64::MAX,
+            forced_budget_chunks: None,
             gpu_ms_per_chunk: 0.0,
             diag_full_redraws: 0,
             diag_gpu_idle_ms_sum: 0.0,
@@ -311,6 +357,24 @@ impl Default for ProgressiveState {
             diag_last_observed_ms: 0.0,
             diag_last_gpu_ms: None,
             diag_last_waited: 0,
+            perf_idle_with_pending_ms: 0.0,
+            diag_idle_with_pending_ms: 0.0,
+            perf_clamp_left_px: 0.0,
+            perf_clamp_right_px: 0.0,
+            perf_clamp_ratio: 0.0,
+            diag_clamp_left_px: 0.0,
+            diag_clamp_right_px: 0.0,
+            diag_clamp_ratio: 0.0,
+            perf_content_age_ms: 0.0,
+            perf_content_age_ms_max: 0.0,
+            diag_content_age_ms_max: 0.0,
+            perf_active_canvas_mask: 0,
+            perf_gpu_submit_interval_ms: 0.0,
+            perf_gpu_submit_interval_sum: 0.0,
+            perf_gpu_submit_interval_count: 0,
+            diag_gpu_submit_interval_ms: 0.0,
+            last_submit_at: None,
+            last_frame_had_pending: false,
         }
     }
 }
@@ -391,6 +455,22 @@ impl ProgressiveState {
             full_gpu_ms_max: q(1.0),
             estimated_gpu_ms_sum: self.perf_estimated_gpu_ms_sum,
             estimated_gpu_count: self.perf_estimated_gpu_count,
+            idle_with_pending_ms: self.perf_idle_with_pending_ms,
+            deferred_by_budget: 0,
+            deferred_by_center: 0,
+            clamp_left_px: self.perf_clamp_left_px,
+            clamp_right_px: self.perf_clamp_right_px,
+            clamp_ratio: self.perf_clamp_ratio,
+            content_age_ms: self.perf_content_age_ms,
+            content_age_ms_max: self.perf_content_age_ms_max,
+            active_canvas_mask: self.perf_active_canvas_mask,
+            gpu_submit_interval_ms: self.perf_gpu_submit_interval_ms,
+            gpu_submit_interval_avg_ms: if self.perf_gpu_submit_interval_count > 0 {
+                (self.perf_gpu_submit_interval_sum / self.perf_gpu_submit_interval_count as f64)
+                    as f32
+            } else {
+                0.0
+            },
         }
     }
 
@@ -434,6 +514,24 @@ impl ProgressiveState {
         self.diag_frames = 0;
         self.diag_budget_sum = 0.0;
         self.diag_budget_min = f64::INFINITY;
+        self.perf_idle_with_pending_ms = 0.0;
+        self.diag_idle_with_pending_ms = 0.0;
+        self.perf_clamp_left_px = 0.0;
+        self.perf_clamp_right_px = 0.0;
+        self.perf_clamp_ratio = 0.0;
+        self.diag_clamp_left_px = 0.0;
+        self.diag_clamp_right_px = 0.0;
+        self.diag_clamp_ratio = 0.0;
+        self.perf_content_age_ms = 0.0;
+        self.perf_content_age_ms_max = 0.0;
+        self.diag_content_age_ms_max = 0.0;
+        self.perf_active_canvas_mask = 0;
+        self.perf_gpu_submit_interval_ms = 0.0;
+        self.perf_gpu_submit_interval_sum = 0.0;
+        self.perf_gpu_submit_interval_count = 0;
+        self.diag_gpu_submit_interval_ms = 0.0;
+        self.last_submit_at = None;
+        self.last_frame_had_pending = false;
         self.front_changed_at = Some(Instant::now());
     }
 

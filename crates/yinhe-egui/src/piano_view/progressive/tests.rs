@@ -580,6 +580,91 @@ fn sample_horizontal_display(
     (out, uncovered)
 }
 
+/// 按归一化片段（相对整个内容区/视口）nearest 采样到物理像素。
+fn sample_normalized_pieces(
+    pieces: &[(egui::Rect, egui::Rect)],
+    uniforms: &Uniforms,
+    viewport: (u32, u32),
+    texture_pixels: &[[u8; 4]],
+) -> (Vec<[u8; 4]>, usize) {
+    let sx = f64::from(viewport.0) / f64::from(uniforms.width);
+    let px0 = (f64::from(uniforms.keyboard_width) * sx).ceil() as u32;
+    let mut out = vec![[0u8; 4]; (viewport.0 * viewport.1) as usize];
+    let mut uncovered = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let fx = (px as f32 + 0.5) / viewport.0 as f32;
+            let fy = (py as f32 + 0.5) / viewport.1 as f32;
+            let point = egui::pos2(fx, fy);
+            let mut found = false;
+            for (dest, uv) in pieces {
+                if dest.contains(point) {
+                    let f = (point.x - dest.min.x) / dest.width();
+                    let g = (point.y - dest.min.y) / dest.height();
+                    let u = uv.min.x + f * uv.width();
+                    let v = uv.min.y + g * uv.height();
+                    let rx = ((u * viewport.0 as f32).floor() as i64)
+                        .clamp(0, i64::from(viewport.0) - 1) as u32;
+                    let ry = ((v * viewport.1 as f32).floor() as i64)
+                        .clamp(0, i64::from(viewport.1) - 1) as u32;
+                    out[(py * viewport.0 + px) as usize] =
+                        texture_pixels[(ry * viewport.0 + rx) as usize];
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                uncovered += 1;
+            }
+        }
+    }
+    (out, uncovered)
+}
+
+fn physical_keyboard_px(base: &Uniforms, viewport: (u32, u32)) -> i64 {
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    (f64::from(base.keyboard_width) * sx).round() as i64
+}
+
+/// 两个覆盖区规范区间的交集对应的物理纹理列（必须保持原像素不变）。
+fn overlap_physical_columns(
+    old_covered: i64,
+    new_covered: i64,
+    content_len: i64,
+    kb_phys: i64,
+    texture_w: u32,
+) -> Vec<u32> {
+    let lo = old_covered.max(new_covered);
+    let hi = (old_covered + content_len).min(new_covered + content_len);
+    let mut out = Vec::new();
+    let p = i64::from(texture_w);
+    for c in lo..hi {
+        out.push((c + kb_phys).rem_euclid(p) as u32);
+    }
+    out
+}
+
+fn assert_columns_unchanged(
+    before: &[[u8; 4]],
+    after: &[[u8; 4]],
+    columns: &[u32],
+    viewport: (u32, u32),
+    context: &str,
+) {
+    let w = viewport.0 as usize;
+    let h = viewport.1 as usize;
+    for &col in columns {
+        let x = col as usize;
+        for y in 0..h {
+            let idx = y * w + x;
+            assert_eq!(
+                before[idx], after[idx],
+                "{context}: 重叠物理列 {col} 行 {y} 被改写"
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn drain_horizontal(
     state: &mut ProgressiveState,
@@ -1112,7 +1197,7 @@ fn horizontal_pan_matches_full_render_pixel_exact() {
     let queue = wgpu_state.queue.clone();
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
-    state.budget.set_chunk_budget(2);
+    state.force_chunk_budget(2);
 
     let first = run_progressive_frame_sig(
         &mut state,
@@ -1179,4 +1264,606 @@ fn horizontal_pan_matches_full_render_pixel_exact() {
             "step={step_px}px: 横向补画合成与完整绘制存在 {mismatches}/{compared} 像素差"
         );
     }
+}
+
+/// 横向缩放（仅 ppu 变化）：旧画面拉伸显示，按音高带逐步替换，最终 0 像素差。
+#[test]
+fn horizontal_zoom_replaces_pitch_bands_and_matches_full_render() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut budget = SharedFrameBudget::default();
+    let mut state = ProgressiveState::default();
+    let _ = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        9,
+        9,
+        true,
+    );
+    assert!(state.horizontal.is_some(), "完整帧后应处于横向单纹理状态");
+
+    let mut zoomed = base;
+    zoomed.pixels_per_tick = 3.0;
+    budget.begin_frame();
+    let mut saw_pieces = false;
+    let mut done = false;
+    for frame in 0..500 {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let out = run_progressive_frame_sig(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &zoomed,
+            viewport,
+            9,
+            9,
+            true,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        match &out.paint {
+            PaintPlan::HorizontalPieces(pieces) => {
+                saw_pieces = true;
+                let pixels = read_rgba(
+                    &device,
+                    &queue,
+                    render_ctx.front_texture(),
+                    viewport.0,
+                    viewport.1,
+                );
+                let (shown, uncovered) =
+                    sample_normalized_pieces(pieces, &zoomed, viewport, &pixels);
+                assert_eq!(uncovered, 0, "缩放过渡第 {frame} 帧内容区不得出现空洞");
+                assert!(
+                    shown.iter().any(|px| px[3] > 0),
+                    "缩放过渡第 {frame} 帧必须显示旧画面拉伸或已替换新画面"
+                );
+                if let Some(bands) = state.horizontal_zoom_test_bands() {
+                    assert!(bands.iter().any(|b| !b.2) || state.in_flight.is_some());
+                }
+            }
+            PaintPlan::Horizontal(_) => {
+                if state.horizontal_zoom_test_bands().is_none() && state.in_flight.is_none() {
+                    done = true;
+                    break;
+                }
+            }
+            other => panic!("缩放过渡帧不应回退整帧重绘: {other:?}"),
+        }
+    }
+    assert!(saw_pieces, "缩放应先以混合片段过渡，而不是直接整帧替换");
+    assert!(done, "缩放音高带应在有限帧内全部替换完成");
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let tex = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &zoomed);
+    let sx = f64::from(viewport.0) / f64::from(zoomed.width);
+    let px0 = (f64::from(zoomed.keyboard_width) * sx).ceil() as u32;
+    let mut mismatches = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let idx = (py * viewport.0 + px) as usize;
+            if tex[idx] != reference[idx] {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "缩放完成后内容区应与完整绘制逐像素一致");
+    let perf = state.perf_snapshot();
+    assert_eq!(perf.deferred_by_budget, 0);
+    assert_eq!(perf.deferred_by_center, 0);
+    assert!(perf.active_canvas_mask & 4 != 0);
+    assert!(perf.idle_with_pending_ms >= 0.0);
+    assert!(perf.content_age_ms >= 0.0);
+}
+
+/// 强制预算 1/4/16 chunks、1/8/32px 左右移动：重叠物理像素保持、最终逐像素一致。
+#[test]
+fn horizontal_pan_budgets_preserve_overlap_and_match_full_render() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let kb_phys = physical_keyboard_px(&base, viewport);
+    let texture_w = viewport.0;
+    let content_len = i64::from(texture_w) - kb_phys;
+    let px0 = kb_phys as u32;
+
+    for budget_chunks in [1u64, 4, 16] {
+        let mut state = ProgressiveState::default();
+        let mut budget = SharedFrameBudget::default();
+        let _ = run_progressive_frame_sig(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            13,
+            13,
+            true,
+        );
+        assert!(state.horizontal.is_some(), "初始完整帧应建立横向状态");
+        state.force_chunk_budget(budget_chunks);
+        let mut u = base;
+        for (step_idx, step_px) in [1.0f64, 8.0, 32.0, -32.0, -8.0, -1.0]
+            .into_iter()
+            .enumerate()
+        {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let before_covered = state.horizontal_test_status().expect("横向状态").0;
+            let before = read_rgba(
+                &device,
+                &queue,
+                render_ctx.front_texture(),
+                viewport.0,
+                viewport.1,
+            );
+            u.scroll_x += (step_px / sx) as f32;
+            let out = drain_horizontal(
+                &mut state,
+                &mut renderer,
+                &mut render_ctx,
+                &mut budget,
+                &device,
+                &u,
+                viewport,
+                13,
+                13,
+                true,
+            );
+            assert!(matches!(
+                out.paint,
+                PaintPlan::Horizontal(_) | PaintPlan::HorizontalPieces(_)
+            ));
+            let after_covered = state.horizontal_test_status().expect("横向状态").0;
+            let after = read_rgba(
+                &device,
+                &queue,
+                render_ctx.front_texture(),
+                viewport.0,
+                viewport.1,
+            );
+            let cols = overlap_physical_columns(
+                before_covered,
+                after_covered,
+                content_len,
+                kb_phys,
+                texture_w,
+            );
+            assert!(!cols.is_empty(), "小幅移动应保留重叠覆盖区");
+            assert_columns_unchanged(
+                &before,
+                &after,
+                &cols,
+                viewport,
+                &format!("budget={budget_chunks} step#{step_idx} {step_px}px"),
+            );
+            let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &u);
+            let (sampled, uncovered) = match out.paint {
+                PaintPlan::Horizontal(display) => {
+                    sample_horizontal_display(&display, &u, viewport, &after)
+                }
+                PaintPlan::HorizontalPieces(pieces) => {
+                    sample_normalized_pieces(&pieces, &u, viewport, &after)
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(uncovered, 0);
+            let mut mismatches = 0usize;
+            for py in 0..viewport.1 {
+                for px in px0..viewport.0 {
+                    let idx = (py * viewport.0 + px) as usize;
+                    if sampled[idx] != reference[idx] {
+                        mismatches += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                mismatches, 0,
+                "budget={budget_chunks} step#{step_idx} {step_px}px 最终画面应与完整绘制一致"
+            );
+        }
+        let perf = state.perf_snapshot();
+        assert_eq!(perf.deferred_by_budget, 0);
+        assert_eq!(perf.deferred_by_center, 0);
+        assert!(perf.active_canvas_mask & 4 != 0, "应标记横向单纹理画布活跃");
+        assert!(perf.clamp_left_px >= 0.0 && perf.clamp_right_px >= 0.0);
+        assert!(perf.gpu_submit_interval_avg_ms >= 0.0);
+        assert!(perf.content_age_ms_max >= 0.0);
+    }
+}
+
+/// 连续逐帧移动（不中途等待收敛）：中间帧不空白、最终重叠物理列不变、停稳后逐像素一致。
+#[test]
+fn horizontal_continuous_movement_keeps_old_pixels_and_final_matches() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let kb_phys = physical_keyboard_px(&base, viewport);
+    let texture_w = viewport.0;
+    let content_len = i64::from(texture_w) - kb_phys;
+    let px0 = kb_phys as u32;
+
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let _ = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        17,
+        17,
+        true,
+    );
+    state.force_chunk_budget(4);
+    let initial = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let mut u = base;
+    let steps = [1.0f64, 1.0, 8.0, 1.0, 32.0, 8.0, 1.0, 32.0, 32.0, 8.0];
+    let total_shift: f64 = steps.iter().sum();
+    let final_target = total_shift.floor() as i64;
+    let overlay_cols = overlap_physical_columns(0, final_target, content_len, kb_phys, texture_w);
+    for (i, step_px) in steps.into_iter().enumerate() {
+        u.scroll_x += (step_px / sx) as f32;
+        let out = run_progressive_frame_sig(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &u,
+            viewport,
+            17,
+            17,
+            true,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let raw = read_rgba(
+            &device,
+            &queue,
+            render_ctx.front_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        assert_columns_unchanged(
+            &initial,
+            &raw,
+            &overlay_cols,
+            viewport,
+            &format!("移动帧#{i}"),
+        );
+        match out.paint {
+            PaintPlan::Horizontal(display) => {
+                let (shown, uncovered) = sample_horizontal_display(&display, &u, viewport, &raw);
+                assert_eq!(uncovered, 0, "连续移动第 {i} 帧不得出现覆盖空洞");
+                assert!(
+                    shown.iter().any(|px| px[3] > 0),
+                    "连续移动第 {i} 帧旧画面不得整体闪白"
+                );
+            }
+            PaintPlan::HorizontalPieces(pieces) => {
+                let (shown, uncovered) = sample_normalized_pieces(&pieces, &u, viewport, &raw);
+                assert_eq!(uncovered, 0);
+                assert!(shown.iter().any(|px| px[3] > 0));
+            }
+            other => panic!("连续移动第 {i} 帧不应回退常规清屏路径: {other:?}"),
+        }
+    }
+    // 停止：继续推进直到追平，再与完整绘制逐像素比对。
+    let out = drain_horizontal(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &device,
+        &u,
+        viewport,
+        17,
+        17,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    assert_columns_unchanged(&initial, &raw, &overlay_cols, viewport, "停稳后");
+    let (sampled, uncovered) = match out.paint {
+        PaintPlan::Horizontal(display) => sample_horizontal_display(&display, &u, viewport, &raw),
+        PaintPlan::HorizontalPieces(pieces) => {
+            sample_normalized_pieces(&pieces, &u, viewport, &raw)
+        }
+        other => panic!("停稳后应保持横向单纹理输出: {other:?}"),
+    };
+    assert_eq!(uncovered, 0);
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &u);
+    let mut mismatches = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let idx = (py * viewport.0 + px) as usize;
+            if sampled[idx] != reference[idx] {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "连续移动停止后必须与完整绘制逐像素一致");
+}
+
+/// 横向缩放过渡逐帧不空白；缩放后立即平移仍最终逐像素一致。
+#[test]
+fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let px0 = (f64::from(base.keyboard_width) * sx).ceil() as u32;
+
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let _ = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        19,
+        19,
+        true,
+    );
+    assert!(state.horizontal.is_some());
+    state.force_chunk_budget(1);
+    let mut zoomed = base;
+    zoomed.pixels_per_tick = 2.6;
+    // 先只跑一帧缩放（进入按音高带替换），紧接着下一帧平移。
+    let first = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &zoomed,
+        viewport,
+        19,
+        19,
+        true,
+    );
+    assert!(matches!(first.paint, PaintPlan::HorizontalPieces(_)));
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let mut panned = zoomed;
+    panned.scroll_x += (8.0 / sx) as f32;
+    let mut saw_blank = false;
+    let mut completed = false;
+    for i in 0..600 {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let out = run_progressive_frame_sig(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &panned,
+            viewport,
+            19,
+            19,
+            true,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let raw = read_rgba(
+            &device,
+            &queue,
+            render_ctx.front_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        match &out.paint {
+            PaintPlan::HorizontalPieces(pieces) => {
+                let (shown, uncovered) = sample_normalized_pieces(pieces, &panned, viewport, &raw);
+                assert_eq!(uncovered, 0, "缩放到平移过渡第 {i} 帧不得留空洞");
+                if !shown.iter().any(|px| px[3] > 0) {
+                    saw_blank = true;
+                }
+            }
+            PaintPlan::Horizontal(display) => {
+                let (shown, uncovered) =
+                    sample_horizontal_display(display, &panned, viewport, &raw);
+                assert_eq!(uncovered, 0);
+                if !shown.iter().any(|px| px[3] > 0) {
+                    saw_blank = true;
+                }
+                if state.horizontal_zoom_test_bands().is_none() && state.in_flight.is_none() {
+                    completed = true;
+                    break;
+                }
+            }
+            other => panic!("缩放到平移过渡第 {i} 帧不应回退整帧清屏: {other:?}"),
+        }
+    }
+    assert!(!saw_blank, "缩放/平移过渡不得出现整屏空白帧");
+    assert!(completed, "缩放后立即平移应在有限帧内收敛");
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &panned);
+    let mut mismatches = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let idx = (py * viewport.0 + px) as usize;
+            if raw[idx] != reference[idx] {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "缩放后立即平移停稳画面应与完整绘制一致");
+}
+
+/// 单音高行超过预算（多 chunk）：只在所属音高带内跨帧推进，其他区域保持旧画面，不能整屏空白。
+#[test]
+fn dense_single_pitch_row_zoom_does_not_blank_whole_screen() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = single_texture_fixture(viewport) else {
+        return;
+    };
+    let SingleTextureFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let _ = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+    );
+    assert!(state.horizontal.is_some(), "初始帧应建立横向单纹理状态");
+    state.force_chunk_budget(1);
+
+    let mut zoomed = base;
+    zoomed.pixels_per_tick = 0.05;
+    let mut frames_with_pieces = 0usize;
+    let mut done = false;
+    for i in 0..300 {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let out = run_progressive_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &zoomed,
+            viewport,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let raw = read_rgba(
+            &device,
+            &queue,
+            render_ctx.front_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        match &out.paint {
+            PaintPlan::HorizontalPieces(pieces) => {
+                frames_with_pieces += 1;
+                let (shown, uncovered) = sample_normalized_pieces(pieces, &zoomed, viewport, &raw);
+                assert_eq!(uncovered, 0);
+                assert!(
+                    shown.iter().any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
+                    "第 {i} 帧单行超预算仍不得整屏空白"
+                );
+            }
+            PaintPlan::Horizontal(display) => {
+                let (shown, uncovered) =
+                    sample_horizontal_display(display, &zoomed, viewport, &raw);
+                assert_eq!(uncovered, 0);
+                assert!(
+                    shown.iter().any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
+                    "第 {i} 帧不得整屏空白"
+                );
+                if state.horizontal_zoom_test_bands().is_none() && state.in_flight.is_none() {
+                    done = true;
+                    break;
+                }
+            }
+            other => panic!("超预算单行缩放不得回退整屏渐进清空: {other:?}"),
+        }
+    }
+    assert!(frames_with_pieces > 1, "多 chunk 单行应跨多帧推进");
+    assert!(done, "单行超预算缩放应最终收敛");
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &zoomed);
+    let sx = f64::from(viewport.0) / f64::from(zoomed.width);
+    let px0 = (f64::from(zoomed.keyboard_width) * sx).ceil() as u32;
+    let mut mismatches = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let idx = (py * viewport.0 + px) as usize;
+            if raw[idx] != reference[idx] {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "单行超预算缩放完成后应与完整绘制逐像素一致");
 }

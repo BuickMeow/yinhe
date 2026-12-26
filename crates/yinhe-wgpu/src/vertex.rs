@@ -72,8 +72,9 @@ pub struct Uniforms {
     /// 逻辑像素 / 渲染目标物理像素（供片元由窗口像素坐标精确重建局部坐标）。
     pub viewport_scale_x: f32,
     pub viewport_scale_y: f32,
-    pub reserved0: u32,
-    pub reserved1: u32,
+    /// 横向条带额外 cull 裁剪区间（逻辑像素，min < max 时启用）。
+    pub cull_clip_min_x: f32,
+    pub cull_clip_max_x: f32,
     /// 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = `HIDDEN_ROW`）。
     pub row_map: [[u32; 4]; 64],
 }

@@ -435,7 +435,7 @@ impl Stats {
         let ar_auto_avg = ar.automation_ms_sum / ar_frames;
         let ar_folded_avg = ar.folded_ms_sum / ar_frames;
         println!(
-            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | ar(draws={} exact={} busy={} deferred={}) | ar_prep(frames={} rebuilds={} note_total_avg={:.2}ms build_avg={:.2}ms summary_avg={:.2}ms raw_avg={:.2}ms candidates={} segments={} emitted={} folded_avg={:.2}ms auto_avg={:.2}ms) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
+            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | ar(draws={} exact={} busy={} deferred={}) | ar_prep(frames={} rebuilds={} note_total_avg={:.2}ms build_avg={:.2}ms summary_avg={:.2}ms raw_avg={:.2}ms candidates={} segments={} emitted={} folded_avg={:.2}ms auto_avg={:.2}ms) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | diag(idle_with_pending_ms={:.2} deferred_by_budget={} deferred_by_center={} clamp_left_px={:.1} clamp_right_px={:.1} clamp_ratio={:.3} content_age_ms={:.2} content_age_max_ms={:.2} active_canvas_mask={:#x} gpu_submit_interval_ms={:.2} gpu_submit_interval_avg_ms={:.2}) | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
             self.frames,
             self.percentile(0.50),
             self.percentile(0.95),
@@ -482,6 +482,17 @@ impl Stats {
             gpu_idle_avg,
             pr.idle_count,
             pr.inflight_waits,
+            pr.idle_with_pending_ms,
+            pr.deferred_by_budget,
+            pr.deferred_by_center,
+            pr.clamp_left_px,
+            pr.clamp_right_px,
+            pr.clamp_ratio,
+            pr.content_age_ms,
+            pr.content_age_ms_max,
+            pr.active_canvas_mask,
+            pr.gpu_submit_interval_ms,
+            pr.gpu_submit_interval_avg_ms,
             self.note_layer_rebuilds,
             if self.note_layer_rebuilds > 0 {
                 self.note_layer_build_ms / self.note_layer_rebuilds as f64
@@ -519,6 +530,17 @@ struct PrDiff {
     full_gpu_max: f32,
     estimated_gpu_ms_sum: f64,
     estimated_gpu_count: u64,
+    idle_with_pending_ms: f64,
+    deferred_by_budget: u64,
+    deferred_by_center: u64,
+    clamp_left_px: f32,
+    clamp_right_px: f32,
+    clamp_ratio: f32,
+    content_age_ms: f32,
+    content_age_ms_max: f32,
+    active_canvas_mask: u32,
+    gpu_submit_interval_ms: f32,
+    gpu_submit_interval_avg_ms: f32,
 }
 
 fn diff_progressive(a: ProgressivePerfSnapshot, b: ProgressivePerfSnapshot) -> PrDiff {
@@ -547,6 +569,17 @@ fn diff_progressive(a: ProgressivePerfSnapshot, b: ProgressivePerfSnapshot) -> P
         full_gpu_max: b.full_gpu_ms_max,
         estimated_gpu_ms_sum: (b.estimated_gpu_ms_sum - a.estimated_gpu_ms_sum).max(0.0),
         estimated_gpu_count: b.estimated_gpu_count.saturating_sub(a.estimated_gpu_count),
+        idle_with_pending_ms: (b.idle_with_pending_ms - a.idle_with_pending_ms).max(0.0),
+        deferred_by_budget: b.deferred_by_budget.saturating_sub(a.deferred_by_budget),
+        deferred_by_center: b.deferred_by_center.saturating_sub(a.deferred_by_center),
+        clamp_left_px: b.clamp_left_px.max(a.clamp_left_px),
+        clamp_right_px: b.clamp_right_px.max(a.clamp_right_px),
+        clamp_ratio: b.clamp_ratio.max(a.clamp_ratio),
+        content_age_ms: b.content_age_ms,
+        content_age_ms_max: b.content_age_ms_max,
+        active_canvas_mask: b.active_canvas_mask,
+        gpu_submit_interval_ms: b.gpu_submit_interval_ms,
+        gpu_submit_interval_avg_ms: b.gpu_submit_interval_avg_ms,
     }
 }
 
@@ -1011,6 +1044,103 @@ fn run_scenario(
     }
 }
 
+/// 强制小块预算下的横向平移/停止/反向/缩放后立即平移场景。
+/// 用于稳定触发横向增量切片与缩放分带替换，并输出新诊断指标。
+#[allow(clippy::too_many_arguments)]
+fn run_forced_pr_scenario(
+    scene: &Scene,
+    wgpu_state: &Arc<eframe::egui_wgpu::RenderState>,
+    pr_shared: &mut Option<InstanceRenderer>,
+    name: &str,
+    forced_chunks: u64,
+    frames: usize,
+    with_zoom: bool,
+) {
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let pr_vp = (scene.pr_w as u32, scene.pr_h as u32);
+    let ppu0 = scene.ppu;
+    let main_w = f64::from(scene.pr_w) - f64::from(PR_KW);
+    let base_scroll = (scene.center_tick * ppu0 - main_w * 0.5).max(0.0);
+    let mut driver = {
+        let renderer = pr_shared
+            .take()
+            .unwrap_or_else(|| setup_pr_renderer(&device, &queue, &scene.model));
+        let mut driver = PrDriver::new(wgpu_state, renderer, pr_vp);
+        let mut budget = SharedFrameBudget::default();
+        let uniforms = make_pr_uniforms(&scene.model, base_scroll, ppu0, scene.pr_w, scene.pr_h);
+        driver.prewarm(&uniforms, &mut budget, &device);
+        driver
+    };
+    driver.state.force_chunk_budget(forced_chunks);
+
+    let mut budget = SharedFrameBudget::default();
+    let mut stats = Stats::default();
+    let mut scroll_x = base_scroll;
+    let mut ppu = ppu0;
+    // 1/8/32px 移动、停稳帧、左右反向；每 37 帧做一次横向缩放并在下一帧立刻平移。
+    let cycle = [1.0f64, 8.0, 32.0, 0.0, 0.0, -32.0, -8.0, -1.0];
+    let warmup = 2usize.min(frames.saturating_sub(1));
+    let mut deadline = Instant::now();
+    let mut record_started: Option<Instant> = None;
+    let mut pr_start = ProgressivePerfSnapshot::default();
+    for frame_idx in 0..(warmup + frames) {
+        let now = Instant::now();
+        if now < deadline {
+            std::thread::sleep(deadline - now);
+        }
+        if frame_idx == warmup {
+            record_started = Some(Instant::now());
+            driver.reset_perf_window();
+            pr_start = driver.snapshot();
+        }
+        let frame_start = Instant::now();
+        deadline += Duration::from_nanos(16_667_000);
+        let step = cycle[frame_idx % cycle.len()];
+        if with_zoom && frame_idx % 37 == 35 {
+            // 横向缩放并保持视口中心附近内容；下一帧立刻按新 ppu 平移。
+            ppu *= 1.06;
+        } else if with_zoom && frame_idx % 37 == 36 {
+            // 缩放后立即平移，保证不等待缩放音高带收敛。
+            scroll_x += 8.0 / ppu;
+        } else {
+            scroll_x += step;
+        }
+        budget.begin_frame();
+        let uniforms = make_pr_uniforms(&scene.model, scroll_x, ppu, scene.pr_w, scene.pr_h);
+        let _ = driver.frame(&uniforms, &mut budget);
+        wait_gpu(&device);
+        let work_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
+        if frame_idx >= warmup {
+            let vsync_gap = if work_ms > FRAME_MS {
+                (work_ms / FRAME_MS).ceil() * FRAME_MS
+            } else {
+                FRAME_MS
+            };
+            stats.gaps_ms.push(vsync_gap);
+            stats.work_ms_sum += work_ms;
+            if work_ms > 16.667 {
+                stats.over_16 += 1;
+            }
+            if work_ms > 33.333 {
+                stats.over_33 += 1;
+            }
+            stats.frames += 1;
+        }
+    }
+    stats.elapsed_s = record_started
+        .map(|t| t.elapsed().as_secs_f64())
+        .unwrap_or(0.0);
+    let pr_end = driver.snapshot();
+    stats.print(
+        name,
+        scene.visible_notes_est,
+        diff_progressive(pr_start, pr_end),
+        ArDiff::default(),
+    );
+    *pr_shared = Some(driver.renderer);
+}
+
 #[test]
 #[ignore = "需要本地 Broken World MIDI 与真实 GPU（release 运行）"]
 fn broken_world_bench() {
@@ -1087,6 +1217,31 @@ fn broken_world_bench() {
             true,
             true,
             frames,
+        );
+    }
+    for chunks in [1u64, 4, 16] {
+        let name = format!("pr_pan_forced_{chunks}");
+        if want(&name) {
+            run_forced_pr_scenario(
+                &scene,
+                &wgpu_state,
+                &mut pr_renderer,
+                &name,
+                chunks,
+                frames,
+                false,
+            );
+        }
+    }
+    if want("pr_zoom_then_pan_forced") {
+        run_forced_pr_scenario(
+            &scene,
+            &wgpu_state,
+            &mut pr_renderer,
+            "pr_zoom_then_pan_forced",
+            env_usize("YIN_BENCH_FORCE_CHUNKS", 4) as u64,
+            frames,
+            true,
         );
     }
 }

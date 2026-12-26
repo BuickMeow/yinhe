@@ -135,10 +135,20 @@ impl HorizontalPending {
             renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &work_uniforms);
         // 绘制使用完整视口坐标系 + 整数物理像素平移，保持与整帧绘制相同的
         // NDC 量级与插值精度；矩形只通过 scissor 限制写入。
-        let render_uniforms = canvas.slice_render_uniforms(base, u0, physical_x)?;
+        let mut render_uniforms = canvas.slice_render_uniforms(base, u0, physical_x)?;
         if !render_uniforms.width.is_finite()
             || render_uniforms.width <= 0.0
             || !render_uniforms.scroll_x.is_finite()
+        {
+            return None;
+        }
+        // GPU compute cull 也只保留与该新增列矩形相交的音符（物理切片换算回逻辑坐标）。
+        let inv_sx = 1.0 / canvas.anchor_sx;
+        render_uniforms.cull_clip_min_x = (physical_x as f64 * inv_sx) as f32;
+        render_uniforms.cull_clip_max_x = ((physical_x as f64 + f64::from(width)) * inv_sx) as f32;
+        if !render_uniforms.cull_clip_min_x.is_finite()
+            || !render_uniforms.cull_clip_max_x.is_finite()
+            || render_uniforms.cull_clip_max_x <= render_uniforms.cull_clip_min_x
         {
             return None;
         }
@@ -170,12 +180,12 @@ pub(super) struct HorizontalCanvas {
     anchor_o: f64,
     anchor_ppu: f32,
     anchor_sx: f64,
-    kb_phys: i64,
+    pub(super) kb_phys: i64,
     p_px: i64,
     m_px: i64,
     covered_floor: i64,
-    content_sig: u64,
-    data_sig: u64,
+    pub(super) content_sig: u64,
+    pub(super) data_sig: u64,
     pending: Option<HorizontalPending>,
 }
 
@@ -242,7 +252,7 @@ impl HorizontalCanvas {
         })
     }
 
-    fn layout_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
+    pub(super) fn layout_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
         self.key == HorizontalKey::from_uniforms(uniforms, actual)
     }
 
@@ -323,7 +333,11 @@ impl HorizontalCanvas {
         Some(v)
     }
 
-    fn display(&self, uniforms: &Uniforms, actual: (u32, u32)) -> Option<HorizontalDisplay> {
+    pub(super) fn display(
+        &self,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> Option<HorizontalDisplay> {
         if !self.layout_compatible(uniforms, actual) {
             return None;
         }
@@ -385,6 +399,34 @@ pub(crate) struct HorizontalDisplay {
 }
 
 impl HorizontalDisplay {
+    /// 当前合成在内容区左右两侧的钳制像素宽度与占比（物理像素）。
+    pub(crate) fn clamp_metrics(&self) -> (f32, f32, f32) {
+        if self.texture_w == 0
+            || self.view_w <= 0.0
+            || self.view_h <= 0.0
+            || self.cur_sx <= 0.0
+            || self.ratio <= 0.0
+            || self.covered_len <= 0
+            || !self.cur_o.is_finite()
+            || !self.old_anchor_o.is_finite()
+        {
+            return (0.0, 0.0, 0.0);
+        }
+        let m_cur = (f64::from(self.view_w - self.insets.left - self.insets.right)) * self.cur_sx;
+        if m_cur <= 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        let c0 = self.covered_c0 as f64;
+        let c1 = c0 + self.covered_len as f64;
+        let p_at = |c: f64| (c + self.old_anchor_o) / self.ratio - self.cur_o;
+        let valid_p0 = p_at(c0).clamp(0.0, m_cur);
+        let valid_p1 = p_at(c1).clamp(0.0, m_cur);
+        let left = valid_p0;
+        let right = (m_cur - valid_p1).max(0.0);
+        let ratio = ((left + right) / m_cur) as f32;
+        (left as f32, right as f32, ratio)
+    }
+
     /// 生成最终合成片段（逻辑目标矩形 + 归一化 UV 矩形），保证只覆盖有效音乐内容区。
     pub(crate) fn pieces(&self, content_rect: egui::Rect) -> Vec<(egui::Rect, egui::Rect)> {
         let mut out = Vec::new();
@@ -542,7 +584,7 @@ impl ProgressiveState {
             .map(|s| s.floor() as i64)
     }
 
-    fn horizontal_output(
+    pub(super) fn horizontal_output(
         &mut self,
         req: &FrameRequest<'_>,
         display: HorizontalDisplay,
@@ -564,15 +606,35 @@ impl ProgressiveState {
         req: &mut FrameRequest<'_>,
         actual: (u32, u32),
     ) -> Option<FrameOutput> {
+        if self.horizontal_zoom.is_some() {
+            return self.try_horizontal_zoom_frame(req, actual);
+        }
         let canvas = self.horizontal.as_ref()?;
-        let compatible = canvas.data_sig == req.data_sig
+        let base_compatible = canvas.data_sig == req.data_sig
             && canvas.content_sig == req.content_sig
-            && canvas.layout_compatible(req.uniforms, actual)
-            && canvas.pan_compatible(req.uniforms, actual);
-        if !compatible {
+            && canvas.layout_compatible(req.uniforms, actual);
+        if !base_compatible {
             self.horizontal = None;
+            self.horizontal_zoom = None;
             self.front = None;
             return None;
+        }
+        if !canvas.pan_compatible(req.uniforms, actual) {
+            // 仅 ppu 变化的横向缩放：旧纹理拉伸显示，按音高带逐步替换。
+            let mut old = self.horizontal.take()?;
+            old.pending = None;
+            let Some(zoom) = horizontal_zoom::HorizontalZoom::new(
+                old,
+                req.uniforms,
+                actual,
+                req.requested_physical,
+            ) else {
+                self.horizontal_zoom = None;
+                self.front = None;
+                return None;
+            };
+            self.horizontal_zoom = Some(zoom);
+            return self.try_horizontal_zoom_frame(req, actual);
         }
         let shift = match canvas.shift(req.uniforms, actual) {
             Some(s) => s,

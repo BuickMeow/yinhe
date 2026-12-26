@@ -179,6 +179,18 @@ impl ProgressiveState {
         gpu_timed: bool,
         full_frame: bool,
     ) {
+        let now = Instant::now();
+        if let Some(last) = self.last_submit_at {
+            let interval_ms = now.saturating_duration_since(last).as_secs_f64() * 1000.0;
+            if interval_ms.is_finite() {
+                self.perf_gpu_submit_interval_ms = interval_ms as f32;
+                self.diag_gpu_submit_interval_ms = interval_ms as f32;
+                self.perf_gpu_submit_interval_sum += interval_ms;
+                self.perf_gpu_submit_interval_count =
+                    self.perf_gpu_submit_interval_count.saturating_add(1);
+            }
+        }
+        self.last_submit_at = Some(now);
         if let Some(done) = self.last_gpu_done_at.take() {
             let idle_ms = Instant::now().saturating_duration_since(done).as_secs_f64() * 1000.0;
             self.diag_gpu_idle_ms_sum += idle_ms;
