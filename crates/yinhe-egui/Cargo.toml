@@ -10,7 +10,7 @@ default = []
 # `cargo build --features memtrace` 开启。
 memtrace = ["yinhe-memtrace/memtrace"]
 # 可选 Tracy 性能分析（默认关闭，不影响普通发布构建）。
-tracy = ["dep:tracy-client"]
+tracy = ["dep:tracy-client", "yinhe-wgpu/tracy"]
 
 [dependencies]
 yinhe-theme = { path = "../yinhe-theme", features = ["egui"] }

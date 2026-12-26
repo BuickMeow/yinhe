@@ -7967,6 +7967,7 @@ dependencies = [
  "rayon",
  "stacker",
  "tracing",
+ "tracy-client",
  "wgpu",
  "yinhe-core",
  "yinhe-memtrace",

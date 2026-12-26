@@ -310,6 +310,8 @@ pub fn show(
         let (aw, ah) = render_ctx.actual_size();
         rt.update_target(render_ctx.preview_view().clone(), aw, ah);
     }
+    #[cfg(feature = "tracy")]
+    let ui_input_span = tracy_client::span!("UI::Input");
     update_follow(view, *cursor_tick, is_playing, follow_mode, ui, &layout);
 
     let interaction::InteractionOutput {
@@ -415,6 +417,8 @@ pub fn show(
     // by egui directly on top of the wgpu texture, outside the cache.
     // app_eframe already calls request_repaint while audio is playing.
     *last_cursor_tick = *cursor_tick;
+    #[cfg(feature = "tracy")]
+    drop(ui_input_span);
 
     // Perf probe: capture input phase duration (everything up to prepare).
     let t_input_end = if perf_on {
@@ -471,49 +475,51 @@ pub fn show(
         .flatten();
     let mut t_prepare_end = None;
     let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
-    #[cfg(feature = "tracy")]
-    let _prepare_span = tracy_client::span!("PR::Prepare");
-    let prepared = gpu::upload_and_prepare(
-        pianoroll,
-        note_cache,
-        render_ctx,
-        progressive,
-        render_thread,
-        view,
-        midi,
-        midi_arc,
-        &*selected,
-        track_visible,
-        track_selected,
-        write_track,
-        &hidden_notes,
-        track_colors,
-        revision,
-        doc_id,
-        note_revisions,
-        pending_note_deltas,
-        upload_sync,
-        &ghost_notes,
-        ghost_selected,
-        &erase_preview,
-        velocity_hover,
-        &exclude_table,
-        exclude_mask,
-        w,
-        h,
-        pw,
-        ph,
-        min_border_width,
-        note_outline,
-        velocity_fill_mode,
-        note_unfilled_factor,
-        use_gpu_cull,
-        lod_enabled,
-        need_velocity_summary,
-        note_label_atlas,
-        perf_on,
-        &mut t_prepare_end,
-    );
+    let prepared = {
+        #[cfg(feature = "tracy")]
+        let _prepare_span = tracy_client::span!("PR::Prepare");
+        gpu::upload_and_prepare(
+            pianoroll,
+            note_cache,
+            render_ctx,
+            progressive,
+            render_thread,
+            view,
+            midi,
+            midi_arc,
+            &*selected,
+            track_visible,
+            track_selected,
+            write_track,
+            &hidden_notes,
+            track_colors,
+            revision,
+            doc_id,
+            note_revisions,
+            pending_note_deltas,
+            upload_sync,
+            &ghost_notes,
+            ghost_selected,
+            &erase_preview,
+            velocity_hover,
+            &exclude_table,
+            exclude_mask,
+            w,
+            h,
+            pw,
+            ph,
+            min_border_width,
+            note_outline,
+            velocity_fill_mode,
+            note_unfilled_factor,
+            use_gpu_cull,
+            lod_enabled,
+            need_velocity_summary,
+            note_label_atlas,
+            perf_on,
+            &mut t_prepare_end,
+        )
+    };
     let cull_ready = prepared.cull_ready;
     let theme = prepared.theme;
     if prepared.repaint {
@@ -571,6 +577,8 @@ pub fn show(
     } else {
         None
     };
+    #[cfg(feature = "tracy")]
+    let overlay_span = tracy_client::span!("UI::Overlay");
     let (sel_action, event_row_edit, clip_resize, key_select_req) = overlay::draw_overlays(
         ui,
         &painter,
@@ -619,6 +627,8 @@ pub fn show(
         scissors_line.as_ref(),
         write_track,
     );
+    #[cfg(feature = "tracy")]
+    drop(overlay_span);
     let t_paint_end = if perf_on {
         Some(std::time::Instant::now())
     } else {
@@ -649,6 +659,8 @@ pub fn show(
             .and_then(|m| m.tracks.get(t as usize))
             .map(|tr| tr.global_channel())
     });
+    #[cfg(feature = "tracy")]
+    let panels_span = tracy_client::span!("UI::Panels");
     let panels_status_hint = panels::show_panels(
         ui,
         view,
@@ -682,6 +694,8 @@ pub fn show(
         exclude_mask,
         cursor_tick,
     );
+    #[cfg(feature = "tracy")]
+    drop(panels_span);
 
     let pr_orientation = view.orientation();
     let auto_buttons = auto_ctx.as_mut().map(|ctx| {
@@ -690,6 +704,8 @@ pub fn show(
             &mut *ctx.panels as &mut Vec<yinhe_types::AutomationPanelView>,
         )
     });
+    #[cfg(feature = "tracy")]
+    let scrollbars_span = tracy_client::span!("UI::Scrollbars");
     scrollbar::show_scrollbars(
         ui,
         view,
@@ -705,7 +721,11 @@ pub fn show(
         pr_orientation,
         auto_buttons,
     );
+    #[cfg(feature = "tracy")]
+    drop(scrollbars_span);
 
+    #[cfg(feature = "tracy")]
+    let hover_span = tracy_client::span!("UI::HoverHit");
     let hover_note_hint = ui.input(|i| i.pointer.hover_pos()).and_then(|pos| {
         if crate::view_interaction::pointer_over_popup(ui.ctx()) || !music_rect.contains(pos) {
             return None;
@@ -723,8 +743,12 @@ pub fn show(
             },
         )
     });
+    #[cfg(feature = "tracy")]
+    drop(hover_span);
 
     // ── Perf probe + 状态栏讲解行 ──
+    #[cfg(feature = "tracy")]
+    let status_span = tracy_client::span!("UI::Status");
     status::update_status(
         ui,
         rect,
@@ -744,6 +768,8 @@ pub fn show(
         sel_rect,
         bar_line_data,
     );
+    #[cfg(feature = "tracy")]
+    drop(status_span);
 
     let key_event = match key_select_req {
         Some(overlay::KeySelectReq::Clear) => Some(PianoViewEvent::ClearKeySelection),

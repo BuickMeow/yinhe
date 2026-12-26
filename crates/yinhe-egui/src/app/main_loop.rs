@@ -179,6 +179,8 @@ impl eframe::App for App {
             ui.ctx().data_mut(|d| d.insert_temp(min_key, true));
         }
 
+        #[cfg(feature = "tracy")]
+        let ui_pre_main = tracy_client::span!("UI::PreMain");
         let perf_on = yinhe_memtrace::perf_probe::enabled();
         let _ui_total_start = if perf_on {
             Some(std::time::Instant::now())
@@ -1255,7 +1257,13 @@ impl eframe::App for App {
             })
         });
         crate::context_menu_target::publish_active_doc(ui.ctx(), menu_doc_identity);
+        #[cfg(feature = "tracy")]
+        drop(ui_pre_main);
+        #[cfg(feature = "tracy")]
+        let ui_main = tracy_client::span!("UI::MainContent");
         self.show_main_content(ui, &layout);
+        #[cfg(feature = "tracy")]
+        drop(ui_main);
         // 内容交互层（自动化面板等）登记的编辑器焦点在本帧渲染后生效，
         // 下一帧的键盘/原生菜单/工具栏命令按新目标路由。
         self.apply_pending_editor_focus(ui.ctx());
@@ -1264,7 +1272,13 @@ impl eframe::App for App {
         if crate::app::escape::finish_frame(ui.ctx()) {
             self.cancel_selection();
         }
+        #[cfg(feature = "tracy")]
+        let ui_panels = tracy_client::span!("UI::PanelsOverlays");
         self.show_panels_and_overlays(ui, &layout);
+        #[cfg(feature = "tracy")]
+        drop(ui_panels);
+        #[cfg(feature = "tracy")]
+        let ui_post = tracy_client::span!("UI::PostMain");
         // ── 浮动面板窗口（PR / 设备链 / 混音台泊出）──
         self.show_floating_panels(ui.ctx());
         crate::mix::show_global_overlays(self, ui.ctx());
@@ -1295,6 +1309,8 @@ impl eframe::App for App {
         // 下一帧判定分层 Esc ③ 需要上一帧的焦点快照。
         crate::chrome::input_focus::publish_viewport_text_focus(ui.ctx());
 
+        #[cfg(feature = "tracy")]
+        drop(ui_post);
         if let Some(t0) = _ui_total_start {
             yinhe_memtrace::perf_probe::record_ui_total(t0.elapsed());
             yinhe_memtrace::perf_probe::record_ui_end();

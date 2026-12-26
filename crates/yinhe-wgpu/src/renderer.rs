@@ -280,6 +280,12 @@ impl InstanceRenderer {
         })
     }
 
+    fn queue_submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(&mut self, cmds: I) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("GPU::Submit");
+        self.queue.submit(cmds);
+    }
+
     /// Upload uniforms to the GPU.  Skips the write when the value is unchanged.
     pub fn upload_uniforms(&mut self, uniforms: Uniforms) {
         if crate::util::write_uniforms_if_changed(
@@ -829,7 +835,7 @@ impl InstanceRenderer {
 
     /// 提交并等待本轮流式上传已写数据真正上屏可用，限制在途 staging。
     pub fn flush_cull_stream_writes(&mut self) {
-        self.queue.submit([]);
+        self.queue_submit([]);
         if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
             tracing::error!("[cull] 流式上传等待 GPU 失败：{e}");
         }
@@ -1017,7 +1023,7 @@ impl InstanceRenderer {
             true,
         );
         drop(pass);
-        self.queue.submit([enc.finish()]);
+        self.queue_submit([enc.finish()]);
     }
 
     /// 基准/实验原型专用：直接绘制 Note 层（不含静态层），可选清屏/叠加。
@@ -1051,7 +1057,7 @@ impl InstanceRenderer {
             }
         }
         drop(pass);
-        self.queue.submit([enc.finish()]);
+        self.queue_submit([enc.finish()]);
         self.last_draw_calls = calls;
         self.last_draw_entries = calls;
     }
@@ -1195,7 +1201,7 @@ impl InstanceRenderer {
             );
             let _ = self.draw_static_layers(&mut pass);
         }
-        self.queue.submit([enc.finish()]);
+        self.queue_submit([enc.finish()]);
     }
 
     /// 强制按指定摘要档位完成一次完整绘制：清目标 + 静态层 + 摘要 cull/
@@ -1283,7 +1289,7 @@ impl InstanceRenderer {
             self.encode_timing_end(&mut enc, target, qs);
             self.mark_gpu_timing_encoded();
         }
-        self.queue.submit([enc.finish()]);
+        self.queue_submit([enc.finish()]);
         if query.is_some() {
             self.notify_submitted();
         }
@@ -1652,7 +1658,7 @@ impl InstanceRenderer {
         } else {
             self.last_submit_gpu_timed = false;
         }
-        self.queue.submit([enc.finish()]);
+        self.queue_submit([enc.finish()]);
         if query.is_some() {
             self.notify_submitted();
         }
@@ -1789,7 +1795,7 @@ impl InstanceRenderer {
             self.encode_timing_end(&mut enc, target, qs);
             self.mark_gpu_timing_encoded();
         }
-        self.queue.submit([enc.finish()]);
+        self.queue_submit([enc.finish()]);
         if query.is_some() {
             self.notify_submitted();
             self.last_submit_gpu_timed = true;
@@ -2015,7 +2021,7 @@ impl InstanceRenderer {
         } else {
             self.last_submit_gpu_timed = false;
         }
-        self.queue.submit([enc.finish()]);
+        self.queue_submit([enc.finish()]);
         if query.is_some() {
             self.notify_submitted();
         }
@@ -2146,7 +2152,7 @@ impl InstanceRenderer {
                     self.encode_timing_end(&mut enc, target, qs);
                     self.mark_gpu_timing_encoded();
                 }
-                self.queue.submit([enc.finish()]);
+                self.queue_submit([enc.finish()]);
                 if query.is_some() {
                     self.notify_submitted();
                 }
@@ -2214,7 +2220,7 @@ impl InstanceRenderer {
                 self.encode_timing_end(&mut enc, target, qs);
                 self.mark_gpu_timing_encoded();
             }
-            self.queue.submit([enc.finish()]);
+            self.queue_submit([enc.finish()]);
             if query.is_some() {
                 self.notify_submitted();
             }
@@ -2241,7 +2247,7 @@ impl InstanceRenderer {
         if executed {
             self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
             self.upload_stats.args_calls += 1;
-            self.queue.submit([enc.finish()]);
+            self.queue_submit([enc.finish()]);
             self.cull.readback_args_to_cpu(&self.device, &self.queue);
         }
 
@@ -2295,7 +2301,7 @@ impl InstanceRenderer {
             self.encode_timing_end(&mut enc2, target, qs);
             self.mark_gpu_timing_encoded();
         }
-        self.queue.submit([enc2.finish()]);
+        self.queue_submit([enc2.finish()]);
         if query.is_some() {
             self.notify_submitted();
         }

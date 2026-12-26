@@ -137,10 +137,14 @@ fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, ctx: egui
             };
             // 只等待本次提交完成；不持有 PrRender 锁，UI 帧可随时抢占。
             #[cfg(feature = "tracy")]
-            let _pump_poll_span = tracy_client::span!("Pump::Poll");
+            let _pump_poll_span = tracy_client::span!("Pump::WaitGpu");
             let deadline = Instant::now() + Duration::from_millis(34);
             while !done.load(Ordering::Acquire) {
-                let _ = device.poll(wgpu::PollType::Poll);
+                {
+                    #[cfg(feature = "tracy")]
+                    let _poll_span = tracy_client::span!("Pump::Poll");
+                    let _ = device.poll(wgpu::PollType::Poll);
+                }
                 if done.load(Ordering::Acquire) {
                     break;
                 }
