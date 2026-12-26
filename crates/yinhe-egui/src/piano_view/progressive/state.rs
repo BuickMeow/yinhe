@@ -22,6 +22,8 @@ impl ProgressiveState {
         self.front = None;
         self.detail = None;
         self.horizontal = None;
+        self.preview_horizontal = None;
+        self.swap_pending = None;
         self.in_flight = None;
         self.pending_timing.clear();
         self.ctx = None;
@@ -46,11 +48,10 @@ impl ProgressiveState {
         self.frame_full_draw = false;
         self.legacy_fallback = false;
 
-        let ctx = FrameCtx::from_request(&req);
         {
             #[cfg(feature = "tracy")]
             let _poll_span = tracy_client::span!("PR::DevicePoll");
-            let _ = ctx.device.poll(wgpu::PollType::Poll);
+            let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
         }
         self.poll_gpu_feedback(req.renderer);
         self.finish_in_flight(frame_gap);
@@ -61,12 +62,24 @@ impl ProgressiveState {
         }
 
         if !req.renderer.supports_progressive_batches() {
+            req.render_ctx.release_back();
             self.invalidate_texture();
             return FrameOutput {
                 paint: PaintPlan::LegacyDraw,
                 repaint: false,
             };
         }
+        // 隐藏渐进的最后一批完成后再校验并交换；绝不在 GPU 未完成时切换
+        // front，也不让数据/布局/缩放已变化的过时结果覆盖当前画面。
+        if self.in_flight.is_none() {
+            self.try_finish_pending_swap(
+                req.render_ctx,
+                req.uniforms,
+                req.content_sig,
+                req.data_sig,
+            );
+        }
+        let ctx = FrameCtx::from_request(&req);
         if ctx.actual.0 == 0 || ctx.actual.1 == 0 {
             return FrameOutput {
                 paint: PaintPlan::Blank,
@@ -77,15 +90,17 @@ impl ProgressiveState {
         self.ctx = Some(ctx.clone());
         self.last_content_sig = ctx.content_sig;
         let scene = SceneKey::new(&ctx.uniforms);
-        self.view_changed = self
-            .prev_scene
-            .as_ref()
-            .is_some_and(|prev| !prev.eq_bits(&scene));
+        let prev_scene = self.prev_scene;
+        self.view_changed = prev_scene.is_some_and(|prev| !prev.eq_bits(&scene));
+        self.projection_changed = prev_scene.is_some_and(|prev| {
+            !prev.view.transform_compatible(&scene.view)
+                || !prev.view.same_projection_scale(&scene.view)
+        });
         self.prev_scene = Some(scene);
         self.prepare(&ctx);
 
         let renderer = req.renderer;
-        self.pump_step(renderer, &ctx, None);
+        self.pump_step(renderer, &ctx, None, Some(req.render_ctx));
         #[cfg(feature = "tracy")]
         {
             tracy_client::plot!("PR Budget Chunks", self.budget_chunks() as f64);
@@ -95,6 +110,75 @@ impl ProgressiveState {
         self.compose_output(renderer, &ctx)
     }
 
+    /// 校验并应用隐藏渐进完成的后缓冲；过时结果绝不覆盖前缓冲。
+    fn try_finish_pending_swap(
+        &mut self,
+        render_ctx: &mut RenderContext,
+        uniforms: &Uniforms,
+        content_sig: u64,
+        data_sig: u64,
+    ) {
+        let Some(pending) = self.swap_pending.take() else {
+            return;
+        };
+        let current_view = ViewParams::from_uniforms(uniforms);
+        let generation_ok = pending.target_generation == render_ctx.target_generation();
+        let content_ok = pending.content_sig == content_sig && pending.data_sig == data_sig;
+        let transform_ok = pending.scene.view.transform_compatible(&current_view);
+        let scale_ok = pending.scene.view.same_projection_scale(&current_view);
+        let tick_ok = tick_spans_overlap(&pending.uniforms, uniforms);
+        if std::env::var_os("YIN_VC_DEBUG").is_some() {
+            eprintln!(
+                "[swap] gen={generation_ok} content={content_ok} transform={transform_ok} scale={scale_ok} tick={tick_ok} back={} pending_ppu={} cur_ppu={}",
+                render_ctx.back_buffer_stats_dbg(),
+                pending.scene.view.pixels_per_tick,
+                current_view.pixels_per_tick
+            );
+        }
+        if generation_ok && content_ok && transform_ok && scale_ok && tick_ok {
+            if render_ctx.swap_and_release_back() {
+                if std::env::var_os("YIN_VC_DEBUG").is_some() {
+                    eprintln!("[swap] SWAPPED");
+                }
+                let quality = match pending.layer {
+                    yinhe_wgpu::ProgressiveLayer::Raw => RenderedQuality::Raw,
+                    yinhe_wgpu::ProgressiveLayer::Summary(level) => RenderedQuality::Summary(level),
+                };
+                self.front = Some(FrontInfo {
+                    content_sig: pending.content_sig,
+                    data_sig: pending.data_sig,
+                    scene: pending.scene,
+                    quality,
+                    uv_max: pending.uv_max,
+                });
+                self.front_changed_at = Some(Instant::now());
+                self.horizontal = None;
+                self.preview_horizontal = None;
+                self.seed_horizontal(
+                    &pending.uniforms,
+                    render_ctx.actual_size(),
+                    pending.requested,
+                    pending.uv_max,
+                    pending.content_sig,
+                    pending.data_sig,
+                    quality,
+                );
+                if !pending.scene.eq_bits(&SceneKey::new(uniforms)) {
+                    self.placed_after_detail = true;
+                }
+            }
+            return;
+        }
+        if generation_ok && content_ok && transform_ok && (!scale_ok || !tick_ok) {
+            // 视图又缩放/移出旧任务范围：结果已过时，保留 back 给最新任务
+            // 复用，避免连续缩放时反复申请释放纹理；旧前缓冲预览继续显示。
+            return;
+        }
+        // 数据/样式/布局或目标代次已失效：丢弃过时后缓冲，绝不交换。
+        render_ctx.release_back();
+        self.preview_horizontal = None;
+    }
+
     /// 校验/失效旧任务（只在 UI 帧参数变化或后台推进前调用）。
     fn prepare(&mut self, ctx: &FrameCtx) {
         if self.target_generation != ctx.generation {
@@ -102,6 +186,8 @@ impl ProgressiveState {
             self.front = None;
             self.detail = None;
             self.horizontal = None;
+            self.preview_horizontal = None;
+            self.swap_pending = None;
             self.prev_scene = None;
             self.front_changed_at = None;
         }
@@ -138,6 +224,13 @@ impl ProgressiveState {
         }) {
             self.horizontal = None;
         }
+        if self.preview_horizontal.as_ref().is_some_and(|c| {
+            c.data_sig != ctx.data_sig
+                || c.content_sig != ctx.content_sig
+                || !c.layout_compatible(&ctx.uniforms, ctx.actual)
+        }) {
+            self.preview_horizontal = None;
+        }
     }
 
     /// 单步推进：UI 帧内使用完整本帧预算；后台推进器传入剩余时间片上限。
@@ -146,6 +239,7 @@ impl ProgressiveState {
         renderer: &mut yinhe_wgpu::InstanceRenderer,
         ctx: &FrameCtx,
         cap: Option<u64>,
+        mut render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         if self.in_flight.is_some() {
             return false;
@@ -155,7 +249,13 @@ impl ProgressiveState {
             return self.pump_detail(renderer, ctx, budget);
         }
         if self.horizontal.is_some()
-            && let Some(progressed) = self.pump_horizontal(renderer, ctx, budget, cap.is_some())
+            && let Some(progressed) = self.pump_horizontal(
+                renderer,
+                ctx,
+                budget,
+                cap.is_some(),
+                render_ctx.as_deref_mut(),
+            )
         {
             return progressed;
         }
@@ -163,7 +263,7 @@ impl ProgressiveState {
         if cap.is_some() {
             return false;
         }
-        self.pump_general(renderer, ctx, budget)
+        self.pump_general(renderer, ctx, budget, render_ctx)
     }
 
     /// 普通整帧/超预算原地渐进决策（只在 GPU 空闲且无局部任务时调用）。
@@ -172,6 +272,7 @@ impl ProgressiveState {
         renderer: &mut yinhe_wgpu::InstanceRenderer,
         ctx: &FrameCtx,
         budget: u64,
+        mut render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         let scene = SceneKey::new(&ctx.uniforms);
         let natural_summary = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
@@ -199,9 +300,15 @@ impl ProgressiveState {
                 )
             };
             if self.full_render_fits(work.total_chunks) {
-                return self.draw_full_to_front(renderer, ctx, true, level);
+                return self.draw_full_to_front(
+                    renderer,
+                    ctx,
+                    true,
+                    level,
+                    render_ctx.as_deref_mut(),
+                );
             }
-            if self.view_changed {
+            if self.projection_changed {
                 return false;
             }
             return self.start_detail(
@@ -210,6 +317,7 @@ impl ProgressiveState {
                 yinhe_wgpu::ProgressiveLayer::Summary(level),
                 work,
                 budget,
+                render_ctx.as_deref_mut(),
             );
         }
 
@@ -229,18 +337,18 @@ impl ProgressiveState {
         #[cfg(feature = "tracy")]
         tracy_client::plot!("PR raw chunks", raw_work.total_chunks as f64);
         if self.full_render_fits(raw_work.total_chunks) {
-            return self.draw_full_to_front(renderer, ctx, false, 0);
+            return self.draw_full_to_front(renderer, ctx, false, 0, render_ctx.as_deref_mut());
         }
         let style_only = self
             .front
             .as_ref()
             .is_some_and(|f| f.data_sig == ctx.data_sig && f.content_sig != ctx.content_sig);
         if style_only {
-            return self.draw_full_to_front(renderer, ctx, false, 0);
+            return self.draw_full_to_front(renderer, ctx, false, 0, render_ctx.as_deref_mut());
         }
-        if self.view_changed {
-            // 视图仍在变化且整帧超预算：先保留旧纹理预览，停稳后再启动最新
-            // 视口的渐近补全，避免逐帧清空重启造成饥饿。
+        if self.projection_changed {
+            // 投影比例/布局仍在变化且整帧超预算：保留旧纹理预览，停稳后
+            // 再启动最新视口；纯平移/滚动不算投影变化，不会无限 Clamp。
             return false;
         }
         self.start_detail(
@@ -249,6 +357,7 @@ impl ProgressiveState {
             yinhe_wgpu::ProgressiveLayer::Raw,
             raw_work,
             budget,
+            render_ctx,
         )
     }
 
@@ -272,10 +381,11 @@ impl ProgressiveState {
             return false;
         };
         let has_active = self.detail.is_some()
-            || self
-                .horizontal
-                .as_ref()
-                .is_some_and(|c| self.horizontal_pending(c, &ctx.uniforms, ctx.actual));
+            || (self.swap_pending.is_none()
+                && self
+                    .horizontal
+                    .as_ref()
+                    .is_some_and(|c| self.horizontal_pending(c, &ctx.uniforms, ctx.actual)));
         if !has_active {
             return false;
         }
@@ -288,7 +398,7 @@ impl ProgressiveState {
             return false;
         };
         let cap = cap.min(self.budget_chunks()).max(1);
-        self.pump_step(renderer, &ctx, Some(cap))
+        self.pump_step(renderer, &ctx, Some(cap), None)
     }
 
     fn compose_output(
@@ -306,7 +416,16 @@ impl ProgressiveState {
             return self.output(paint, true);
         }
         if self.detail.is_some() {
-            let paint = self.paint_for_current(ctx.data_sig, &scene, ctx);
+            let visible = self.detail.as_ref().is_some_and(|d| d.visible);
+            let paint = if visible {
+                self.paint_for_current(ctx.data_sig, &scene, ctx)
+            } else {
+                self.preview_paint(ctx, &scene)
+            };
+            return self.output(paint, true);
+        }
+        if self.swap_pending.is_some() {
+            let paint = self.preview_paint(ctx, &scene);
             return self.output(paint, true);
         }
         if self.horizontal.is_some()
@@ -341,6 +460,17 @@ impl ProgressiveState {
         }
         let repaint = self.more_work_pending(renderer, ctx, &scene);
         self.output(PaintPlan::Blank, repaint)
+    }
+
+    /// 隐藏渐进/等待交换期间显示的旧完整画面：旧横向环画布优先，
+    /// 否则按旧前缓冲的 placement 重投影到最新视口。
+    fn preview_paint(&self, ctx: &FrameCtx, scene: &SceneKey) -> PaintPlan {
+        if let Some(canvas) = &self.preview_horizontal
+            && let Some(display) = canvas.display(&ctx.uniforms, ctx.actual)
+        {
+            return PaintPlan::Horizontal(display);
+        }
+        self.paint_for_current(ctx.data_sig, scene, ctx)
     }
 
     fn compose_horizontal(
@@ -407,7 +537,7 @@ impl ProgressiveState {
         ctx: &FrameCtx,
         scene: &SceneKey,
     ) -> bool {
-        if self.detail.is_some() {
+        if self.detail.is_some() || self.swap_pending.is_some() {
             return true;
         }
         if let Some(canvas) = &self.horizontal {
@@ -506,6 +636,9 @@ impl ProgressiveState {
         if self.horizontal.is_some() {
             mask |= 4;
         }
+        if self.swap_pending.is_some() {
+            mask |= 8;
+        }
         if self.in_flight.is_some() {
             mask |= 16;
         }
@@ -517,8 +650,9 @@ impl ProgressiveState {
             self.perf_content_age_ms_max = self.perf_content_age_ms_max.max(age);
             self.diag_content_age_ms_max = self.diag_content_age_ms_max.max(age);
         }
-        self.last_frame_had_pending =
-            self.detail.is_some() || self.horizontal.as_ref().is_some_and(|c| c.has_pending());
+        self.last_frame_had_pending = self.detail.is_some()
+            || self.swap_pending.is_some()
+            || self.horizontal.as_ref().is_some_and(|c| c.has_pending());
         if let PaintPlan::Preview(_) | PaintPlan::Horizontal(_) = paint
             && let Some(front) = self.front
         {
@@ -529,6 +663,7 @@ impl ProgressiveState {
             let horizontal_partial =
                 is_horizontal && self.horizontal.as_ref().is_some_and(|c| c.has_pending());
             let partial = self.detail.is_some()
+                || self.swap_pending.is_some()
                 || horizontal_partial
                 || front.quality == RenderedQuality::Partial
                 || (!is_horizontal && (!scene_exact || !content_exact));

@@ -110,8 +110,11 @@ fn preview_uv_max(
 /// Manages the wgpu device/queue shared with eframe, and an offscreen render target.
 pub struct RenderContext {
     wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
-    /// 唯一显示/渲染目标（单纹理原地渐进绘制）。
+    /// 当前显示/渲染的前缓冲（常态仅此一张纹理）。
     front: RenderTarget,
+    /// 按需后缓冲：仅超预算整帧重建且需要隐藏渐进绘制时临时创建；
+    /// 交换后释放，稳态不常驻。连续缩放取消旧任务时复用已有 back。
+    back: Option<RenderTarget>,
     /// 每次实际重建目标（`recreate_target`）递增；尺寸未变不递增。
     target_generation: u64,
     width: u32,
@@ -123,6 +126,9 @@ pub struct RenderContext {
     /// Set to true by the device-lost callback. When true, GPU operations are
     /// skipped to avoid blocking the main thread on a lost device.
     device_lost: Arc<AtomicBool>,
+    /// 测试用：back 实际创建次数（验证连续取消复用 back、不反复申请释放）。
+    #[cfg(test)]
+    back_allocations: u32,
 }
 
 impl RenderContext {
@@ -159,11 +165,14 @@ impl RenderContext {
         Self {
             wgpu_state,
             front,
+            back: None,
             target_generation: 1,
             width,
             height,
             needs_render: true, // fresh texture, needs first render
             device_lost,
+            #[cfg(test)]
+            back_allocations: 0,
         }
     }
 
@@ -194,11 +203,14 @@ impl RenderContext {
         Self {
             wgpu_state,
             front,
+            back: None,
             target_generation: 1,
             width,
             height,
             needs_render: true,
             device_lost,
+            #[cfg(test)]
+            back_allocations: 0,
         }
     }
 
@@ -279,9 +291,13 @@ impl RenderContext {
             let device = &self.wgpu_state.device;
             let mut egui_renderer = self.wgpu_state.renderer.write();
             egui_renderer.free_texture(&self.front.texture_id);
-            let old_size_bytes = self.front.size_bytes;
+            let mut old_size_bytes = self.front.size_bytes;
+            if let Some(back) = self.back.take() {
+                egui_renderer.free_texture(&back.texture_id);
+                old_size_bytes = old_size_bytes.saturating_add(back.size_bytes);
+            }
 
-            // The old texture is about to be dropped; subtract its tracked
+            // The old textures are about to be dropped; subtract their tracked
             // size before the new one is created.
             yinhe_memtrace::sub_gpu_resource(old_size_bytes);
 
@@ -290,6 +306,7 @@ impl RenderContext {
             self.height = height;
             self.needs_render = true; // fresh texture, must re-render
             self.target_generation = self.target_generation.wrapping_add(1);
+            self.plot_back_bytes(0);
         });
     }
 
@@ -327,6 +344,88 @@ impl RenderContext {
 
     pub fn preview_texture_id(&self) -> egui::TextureId {
         self.front.texture_id
+    }
+
+    #[cfg_attr(not(feature = "tracy"), allow(unused_variables))]
+    fn plot_back_bytes(&self, bytes: u64) {
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!("PR back MB", bytes as f64 / 1_048_576.0);
+    }
+
+    /// 按需取得后缓冲视图；已存在时直接复用，不重复分配。
+    /// device lost 时返回 None，调用方应退回可见前缓冲路径。
+    pub fn ensure_back_view(&mut self) -> Option<wgpu::TextureView> {
+        if self.device_lost.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(back) = &self.back {
+            return Some(back.view.clone());
+        }
+        #[cfg(feature = "tracy")]
+        let _alloc_span = tracy_client::span!("PR::BackAlloc");
+        let format = self.wgpu_state.target_format;
+        let device = &self.wgpu_state.device;
+        let mut egui_renderer = self.wgpu_state.renderer.write();
+        let back = Self::create_target(device, &mut egui_renderer, format, self.width, self.height);
+        let view = back.view.clone();
+        let bytes = back.size_bytes;
+        self.back = Some(back);
+        #[cfg(test)]
+        {
+            self.back_allocations += 1;
+        }
+        self.plot_back_bytes(bytes);
+        Some(view)
+    }
+
+    /// 丢弃未使用的后缓冲（数据/布局失效或回到轻负载 whole-frame 绘制时）。
+    pub fn release_back(&mut self) {
+        let Some(back) = self.back.take() else {
+            return;
+        };
+        #[cfg(feature = "tracy")]
+        let _release_span = tracy_client::span!("PR::BackRelease");
+        let mut egui_renderer = self.wgpu_state.renderer.write();
+        egui_renderer.free_texture(&back.texture_id);
+        yinhe_memtrace::sub_gpu_resource(back.size_bytes);
+        drop(back);
+        self.plot_back_bytes(0);
+    }
+
+    /// 交换 front/back 并立即释放旧前缓冲；返回 false 表示没有可交换的后缓冲。
+    pub fn swap_and_release_back(&mut self) -> bool {
+        if self.device_lost.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(next_front) = self.back.take() else {
+            return false;
+        };
+        #[cfg(feature = "tracy")]
+        let _release_span = tracy_client::span!("PR::BackSwapRelease");
+        let old_front = std::mem::replace(&mut self.front, next_front);
+        let mut egui_renderer = self.wgpu_state.renderer.write();
+        egui_renderer.free_texture(&old_front.texture_id);
+        yinhe_memtrace::sub_gpu_resource(old_front.size_bytes);
+        drop(old_front);
+        self.plot_back_bytes(0);
+        true
+    }
+
+    pub(crate) fn back_buffer_stats_dbg(&self) -> bool {
+        self.back.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn back_buffer_stats(&self) -> (bool, u64) {
+        (
+            self.back.is_some(),
+            self.back.as_ref().map_or(0, |b| b.size_bytes),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn back_allocations(&self) -> u32 {
+        self.back_allocations
     }
 
     pub fn device(&self) -> &wgpu::Device {

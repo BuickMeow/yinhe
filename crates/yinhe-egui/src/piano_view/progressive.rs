@@ -74,6 +74,10 @@ struct DetailFill {
     uniforms: Uniforms,
     uv_max: (f32, f32),
     requested: (u32, u32),
+    /// 本任务的写入目标：可见前缓冲，或按需创建的后缓冲。
+    target: wgpu::TextureView,
+    /// true = 直接画到前缓冲（没有可复用旧画面）；false = 隐藏画到后缓冲。
+    visible: bool,
     /// 本批补全哪一层：原始层或指定摘要档。
     layer: yinhe_wgpu::ProgressiveLayer,
     work: yinhe_wgpu::ProgressiveWork,
@@ -81,6 +85,18 @@ struct DetailFill {
     /// 存在选中轨道时先画全部未选中、再画全部选中，保持跨批选中置顶。
     selected_phase: bool,
     phase: yinhe_wgpu::ProgressivePhase,
+}
+
+/// 隐藏渐进已提交最后一批，等待 GPU 完成后在 UI 线程再次校验并交换。
+struct SwapPending {
+    content_sig: u64,
+    data_sig: u64,
+    scene: SceneKey,
+    uniforms: Uniforms,
+    uv_max: (f32, f32),
+    requested: (u32, u32),
+    layer: yinhe_wgpu::ProgressiveLayer,
+    target_generation: u64,
 }
 
 struct InFlight {
@@ -220,6 +236,10 @@ pub(crate) struct ProgressiveState {
     front: Option<FrontInfo>,
     detail: Option<DetailFill>,
     horizontal: Option<horizontal::HorizontalCanvas>,
+    /// 隐藏渐进期间保留的旧横向画布预览（只读显示，不参与增量推进）。
+    preview_horizontal: Option<horizontal::HorizontalCanvas>,
+    /// 后台隐藏渐进已完成、等待 UI 线程校验后交换的前缓冲快照。
+    swap_pending: Option<SwapPending>,
     in_flight: Option<InFlight>,
     /// 最近一帧 UI 请求的渲染目标与参数（后台推进器读取）。
     ctx: Option<FrameCtx>,
@@ -235,6 +255,9 @@ pub(crate) struct ProgressiveState {
     prev_scene: Option<SceneKey>,
     /// 本帧视图参数与上一 UI 帧请求是否发生变化（用于缩放进行中暂缓重绘制）。
     view_changed: bool,
+    /// 投影比例/布局是否发生变化（缩放/布局切换）；纯平移不置位，
+    /// 避免连续滚动或播放时被误判为永不稳定而无限等待。
+    projection_changed: bool,
     last_frame_start: Option<Instant>,
     last_gpu_done_at: Option<Instant>,
     last_submit_at: Option<Instant>,
@@ -310,6 +333,8 @@ impl Default for ProgressiveState {
             front: None,
             detail: None,
             horizontal: None,
+            preview_horizontal: None,
+            swap_pending: None,
             in_flight: None,
             ctx: None,
             last_frame_at: None,
@@ -319,6 +344,7 @@ impl Default for ProgressiveState {
             target_generation: 0,
             prev_scene: None,
             view_changed: false,
+            projection_changed: false,
             last_frame_start: None,
             last_gpu_done_at: None,
             last_submit_at: None,

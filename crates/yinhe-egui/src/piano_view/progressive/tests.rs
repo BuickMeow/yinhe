@@ -1942,4 +1942,5 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
 
 mod latest_request;
 mod low_load;
+mod visual_continuity;
 mod zoom_scheduling;

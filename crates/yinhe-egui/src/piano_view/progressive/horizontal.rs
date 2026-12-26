@@ -778,6 +778,7 @@ impl ProgressiveState {
         ctx: &FrameCtx,
         budget: u64,
         capped: bool,
+        mut render_ctx: Option<&mut RenderContext>,
     ) -> Option<bool> {
         let canvas = self.horizontal.as_ref()?.clone();
         if canvas.data_sig != ctx.data_sig
@@ -815,13 +816,12 @@ impl ProgressiveState {
                     // 连续缩放进行中：保留旧画布拉伸预览，下一帧视图稳定后再推进。
                     return Some(false);
                 }
-                // 缩放停稳但整帧超出帧预算：交给统一渐进调度按预算原地补全，
-                // 避免单次提交几十万 chunk 把呈现卡住数秒。
-                self.horizontal = None;
+                // 缩放停稳但整帧超出帧预算：交给统一渐进调度按预算补全；
+                // 保留旧横向画布作为隐藏重建期间的预览，避免清屏扫描。
                 return None;
             }
             self.horizontal = None;
-            let ok = self.draw_full_to_front(renderer, ctx, false, 0);
+            let ok = self.draw_full_to_front(renderer, ctx, false, 0, render_ctx.as_deref_mut());
             return Some(ok);
         }
         let shift = match canvas.shift(&ctx.uniforms, ctx.actual) {
@@ -863,7 +863,7 @@ impl ProgressiveState {
             };
             if self.full_render_fits(raw_work.total_chunks) {
                 self.horizontal = None;
-                let ok = self.draw_full_to_front(renderer, ctx, false, 0);
+                let ok = self.draw_full_to_front(renderer, ctx, false, 0, render_ctx);
                 return Some(ok);
             }
         }

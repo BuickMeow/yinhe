@@ -12,11 +12,17 @@ impl ProgressiveState {
         ctx: &FrameCtx,
         force_summary: bool,
         level: usize,
+        render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         #[cfg(feature = "tracy")]
         let _draw_full_span = tracy_client::span!("PR::DrawFull");
         let (width, height) = ctx.actual;
         self.horizontal = None;
+        self.preview_horizontal = None;
+        self.swap_pending = None;
+        if let Some(rc) = render_ctx {
+            rc.release_back();
+        }
         let ok = if force_summary {
             renderer.draw_summary_forced(&ctx.target, width, height, level)
         } else {
@@ -33,6 +39,7 @@ impl ProgressiveState {
         if !ok {
             self.front = None;
             self.detail = None;
+            self.preview_horizontal = None;
             self.legacy_fallback = true;
             return false;
         }
@@ -88,6 +95,7 @@ impl ProgressiveState {
         layer: yinhe_wgpu::ProgressiveLayer,
         work: yinhe_wgpu::ProgressiveWork,
         budget: u64,
+        mut render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         let selected_phase = ctx.selected_has_notes && renderer.progressive_has_selected_tracks();
         let phase = if selected_phase {
@@ -96,6 +104,59 @@ impl ProgressiveState {
             yinhe_wgpu::ProgressivePhase::Both
         };
         let scene = SceneKey::new(&ctx.uniforms);
+        let horizontal_preview_ok = self.horizontal.as_ref().is_some_and(|c| {
+            c.data_sig == ctx.data_sig
+                && c.content_sig == ctx.content_sig
+                && c.layout_compatible(&ctx.uniforms, ctx.actual)
+        });
+        let front_preview_ok = self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.data_sig == ctx.data_sig)
+            && (self.preview_horizontal.is_some()
+                || horizontal_preview_ok
+                || matches!(
+                    self.paint_for_current(ctx.data_sig, &scene, ctx),
+                    PaintPlan::Preview(_)
+                ));
+        // 有可复用旧画面时把渐进绘制藏到按需后缓冲，旧前缓冲原样显示并
+        // 跟随最新视口重投影；连续缩放取消旧任务时 ensure_back_view 直接
+        // 复用已有 back，不反复申请释放。
+        let back_view = render_ctx.as_deref_mut().and_then(|rc| {
+            if front_preview_ok {
+                rc.ensure_back_view()
+            } else {
+                rc.release_back();
+                None
+            }
+        });
+        if let Some(back_view) = back_view {
+            if self.preview_horizontal.is_none() && horizontal_preview_ok {
+                self.preview_horizontal = self.horizontal.take();
+            }
+            self.horizontal = None;
+            self.detail = Some(DetailFill {
+                content_sig: ctx.content_sig,
+                data_sig: ctx.data_sig,
+                scene,
+                uniforms: ctx.uniforms,
+                uv_max: ctx.uv_max,
+                requested: ctx.requested_physical,
+                target: back_view,
+                visible: false,
+                layer,
+                work,
+                cursor: yinhe_wgpu::ProgressiveCursor::default(),
+                selected_phase,
+                phase,
+            });
+            self.note_progressive_start();
+            return self.render_detail_batch(renderer, ctx, true, budget);
+        }
+        if let Some(rc) = render_ctx {
+            rc.release_back();
+        }
+        self.preview_horizontal = None;
         self.front = Some(FrontInfo {
             content_sig: ctx.content_sig,
             data_sig: ctx.data_sig,
@@ -111,6 +172,8 @@ impl ProgressiveState {
             uniforms: ctx.uniforms,
             uv_max: ctx.uv_max,
             requested: ctx.requested_physical,
+            target: ctx.target.clone(),
+            visible: true,
             layer,
             work,
             cursor: yinhe_wgpu::ProgressiveCursor::default(),
@@ -147,6 +210,7 @@ impl ProgressiveState {
             return false;
         };
         let selected_phase = detail.selected_phase;
+        let visible = detail.visible;
         let layer = detail.layer;
         let phase = detail.phase;
         let anchor_scene = detail.scene;
@@ -165,7 +229,7 @@ impl ProgressiveState {
         renderer.upload_uniforms(uniforms);
         let ok = if clear_target {
             renderer.render_progressive_first_batch_phase(
-                &ctx.target,
+                &detail.target,
                 width,
                 height,
                 &uniforms,
@@ -176,7 +240,7 @@ impl ProgressiveState {
             )
         } else {
             renderer.render_progressive_batch_phase(
-                &ctx.target,
+                &detail.target,
                 width,
                 height,
                 &uniforms,
@@ -198,11 +262,29 @@ impl ProgressiveState {
             self.note_clear_only_frame();
         }
         let gpu_timed = renderer.last_submit_gpu_timed();
+        let update_budget = chunks > 0;
         if finish {
             let quality = match layer {
                 yinhe_wgpu::ProgressiveLayer::Raw => RenderedQuality::Raw,
                 yinhe_wgpu::ProgressiveLayer::Summary(level) => RenderedQuality::Summary(level),
             };
+            self.detail = None;
+            if !visible {
+                // 隐藏渐进完成：先等最后一批 GPU 完成，再由 UI 线程校验并
+                // 交换 front/back；本帧继续显示旧前缓冲，不提前宣告完成。
+                self.swap_pending = Some(SwapPending {
+                    content_sig,
+                    data_sig,
+                    scene: anchor_scene,
+                    uniforms,
+                    uv_max: anchor_uv_max,
+                    requested,
+                    layer,
+                    target_generation: ctx.generation,
+                });
+                self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
+                return true;
+            }
             self.front = Some(FrontInfo {
                 content_sig,
                 data_sig,
@@ -210,7 +292,6 @@ impl ProgressiveState {
                 quality,
                 uv_max: anchor_uv_max,
             });
-            self.detail = None;
             self.front_changed_at = Some(Instant::now());
             self.seed_horizontal(
                 &uniforms,
@@ -221,7 +302,7 @@ impl ProgressiveState {
                 data_sig,
                 quality,
             );
-            self.watch_submit(ctx, chunks, chunks > 0, gpu_timed, false);
+            self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
             if !anchor_scene.eq_bits(&SceneKey::new(&ctx.uniforms)) {
                 self.placed_after_detail = true;
             }
@@ -232,7 +313,7 @@ impl ProgressiveState {
             detail.cursor = yinhe_wgpu::ProgressiveCursor::default();
         }
         self.detail = Some(detail);
-        self.watch_submit(ctx, chunks, chunks > 0, gpu_timed, false);
+        self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
         true
     }
 }

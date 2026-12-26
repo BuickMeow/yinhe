@@ -347,6 +347,7 @@ pub(crate) fn upload_and_prepare(
         paint = out.paint;
         repaint = out.repaint;
     } else {
+        render_ctx.release_back();
         progressive.invalidate_texture();
     }
 
