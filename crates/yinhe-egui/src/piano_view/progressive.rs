@@ -253,8 +253,6 @@ pub(crate) struct ProgressiveState {
     forced_budget_chunks: Option<u64>,
     target_generation: u64,
     prev_scene: Option<SceneKey>,
-    /// 本帧视图参数与上一 UI 帧请求是否发生变化（用于缩放进行中暂缓重绘制）。
-    view_changed: bool,
     /// 投影比例/布局是否发生变化（缩放/布局切换）；纯平移不置位，
     /// 避免连续滚动或播放时被误判为永不稳定而无限等待。
     projection_changed: bool,
@@ -343,7 +341,6 @@ impl Default for ProgressiveState {
             forced_budget_chunks: None,
             target_generation: 0,
             prev_scene: None,
-            view_changed: false,
             projection_changed: false,
             last_frame_start: None,
             last_gpu_done_at: None,

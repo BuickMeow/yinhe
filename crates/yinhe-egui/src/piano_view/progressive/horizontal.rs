@@ -811,10 +811,13 @@ impl ProgressiveState {
             #[cfg(feature = "tracy")]
             {
                 tracy_client::plot!("PR zoom full chunks", full_chunks as f64);
-                tracy_client::plot!("PR zoom deferred", f64::from(!fits && self.view_changed));
+                tracy_client::plot!(
+                    "PR zoom deferred",
+                    f64::from(!fits && self.projection_changed)
+                );
             }
             if !fits {
-                if self.view_changed {
+                if self.projection_changed {
                     // 连续缩放进行中：保留旧画布拉伸预览，下一帧视图稳定后再推进。
                     return Some(false);
                 }

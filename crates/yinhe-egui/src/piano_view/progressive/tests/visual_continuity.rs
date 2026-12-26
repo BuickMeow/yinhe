@@ -560,6 +560,108 @@ fn moving_pan_swaps_completed_back_then_converges_without_reallocating() {
     assert!(converged, "持续平移停止后应最终收敛到最新视口精确画面");
 }
 
+/// 播放跟随期间缩放一次后持续改变 scroll_x（绝不提供静止帧），必须解除
+/// 旧横向画布的整帧暂缓，启动隐藏补全并完成交换，不能永久停在 Clamp。
+#[test]
+fn playing_pan_after_zoom_starts_hidden_fill_and_swaps_without_stable_frame() {
+    use super::low_load::{LowLoadFixture, LowLoadScene, low_load_fixture};
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (800u32, 200u32);
+    let Some(fx) = low_load_fixture(viewport, LowLoadScene::Dense10k, 60.0) else {
+        return;
+    };
+    let LowLoadFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    for _ in 0..2 {
+        let _ = step_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &device,
+            &queue,
+            &base,
+            viewport,
+        );
+    }
+    assert!(
+        state.horizontal.is_some(),
+        "初始完整帧应建立可平移的单纹理横向画布"
+    );
+    assert!(
+        !render_ctx.back_buffer_stats().0,
+        "常态单纹理不应预分配后缓冲"
+    );
+    let old_raw = read_front(&device, &queue, &render_ctx, viewport);
+
+    // 强制整帧超预算（每 chunk 100ms，预算仅 1 chunk）。
+    state.record_gpu_ms_per_chunk(100.0, 1);
+    let mut view = base;
+    view.pixels_per_tick *= 1.5;
+    let mut saw_hidden_detail = false;
+    let mut saw_texture_progress = false;
+    let mut swapped = false;
+    let updates_before = state.perf_snapshot().texture_updates;
+    for step in 0..80u32 {
+        // 播放跟随持续滚动：包括缩放当帧在内，每一帧 scroll_x 都在变化。
+        view.scroll_x += 6.0;
+        let (out, raw) = step_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &device,
+            &queue,
+            &view,
+            viewport,
+        );
+        if let Some(detail) = &state.detail {
+            assert!(!detail.visible, "第 {step} 帧隐藏补全必须写入后缓冲");
+            saw_hidden_detail = true;
+            assert!(render_ctx.back_buffer_stats().0, "隐藏补全应存在后缓冲");
+        }
+        if state.perf_snapshot().texture_updates > updates_before {
+            saw_texture_progress = true;
+        }
+        if raw != old_raw {
+            swapped = true;
+            assert_eq!(
+                render_ctx.back_allocations(),
+                1,
+                "持续平移缩放补全只应分配一次后缓冲"
+            );
+            assert!(
+                !render_ctx.back_buffer_stats().0,
+                "交换完成后应立即释放后缓冲"
+            );
+            break;
+        }
+        assert_visible_preview(&out.paint, &format!("持续平移缩放第 {step} 帧"));
+    }
+    assert!(
+        saw_hidden_detail,
+        "缩放后持续平移仍应启动隐藏补全（旧条件会把每帧都当成投影变化）"
+    );
+    assert!(
+        saw_texture_progress,
+        "持续平移期间隐藏补全必须实际推进纹理写入"
+    );
+    assert!(
+        swapped,
+        "播放跟随持续平移、不提供静止帧时也必须在有限帧内交换新画面"
+    );
+    assert_eq!(render_ctx.back_allocations(), 1);
+}
+
 /// 隐藏渐进等待交换时数据/内容指纹变化：过时结果必须丢弃并释放 back，
 /// 不允许旧画面交换覆盖新状态。
 #[test]

@@ -91,7 +91,6 @@ impl ProgressiveState {
         self.last_content_sig = ctx.content_sig;
         let scene = SceneKey::new(&ctx.uniforms);
         let prev_scene = self.prev_scene;
-        self.view_changed = prev_scene.is_some_and(|prev| !prev.eq_bits(&scene));
         self.projection_changed = prev_scene.is_some_and(|prev| {
             !prev.view.transform_compatible(&scene.view)
                 || !prev.view.same_projection_scale(&scene.view)
