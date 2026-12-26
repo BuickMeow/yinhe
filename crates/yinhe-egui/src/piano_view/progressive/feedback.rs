@@ -2,7 +2,8 @@
 //!
 //! 只保留两件事：
 //! - 单在途提交的完成跟踪（供 UI 帧与后台推进器等待/续提交）；
-//! - 用 GPU Timestamp Query 实测耗时更新 `gpu_ms_per_chunk` EWMA，驱动统一预算。
+//! - 用真实提交完成延迟更新 `gpu_ms_per_chunk` EWMA，驱动统一预算；
+//!   GPU Timestamp Query 结果保留用于图表诊断与整帧统计。
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -48,29 +49,26 @@ impl ProgressiveState {
             self.perf_in_flight_waits = self.perf_in_flight_waits.saturating_add(1);
             return;
         }
+        let waited = f.waited_frames;
         let chunks = f.chunks;
         let update_budget = f.update_budget;
-        let gpu_timed = f.gpu_timed;
-        let timing_applied = f.timing_applied;
-        let full_frame = f.full_frame;
-        let waited = f.waited_frames;
         let done_at = f.done_at.lock().ok().and_then(|mut guard| guard.take());
         if let Some(at) = done_at {
+            let exec_ms = at.saturating_duration_since(f.started).as_secs_f64() * 1000.0;
+            #[cfg(feature = "tracy")]
+            tracy_client::plot!("PR done exec ms", exec_ms);
+            if update_budget && chunks > 0 {
+                self.record_gpu_ms_per_chunk(exec_ms, chunks);
+            }
             self.last_gpu_done_at = Some(at);
         }
         self.diag_last_waited = waited;
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!("PR submit done ms", observed_ms);
         self.in_flight = None;
-        if !update_budget || chunks == 0 {
-            return;
-        }
-        if gpu_timed && !timing_applied {
-            // 时间戳异步读回稍后才到：排队等待，避免丢失这次真实耗时反馈。
-            self.pending_timing
-                .push_back(PendingTiming { chunks, full_frame });
-        }
     }
 
-    /// 处理提交粒度的 GPU 时间戳结果并更新统一预算。
+    /// 处理提交粒度的 GPU 时间戳结果（按提交顺序 FIFO 配对，用于诊断/整帧统计）。
     pub(super) fn poll_gpu_feedback(&mut self, renderer: &mut yinhe_wgpu::InstanceRenderer) {
         match renderer.poll_gpu_timing() {
             GpuTimingPoll::Ready(timing) => {
@@ -79,44 +77,30 @@ impl ProgressiveState {
                 self.perf_gpu_compute_ms_sum += timing.compute_ms;
                 self.perf_gpu_render_ms_sum += timing.render_ms;
                 self.diag_last_gpu_ms = Some(timing.total_ms);
-                let matched_inflight = self
-                    .in_flight
-                    .as_mut()
-                    .filter(|f| f.gpu_timed && !f.timing_applied);
-                let meta = if let Some(f) = matched_inflight {
-                    f.timing_applied = true;
-                    Some((f.chunks.max(timing.chunks), f.update_budget, f.full_frame))
-                } else {
-                    self.pending_timing
-                        .pop_front()
-                        .map(|p| (p.chunks.max(timing.chunks), true, p.full_frame))
-                };
-                if let Some((chunks, update_budget, full_frame)) = meta {
-                    if full_frame {
+                if let Some(p) = self.pending_timing.pop_front() {
+                    let _chunks = p.chunks.max(timing.chunks);
+                    if p.full_frame {
                         self.record_full_gpu_ms(timing.total_ms);
                     }
-                    if update_budget && chunks > 0 {
-                        self.record_gpu_ms_per_chunk(timing.total_ms, chunks);
+                    #[cfg(feature = "tracy")]
+                    {
+                        tracy_client::plot!("PR GPU ms", timing.total_ms);
+                        tracy_client::plot!("PR GPU compute ms", timing.compute_ms);
+                        tracy_client::plot!("PR GPU render ms", timing.render_ms);
+                        tracy_client::plot!("PR GPU chunks", _chunks as f64);
+                        tracy_client::plot!("PR gpu_ms_per_chunk", self.gpu_ms_per_chunk);
                     }
                 }
             }
             GpuTimingPoll::Invalid => {
                 self.perf_gpu_invalid = self.perf_gpu_invalid.saturating_add(1);
-                if let Some(f) = self
-                    .in_flight
-                    .as_mut()
-                    .filter(|f| f.gpu_timed && !f.timing_applied)
-                {
-                    f.timing_applied = true;
-                } else {
-                    self.pending_timing.pop_front();
-                }
+                self.pending_timing.pop_front();
             }
             GpuTimingPoll::Pending | GpuTimingPoll::Idle => {}
         }
     }
 
-    /// 用真实 GPU 样本更新每 chunk 耗时估计；EWMA 避免单个抖动样本打崩预算。
+    /// 用真实提交完成耗时更新每 chunk 耗时估计；EWMA 避免单次抖动样本打崩预算。
     pub(super) fn record_gpu_ms_per_chunk(&mut self, total_ms: f64, chunks: u64) {
         if chunks == 0 || !total_ms.is_finite() || total_ms < 0.0 {
             return;
@@ -165,15 +149,16 @@ impl ProgressiveState {
             done2.store(true, Ordering::Release);
         });
         self.diag_last_submitted = chunks;
+        if gpu_timed {
+            self.pending_timing
+                .push_back(PendingTiming { chunks, full_frame });
+        }
         self.in_flight = Some(InFlight {
             done,
             done_at,
             started: Instant::now(),
             chunks,
             update_budget,
-            gpu_timed,
-            timing_applied: false,
-            full_frame,
             waited_frames: 0,
         });
     }

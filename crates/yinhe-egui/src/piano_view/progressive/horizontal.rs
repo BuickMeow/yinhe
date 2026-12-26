@@ -134,8 +134,11 @@ impl HorizontalPending {
         if work_uniforms.width <= 0.0 || !work_uniforms.width.is_finite() {
             return None;
         }
-        let work =
-            renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &work_uniforms);
+        let work = {
+            #[cfg(feature = "tracy")]
+            let _visible_work_span = tracy_client::span!("PR::VisibleWork");
+            renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &work_uniforms)
+        };
         // 绘制使用完整视口坐标系 + 整数物理像素平移，保持与整帧绘制相同的
         // NDC 量级与插值精度；矩形只通过 scissor 限制写入。
         let mut render_uniforms = canvas.slice_render_uniforms(base, u0, physical_x)?;
@@ -567,6 +570,8 @@ pub(super) fn plan_horizontal_batch(
     target_floor: i64,
     budget_chunks: u64,
 ) -> Option<HorizontalBatchPlan> {
+    #[cfg(feature = "tracy")]
+    let _plan_horizontal_span = tracy_client::span!("PR::PlanHorizontal");
     let mut canvas = canvas.clone();
     let mut budget_left = budget_chunks.max(1);
     let mut tasks = Vec::new();
@@ -660,6 +665,8 @@ pub(super) fn plan_horizontal_batch(
         }
     }
     let complete = canvas.covered_floor == target_floor && canvas.pending.is_none();
+    #[cfg(feature = "tracy")]
+    tracy_client::plot!("PR rect chunks", total_chunks as f64);
     Some(HorizontalBatchPlan {
         canvas,
         tasks,
@@ -718,13 +725,21 @@ impl ProgressiveState {
         display: HorizontalDisplay,
         repaint: bool,
     ) -> FrameOutput {
-        self.front = Some(FrontInfo {
-            content_sig: ctx.content_sig,
-            data_sig: ctx.data_sig,
-            scene: SceneKey::new(&ctx.uniforms),
-            quality: RenderedQuality::Raw,
-            uv_max: (1.0, 1.0),
-        });
+        // 缩放期间横向画布只用于拉伸旧画面预览：纹理内容仍是旧锚定比例，
+        // 不能把 front.scene 记成当前视口，否则停稳后整帧重绘判断会误判已是最新。
+        let pan_compatible = self
+            .horizontal
+            .as_ref()
+            .is_some_and(|c| c.pan_compatible(&ctx.uniforms, ctx.actual));
+        if pan_compatible {
+            self.front = Some(FrontInfo {
+                content_sig: ctx.content_sig,
+                data_sig: ctx.data_sig,
+                scene: SceneKey::new(&ctx.uniforms),
+                quality: RenderedQuality::Raw,
+                uv_max: (1.0, 1.0),
+            });
+        }
         self.output(PaintPlan::Horizontal(display), repaint)
     }
 
@@ -740,10 +755,11 @@ impl ProgressiveState {
         if tasks.is_empty() {
             return true;
         }
-        #[cfg(feature = "tracy")]
-        let _draw_rects_span = tracy_client::span!("PR::DrawRects");
-        let ok =
-            renderer.render_progressive_rect_batches(&ctx.target, ctx.actual, &ctx.uniforms, tasks);
+        let ok = {
+            #[cfg(feature = "tracy")]
+            let _draw_rects_span = tracy_client::span!("PR::DrawRects");
+            renderer.render_progressive_rect_batches(&ctx.target, ctx.actual, &ctx.uniforms, tasks)
+        };
         if !ok {
             return false;
         }
@@ -763,8 +779,6 @@ impl ProgressiveState {
         budget: u64,
         capped: bool,
     ) -> Option<bool> {
-        #[cfg(feature = "tracy")]
-        let _plan_horizontal_span = tracy_client::span!("PR::PlanHorizontal");
         let canvas = self.horizontal.as_ref()?.clone();
         if canvas.data_sig != ctx.data_sig
             || canvas.content_sig != ctx.content_sig
@@ -777,8 +791,34 @@ impl ProgressiveState {
             // 单纹理内混合「旧画面拉伸」与「新比例区域」会覆盖旧画面在其它屏幕
             // 位置需要的源像素；缩放只在 GPU 空闲时整帧原子重绘，忙时由 compose
             // 继续显示旧纹理拉伸。后台推进器不在剩余小窗口里启动整帧，交给下一 UI 帧。
+            // 连续缩放导致的每帧视图变化若整帧超出预算则暂缓，停稳后走统一预算补全。
             if capped {
                 return Some(false);
+            }
+            // 连续缩放（视图参数每帧都在变）且整帧重绘超出统一帧预算时，
+            // 保留旧画布拉伸预览，不逐帧提交超大整帧；停稳后按预算原子重绘或渐近补全。
+            let full_chunks = {
+                #[cfg(feature = "tracy")]
+                let _visible_work_span = tracy_client::span!("PR::VisibleWork");
+                renderer
+                    .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms)
+                    .total_chunks
+            };
+            let fits = self.zoom_full_render_fits(full_chunks);
+            #[cfg(feature = "tracy")]
+            {
+                tracy_client::plot!("PR zoom full chunks", full_chunks as f64);
+                tracy_client::plot!("PR zoom deferred", f64::from(!fits && self.view_changed));
+            }
+            if !fits {
+                if self.view_changed {
+                    // 连续缩放进行中：保留旧画布拉伸预览，下一帧视图稳定后再推进。
+                    return Some(false);
+                }
+                // 缩放停稳但整帧超出帧预算：交给统一渐进调度按预算原地补全，
+                // 避免单次提交几十万 chunk 把呈现卡住数秒。
+                self.horizontal = None;
+                return None;
             }
             self.horizontal = None;
             let ok = self.draw_full_to_front(renderer, ctx, false, 0);
@@ -816,8 +856,11 @@ impl ProgressiveState {
         };
         if !plan.complete && !capped {
             // 局部更新一次提交放不进预算，但整帧在预算内：直接整帧完成。
-            let raw_work =
-                renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms);
+            let raw_work = {
+                #[cfg(feature = "tracy")]
+                let _visible_work_span = tracy_client::span!("PR::VisibleWork");
+                renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms)
+            };
             if self.full_render_fits(raw_work.total_chunks) {
                 self.horizontal = None;
                 let ok = self.draw_full_to_front(renderer, ctx, false, 0);

@@ -85,20 +85,16 @@ struct DetailFill {
 
 struct InFlight {
     done: Arc<AtomicBool>,
-    /// GPU 完成回调时间（用于统计队列空闲间隔）。
+    /// GPU 完成回调时间（用于统计队列空闲间隔与真实提交完成耗时）。
     done_at: Arc<std::sync::Mutex<Option<Instant>>>,
     started: Instant,
     chunks: u64,
     update_budget: bool,
-    gpu_timed: bool,
-    /// 该提交的真实 GPU 耗时已经喂给预算（避免重复反馈）。
-    timing_applied: bool,
-    /// 该提交是否为整帧绘制（用于统计完整绘制真实 GPU 耗时分布）。
-    full_frame: bool,
     waited_frames: u32,
 }
 
-/// 已完成但 GPU 时间戳尚未读回的提交：只保留读回所需的元数据。
+/// 已带 GPU 时间戳提交的元数据队列项：时间戳按提交顺序读回，必须 FIFO
+/// 配对，避免前一笔时间戳被错配到后一笔更大批次上导致预算失控。
 #[derive(Clone, Copy)]
 struct PendingTiming {
     chunks: u64,
@@ -237,6 +233,8 @@ pub(crate) struct ProgressiveState {
     forced_budget_chunks: Option<u64>,
     target_generation: u64,
     prev_scene: Option<SceneKey>,
+    /// 本帧视图参数与上一 UI 帧请求是否发生变化（用于缩放进行中暂缓重绘制）。
+    view_changed: bool,
     last_frame_start: Option<Instant>,
     last_gpu_done_at: Option<Instant>,
     last_submit_at: Option<Instant>,
@@ -320,6 +318,7 @@ impl Default for ProgressiveState {
             forced_budget_chunks: None,
             target_generation: 0,
             prev_scene: None,
+            view_changed: false,
             last_frame_start: None,
             last_gpu_done_at: None,
             last_submit_at: None,

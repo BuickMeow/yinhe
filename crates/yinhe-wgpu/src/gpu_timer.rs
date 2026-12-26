@@ -103,22 +103,6 @@ impl GpuPassTimer {
         })
     }
 
-    /// 尝试收掉一笔已经完成 map 的 pending，把结果存入 `finished`。
-    /// 返回 true 表示仍有一笔在途 pending（本批不能开始计时）。
-    fn harvest_pending(&mut self) -> bool {
-        let Some(pending) = self.pending.as_ref() else {
-            return false;
-        };
-        if !pending.done.load(Ordering::Acquire) {
-            return true;
-        }
-        let pending = self.pending.take().expect("pending checked above");
-        let result = self.read_result(pending.chunks);
-        // 无效结果会覆盖上一笔未读结果；每帧都有 poll，不会累积。
-        self.finished = Some(result);
-        false
-    }
-
     fn read_result(&self, chunks: u64) -> Result<GpuPassTiming, ()> {
         let slice = self.readback_buffer.slice(..);
         let view = slice.get_mapped_range().map_err(|_| ())?;
@@ -171,10 +155,13 @@ impl GpuPassTimer {
 
     /// 开始一笔测量；已有在途未读回结果或正在记录时返回 None（本批跳过计时）。
     pub(crate) fn start(&mut self, chunks: u64) -> Option<QuerySet> {
-        if self.recording_chunks.is_some() || self.encoded_chunks.is_some() {
-            return None;
-        }
-        if self.harvest_pending() {
+        // 上一次测量的结果（pending/finished）必须先由 poll 取走才能复用同一
+        // query set；若这里覆盖/挪用，读回结果会与提交元数据错位，预算会被污染。
+        if self.recording_chunks.is_some()
+            || self.encoded_chunks.is_some()
+            || self.pending.is_some()
+            || self.finished.is_some()
+        {
             return None;
         }
         self.recording_chunks = Some(chunks);
@@ -238,8 +225,6 @@ impl GpuPassTimer {
         let Some(chunks) = self.encoded_chunks.take() else {
             return;
         };
-        // 正常情况下提交前已 harvest；万一仍有已完成 pending，先读掉再复用缓冲。
-        self.harvest_pending();
         self.begin_map(chunks);
     }
 

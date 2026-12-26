@@ -273,9 +273,6 @@ fn zoom_while_gpu_busy_shows_only_old_stretched_then_atomic_new_frame() {
         started: std::time::Instant::now(),
         chunks: 1,
         update_budget: false,
-        gpu_timed: false,
-        timing_applied: true,
-        full_frame: false,
         waited_frames: 0,
     });
     let out = run_progressive_frame_sig(
@@ -335,4 +332,149 @@ fn zoom_while_gpu_busy_shows_only_old_stretched_then_atomic_new_frame() {
         viewport.1,
     );
     assert_eq!(raw, new_expected, "整帧缩放后纹理应与完整绘制逐像素一致");
+}
+
+/// 连续缩放的视图每帧变化且整帧超出预算时，必须保留旧画布拉伸预览而不逐帧
+/// 提交整帧；视图停稳后再进入预算内渐近补全并最终逐像素收敛到完整绘制。
+#[test]
+fn moving_zoom_over_budget_defers_then_converges_after_settle() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let _ = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        9,
+        9,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(state.horizontal.is_some(), "初始整帧应建立横向画布");
+    state.in_flight = None;
+    // 再走一帧同视图，建立上一帧请求场景（首帧 target generation 变化会重置快照）。
+    let _ = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        9,
+        9,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    state.in_flight = None;
+    // 模拟实测每 chunk 远大于帧预算：3 个可见 chunk 的整帧也放不进 1 chunk 预算。
+    state.record_gpu_ms_per_chunk(20.0, 1);
+
+    let mut zoomed = base;
+    zoomed.pixels_per_tick = 3.0;
+    let updates_before = state.perf_snapshot().texture_updates;
+    let out = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &zoomed,
+        viewport,
+        9,
+        9,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        matches!(out.paint, PaintPlan::Horizontal(_)),
+        "连续缩放首帧应保留旧画面拉伸预览: {:?}",
+        out.paint
+    );
+    assert!(
+        state.horizontal.is_some() && state.in_flight.is_none(),
+        "超预算缩放移动中不应清空画布或提交整帧"
+    );
+    assert_eq!(state.perf_snapshot().texture_updates, updates_before);
+    assert!(out.repaint, "仍需继续请求后续帧");
+
+    // 同一缩放视图再次到来（停稳）：转入预算内渐近补全，而不是因旧画布
+    // 预览把 front.scene 记成当前视口就误判已最新。
+    let out = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &zoomed,
+        viewport,
+        9,
+        9,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        state.horizontal.is_none(),
+        "停稳后应退出旧比例横向画布进入补全"
+    );
+    assert!(
+        state.detail.is_some() || matches!(out.paint, PaintPlan::Preview(_)),
+        "停稳后应启动预算内渐进补全或已完成收敛: {:?}",
+        out.paint
+    );
+    assert!(
+        state.perf_snapshot().texture_updates > updates_before,
+        "停稳后必须实际提交补全工作"
+    );
+
+    for _ in 0..12 {
+        let _ = run_progressive_frame_sig(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &zoomed,
+            viewport,
+            9,
+            9,
+            true,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    let out = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &zoomed,
+        viewport,
+        9,
+        9,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &zoomed);
+    let (mismatches, _) =
+        compare_plan_with_reference(&out.paint, &zoomed, viewport, &raw, &reference);
+    assert_eq!(mismatches, 0, "停稳渐进补全最终应与完整绘制逐像素一致");
 }

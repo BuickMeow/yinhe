@@ -23,6 +23,7 @@ impl ProgressiveState {
         self.detail = None;
         self.horizontal = None;
         self.in_flight = None;
+        self.pending_timing.clear();
         self.ctx = None;
         self.prev_scene = None;
         self.front_changed_at = None;
@@ -46,7 +47,11 @@ impl ProgressiveState {
         self.legacy_fallback = false;
 
         let ctx = FrameCtx::from_request(&req);
-        let _ = ctx.device.poll(wgpu::PollType::Poll);
+        {
+            #[cfg(feature = "tracy")]
+            let _poll_span = tracy_client::span!("PR::DevicePoll");
+            let _ = ctx.device.poll(wgpu::PollType::Poll);
+        }
         self.poll_gpu_feedback(req.renderer);
         self.finish_in_flight(frame_gap);
         if self.last_frame_had_pending && self.in_flight.is_none() {
@@ -71,11 +76,22 @@ impl ProgressiveState {
 
         self.ctx = Some(ctx.clone());
         self.last_content_sig = ctx.content_sig;
-        self.prev_scene = Some(SceneKey::new(&ctx.uniforms));
+        let scene = SceneKey::new(&ctx.uniforms);
+        self.view_changed = self
+            .prev_scene
+            .as_ref()
+            .is_some_and(|prev| !prev.eq_bits(&scene));
+        self.prev_scene = Some(scene);
         self.prepare(&ctx);
 
         let renderer = req.renderer;
         self.pump_step(renderer, &ctx, None);
+        #[cfg(feature = "tracy")]
+        {
+            tracy_client::plot!("PR Budget Chunks", self.budget_chunks() as f64);
+            tracy_client::plot!("PR gpu_ms_per_chunk", self.gpu_ms_per_chunk);
+            tracy_client::plot!("PR InFlight", f64::from(self.in_flight.is_some()));
+        }
         self.compose_output(renderer, &ctx)
     }
 
@@ -170,12 +186,14 @@ impl ProgressiveState {
             {
                 return false;
             }
-            #[cfg(feature = "tracy")]
-            let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-            let work = renderer.progressive_visible_work(
-                yinhe_wgpu::ProgressiveLayer::Summary(level),
-                &ctx.uniforms,
-            );
+            let work = {
+                #[cfg(feature = "tracy")]
+                let _visible_work_span = tracy_client::span!("PR::VisibleWork");
+                renderer.progressive_visible_work(
+                    yinhe_wgpu::ProgressiveLayer::Summary(level),
+                    &ctx.uniforms,
+                )
+            };
             if self.full_render_fits(work.total_chunks) {
                 return self.draw_full_to_front(renderer, ctx, true, level);
             }
@@ -196,10 +214,13 @@ impl ProgressiveState {
         {
             return false;
         }
+        let raw_work = {
+            #[cfg(feature = "tracy")]
+            let _visible_work_span = tracy_client::span!("PR::VisibleWork");
+            renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms)
+        };
         #[cfg(feature = "tracy")]
-        let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-        let raw_work =
-            renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms);
+        tracy_client::plot!("PR raw chunks", raw_work.total_chunks as f64);
         if self.full_render_fits(raw_work.total_chunks) {
             return self.draw_full_to_front(renderer, ctx, false, 0);
         }
@@ -421,6 +442,13 @@ impl ProgressiveState {
     /// 整帧工作是否在本帧预算内（统一按 chunk 预算判断，不再有历史耗时自锁）。
     pub(super) fn full_render_fits(&self, chunks: u64) -> bool {
         chunks <= self.budget_chunks()
+    }
+
+    /// 缩放整帧是否在统一帧预算内（按实测每 chunk 耗时折算，不受测试强制
+    /// 预算影响；用于决定连续缩放中是否每帧提交整帧重绘，避免极端可见规模
+    /// 拖垮呈现节奏）。
+    pub(super) fn zoom_full_render_fits(&self, chunks: u64) -> bool {
+        chunks <= budget_chunks(self.gpu_ms_per_chunk)
     }
 
     pub(super) fn paint_for_current(
