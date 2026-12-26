@@ -185,8 +185,8 @@ pub(super) struct HorizontalCanvas {
     anchor_sx: f64,
     pub(super) kb_phys: i64,
     p_px: i64,
-    m_px: i64,
-    covered_floor: i64,
+    pub(super) m_px: i64,
+    pub(super) covered_floor: i64,
     pub(super) content_sig: u64,
     pub(super) data_sig: u64,
     pending: Option<HorizontalPending>,
@@ -259,12 +259,12 @@ impl HorizontalCanvas {
         self.key == HorizontalKey::from_uniforms(uniforms, actual)
     }
 
-    fn pan_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
+    pub(super) fn pan_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
         self.layout_compatible(uniforms, actual)
             && uniforms.pixels_per_tick.to_bits() == self.anchor_ppu.to_bits()
     }
 
-    fn shift(&self, uniforms: &Uniforms, actual: (u32, u32)) -> Option<f64> {
+    pub(super) fn shift(&self, uniforms: &Uniforms, actual: (u32, u32)) -> Option<f64> {
         if uniforms.width <= 0.0 || actual.0 == 0 || !self.pan_compatible(uniforms, actual) {
             return None;
         }
@@ -671,7 +671,7 @@ pub(super) fn plan_horizontal_batch(
 }
 
 impl ProgressiveState {
-    #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn seed_horizontal(
         &mut self,
         uniforms: &Uniforms,
@@ -714,14 +714,14 @@ impl ProgressiveState {
 
     pub(super) fn horizontal_output(
         &mut self,
-        req: &FrameRequest<'_>,
+        ctx: &FrameCtx,
         display: HorizontalDisplay,
         repaint: bool,
     ) -> FrameOutput {
         self.front = Some(FrontInfo {
-            content_sig: req.content_sig,
-            data_sig: req.data_sig,
-            scene: SceneKey::new(req.uniforms),
+            content_sig: ctx.content_sig,
+            data_sig: ctx.data_sig,
+            scene: SceneKey::new(&ctx.uniforms),
             quality: RenderedQuality::Raw,
             uv_max: (1.0, 1.0),
         });
@@ -731,8 +731,8 @@ impl ProgressiveState {
     /// 执行一帧内的一个或多个局部矩形渐进批次（单次提交）。
     pub(super) fn execute_horizontal_rect_tasks(
         &mut self,
-        req: &mut FrameRequest<'_>,
-        actual: (u32, u32),
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
         tasks: &[yinhe_wgpu::ProgressiveRectBatch],
         total_chunks: u64,
         any_segments: bool,
@@ -740,88 +740,47 @@ impl ProgressiveState {
         if tasks.is_empty() {
             return true;
         }
-        let target_view = req.render_ctx.preview_view().clone();
-        let restore = *req.uniforms;
         let ok =
-            req.renderer
-                .render_progressive_rect_batches(&target_view, actual, &restore, tasks);
+            renderer.render_progressive_rect_batches(&ctx.target, ctx.actual, &ctx.uniforms, tasks);
         if !ok {
             return false;
         }
         if any_segments {
             self.note_texture_update();
         }
-        let gpu_timed = req.renderer.last_submit_gpu_timed();
-        self.watch_submit(
-            req.render_ctx,
-            total_chunks,
-            total_chunks > 0,
-            gpu_timed,
-            false,
-        );
+        let gpu_timed = renderer.last_submit_gpu_timed();
+        self.watch_submit(ctx, total_chunks, total_chunks > 0, gpu_timed, false);
         true
     }
 
-    /// 低负载快速路径：先尝试在一次提交内完成局部更新，否则仅当整帧耗时
-    /// 预测在预算内才直接整帧绘制；真正超预算才进入跨帧增量。
-    pub(super) fn raw_full_frame_fits(&self, req: &FrameRequest<'_>) -> bool {
-        let work = req
-            .renderer
-            .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
-        self.full_render_fits(work.total_chunks, req.paint_budget)
-    }
-
-    /// 尝试横向循环寻址路径；返回 None 表示需要走现有完整渐进/重绘路径。
-    pub(super) fn try_horizontal_frame(
+    /// 单步推进横向平移 / 缩放创建；返回 None 表示横向状态作废、应回退通用整帧路径。
+    pub(super) fn pump_horizontal(
         &mut self,
-        req: &mut FrameRequest<'_>,
-        actual: (u32, u32),
-        uv_max: (f32, f32),
-    ) -> Option<FrameOutput> {
-        if self.horizontal_zoom.is_some() {
-            return self.try_horizontal_zoom_frame(req, actual, uv_max);
-        }
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+        budget: u64,
+        capped: bool,
+    ) -> Option<bool> {
         let canvas = self.horizontal.as_ref()?.clone();
-        let base_compatible = canvas.data_sig == req.data_sig
-            && canvas.content_sig == req.content_sig
-            && canvas.layout_compatible(req.uniforms, actual);
-        if !base_compatible {
+        if canvas.data_sig != ctx.data_sig
+            || canvas.content_sig != ctx.content_sig
+            || !canvas.layout_compatible(&ctx.uniforms, ctx.actual)
+        {
             self.horizontal = None;
-            self.horizontal_zoom = None;
-            self.front = None;
             return None;
         }
-        if !canvas.pan_compatible(req.uniforms, actual) {
-            // GPU 正忙：只重投影拉伸旧画面，不启动新的整帧/分带提交。
-            if self.in_flight.is_some() {
-                let display = self.horizontal.as_ref()?.display(req.uniforms, actual)?;
-                return Some(self.horizontal_output(req, display, true));
+        if !canvas.pan_compatible(&ctx.uniforms, ctx.actual) {
+            // 单纹理内混合「旧画面拉伸」与「新比例区域」会覆盖旧画面在其它屏幕
+            // 位置需要的源像素；缩放只在 GPU 空闲时整帧原子重绘，忙时由 compose
+            // 继续显示旧纹理拉伸。后台推进器不在剩余小窗口里启动整帧，交给下一 UI 帧。
+            if capped {
+                return Some(false);
             }
-            // 低负载缩放直接整帧精确绘制，不创建音高带/多视口快照。
-            if self.raw_full_frame_fits(req) {
-                self.horizontal = None;
-                self.horizontal_zoom = None;
-                let scene = SceneKey::new(req.uniforms);
-                let full_req = req.reborrow();
-                return Some(self.draw_full_to_front(full_req, scene, uv_max, false, 0));
-            }
-            // 仅 ppu 变化的超预算横向缩放：旧纹理拉伸显示，按音高带逐步替换。
-            let mut old = self.horizontal.take()?;
-            old.pending = None;
-            let Some(zoom) = horizontal_zoom::HorizontalZoom::new(
-                old,
-                req.uniforms,
-                actual,
-                req.requested_physical,
-            ) else {
-                self.horizontal_zoom = None;
-                self.front = None;
-                return None;
-            };
-            self.horizontal_zoom = Some(zoom);
-            return self.try_horizontal_zoom_frame(req, actual, uv_max);
+            self.horizontal = None;
+            let ok = self.draw_full_to_front(renderer, ctx, false, 0);
+            return Some(ok);
         }
-        let shift = match canvas.shift(req.uniforms, actual) {
+        let shift = match canvas.shift(&ctx.uniforms, ctx.actual) {
             Some(s) => s,
             None => {
                 self.horizontal = None;
@@ -837,20 +796,13 @@ impl ProgressiveState {
             self.front = None;
             return None;
         }
-        // 在途期间只读复用旧画面，待完成回调后再推进待更新切片。
-        if self.in_flight.is_some() {
-            let display = self.horizontal.as_ref()?.display(req.uniforms, actual)?;
-            return Some(self.horizontal_output(req, display, true));
-        }
-
         let target_floor = shift.floor() as i64;
-        let budget = self.budget_chunks();
         let Some(plan) = plan_horizontal_batch(
             &canvas,
-            req.renderer,
-            req.uniforms,
-            req.selected_has_notes,
-            req.renderer.progressive_has_ghost_layer(),
+            renderer,
+            &ctx.uniforms,
+            ctx.selected_has_notes,
+            renderer.progressive_has_ghost_layer(),
             target_floor,
             budget,
         ) else {
@@ -858,54 +810,35 @@ impl ProgressiveState {
             self.front = None;
             return None;
         };
-        if !plan.complete && self.raw_full_frame_fits(req) {
-            // 局部更新一次提交放不进预算，但整帧本身在预算内：直接整帧完成。
-            self.horizontal = None;
-            self.horizontal_zoom = None;
-            let scene = SceneKey::new(req.uniforms);
-            let full_req = req.reborrow();
-            return Some(self.draw_full_to_front(full_req, scene, uv_max, false, 0));
+        if !plan.complete && !capped {
+            // 局部更新一次提交放不进预算，但整帧在预算内：直接整帧完成。
+            let raw_work =
+                renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms);
+            if self.full_render_fits(raw_work.total_chunks) {
+                self.horizontal = None;
+                let ok = self.draw_full_to_front(renderer, ctx, false, 0);
+                return Some(ok);
+            }
         }
         let completed_slice = plan.completed_slice;
         let tasks = plan.tasks;
         let total_chunks = plan.total_chunks;
         let any_segments = plan.any_segments;
         self.horizontal = Some(plan.canvas);
-        if !tasks.is_empty() {
-            let ok =
-                self.execute_horizontal_rect_tasks(req, actual, &tasks, total_chunks, any_segments);
-            if !ok {
-                self.horizontal = None;
-                self.front = None;
-                return Some(FrameOutput {
-                    paint: PaintPlan::LegacyDraw,
-                    repaint: false,
-                });
-            }
-            if completed_slice {
-                self.front_changed_at = Some(Instant::now());
-            }
+        if tasks.is_empty() {
+            return Some(false);
         }
-        let display = match self
-            .horizontal
-            .as_ref()
-            .and_then(|c| c.display(req.uniforms, actual))
-        {
-            Some(d) => d,
-            None => {
-                self.horizontal = None;
-                self.front = None;
-                return Some(FrameOutput {
-                    paint: PaintPlan::LegacyDraw,
-                    repaint: false,
-                });
-            }
-        };
-        let more = self.horizontal.as_ref().is_some_and(|c| {
-            c.pending.is_some()
-                || c.shift(req.uniforms, actual)
-                    .is_some_and(|shift| shift.floor() as i64 != c.covered_floor)
-        });
-        Some(self.horizontal_output(req, display, more))
+        let ok =
+            self.execute_horizontal_rect_tasks(renderer, ctx, &tasks, total_chunks, any_segments);
+        if !ok {
+            self.horizontal = None;
+            self.front = None;
+            self.legacy_fallback = true;
+            return Some(false);
+        }
+        if completed_slice {
+            self.front_changed_at = Some(Instant::now());
+        }
+        Some(true)
     }
 }

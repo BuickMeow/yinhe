@@ -660,7 +660,7 @@ impl PrDriver {
         }
     }
 
-    fn frame(&mut self, uniforms: &Uniforms, budget: &mut SharedFrameBudget) -> bool {
+    fn frame(&mut self, uniforms: &Uniforms, _budget: &mut SharedFrameBudget) -> bool {
         self.renderer.upload_uniforms(*uniforms);
         let out = self.state.frame(FrameRequest {
             render_ctx: &mut self.ctx,
@@ -671,7 +671,6 @@ impl PrDriver {
             requested_physical: self.viewport,
             lod_enabled: false,
             selected_has_notes: false,
-            paint_budget: budget,
         });
         out.repaint
     }

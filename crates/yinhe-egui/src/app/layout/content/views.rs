@@ -656,10 +656,16 @@ impl App {
                     },
                     None => project_key,
                 };
+                let pr_render = std::sync::Arc::clone(&self.gpu.pr_render);
+                let mut pr_guard = match pr_render.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let pr = &mut *pr_guard;
                 event = piano_view::show(
                     ui,
                     ui.available_size(),
-                    &mut self.gpu.pr_renderer,
+                    &mut pr.renderer,
                     &mut self.gpu.pr_cache,
                     &mut self.gpu.pr_ctx,
                     &mut self.gpu.paint_budget,
@@ -669,7 +675,7 @@ impl App {
                     &mut doc.edit.playback,
                     doc.edit.pr_clip_mode,
                     &mut self.gpu.upload_sync,
-                    &mut self.gpu.pr_progressive,
+                    &mut pr.progressive,
                     Some(doc.data.model.as_ref()),
                     Some(&doc.data.model),
                     &mut doc.edit.selected,
@@ -722,6 +728,9 @@ impl App {
                         expand_restore: &mut doc.edit.scale_expand_restore,
                     }),
                 );
+                drop(pr_guard);
+                // 后台推进器在 GPU 完成提交后、下一 UI 帧前继续利用剩余时间片。
+                self.gpu.pr_pump.notify();
                 if let Some(t0) = _piano_total_start {
                     yinhe_memtrace::perf_probe::record_piano_total(t0.elapsed());
                 }

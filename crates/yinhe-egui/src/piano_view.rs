@@ -475,7 +475,6 @@ pub fn show(
         pianoroll,
         note_cache,
         render_ctx,
-        paint_budget,
         progressive,
         render_thread,
         view,

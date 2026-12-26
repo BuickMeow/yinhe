@@ -923,7 +923,7 @@ impl eframe::App for App {
             self.sys_monitor.cpu_usage,
             mem_mb,
             self.fps,
-            self.gpu.pr_renderer.lod_block(),
+            self.gpu.pr_lod_block(),
             &mut self.show_mem_breakdown,
         );
         // 视图开关 / 右栏信息 / 浮动泊出：本帧由播放栏统一产生，落地后写盘。

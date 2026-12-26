@@ -90,7 +90,6 @@ pub(crate) fn upload_and_prepare(
     pianoroll: &mut yinhe_wgpu::InstanceRenderer,
     note_cache: &mut yinhe_wgpu::NoteLayerCache,
     render_ctx: &mut crate::render_context::RenderContext,
-    paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     progressive: &mut ProgressiveState,
     render_thread: Option<&yinhe_wgpu::RenderThreadHandle>,
     view: &PianoRollView,
@@ -342,7 +341,6 @@ pub(crate) fn upload_and_prepare(
             requested_physical: (pw, ph),
             lod_enabled,
             selected_has_notes,
-            paint_budget,
         });
         paint = out.paint;
         repaint = out.repaint;

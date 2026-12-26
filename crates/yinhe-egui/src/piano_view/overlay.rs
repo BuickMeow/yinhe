@@ -148,21 +148,6 @@ pub(crate) fn draw_overlays(
             PaintPlan::Horizontal(display) => {
                 display.paint(render_ctx, painter, content_rect);
             }
-            PaintPlan::HorizontalPieces(pieces) => {
-                for (norm_dest, uv) in pieces {
-                    let dest = egui::Rect::from_min_max(
-                        egui::pos2(
-                            content_rect.min.x + norm_dest.min.x * content_rect.width(),
-                            content_rect.min.y + norm_dest.min.y * content_rect.height(),
-                        ),
-                        egui::pos2(
-                            content_rect.min.x + norm_dest.max.x * content_rect.width(),
-                            content_rect.min.y + norm_dest.max.y * content_rect.height(),
-                        ),
-                    );
-                    render_ctx.paint_front_placed(painter, content_rect, dest, *uv);
-                }
-            }
             PaintPlan::Blank => {}
         }
     } else {

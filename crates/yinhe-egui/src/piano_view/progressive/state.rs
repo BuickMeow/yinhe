@@ -1,6 +1,14 @@
-//! 渐进调度主流程与小工具：帧入口、单纹理合成计划、预算查询。
+//! 渐进调度主流程：UI 帧内同步推进一次 + 后台推进器续批，共用同一套状态机。
+//!
+//! 关键规则：
+//! - 单在途提交；GPU 忙时只展示已有画面（重投影/拉伸/Clamp）。
+//! - 低负载（总工作量在本帧预算内）直接整帧绘制，不进入增量模式。
+//! - 平移只补新增列；缩放只做整帧原子重绘，绝不清空未完成区域。
+//! - `pump_worker` 在 GPU 完成后利用下一 UI 帧前的剩余时间片继续推进。
 
 use super::*;
+
+use std::time::Instant;
 
 impl ProgressiveState {
     pub(crate) fn reset(&mut self) {
@@ -10,38 +18,34 @@ impl ProgressiveState {
     }
 
     /// 纹理被其它渲染路径（CPU/render_thread）改写后调用，丢弃旧快照。
-    /// 保留预算估计，避免切换路径时重新学一遍。
     pub(crate) fn invalidate_texture(&mut self) {
         self.front = None;
         self.detail = None;
         self.horizontal = None;
-        self.horizontal_zoom = None;
         self.in_flight = None;
+        self.ctx = None;
         self.prev_scene = None;
         self.front_changed_at = None;
-        self.horizontal_zoom = None;
         self.last_frame_had_pending = false;
     }
 
-    /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
-    pub(crate) fn frame(&mut self, mut req: FrameRequest<'_>) -> FrameOutput {
-        // 先轮询设备，让完成回调推进；只在 GPU Cull 间接绘制路径启用。
-        self.gpu_timing_supported = req.renderer.supports_gpu_timestamps();
+    /// UI 帧入口：更新最新请求参数，GPU 空闲时同步推进一批，返回本帧显示计划。
+    pub(crate) fn frame(&mut self, req: FrameRequest<'_>) -> FrameOutput {
         let now = Instant::now();
         let frame_gap = self
             .last_frame_start
             .map(|last| now.saturating_duration_since(last));
         self.last_frame_start = Some(now);
+        self.last_frame_at = Some(now);
         if let Some(gap) = frame_gap {
             self.diag_last_gap_ms = gap.as_secs_f64() * 1000.0;
         }
-        let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
-        self.poll_gpu_feedback(req.renderer, req.paint_budget);
-        self.shared_chunk_cap = req.paint_budget.cap_chunks(
-            crate::paint_budget::CanvasKind::Pr,
-            self.budget.budget_chunks(),
-            self.gpu_ms_per_chunk,
-        );
+        self.frame_full_draw = false;
+        self.legacy_fallback = false;
+
+        let ctx = FrameCtx::from_request(&req);
+        let _ = ctx.device.poll(wgpu::PollType::Poll);
+        self.poll_gpu_feedback(req.renderer);
         self.finish_in_flight(frame_gap);
         if self.last_frame_had_pending && self.in_flight.is_none() {
             let gap_ms = frame_gap.map(|g| g.as_secs_f64() * 1000.0).unwrap_or(0.0);
@@ -56,152 +60,387 @@ impl ProgressiveState {
                 repaint: false,
             };
         }
-
-        let target_generation = req.render_ctx.target_generation();
-        if self.target_generation != target_generation {
-            self.target_generation = target_generation;
-            self.front = None;
-            self.detail = None;
-            self.horizontal = None;
-            self.horizontal_zoom = None;
-            self.prev_scene = None;
-            self.front_changed_at = None;
-        }
-
-        let (actual_w, actual_h) = req.render_ctx.actual_size();
-        if actual_w == 0 || actual_h == 0 {
+        if ctx.actual.0 == 0 || ctx.actual.1 == 0 {
             return FrameOutput {
                 paint: PaintPlan::Blank,
                 repaint: false,
             };
         }
-        let uv_max = (
-            (req.requested_physical.0 as f32 / actual_w as f32).min(1.0),
-            (req.requested_physical.1 as f32 / actual_h as f32).min(1.0),
-        );
 
-        let scene = SceneKey::new(req.uniforms);
-        self.last_content_sig = req.content_sig;
-        self.prev_scene = Some(scene);
+        self.ctx = Some(ctx.clone());
+        self.last_content_sig = ctx.content_sig;
+        self.prev_scene = Some(SceneKey::new(&ctx.uniforms));
+        self.prepare(&ctx);
 
-        // 横向纯平移/缩放：低负载一次局部更新或整帧完成，超预算才跨帧增量。
-        if let Some(out) = self.try_horizontal_frame(&mut req, (actual_w, actual_h), uv_max) {
-            return out;
+        let renderer = req.renderer;
+        self.pump_step(renderer, &ctx, None);
+        self.compose_output(renderer, &ctx)
+    }
+
+    /// 校验/失效旧任务（只在 UI 帧参数变化或后台推进前调用）。
+    fn prepare(&mut self, ctx: &FrameCtx) {
+        if self.target_generation != ctx.generation {
+            self.target_generation = ctx.generation;
+            self.front = None;
+            self.detail = None;
+            self.horizontal = None;
+            self.prev_scene = None;
+            self.front_changed_at = None;
         }
-
-        // 数据变化（编辑/显隐/切文档/LOD 开关）后旧音符几何立即失效，绝不允许
-        // 把旧内容贴到新视口上；只有幽灵/选区等样式变化时保留旧画面作忙时兜底。
+        // 数据层变化：旧音符几何立即失效。
         if self
             .front
             .as_ref()
-            .is_some_and(|f| f.content_sig != req.content_sig && f.data_sig != req.data_sig)
+            .is_some_and(|f| f.data_sig != ctx.data_sig)
         {
             self.front = None;
         }
-        // 数据/样式变化后旧进度失效；**视口移动不清空 detail**：任务绑定开始时的
-        // 锚定视口继续推进，避免持续移动时进度永远归零。
         if self
             .detail
             .as_ref()
-            .is_some_and(|d| d.content_sig != req.content_sig || d.data_sig != req.data_sig)
+            .is_some_and(|d| d.content_sig != ctx.content_sig || d.data_sig != ctx.data_sig)
         {
             self.detail = None;
         }
-        // 视口移动不清空进行中的任务；但若布局/方向已不兼容，或旧视口与
-        // 当前可见 tick 窗口完全无交集（已经离开屏幕），取消尚未提交的部分。
-        let current_view = ViewParams::from_uniforms(req.uniforms);
-        if self.detail.as_ref().is_some_and(|d| {
-            !d.scene.view.transform_compatible(&current_view)
-                || !tick_spans_overlap(&d.uniforms, req.uniforms)
-        }) {
+        let current_view = ViewParams::from_uniforms(&ctx.uniforms);
+        if let Some(d) = &self.detail
+            && (!d.scene.view.transform_compatible(&current_view)
+                || !tick_spans_overlap(&d.uniforms, &ctx.uniforms))
+        {
             self.detail = None;
         }
-
-        let busy = self.in_flight.is_some();
-        let natural_summary = natural_summary_level(req.renderer, req.uniforms, req.lod_enabled);
-        let front_exact = self
-            .front
-            .as_ref()
-            .is_some_and(|f| f.content_sig == req.content_sig && f.scene.eq_bits(&scene));
-        let on_plane = self.paint_for_current(req.data_sig, &scene, &req);
-
-        // 进行中的分批任务即使视口仍在移动也必须持续推进，避免任务饥饿。
-        if self.detail.is_some() {
-            if busy {
-                return self.output(on_plane, true);
-            }
-            return self.advance_detail(req);
+        if self.horizontal.as_ref().is_some_and(|c| {
+            c.data_sig != ctx.data_sig
+                || c.content_sig != ctx.content_sig
+                || !c.layout_compatible(&ctx.uniforms, ctx.actual)
+        }) {
+            self.horizontal = None;
         }
+    }
 
-        // 自然选择是摘要档：按摘要层自身工作量决定整帧或分批。
+    /// 单步推进：UI 帧内使用完整本帧预算；后台推进器传入剩余时间片上限。
+    pub(super) fn pump_step(
+        &mut self,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+        cap: Option<u64>,
+    ) -> bool {
+        if self.in_flight.is_some() {
+            return false;
+        }
+        let budget = self.budget_chunks_capped(cap);
+        if self.detail.is_some() {
+            return self.pump_detail(renderer, ctx, budget);
+        }
+        if self.horizontal.is_some()
+            && let Some(progressed) = self.pump_horizontal(renderer, ctx, budget, cap.is_some())
+        {
+            return progressed;
+        }
+        // 后台推进器只继续已经展开的局部/分带任务，不自行启动新整帧任务。
+        if cap.is_some() {
+            return false;
+        }
+        self.pump_general(renderer, ctx, budget)
+    }
+
+    /// 普通整帧/超预算原地渐进决策（只在 GPU 空闲且无局部任务时调用）。
+    fn pump_general(
+        &mut self,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+        budget: u64,
+    ) -> bool {
+        let scene = SceneKey::new(&ctx.uniforms);
+        let natural_summary = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
+        let front_exact = self.front.as_ref().is_some_and(|f| {
+            f.content_sig == ctx.content_sig
+                && f.data_sig == ctx.data_sig
+                && f.scene.eq_bits(&scene)
+        });
+
         if let Some(level) = natural_summary {
             if front_exact
-                && self
-                    .front
-                    .as_ref()
-                    .is_some_and(|f| f.quality == RenderedQuality::Summary(level))
+                && matches!(
+                    self.front.as_ref().map(|f| f.quality),
+                    Some(RenderedQuality::Summary(l)) if l == level
+                )
             {
-                return self.output(self.plan_for_front(req.data_sig, &req), false);
+                return false;
             }
-            let summary_work = req.renderer.progressive_visible_work(
+            let work = renderer.progressive_visible_work(
                 yinhe_wgpu::ProgressiveLayer::Summary(level),
-                req.uniforms,
+                &ctx.uniforms,
             );
-            self.record_estimated_work(summary_work.total_chunks);
-            let fits = self.full_render_fits(summary_work.total_chunks, req.paint_budget);
-            if busy {
-                return self.output(on_plane, true);
+            if self.full_render_fits(work.total_chunks) {
+                return self.draw_full_to_front(renderer, ctx, true, level);
             }
-            if fits {
-                return self.draw_full_to_front(req, scene, uv_max, true, level);
-            }
-            return self.start_summary_detail(req, scene, uv_max, level, summary_work);
+            return self.start_detail(
+                renderer,
+                ctx,
+                yinhe_wgpu::ProgressiveLayer::Summary(level),
+                work,
+                budget,
+            );
         }
 
-        // 自然选择是原始层。
         if front_exact
-            && self
-                .front
-                .as_ref()
-                .is_some_and(|f| f.quality == RenderedQuality::Raw)
+            && matches!(
+                self.front.as_ref().map(|f| f.quality),
+                Some(RenderedQuality::Raw)
+            )
         {
-            return self.output(self.plan_for_front(req.data_sig, &req), false);
+            return false;
         }
-
-        let raw_work = req
-            .renderer
-            .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
-        self.record_estimated_work(raw_work.total_chunks);
-        let raw_fits = self.full_render_fits(raw_work.total_chunks, req.paint_budget);
-
-        if raw_fits {
-            if busy {
-                return self.output(on_plane, true);
-            }
-            // 原始层本身在预算内：直接整帧绘制。
-            return self.draw_full_to_front(req, scene, uv_max, false, 0);
+        let raw_work =
+            renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms);
+        if self.full_render_fits(raw_work.total_chunks) {
+            return self.draw_full_to_front(renderer, ctx, false, 0);
         }
-        if busy {
-            return self.output(on_plane, true);
-        }
-
-        // 样式变化（幽灵/选区）沿用整帧更新，避免每帧清空重画原始层。
         let style_only = self
             .front
             .as_ref()
-            .is_some_and(|f| f.data_sig == req.data_sig && f.content_sig != req.content_sig);
+            .is_some_and(|f| f.data_sig == ctx.data_sig && f.content_sig != ctx.content_sig);
         if style_only {
-            return self.draw_full_to_front(req, scene, uv_max, false, 0);
+            return self.draw_full_to_front(renderer, ctx, false, 0);
         }
-        // 单纹理原地渐进：清空当前画面后按帧预算分批补全可见原始层。
-        self.start_raw_detail(req, scene, uv_max, raw_work)
+        self.start_detail(
+            renderer,
+            ctx,
+            yinhe_wgpu::ProgressiveLayer::Raw,
+            raw_work,
+            budget,
+        )
+    }
+
+    /// 后台推进器：GPU 完成后，在不挤占下一 UI 帧呈现的剩余时间片内继续推进。
+    pub(super) fn pump_worker(
+        &mut self,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        now: Instant,
+    ) -> bool {
+        if !renderer.supports_progressive_batches() || !renderer.supports_gpu_timestamps() {
+            return false;
+        }
+        let Some(ctx) = self.ctx.clone() else {
+            return false;
+        };
+        self.poll_submission(renderer);
+        if self.in_flight.is_some() {
+            return false;
+        }
+        let Some(last) = self.last_frame_at else {
+            return false;
+        };
+        let has_active = self.detail.is_some()
+            || self
+                .horizontal
+                .as_ref()
+                .is_some_and(|c| self.horizontal_pending(c, &ctx.uniforms, ctx.actual));
+        if !has_active {
+            return false;
+        }
+        let elapsed_ms = now.saturating_duration_since(last).as_secs_f64() * 1000.0;
+        let remaining_ms = TARGET_BATCH_MS - elapsed_ms;
+        if remaining_ms <= 0.25 {
+            return false;
+        }
+        let Some(cap) = chunks_for_ms(self.gpu_ms_per_chunk, remaining_ms) else {
+            return false;
+        };
+        let cap = cap.min(self.budget_chunks()).max(1);
+        self.pump_step(renderer, &ctx, Some(cap))
+    }
+
+    fn compose_output(
+        &mut self,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+    ) -> FrameOutput {
+        if self.legacy_fallback {
+            return self.output(PaintPlan::LegacyDraw, false);
+        }
+        let scene = SceneKey::new(&ctx.uniforms);
+        let placed_after_detail = std::mem::take(&mut self.placed_after_detail);
+        if placed_after_detail && self.horizontal.is_some() {
+            let paint = self.paint_for_current(ctx.data_sig, &scene, ctx);
+            return self.output(paint, true);
+        }
+        if self.detail.is_some() {
+            let paint = self.paint_for_current(ctx.data_sig, &scene, ctx);
+            return self.output(paint, true);
+        }
+        if self.horizontal.is_some()
+            && let Some(out) = self.compose_horizontal(renderer, ctx, &scene)
+        {
+            return out;
+        }
+        if let Some(front) = self.front {
+            if front.data_sig != ctx.data_sig {
+                return self.output(
+                    PaintPlan::Blank,
+                    self.more_work_pending(renderer, ctx, &scene),
+                );
+            }
+            let scene_exact = front.scene.eq_bits(&scene);
+            let content_ok = front.content_sig == ctx.content_sig;
+            let desired = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
+            let quality_ok = match desired {
+                Some(level) => matches!(front.quality, RenderedQuality::Summary(q) if q == level),
+                None => front.quality == RenderedQuality::Raw,
+            };
+            if scene_exact && content_ok && quality_ok {
+                let placement = TexturePlacement::identity(
+                    &ViewParams::from_uniforms(&ctx.uniforms),
+                    front.uv_max,
+                );
+                return self.output(PaintPlan::Preview(placement), false);
+            }
+            let paint = self.paint_for_current(ctx.data_sig, &scene, ctx);
+            let repaint = self.more_work_pending(renderer, ctx, &scene);
+            return self.output(paint, repaint);
+        }
+        let repaint = self.more_work_pending(renderer, ctx, &scene);
+        self.output(PaintPlan::Blank, repaint)
+    }
+
+    fn compose_horizontal(
+        &mut self,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+        scene: &SceneKey,
+    ) -> Option<FrameOutput> {
+        let canvas = self.horizontal.as_ref()?.clone();
+        if canvas.data_sig != ctx.data_sig
+            || canvas.content_sig != ctx.content_sig
+            || !canvas.layout_compatible(&ctx.uniforms, ctx.actual)
+        {
+            self.horizontal = None;
+            return None;
+        }
+        let display = canvas.display(&ctx.uniforms, ctx.actual)?;
+        if self.frame_full_draw
+            && self.front.as_ref().is_some_and(|f| {
+                f.content_sig == ctx.content_sig
+                    && f.data_sig == ctx.data_sig
+                    && f.scene.eq_bits(scene)
+            })
+        {
+            let uv_max = self.front.map(|f| f.uv_max).unwrap_or(ctx.uv_max);
+            let placement =
+                TexturePlacement::identity(&ViewParams::from_uniforms(&ctx.uniforms), uv_max);
+            return Some(self.output(PaintPlan::Preview(placement), false));
+        }
+        let more = self.horizontal_pending(&canvas, &ctx.uniforms, ctx.actual);
+        let _ = renderer;
+        Some(self.horizontal_output(ctx, display, more))
+    }
+
+    fn horizontal_pending(
+        &self,
+        canvas: &horizontal::HorizontalCanvas,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> bool {
+        if canvas.has_pending() {
+            return true;
+        }
+        if !canvas.pan_compatible(uniforms, actual) {
+            return true;
+        }
+        match canvas.shift(uniforms, actual) {
+            Some(shift) => {
+                let target = shift.floor() as i64;
+                if target != canvas.covered_floor {
+                    return true;
+                }
+                let covered_start = canvas.covered_floor as f64;
+                let covered_end = covered_start + canvas.m_px as f64;
+                !(shift < covered_end && shift + canvas.m_px as f64 > covered_start)
+            }
+            None => true,
+        }
+    }
+
+    fn more_work_pending(
+        &self,
+        renderer: &yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+        scene: &SceneKey,
+    ) -> bool {
+        if self.detail.is_some() {
+            return true;
+        }
+        if let Some(canvas) = &self.horizontal {
+            return self.horizontal_pending(canvas, &ctx.uniforms, ctx.actual);
+        }
+        let desired = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
+        let Some(front) = self.front else {
+            return true;
+        };
+        if front.data_sig != ctx.data_sig
+            || front.content_sig != ctx.content_sig
+            || !front.scene.eq_bits(scene)
+        {
+            return true;
+        }
+        match desired {
+            Some(level) => !matches!(front.quality, RenderedQuality::Summary(q) if q == level),
+            None => front.quality != RenderedQuality::Raw,
+        }
+    }
+
+    pub(super) fn budget_chunks(&self) -> u64 {
+        match self.forced_budget_chunks {
+            Some(forced) => forced.max(1),
+            None => budget_chunks(self.gpu_ms_per_chunk),
+        }
+    }
+
+    pub(super) fn budget_chunks_capped(&self, cap: Option<u64>) -> u64 {
+        let budget = self.budget_chunks();
+        match cap {
+            Some(c) => budget.min(c.max(1)),
+            None => budget,
+        }
+    }
+
+    /// 基准/回归测试可显式锁定每帧 chunk 预算。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn force_chunk_budget(&mut self, chunks: u64) {
+        self.forced_budget_chunks = Some(chunks.max(1));
+        self.gpu_ms_per_chunk = 0.0;
+    }
+
+    /// 整帧工作是否在本帧预算内（统一按 chunk 预算判断，不再有历史耗时自锁）。
+    pub(super) fn full_render_fits(&self, chunks: u64) -> bool {
+        chunks <= self.budget_chunks()
+    }
+
+    pub(super) fn paint_for_current(
+        &self,
+        data_sig: u64,
+        scene: &SceneKey,
+        ctx: &FrameCtx,
+    ) -> PaintPlan {
+        let Some(front) = self.front else {
+            return PaintPlan::Blank;
+        };
+        if front.data_sig != data_sig {
+            return PaintPlan::Blank;
+        }
+        let current = ViewParams::from_uniforms(&ctx.uniforms);
+        if front.scene.eq_bits(scene) {
+            return PaintPlan::Preview(TexturePlacement::identity(&current, front.uv_max));
+        }
+        match texture_placement(&front.scene.view, &current, front.uv_max) {
+            Some(p) => PaintPlan::Preview(p),
+            None => PaintPlan::Blank,
+        }
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
-        let is_horizontal = matches!(
-            paint,
-            PaintPlan::Horizontal(_) | PaintPlan::HorizontalPieces(_)
-        );
+        let is_horizontal = matches!(paint, PaintPlan::Horizontal(_));
         if let PaintPlan::Horizontal(display) = &paint {
             let (left, right, ratio) = display.clamp_metrics();
             self.perf_clamp_left_px = self.perf_clamp_left_px.max(left);
@@ -221,9 +460,6 @@ impl ProgressiveState {
         if self.horizontal.is_some() {
             mask |= 4;
         }
-        if self.horizontal_zoom.is_some() {
-            mask |= 8;
-        }
         if self.in_flight.is_some() {
             mask |= 16;
         }
@@ -235,20 +471,17 @@ impl ProgressiveState {
             self.perf_content_age_ms_max = self.perf_content_age_ms_max.max(age);
             self.diag_content_age_ms_max = self.diag_content_age_ms_max.max(age);
         }
-        self.last_frame_had_pending = self.detail.is_some()
-            || self.horizontal.as_ref().is_some_and(|c| c.has_pending())
-            || self.horizontal_zoom.is_some();
-        if let PaintPlan::Preview(_) | PaintPlan::Horizontal(_) | PaintPlan::HorizontalPieces(_) =
-            paint
+        self.last_frame_had_pending =
+            self.detail.is_some() || self.horizontal.as_ref().is_some_and(|c| c.has_pending());
+        if let PaintPlan::Preview(_) | PaintPlan::Horizontal(_) = paint
             && let Some(front) = self.front
         {
             let scene_exact = self
                 .prev_scene
                 .is_some_and(|scene| front.scene.eq_bits(&scene));
             let content_exact = front.content_sig == self.last_content_sig;
-            let horizontal_partial = is_horizontal
-                && (self.horizontal_zoom.is_some()
-                    || self.horizontal.as_ref().is_some_and(|c| c.has_pending()));
+            let horizontal_partial =
+                is_horizontal && self.horizontal.as_ref().is_some_and(|c| c.has_pending());
             let partial = self.detail.is_some()
                 || horizontal_partial
                 || front.quality == RenderedQuality::Partial
@@ -264,76 +497,5 @@ impl ProgressiveState {
         }
         self.record_diag();
         FrameOutput { paint, repaint }
-    }
-
-    pub(super) fn budget_chunks(&self) -> u64 {
-        let adaptive = self.budget.budget_chunks().min(self.shared_chunk_cap);
-        match self.forced_budget_chunks {
-            Some(forced) => forced.max(1),
-            None => adaptive,
-        }
-    }
-
-    /// 基准/回归测试可显式锁定每帧 chunk 预算并迫使有前缓冲后走分批，
-    /// 避免自适应增长和整帧快速路径掩盖分批行为。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn force_chunk_budget(&mut self, chunks: u64) {
-        self.forced_budget_chunks = Some(chunks.max(1));
-        self.gpu_ms_per_chunk = 0.0;
-    }
-
-    /// 整帧绘制是否适合本帧时间片：有实测每 chunk 耗时后直接预测整帧 GPU
-    /// 耗时，与共享预算余量比较；无 GPU 样本时回退到 chunk 预算。
-    pub(super) fn full_render_fits(
-        &self,
-        chunks: u64,
-        paint_budget: &crate::paint_budget::SharedFrameBudget,
-    ) -> bool {
-        if chunks == 0 {
-            return true;
-        }
-        // 强迫分批模式（基准/超预算回归）禁止整帧快速路径绕过渐进状态机；
-        // 尚无可见前缓冲时仍允许首帧整帧建立基线，与真实首帧一致。
-        if self.forced_budget_chunks.is_some() && self.front.is_some() {
-            return false;
-        }
-        if let Some(estimated_ms) = self.estimate_full_gpu_ms(chunks) {
-            estimated_ms <= paint_budget.available_ms(crate::paint_budget::CanvasKind::Pr)
-        } else if self.gpu_timing_supported {
-            // 时间戳可用但尚无完整帧样本：先直画一帧学习真实完整耗时，
-            // 避免被小批次含固定开销的估算长期误导为超预算。
-            true
-        } else {
-            (chunks as f64) <= self.budget_chunks() as f64
-        }
-    }
-
-    pub(super) fn paint_for_current(
-        &self,
-        data_sig: u64,
-        scene: &SceneKey,
-        req: &FrameRequest<'_>,
-    ) -> PaintPlan {
-        let Some(front) = self.front else {
-            return PaintPlan::Blank;
-        };
-        // 数据层失效时绝不显示旧几何；只有样式指纹不同的旧画面可作为过渡。
-        if front.data_sig != data_sig {
-            return PaintPlan::Blank;
-        }
-        let current = ViewParams::from_uniforms(req.uniforms);
-        if front.scene.eq_bits(scene) {
-            return PaintPlan::Preview(TexturePlacement::identity(&current, front.uv_max));
-        }
-        match texture_placement(&front.scene.view, &current, front.uv_max) {
-            Some(p) => PaintPlan::Preview(p),
-            None => PaintPlan::Blank,
-        }
-    }
-
-    /// 以当前视口计算前缓冲的合成计划（更新 front 快照后调用）。
-    pub(super) fn plan_for_front(&self, data_sig: u64, req: &FrameRequest<'_>) -> PaintPlan {
-        let current_scene = SceneKey::new(req.uniforms);
-        self.paint_for_current(data_sig, &current_scene, req)
     }
 }

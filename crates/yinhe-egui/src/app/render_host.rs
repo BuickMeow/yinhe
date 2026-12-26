@@ -7,25 +7,28 @@
 //! 注意：AR 与通道 AR 共享主渲染器（同帧只允许一个 AR 系视图渲染）；
 //! 浮动 AR 必须独立，否则与主窗口互相覆盖纹理。
 
+use std::sync::Arc;
+
 use yinhe_wgpu::{InstanceRenderer, NoteLayerCache, RenderThreadHandle};
 
 use crate::arrange::ArrScheduler;
 
 use crate::piano_view::gpu_upload::UploadSyncState;
-use crate::piano_view::progressive::ProgressiveState;
+use crate::piano_view::progressive::{PrPumpHandle, PrRender};
 use crate::render_context::RenderContext;
 
 pub(crate) struct RenderHost {
     // ── PR ──
     pub pr_ctx: RenderContext,
-    pub pr_renderer: InstanceRenderer,
+    /// PR 渲染器 + 渐进调度状态（UI 帧与后台推进器共用锁）。
+    pub pr_render: Arc<std::sync::Mutex<PrRender>>,
+    /// 后台音符渲染推进器句柄。
+    pub pr_pump: PrPumpHandle,
     /// PR 可见窗口 + key 分桶缓存（与 Flutter 共用 NoteLayerCache）。
     pub pr_cache: NoteLayerCache,
     pub render_thread: Option<RenderThreadHandle>,
     /// 上传同步状态：已写入 mask 与已完成版本分开记录。
     pub upload_sync: UploadSyncState,
-    /// GPU Cull 单纹理渐进调度（原地分批补全 + 帧预算）。
-    pub pr_progressive: ProgressiveState,
 
     // ── AR ──
     pub arr_ctx: RenderContext,
@@ -48,13 +51,28 @@ impl RenderHost {
     /// 文档切换 / 关闭 / 替换时调用，防止前一个文档的音符残留到下一个文档首帧；
     /// 同时丢弃进行中的后台重建（后台线程 send 失败会自行退出）。
     pub fn invalidate_cull_state(&mut self) {
-        self.pr_renderer.clear_cull();
+        {
+            let mut pr = match self.pr_render.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            pr.renderer.clear_cull();
+            pr.progressive.reset();
+        }
         self.arr_renderer.clear_cull();
         self.float_arr_renderer.clear_cull();
         self.pr_cache = NoteLayerCache::new(2);
         self.upload_sync = UploadSyncState::default();
-        self.pr_progressive.reset();
         self.arr_scheduler.reset();
         self.float_arr_scheduler.reset();
+    }
+
+    /// 状态栏读取当前 PR LOD 档位。
+    pub fn pr_lod_block(&self) -> Option<u32> {
+        let pr = match self.pr_render.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        pr.renderer.lod_block()
     }
 }

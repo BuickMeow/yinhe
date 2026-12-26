@@ -120,11 +120,6 @@ pub(super) fn compare_plan_with_reference(
             assert_eq!(uncovered, 0, "横向循环合成不应出现未覆盖内容像素");
             s
         }
-        PaintPlan::HorizontalPieces(pieces) => {
-            let (s, uncovered) = sample_normalized_pieces(pieces, uniforms, viewport, raw);
-            assert_eq!(uncovered, 0, "缩放过渡合成不应出现未覆盖内容像素");
-            s
-        }
         other => panic!("低负载画面不应回退到 {other:?}"),
     };
     let mut mismatches = 0usize;
@@ -177,7 +172,6 @@ fn low_load_pan_zoom_and_reverse_finish_in_one_schedule() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         assert!(state.front.is_some(), "{scene:?} 初始帧应建立前缓冲");
-        state.force_full_gpu_estimate_fast();
         let sx = f64::from(viewport.0) / f64::from(base.width);
         let kb_phys = physical_keyboard_px(&base, viewport);
         let mut max_frames = 0usize;
@@ -210,18 +204,16 @@ fn low_load_pan_zoom_and_reverse_finish_in_one_schedule() {
                 compare_plan_with_reference(&out.paint, uniforms, viewport, &raw, &reference);
             if mismatches > 0 {
                 eprintln!(
-                    "[low-load-mismatch] scene={scene:?} label={label} ppu={} scroll_x={} paint={} horizontal={:?} zoom={:?} mismatches={mismatches}",
+                    "[low-load-mismatch] scene={scene:?} label={label} ppu={} scroll_x={} paint={} horizontal={:?} mismatches={mismatches}",
                     uniforms.pixels_per_tick,
                     uniforms.scroll_x,
                     match &out.paint {
                         PaintPlan::Preview(_) => "Preview",
                         PaintPlan::Horizontal(_) => "Horizontal",
-                        PaintPlan::HorizontalPieces(_) => "HorizontalPieces",
                         PaintPlan::LegacyDraw => "Legacy",
                         PaintPlan::Blank => "Blank",
                     },
                     state.horizontal_test_status(),
-                    state.horizontal_zoom_test_bands(),
                 );
             }
             assert_eq!(
@@ -240,9 +232,6 @@ fn low_load_pan_zoom_and_reverse_finish_in_one_schedule() {
                     matches!(out.paint, PaintPlan::Preview(_)),
                     "{scene:?} 低负载缩放必须直接整帧精确绘制，不能创建音高带分区替换"
                 );
-            }
-            if state.horizontal_zoom.is_some() {
-                frames += 1;
             }
             (frames, Some(kb_phys as usize), latency_ms)
         };
@@ -267,7 +256,6 @@ fn low_load_pan_zoom_and_reverse_finish_in_one_schedule() {
             latency_ms_sum += latency;
             cases += 1;
         }
-        assert!(state.horizontal_zoom.is_none());
 
         // 连续缩放：每一步都应直接整帧精确绘制，不创建音高带。
         let mut zoom_u = base;
@@ -287,10 +275,6 @@ fn low_load_pan_zoom_and_reverse_finish_in_one_schedule() {
             assert_eq!(
                 frames, 1,
                 "{scene:?} 连续缩放第 {idx} 步不应跨帧等待，实际 frames={frames}"
-            );
-            assert!(
-                state.horizontal_zoom.is_none(),
-                "{scene:?} 低负载缩放不应创建音高带状态"
             );
             max_frames = max_frames.max(frames);
             latency_ms_sum += latency;
@@ -410,7 +394,7 @@ fn keyboard_width_does_not_cap_pan_throughput() {
     assert!(results.iter().all(|(_, covered)| *covered == first));
 }
 
-/// 单次局部更新放不进预算、但整帧预测在预算内时，必须直接整帧绘制完成，
+/// 单次局部更新放不进预算、但整帧工作量在预算内时，必须直接整帧绘制完成，
 /// 不能强制退化为逐切片跨帧增量。
 #[test]
 fn low_load_pan_uses_full_frame_when_local_cannot_finish_in_one_submit() {
@@ -442,26 +426,15 @@ fn low_load_pan_uses_full_frame_when_local_cannot_finish_in_one_submit() {
         false,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    // 完成初始在途并消费掉时间戳反馈，再固定“整帧快、局部预算极小”的环境。
-    let _ = run_progressive_frame_sig(
-        &mut state,
-        &mut renderer,
-        &mut render_ctx,
-        &mut budget,
-        &base,
-        viewport,
-        47,
-        47,
-        false,
-    );
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    state.force_full_gpu_estimate_fast();
-    state.budget.on_gpu_batch_time(1000, 100_000.0);
-    assert_eq!(state.budget_chunks(), 1, "测试应把单帧 chunk 预算压到 1");
 
     let sx = f64::from(viewport.0) / f64::from(base.width);
     let mut shifted = base;
-    shifted.scroll_x += (120.0 / sx) as f32;
+    shifted.scroll_x += (600.0 / sx) as f32;
+    // 整帧工作量恰好装在预算内；局部更新由多段切片组成，总量更高。
+    renderer.upload_uniforms(shifted);
+    let raw_work = renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &shifted);
+    assert!(raw_work.total_chunks > 1, "测试场景整帧应有多个 chunk");
+    state.force_chunk_budget(raw_work.total_chunks);
     let out = run_progressive_frame_sig(
         &mut state,
         &mut renderer,

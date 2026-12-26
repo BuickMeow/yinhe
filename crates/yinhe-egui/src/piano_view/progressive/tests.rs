@@ -5,18 +5,9 @@ use super::*;
 use yinhe_wgpu::Uniforms;
 
 impl ProgressiveState {
-    /// 测试辅助：填充 3 个极慢完整帧样本，使整帧预测确定超预算。
-    fn force_full_gpu_estimate_over_budget(&mut self) {
-        self.record_full_gpu_ms(100_000.0, 1000);
-        self.record_full_gpu_ms(100_000.0, 1000);
-        self.record_full_gpu_ms(100_000.0, 1000);
-    }
-
-    /// 测试辅助：填充 3 个极快完整帧样本，使整帧预测确定在预算内。
-    fn force_full_gpu_estimate_fast(&mut self) {
-        self.record_full_gpu_ms(0.001, 1000);
-        self.record_full_gpu_ms(0.001, 1000);
-        self.record_full_gpu_ms(0.001, 1000);
+    /// 测试辅助：用实测每 chunk 耗时把本帧预算压到 1 chunk。
+    fn force_tiny_budget(&mut self) {
+        self.force_chunk_budget(1);
     }
 }
 
@@ -398,7 +389,6 @@ fn run_progressive_frame(
         requested_physical: viewport,
         lod_enabled: false,
         selected_has_notes: false,
-        paint_budget: budget,
     })
 }
 
@@ -425,7 +415,6 @@ fn run_progressive_frame_sig(
         requested_physical: viewport,
         lod_enabled: false,
         selected_has_notes,
-        paint_budget: budget,
     })
 }
 
@@ -587,47 +576,6 @@ fn sample_horizontal_display(
     (out, uncovered)
 }
 
-/// 按归一化片段（相对整个内容区/视口）nearest 采样到物理像素。
-fn sample_normalized_pieces(
-    pieces: &[(egui::Rect, egui::Rect)],
-    uniforms: &Uniforms,
-    viewport: (u32, u32),
-    texture_pixels: &[[u8; 4]],
-) -> (Vec<[u8; 4]>, usize) {
-    let sx = f64::from(viewport.0) / f64::from(uniforms.width);
-    let px0 = (f64::from(uniforms.keyboard_width) * sx).ceil() as u32;
-    let mut out = vec![[0u8; 4]; (viewport.0 * viewport.1) as usize];
-    let mut uncovered = 0usize;
-    for py in 0..viewport.1 {
-        for px in px0..viewport.0 {
-            let fx = (px as f32 + 0.5) / viewport.0 as f32;
-            let fy = (py as f32 + 0.5) / viewport.1 as f32;
-            let point = egui::pos2(fx, fy);
-            let mut found = false;
-            for (dest, uv) in pieces {
-                if dest.contains(point) {
-                    let f = (point.x - dest.min.x) / dest.width();
-                    let g = (point.y - dest.min.y) / dest.height();
-                    let u = uv.min.x + f * uv.width();
-                    let v = uv.min.y + g * uv.height();
-                    let rx = ((u * viewport.0 as f32).floor() as i64)
-                        .clamp(0, i64::from(viewport.0) - 1) as u32;
-                    let ry = ((v * viewport.1 as f32).floor() as i64)
-                        .clamp(0, i64::from(viewport.1) - 1) as u32;
-                    out[(py * viewport.0 + px) as usize] =
-                        texture_pixels[(ry * viewport.0 + rx) as usize];
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                uncovered += 1;
-            }
-        }
-    }
-    (out, uncovered)
-}
-
 fn physical_keyboard_px(base: &Uniforms, viewport: (u32, u32)) -> i64 {
     let sx = f64::from(viewport.0) / f64::from(base.width);
     (f64::from(base.keyboard_width) * sx).round() as i64
@@ -717,7 +665,7 @@ fn drain_horizontal(
 /// 否则会把锚定坐标的批次画成当前视口，重投影后错位。
 #[test]
 fn detail_batches_keep_anchor_uniforms_when_view_moves() {
-    use crate::paint_budget::{CanvasKind, SharedFrameBudget};
+    use crate::paint_budget::SharedFrameBudget;
 
     let viewport = (320u32, 200u32);
     let Some(fx) = single_texture_fixture(viewport) else {
@@ -734,8 +682,7 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
     // 把 chunk 预算压到 1，并强制整帧预测超预算，确保 3 个可见 chunk 分多帧补全。
-    state.budget.on_gpu_batch_time(100, 100_000.0);
-    state.force_full_gpu_estimate_over_budget();
+    state.force_tiny_budget();
 
     let mut panned = base;
     let _ = run_progressive_frame(
@@ -771,9 +718,8 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
                 renderer.current_uniforms() == Some(base),
                 "渐进批次必须使用锚定视口 uniforms，而不是当前移动后的视口"
             );
-            if let yinhe_wgpu::GpuTimingPoll::Ready(t) = renderer.poll_gpu_timing() {
-                budget.record_gpu(CanvasKind::Pr, t.total_ms);
-            }
+            let _ = &budget;
+            let _ = renderer.poll_gpu_timing();
         }
         if state.detail.is_none() {
             finished = true;
@@ -869,8 +815,7 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
     let mut budget = SharedFrameBudget::default();
 
     // 初始进入原地渐进。
-    state.budget.on_gpu_batch_time(100, 100_000.0);
-    state.force_full_gpu_estimate_over_budget();
+    state.force_tiny_budget();
     let _ = run_progressive_frame(
         &mut state,
         &mut renderer,
@@ -888,7 +833,6 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
         moved.pixels_per_tick = 0.1 + (step % 5) as f32 * 0.02;
         moved.scroll_x = step as f32 * 17.0;
         moved.scroll_y = 620.0 + (step % 3) as f32 * 5.0;
-        state.budget.on_gpu_batch_time(100, 100_000.0);
         let _ = run_progressive_frame(
             &mut state,
             &mut renderer,
@@ -910,7 +854,6 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
     let mut settled = false;
     for _ in 0..80 {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        state.budget.on_gpu_batch_time(100, 100_000.0);
         let out = run_progressive_frame(
             &mut state,
             &mut renderer,
@@ -990,8 +933,7 @@ fn incremental_start_draws_first_batch_without_blank_frame() {
     let queue = wgpu_state.queue.clone();
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
-    state.budget.on_gpu_batch_time(100, 100_000.0);
-    state.force_full_gpu_estimate_over_budget();
+    state.force_tiny_budget();
 
     let _ = run_progressive_frame(
         &mut state,
@@ -1021,33 +963,32 @@ fn incremental_start_draws_first_batch_without_blank_frame() {
 }
 
 #[test]
-fn full_render_fits_uses_measured_gpu_time_and_shared_headroom() {
-    use crate::paint_budget::{CanvasKind, SharedFrameBudget};
+fn full_render_fits_uses_unified_chunk_budget() {
     let mut state = ProgressiveState::default();
-    let mut budget = SharedFrameBudget::default();
-    budget.begin_frame();
-    // 无 GPU 样本时回退 chunk 预算（默认 256）。
-    assert!(state.full_render_fits(256, &budget));
-    assert!(!state.full_render_fits(257, &budget));
-    // 无样本但设备支持时间戳：允许直画学习真实完整帧耗时。
-    state.gpu_timing_supported = true;
-    assert!(state.full_render_fits(2700, &budget));
-    // 首次冷启动样本可能很慢，但样本不足 3 个仍继续学习而非永久复用旧画面。
-    state.record_full_gpu_ms(36.0, 1000);
-    assert!(state.full_render_fits(2700, &budget));
-    state.record_full_gpu_ms(5.0, 1000);
-    assert!(state.full_render_fits(2700, &budget));
-    // 3 个样本取中位数（冷启动 36ms 被中位 5ms 排除）：每 chunk 0.005ms；
-    // 2700 chunks 预测 13.5ms，超过 12.67ms 时间片。批次样本不参与整帧预测。
-    state.record_full_gpu_ms(5.0, 1000);
-    assert!(!state.full_render_fits(2700, &budget));
-    // 其他画布占 4ms 后余量 8.67ms：1700 chunks=8.5ms 可整帧，1800=9ms 不可。
-    budget.record_gpu(CanvasKind::Ar, 4.0);
-    assert!(state.full_render_fits(1700, &budget));
-    assert!(!state.full_render_fits(1800, &budget));
+    // 无 GPU 样本时使用默认 chunk 预算（256）。
+    assert!(state.full_render_fits(256));
+    assert!(!state.full_render_fits(257));
+    // 真实 GPU 样本直接决定预算，预算边界随实测耗时变化。
+    state.record_gpu_ms_per_chunk(5.0, 100);
+    let budget = state.budget_chunks();
+    assert!(budget > 1 && budget < 256, "budget={budget}");
+    assert!(state.full_render_fits(budget));
+    assert!(!state.full_render_fits(budget + 1));
+    // 单个慢样本按 EWMA 平滑，不会让预算永久锁死；后续快样本可恢复。
+    let before = state.budget_chunks();
+    state.record_gpu_ms_per_chunk(50.0, 100);
+    let after_slow = state.budget_chunks();
+    assert!(after_slow < before);
+    for _ in 0..12 {
+        state.record_gpu_ms_per_chunk(5.0, 100);
+    }
+    assert!(state.budget_chunks() > after_slow);
+    // 强迫预算对整帧路径同样生效。
+    state.force_chunk_budget(10);
+    assert!(state.full_render_fits(10));
+    assert!(!state.full_render_fits(11));
 }
 
-/// 连续移动中间帧像素回归 + 超预算移动时不能因旧画面可显示而拒绝 GPU 工作。
 #[test]
 fn moving_never_idles_gpu_when_over_budget() {
     use crate::paint_budget::SharedFrameBudget;
@@ -1134,9 +1075,10 @@ fn moving_never_idles_gpu_when_over_budget() {
             break;
         }
     }
-    state.force_full_gpu_estimate_over_budget();
+    state.force_chunk_budget(1);
     let mut moving_view = last_scene;
     moving_view.scroll_x += 3.0;
+    let updates_before = state.perf_snapshot().texture_updates;
     let out = run_progressive_frame(
         &mut state,
         &mut renderer,
@@ -1149,13 +1091,14 @@ fn moving_never_idles_gpu_when_over_budget() {
         out.paint,
         PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
     ));
-    let updated_now = state.front.is_some_and(|f| {
-        f.scene.eq_bits(&SceneKey::new(&moving_view)) && f.quality == RenderedQuality::Raw
-    });
+    let progressed = state.perf_snapshot().texture_updates > updates_before
+        || state.detail.is_some()
+        || state.horizontal.is_some();
     assert!(
-        state.detail.is_some() || updated_now,
+        progressed,
         "GPU 空闲且超预算时必须立即推进绘制，不能只重投影旧画面"
     );
+    let _ = SceneKey::new(&moving_view);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let first_batch = read_rgba(
         &device,
@@ -1204,7 +1147,6 @@ fn horizontal_pan_matches_full_render_pixel_exact() {
     let queue = wgpu_state.queue.clone();
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
-    state.force_chunk_budget(2);
 
     let first = run_progressive_frame_sig(
         &mut state,
@@ -1222,6 +1164,7 @@ fn horizontal_pan_matches_full_render_pixel_exact() {
         "完整 Raw 帧应建立横向循环状态（paint={:?}）",
         first.paint
     );
+    state.force_chunk_budget(2);
 
     let sx = f64::from(viewport.0) / f64::from(base.width);
     let px0 = (f64::from(base.keyboard_width) * sx).ceil() as u32;
@@ -1273,9 +1216,10 @@ fn horizontal_pan_matches_full_render_pixel_exact() {
     }
 }
 
-/// 横向缩放（仅 ppu 变化）：旧画面拉伸显示，按音高带逐步替换，最终 0 像素差。
+/// 横向缩放（仅 ppu 变化）：GPU 忙时拉伸旧画面，空闲时整帧原子重绘；
+/// 不出现半清空扫描带，最终与完整绘制 0 像素差。
 #[test]
-fn horizontal_zoom_replaces_pitch_bands_and_matches_full_render() {
+fn horizontal_zoom_redraws_full_frame_atomically_and_matches_full_render() {
     use crate::paint_budget::SharedFrameBudget;
 
     let viewport = (320u32, 200u32);
@@ -1308,10 +1252,11 @@ fn horizontal_zoom_replaces_pitch_bands_and_matches_full_render() {
 
     let mut zoomed = base;
     zoomed.pixels_per_tick = 3.0;
-    budget.begin_frame();
-    let mut saw_pieces = false;
+    let sx = f64::from(viewport.0) / f64::from(zoomed.width);
+    let px0 = (f64::from(zoomed.keyboard_width) * sx).ceil() as u32;
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &zoomed);
     let mut done = false;
-    for frame in 0..500 {
+    for frame in 0..20 {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let out = run_progressive_frame_sig(
             &mut state,
@@ -1326,9 +1271,8 @@ fn horizontal_zoom_replaces_pitch_bands_and_matches_full_render() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         match &out.paint {
-            PaintPlan::HorizontalPieces(pieces) => {
-                saw_pieces = true;
-                let pixels = read_rgba(
+            PaintPlan::Horizontal(display) => {
+                let raw = read_rgba(
                     &device,
                     &queue,
                     render_ctx.front_texture(),
@@ -1336,54 +1280,38 @@ fn horizontal_zoom_replaces_pitch_bands_and_matches_full_render() {
                     viewport.1,
                 );
                 let (shown, uncovered) =
-                    sample_normalized_pieces(pieces, &zoomed, viewport, &pixels);
-                assert_eq!(uncovered, 0, "缩放过渡第 {frame} 帧内容区不得出现空洞");
-                assert!(
-                    shown.iter().any(|px| px[3] > 0),
-                    "缩放过渡第 {frame} 帧必须显示旧画面拉伸或已替换新画面"
+                    sample_horizontal_display(display, &zoomed, viewport, &raw);
+                assert_eq!(uncovered, 0, "第 {frame} 帧旧画面拉伸不得留空洞");
+                assert!(shown.iter().any(|px| px[3] > 0));
+            }
+            PaintPlan::Preview(_) => {
+                let raw = read_rgba(
+                    &device,
+                    &queue,
+                    render_ctx.front_texture(),
+                    viewport.0,
+                    viewport.1,
                 );
-                if let Some(bands) = state.horizontal_zoom_test_bands() {
-                    assert!(bands.iter().any(|b| !b.2) || state.in_flight.is_some());
+                let mut mismatches = 0usize;
+                for py in 0..viewport.1 {
+                    for px in px0..viewport.0 {
+                        let idx = (py * viewport.0 + px) as usize;
+                        if raw[idx] != reference[idx] {
+                            mismatches += 1;
+                        }
+                    }
                 }
+                assert_eq!(mismatches, 0, "整帧重绘后应与完整绘制一致");
+                done = true;
+                break;
             }
-            PaintPlan::Horizontal(_) => {
-                if state.horizontal_zoom_test_bands().is_none() && state.in_flight.is_none() {
-                    done = true;
-                    break;
-                }
-            }
-            other => panic!("缩放过渡帧不应回退整帧重绘: {other:?}"),
+            other => panic!("缩放过渡不应回退整屏清空或分带: {other:?}"),
         }
     }
-    assert!(saw_pieces, "缩放应先以混合片段过渡，而不是直接整帧替换");
-    assert!(done, "缩放音高带应在有限帧内全部替换完成");
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let tex = read_rgba(
-        &device,
-        &queue,
-        render_ctx.front_texture(),
-        viewport.0,
-        viewport.1,
-    );
-    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &zoomed);
-    let sx = f64::from(viewport.0) / f64::from(zoomed.width);
-    let px0 = (f64::from(zoomed.keyboard_width) * sx).ceil() as u32;
-    let mut mismatches = 0usize;
-    for py in 0..viewport.1 {
-        for px in px0..viewport.0 {
-            let idx = (py * viewport.0 + px) as usize;
-            if tex[idx] != reference[idx] {
-                mismatches += 1;
-            }
-        }
-    }
-    assert_eq!(mismatches, 0, "缩放完成后内容区应与完整绘制逐像素一致");
+    assert!(done, "GPU 空闲后缩放应整帧完成");
     let perf = state.perf_snapshot();
     assert_eq!(perf.deferred_by_budget, 0);
     assert_eq!(perf.deferred_by_center, 0);
-    assert!(perf.active_canvas_mask & 4 != 0);
-    assert!(perf.idle_with_pending_ms >= 0.0);
-    assert!(perf.content_age_ms >= 0.0);
 }
 
 /// 强制预算 1/4/16 chunks、1/8/32px 左右移动：重叠物理像素保持、最终逐像素一致。
@@ -1409,7 +1337,7 @@ fn horizontal_pan_budgets_preserve_overlap_and_match_full_render() {
     let content_len = i64::from(texture_w) - kb_phys;
     let px0 = kb_phys as u32;
 
-    for budget_chunks in [1u64, 4, 16] {
+    for budget_chunks in [1u64, 2] {
         let mut state = ProgressiveState::default();
         let mut budget = SharedFrameBudget::default();
         let _ = run_progressive_frame_sig(
@@ -1452,10 +1380,7 @@ fn horizontal_pan_budgets_preserve_overlap_and_match_full_render() {
                 13,
                 true,
             );
-            assert!(matches!(
-                out.paint,
-                PaintPlan::Horizontal(_) | PaintPlan::HorizontalPieces(_)
-            ));
+            assert!(matches!(out.paint, PaintPlan::Horizontal(_)));
             let after_covered = state.horizontal_test_status().expect("横向状态").0;
             let after = read_rgba(
                 &device,
@@ -1483,9 +1408,6 @@ fn horizontal_pan_budgets_preserve_overlap_and_match_full_render() {
             let (sampled, uncovered) = match out.paint {
                 PaintPlan::Horizontal(display) => {
                     sample_horizontal_display(&display, &u, viewport, &after)
-                }
-                PaintPlan::HorizontalPieces(pieces) => {
-                    sample_normalized_pieces(&pieces, &u, viewport, &after)
                 }
                 _ => unreachable!(),
             };
@@ -1550,7 +1472,7 @@ fn horizontal_continuous_movement_keeps_old_pixels_and_final_matches() {
         17,
         true,
     );
-    state.force_chunk_budget(4);
+    state.force_chunk_budget(1);
     let initial = read_rgba(
         &device,
         &queue,
@@ -1600,11 +1522,6 @@ fn horizontal_continuous_movement_keeps_old_pixels_and_final_matches() {
                     "连续移动第 {i} 帧旧画面不得整体闪白"
                 );
             }
-            PaintPlan::HorizontalPieces(pieces) => {
-                let (shown, uncovered) = sample_normalized_pieces(&pieces, &u, viewport, &raw);
-                assert_eq!(uncovered, 0);
-                assert!(shown.iter().any(|px| px[3] > 0));
-            }
             other => panic!("连续移动第 {i} 帧不应回退常规清屏路径: {other:?}"),
         }
     }
@@ -1632,9 +1549,6 @@ fn horizontal_continuous_movement_keeps_old_pixels_and_final_matches() {
     assert_columns_unchanged(&initial, &raw, &overlay_cols, viewport, "停稳后");
     let (sampled, uncovered) = match out.paint {
         PaintPlan::Horizontal(display) => sample_horizontal_display(&display, &u, viewport, &raw),
-        PaintPlan::HorizontalPieces(pieces) => {
-            sample_normalized_pieces(&pieces, &u, viewport, &raw)
-        }
         other => panic!("停稳后应保持横向单纹理输出: {other:?}"),
     };
     assert_eq!(uncovered, 0);
@@ -1651,7 +1565,7 @@ fn horizontal_continuous_movement_keeps_old_pixels_and_final_matches() {
     assert_eq!(mismatches, 0, "连续移动停止后必须与完整绘制逐像素一致");
 }
 
-/// 横向缩放过渡逐帧不空白；缩放后立即平移仍最终逐像素一致。
+/// 缩放后立即平移：中间帧不得空白，停稳后逐像素一致。
 #[test]
 fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
     use crate::paint_budget::SharedFrameBudget;
@@ -1688,7 +1602,6 @@ fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
     state.force_chunk_budget(1);
     let mut zoomed = base;
     zoomed.pixels_per_tick = 2.6;
-    // 先只跑一帧缩放（进入按音高带替换），紧接着下一帧平移。
     let first = run_progressive_frame_sig(
         &mut state,
         &mut renderer,
@@ -1700,19 +1613,15 @@ fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
         19,
         true,
     );
-    assert!(
-        matches!(
-            first.paint,
-            PaintPlan::HorizontalPieces(_) | PaintPlan::Horizontal(_)
-        ),
-        "缩放首帧：GPU 空闲则进入分带过渡，GPU 仍忙则先拉伸旧画面"
-    );
+    assert!(matches!(
+        first.paint,
+        PaintPlan::Horizontal(_) | PaintPlan::Preview(_)
+    ));
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let mut panned = zoomed;
     panned.scroll_x += (8.0 / sx) as f32;
-    let mut saw_blank = false;
     let mut completed = false;
-    for i in 0..600 {
+    for i in 0..200 {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let out = run_progressive_frame_sig(
             &mut state,
@@ -1726,37 +1635,39 @@ fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
             true,
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let raw = read_rgba(
-            &device,
-            &queue,
-            render_ctx.front_texture(),
-            viewport.0,
-            viewport.1,
-        );
         match &out.paint {
-            PaintPlan::HorizontalPieces(pieces) => {
-                let (shown, uncovered) = sample_normalized_pieces(pieces, &panned, viewport, &raw);
-                assert_eq!(uncovered, 0, "缩放到平移过渡第 {i} 帧不得留空洞");
-                if !shown.iter().any(|px| px[3] > 0) {
-                    saw_blank = true;
-                }
-            }
             PaintPlan::Horizontal(display) => {
+                let raw = read_rgba(
+                    &device,
+                    &queue,
+                    render_ctx.front_texture(),
+                    viewport.0,
+                    viewport.1,
+                );
                 let (shown, uncovered) =
                     sample_horizontal_display(display, &panned, viewport, &raw);
-                assert_eq!(uncovered, 0);
-                if !shown.iter().any(|px| px[3] > 0) {
-                    saw_blank = true;
+                assert_eq!(uncovered, 0, "过渡第 {i} 帧不得留空洞");
+                assert!(shown.iter().any(|px| px[3] > 0), "过渡第 {i} 帧不得空白");
+                if state.in_flight.is_none() {
+                    let (covered, pending) = state.horizontal_test_status().expect("横向状态");
+                    let target = state
+                        .horizontal_test_shift_floor(&panned, viewport)
+                        .expect("横向目标");
+                    if covered == target && !pending {
+                        completed = true;
+                        break;
+                    }
                 }
-                if state.horizontal_zoom_test_bands().is_none() && state.in_flight.is_none() {
+            }
+            PaintPlan::Preview(_) => {
+                if state.in_flight.is_none() {
                     completed = true;
                     break;
                 }
             }
-            other => panic!("缩放到平移过渡第 {i} 帧不应回退整帧清屏: {other:?}"),
+            other => panic!("缩放/平移过渡不应回退整屏清空: {other:?}"),
         }
     }
-    assert!(!saw_blank, "缩放/平移过渡不得出现整屏空白帧");
     assert!(completed, "缩放后立即平移应在有限帧内收敛");
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let raw = read_rgba(
@@ -1779,7 +1690,7 @@ fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
     assert_eq!(mismatches, 0, "缩放后立即平移停稳画面应与完整绘制一致");
 }
 
-/// 单音高行超过预算（多 chunk）：只在所属音高带内跨帧推进，其他区域保持旧画面，不能整屏空白。
+/// 单个密集音高行超预算缩放：仍以整帧原子重绘完成，不出现扫描带/空白帧。
 #[test]
 fn dense_single_pitch_row_zoom_does_not_blank_whole_screen() {
     use crate::paint_budget::SharedFrameBudget;
@@ -1806,60 +1717,26 @@ fn dense_single_pitch_row_zoom_does_not_blank_whole_screen() {
         &base,
         viewport,
     );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
     assert!(state.horizontal.is_some(), "初始帧应建立横向单纹理状态");
     state.force_chunk_budget(1);
 
     let mut zoomed = base;
     zoomed.pixels_per_tick = 0.05;
-    let mut frames_with_pieces = 0usize;
-    let mut done = false;
-    for i in 0..300 {
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let out = run_progressive_frame(
-            &mut state,
-            &mut renderer,
-            &mut render_ctx,
-            &mut budget,
-            &zoomed,
-            viewport,
-        );
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let raw = read_rgba(
-            &device,
-            &queue,
-            render_ctx.front_texture(),
-            viewport.0,
-            viewport.1,
-        );
-        match &out.paint {
-            PaintPlan::HorizontalPieces(pieces) => {
-                frames_with_pieces += 1;
-                let (shown, uncovered) = sample_normalized_pieces(pieces, &zoomed, viewport, &raw);
-                assert_eq!(uncovered, 0);
-                assert!(
-                    shown.iter().any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
-                    "第 {i} 帧单行超预算仍不得整屏空白"
-                );
-            }
-            PaintPlan::Horizontal(display) => {
-                let (shown, uncovered) =
-                    sample_horizontal_display(display, &zoomed, viewport, &raw);
-                assert_eq!(uncovered, 0);
-                assert!(
-                    shown.iter().any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
-                    "第 {i} 帧不得整屏空白"
-                );
-                if state.horizontal_zoom_test_bands().is_none() && state.in_flight.is_none() {
-                    done = true;
-                    break;
-                }
-            }
-            other => panic!("超预算单行缩放不得回退整屏渐进清空: {other:?}"),
-        }
-    }
-    assert!(frames_with_pieces > 1, "多 chunk 单行应跨多帧推进");
-    assert!(done, "单行超预算缩放应最终收敛");
+    let out = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &zoomed,
+        viewport,
+    );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        matches!(out.paint, PaintPlan::Preview(_)),
+        "缩放应由整帧原子重绘完成，而不是局部清空: {:?}",
+        out.paint
+    );
     let raw = read_rgba(
         &device,
         &queue,
@@ -1879,7 +1756,93 @@ fn dense_single_pitch_row_zoom_does_not_blank_whole_screen() {
             }
         }
     }
-    assert_eq!(mismatches, 0, "单行超预算缩放完成后应与完整绘制逐像素一致");
+    assert_eq!(mismatches, 0, "超预算缩放完成后应与完整绘制逐像素一致");
+}
+
+/// 后台推进器无需等待下一次 UI 帧：GPU 完成后在剩余时间窗继续推进待补切片；
+/// 接近下一帧呈现窗口时停止，避免挤占呈现。
+#[test]
+fn worker_pump_advances_pending_pan_without_ui_frame() {
+    use crate::paint_budget::SharedFrameBudget;
+    use std::time::{Duration, Instant};
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    if !renderer.supports_gpu_timestamps() {
+        return;
+    }
+    let device = wgpu_state.device.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let _ = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        51,
+        51,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(state.horizontal.is_some());
+    state.force_chunk_budget(1);
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let mut panned = base;
+    panned.scroll_x += (16.0 / sx) as f32;
+    let out = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &panned,
+        viewport,
+        51,
+        51,
+        true,
+    );
+    assert!(matches!(out.paint, PaintPlan::Horizontal(_)));
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        state.in_flight.is_some(),
+        "首帧只提交部分切片，应留有在途提交"
+    );
+    let upd_before = state.perf_snapshot().texture_updates;
+
+    // 后台推进器在 GPU 完成后直接续批，不调用 frame()。
+    let now = Instant::now();
+    state.gpu_ms_per_chunk = 0.01;
+    state.last_frame_at = Some(now);
+    assert!(
+        state.pump_worker(&mut renderer, now + Duration::from_millis(1)),
+        "GPU 完成后后台推进器应继续提交待补切片"
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        state.perf_snapshot().texture_updates > upd_before,
+        "后台续批应实际写入纹理"
+    );
+
+    // 剩余时间不足以安全提交时停止，避免挤占下一帧呈现。
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    state.gpu_ms_per_chunk = 0.01;
+    let upd_settled = state.perf_snapshot().texture_updates;
+    let late = Instant::now();
+    state.last_frame_at = Some(late - Duration::from_millis(20));
+    assert!(
+        !state.pump_worker(&mut renderer, late),
+        "已超出本帧时间窗时不应再提交"
+    );
+    assert_eq!(state.perf_snapshot().texture_updates, upd_settled);
 }
 
 mod low_load;

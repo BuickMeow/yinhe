@@ -298,18 +298,22 @@ impl App {
         let float_arr_renderer =
             yinhe_wgpu::InstanceRenderer::new(device.clone(), queue.clone(), format);
 
+        let pr_render = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::piano_view::progressive::PrRender {
+                renderer: yinhe_wgpu::InstanceRenderer::new(device.clone(), queue.clone(), format),
+                progressive: Default::default(),
+            },
+        ));
+        let pr_pump =
+            crate::piano_view::progressive::PrPumpHandle::spawn(&pr_render, cc.egui_ctx.clone());
         let mut app = Self {
             gpu: render_host::RenderHost {
                 pr_ctx: render_ctx,
-                pr_renderer: yinhe_wgpu::InstanceRenderer::new(
-                    device.clone(),
-                    queue.clone(),
-                    format,
-                ),
+                pr_render,
+                pr_pump,
                 pr_cache: yinhe_wgpu::NoteLayerCache::new(2),
                 render_thread: None,
                 upload_sync: Default::default(),
-                pr_progressive: Default::default(),
 
                 arr_ctx: arr_render_ctx,
                 arr_renderer: yinhe_wgpu::InstanceRenderer::new(device, queue, format),
