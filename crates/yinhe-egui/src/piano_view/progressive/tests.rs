@@ -1845,5 +1845,100 @@ fn worker_pump_advances_pending_pan_without_ui_frame() {
     assert_eq!(state.perf_snapshot().texture_updates, upd_settled);
 }
 
+/// 后台推进线程真实启动：UI 帧提交部分平移切片后释放锁并通知，线程在 GPU
+/// 完成后无需新 UI 帧即可继续写纹理。
+#[test]
+fn pump_thread_advances_pending_work_between_ui_frames() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    if !renderer.supports_gpu_timestamps() {
+        return;
+    }
+    let device = wgpu_state.device.clone();
+    let pr = Arc::new(Mutex::new(PrRender {
+        renderer,
+        progressive: ProgressiveState::default(),
+    }));
+    let pump = PrPumpHandle::spawn(&pr, eframe::egui::Context::default());
+    {
+        let mut guard = match pr.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let PrRender {
+            renderer,
+            progressive,
+        } = &mut *guard;
+        renderer.upload_uniforms(base);
+        let _ = progressive.frame(FrameRequest {
+            render_ctx: &mut render_ctx,
+            renderer,
+            uniforms: &base,
+            content_sig: 61,
+            data_sig: 61,
+            requested_physical: viewport,
+            lod_enabled: false,
+            selected_has_notes: true,
+        });
+    }
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let mut panned = base;
+    panned.scroll_x += (16.0 / sx) as f32;
+    let updates_before;
+    {
+        let mut guard = match pr.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let PrRender {
+            renderer,
+            progressive,
+        } = &mut *guard;
+        assert!(progressive.horizontal.is_some());
+        progressive.force_chunk_budget(1);
+        progressive.gpu_ms_per_chunk = 0.01;
+        renderer.upload_uniforms(panned);
+        let out = progressive.frame(FrameRequest {
+            render_ctx: &mut render_ctx,
+            renderer,
+            uniforms: &panned,
+            content_sig: 61,
+            data_sig: 61,
+            requested_physical: viewport,
+            lod_enabled: false,
+            selected_has_notes: true,
+        });
+        assert!(matches!(out.paint, PaintPlan::Horizontal(_)));
+        updates_before = progressive.perf_snapshot().texture_updates;
+    }
+    pump.notify();
+    let mut progressed = false;
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(2));
+        let guard = match pr.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if guard.progressive.perf_snapshot().texture_updates > updates_before {
+            progressed = true;
+            break;
+        }
+    }
+    assert!(progressed, "后台推进线程应在无新 UI 帧时继续推进待补切片");
+    drop(pump);
+}
+
 mod low_load;
 mod zoom_scheduling;
