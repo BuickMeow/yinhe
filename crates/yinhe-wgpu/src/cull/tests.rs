@@ -271,9 +271,10 @@ fn cull_track_mask_filters_hidden_tracks() {
     };
 
     let u = visible_uniforms();
-    // 无 mask（默认全 1）：30 个全部可见，索引 = 输入顺序 0..30。
+    // 无 mask（默认全 1）：30 个全部可见。反序提交语义要求同组内
+    // 可见索引按输入索引降序写入槽位，让最上层音符先进入深度测试。
     let all_vis = run(&mut cull, &u);
-    assert_eq!(all_vis, (0..30).collect::<Vec<u32>>());
+    assert_eq!(all_vis, (0..30).rev().collect::<Vec<u32>>());
 
     // 隐藏轨道 1：只剩 20 个，且 track 必须 ∈ {0, 2}（track = idx / 10）。
     cull.upload_track_mask(&queue, &[true, false, true]);
@@ -358,9 +359,13 @@ fn cull_output_order_is_deterministic() {
     let a = run(&mut cull, 0.0);
     let b = run(&mut cull, 1.0);
     assert_eq!(a, b, "z-order must be stable across frames");
-    // 索引 == 输入顺序（音符在 all_instances 里的位置）。
-    let expected: Vec<u32> = (0..1000).collect();
-    assert_eq!(a, expected, "culled output must follow input (tick) order");
+    // 每个 256-note chunk 槽位内按输入索引降序（chunk 间仍保持绘制序），
+    // 这是深度测试下「最上层先提交」的确定性顺序。
+    let expected: Vec<u32> = (0..1000u32)
+        .step_by(256)
+        .flat_map(|start| (start..(start + 256).min(1000)).rev())
+        .collect();
+    assert_eq!(a, expected, "culled output must reverse each input chunk");
 }
 
 /// 选中轨道置顶：cull 把每个 chunk 的可见实例二分为「未选中组 / 选中组」。
