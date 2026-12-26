@@ -767,7 +767,9 @@ impl ProgressiveState {
             self.note_texture_update();
         }
         let gpu_timed = renderer.last_submit_gpu_timed();
-        self.watch_submit(ctx, total_chunks, total_chunks > 0, gpu_timed, false);
+        // 局部矩形批次通常只有几十个 chunk，固定完成延迟占主导，
+        // 不参与时长片预算校准。
+        self.watch_submit(ctx, total_chunks, false, gpu_timed, false);
         true
     }
 

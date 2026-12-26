@@ -75,7 +75,9 @@ impl ProgressiveState {
             .progressive_visible_work(layer, &ctx.uniforms)
             .total_chunks;
         let gpu_timed = renderer.last_submit_gpu_timed();
-        self.watch_submit(ctx, chunks, chunks > 0, gpu_timed, true);
+        // 整帧绘制常在极小可见块上执行，固定提交延迟会严重高估每 chunk 成本；
+        // 预算只由占满预算的渐进批次校准。
+        self.watch_submit(ctx, chunks, false, gpu_timed, true);
         self.seed_horizontal(
             &ctx.uniforms,
             ctx.actual,
@@ -262,7 +264,9 @@ impl ProgressiveState {
             self.note_clear_only_frame();
         }
         let gpu_timed = renderer.last_submit_gpu_timed();
-        let update_budget = chunks > 0;
+        // 只有真正用满当前预算的批次才用于校准；pump 的时间窗截断小批次
+        // 不参与 EWMA，避免固定完成延迟把小批次算成高每 chunk 成本。
+        let update_budget = !segments.is_empty() && chunks >= self.budget_chunks();
         if finish {
             let quality = match layer {
                 yinhe_wgpu::ProgressiveLayer::Raw => RenderedQuality::Raw,

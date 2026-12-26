@@ -1120,12 +1120,12 @@ fn gpu_per_chunk_estimate_is_smoothed_against_single_outlier() {
     let mut state = ProgressiveState::default();
     state.record_gpu_ms_per_chunk(10.0, 1000);
     assert!((state.gpu_ms_per_chunk - 0.01).abs() < 1e-9);
-    // 单个慢样本只按 0.3 权重注入，不能把整帧预测直接翻倍卡死。
+    // 单个慢样本只按 0.5 权重注入，不能把整帧预测直接翻倍卡死。
     state.record_gpu_ms_per_chunk(30.0, 1000);
-    assert!((state.gpu_ms_per_chunk - 0.016).abs() < 1e-9);
+    assert!((state.gpu_ms_per_chunk - 0.02).abs() < 1e-9);
     // 后续恢复正常样本后预测继续下降。
     state.record_gpu_ms_per_chunk(10.0, 1000);
-    assert!((state.gpu_ms_per_chunk - 0.0142).abs() < 1e-9);
+    assert!((state.gpu_ms_per_chunk - 0.015).abs() < 1e-9);
 }
 
 /// 横向纯平移：只补新增列，最终合成必须与同视口完整绘制逐像素一致。

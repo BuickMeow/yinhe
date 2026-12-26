@@ -106,8 +106,9 @@ impl ProgressiveState {
             return;
         }
         let sample = total_ms / chunks as f64;
+        // 0.5 权重让预算在几批内追上新工作量，同时仍平滑单个慢样本。
         self.gpu_ms_per_chunk = if self.gpu_ms_per_chunk > 0.0 {
-            self.gpu_ms_per_chunk * 0.7 + sample * 0.3
+            self.gpu_ms_per_chunk * 0.5 + sample * 0.5
         } else {
             sample
         };
