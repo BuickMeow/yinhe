@@ -358,7 +358,6 @@ struct ArrBuildTrace {
     summary_first_visible: AtomicU64,
     summary_second_candidates: AtomicU64,
     summary_second_visible: AtomicU64,
-    merge_push_ns: AtomicU64,
     merge_finish_ns: AtomicU64,
 }
 
@@ -374,7 +373,6 @@ impl ArrBuildTrace {
             summary_first_visible: AtomicU64::new(0),
             summary_second_candidates: AtomicU64::new(0),
             summary_second_visible: AtomicU64::new(0),
-            merge_push_ns: AtomicU64::new(0),
             merge_finish_ns: AtomicU64::new(0),
         }
     }
@@ -529,39 +527,29 @@ fn build_notes_culled_range(
                     // AR 每轨独立行，必须按 (track, block) 聚合；只构建当前可见
                     // tick 窗口涉及的块，保留区域音符窗口查询能力。
                     let started = Instant::now();
-                    let (segments, summary_stats) =
-                        super::summary::build_key_track_summary_in_range_stats(
-                            midi,
-                            key,
-                            tick_start,
-                            tick_end,
-                            block_ticks,
-                            trk_first,
-                            trk_last,
-                            track_visible,
-                        );
-                    #[cfg(feature = "tracy")]
-                    trace.add_summary(summary_stats);
-                    #[cfg(not(feature = "tracy"))]
-                    let _ = summary_stats;
-                    let ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                    summary_ns.fetch_add(ns, Ordering::Relaxed);
-                    summary_segments.fetch_add(segments.len() as u64, Ordering::Relaxed);
-                    #[cfg(feature = "tracy")]
-                    let push_started = Instant::now();
-                    push_summary_segments(
-                        &mut local,
-                        &mut merges,
-                        &segments,
+                    let mut summary_stats = super::summary::SummaryRangeStats::default();
+                    super::summary::stream_key_track_summary_in_range(
+                        midi,
+                        key,
+                        tick_start,
+                        tick_end,
+                        block_ticks,
                         trk_first,
                         trk_last,
                         track_visible,
+                        |bi, start, end, velocity| {
+                            if (f64::from(end)) < tick_start_f || (f64::from(start)) > tick_end_f {
+                                return;
+                            }
+                            merges.push(&mut local, bi, start, end, velocity);
+                        },
+                        &mut summary_stats,
                     );
                     #[cfg(feature = "tracy")]
-                    trace.merge_push_ns.fetch_add(
-                        push_started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-                        Ordering::Relaxed,
-                    );
+                    trace.add_summary(summary_stats);
+                    let ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    summary_ns.fetch_add(ns, Ordering::Relaxed);
+                    summary_segments.fetch_add(summary_stats.segments, Ordering::Relaxed);
                     #[cfg(feature = "tracy")]
                     let finish_started = Instant::now();
                     merges.finish(&mut local);
@@ -626,7 +614,6 @@ fn build_notes_culled_range(
         tracy_client::plot!("AR summary first cpu ms", ns_ms(&trace.summary_first_ns));
         tracy_client::plot!("AR summary second cpu ms", ns_ms(&trace.summary_second_ns));
         tracy_client::plot!("AR summary flush cpu ms", ns_ms(&trace.summary_flush_ns));
-        tracy_client::plot!("AR merge push cpu ms", ns_ms(&trace.merge_push_ns));
         tracy_client::plot!("AR merge finish cpu ms", ns_ms(&trace.merge_finish_ns));
         tracy_client::plot!(
             "AR summary first notes",
@@ -651,40 +638,6 @@ fn build_notes_culled_range(
         summary_segments: summary_segments.load(Ordering::Relaxed),
         raw_candidates: raw_candidates.load(Ordering::Relaxed),
         emitted,
-    }
-}
-
-fn push_summary_segments(
-    out: &mut Vec<NoteInstance>,
-    merges: &mut TrackMerges,
-    segments: &[NoteInstance],
-    trk_first: usize,
-    trk_last: usize,
-    track_visible: &[bool],
-) {
-    let tick_start = merges.tick_start;
-    let tick_end = merges.tick_end;
-    for seg in segments {
-        if (seg.end_tick as f64) < tick_start {
-            continue;
-        }
-        if (seg.start_tick as f64) > tick_end {
-            continue;
-        }
-        let ti = seg.track() as usize;
-        if ti < trk_first || ti >= trk_last {
-            continue;
-        }
-        if !track_visible.get(ti).copied().unwrap_or(true) {
-            continue;
-        }
-        merges.push(
-            out,
-            ti - trk_first,
-            seg.start_tick,
-            seg.end_tick,
-            seg.velocity(),
-        );
     }
 }
 
