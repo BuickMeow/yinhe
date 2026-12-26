@@ -1,7 +1,10 @@
 use eframe::egui;
 
 use yinhe_types::{ArRowLayout, ArrangementView, HiddenFilter, HiddenNotes};
-use yinhe_wgpu::{InstanceRenderer, build_ghost_notes, layer_cache_key, plan_arr_window};
+use yinhe_wgpu::{
+    InstanceRenderer, SUMMARY_BLOCK_TICKS, build_ghost_notes, layer_cache_key, plan_arr_window,
+    select_summary_level,
+};
 
 use super::types::GhostNote;
 
@@ -96,6 +99,40 @@ pub(crate) struct ArNoteLayerPrep {
     pub build: yinhe_wgpu::ArrNoteBuildStats,
 }
 
+/// AR 音符层的真实构建参数缓存键：只编码实际影响实例输出的
+/// 摘要档位、合并间距、窗口边界、轨道范围与数据版本，不再直接放入
+/// 原始 ppu 浮点值，避免同一输出参数下的微小倍率抖动触发整层重建。
+fn arr_note_layer_key(
+    view: &ArrangementView,
+    hidden_notes: &HiddenNotes,
+    win_lo: f64,
+    win_hi: f64,
+    track_range: (usize, usize),
+    tv_hash: u64,
+    revision: u64,
+) -> u64 {
+    let ppu = view.base.pixels_per_tick as f32;
+    let summary_block = if hidden_notes.is_empty_hidden() {
+        select_summary_level(ppu)
+            .map(|level| u64::from(SUMMARY_BLOCK_TICKS[level]))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let merge_gap_ticks = u64::from((1.0 / ppu).ceil() as u32);
+    layer_cache_key(&[
+        win_lo.to_bits(),
+        win_hi.to_bits(),
+        summary_block,
+        merge_gap_ticks,
+        track_range.0 as u64,
+        track_range.1 as u64,
+        tv_hash,
+        revision,
+        hidden_notes.hidden_count(),
+    ])
+}
+
 /// 上传音符层与 ghost 层，并返回 AR CPU 准备耗时分解。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_note_layers(
@@ -118,16 +155,15 @@ pub(crate) fn upload_note_layers(
     // 不再把随亚像素滚动抖动的可见 tick 边界放进键里。窗口内滚动只改
     // uniforms，不重建整层；跨窗口才重新扫描并上传。
     let (win_lo, win_hi) = plan_arr_window(view, w);
-    let notes_key = layer_cache_key(&[
-        win_lo.to_bits(),
-        win_hi.to_bits(),
-        view.base.pixels_per_tick.to_bits(),
-        track_range.0 as u64,
-        track_range.1 as u64,
+    let notes_key = arr_note_layer_key(
+        view,
+        hidden_notes,
+        win_lo,
+        win_hi,
+        track_range,
         tv_hash,
         revision,
-        hidden_notes.hidden_count(),
-    ]);
+    );
     let mut build = yinhe_wgpu::ArrNoteBuildStats::default();
     let mut build_ms = 0.0;
     #[cfg(feature = "tracy")]
@@ -795,6 +831,49 @@ mod tests {
                 .iter()
                 .all(|l| l.lane.target != yinhe_types::AutomationTarget::Tempo),
             "展开后不应再有 Master 折叠 Tempo 预览"
+        );
+    }
+    #[test]
+    fn arr_note_layer_key_uses_builder_params_not_raw_ppu_bits() {
+        let view = ArrangementView::default();
+        let hidden = HiddenNotes::default();
+        let key =
+            |v: &ArrangementView| arr_note_layer_key(v, &hidden, 0.0, 100_000.0, (2, 30), 17, 9);
+        let base_key = key(&view);
+        let mut jitter = view.clone();
+        // 微小 ppu 抖动不改变 LOD block 与 ceil(1/ppu)，不得改变缓存键。
+        jitter.base.pixels_per_tick *= 1.000_001;
+        assert_eq!(key(&jitter), base_key);
+
+        let mut gap_changed = view.clone();
+        gap_changed.base.pixels_per_tick = 0.076; // ceil(1/0.08)=13 → ceil(1/0.076)=14
+        assert_ne!(key(&gap_changed), base_key);
+
+        let mut lod_changed = view.clone();
+        lod_changed.base.pixels_per_tick = 0.06; // 摘要档 16 → 64 ticks
+        assert_ne!(key(&lod_changed), base_key);
+
+        let mut no_hidden = view.clone();
+        let mut hidden_notes = HiddenNotes::default();
+        hidden_notes.insert(1, 60);
+        assert_ne!(
+            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 9),
+            base_key
+        );
+        no_hidden.base.pixels_per_tick = 0.010_03;
+        let mut jitter_hidden = no_hidden.clone();
+        jitter_hidden.base.pixels_per_tick *= 1.000_001;
+        assert_eq!(
+            arr_note_layer_key(
+                &jitter_hidden,
+                &hidden_notes,
+                0.0,
+                100_000.0,
+                (2, 30),
+                17,
+                9
+            ),
+            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 9)
         );
     }
 }
