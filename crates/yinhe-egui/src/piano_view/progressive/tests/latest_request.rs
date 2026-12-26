@@ -96,10 +96,7 @@ fn interrupted_full_song_scan_immediately_serves_latest_zoom_request() {
         assert!(total >= 10, "测试样本应覆盖多个渐进批次: total={total}");
 
         let target_consumed = ((total as f64) * fraction).floor() as u64;
-        loop {
-            let Some(detail) = state.detail.as_ref() else {
-                break;
-            };
+        while let Some(detail) = state.detail.as_ref() {
             let consumed = total - detail.work.remaining_chunks(&detail.cursor);
             if consumed >= target_consumed {
                 break;
