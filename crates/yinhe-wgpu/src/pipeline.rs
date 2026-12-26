@@ -30,6 +30,8 @@ pub struct RenderPipelineState {
     /// 折叠自动化预览叠加层：同 `curve_pipeline` 的 SDF 曲线，但预乘 alpha +
     /// Max 混合，使整层 alpha 固定（重叠不加深），且可画在音符层之下。
     pub curve_overlay_pipeline: RenderPipeline,
+    /// 单纹理局部区域透明清除管线（Load 渲染通道内按视口/剪刀清透明）。
+    pub clear_pipeline: RenderPipeline,
     pub uniform_buffer: TrackedBuffer,
     pub track_colors_buffer: TrackedBuffer,
     /// Current capacity (in vec4 entries) of `track_colors_buffer`.
@@ -481,6 +483,36 @@ impl RenderPipelineState {
         // Curve pipeline: 28-byte CurveInstance vertex layout, shares uniforms/bind group.
         // Renders automation segments as per-pixel SDF lines / anchors.
         // Bézier curves are flattened into a polyline of line instances on the CPU.
+        // 局部透明清除：仅把当前 viewport/scissor 区域清成透明，保留目标其他区域。
+        let clear_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("clear_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: render_shader,
+                entry_point: Some("vs_clear"),
+                buffers: &[],
+                compilation_options: compilation_options(),
+            },
+            fragment: Some(FragmentState {
+                module: render_shader,
+                entry_point: Some("fs_clear"),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: compilation_options(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                ..PrimitiveState::default()
+            },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let timestamp_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("timestamp_pipeline"),
             layout: Some(&pipeline_layout),
@@ -648,6 +680,7 @@ impl RenderPipelineState {
             velocity_pipeline,
             curve_pipeline,
             curve_overlay_pipeline,
+            clear_pipeline,
             timestamp_pipeline,
             uniform_buffer,
             track_colors_buffer,

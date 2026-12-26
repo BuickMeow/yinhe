@@ -14,13 +14,14 @@ impl ProgressiveState {
     pub(crate) fn invalidate_texture(&mut self) {
         self.front = None;
         self.detail = None;
+        self.horizontal = None;
         self.in_flight = None;
         self.prev_scene = None;
         self.front_changed_at = None;
     }
 
     /// 完整一帧：传入当前视图/内容，完成必要的渐进提交，返回覆盖层绘制计划。
-    pub(crate) fn frame(&mut self, req: FrameRequest<'_>) -> FrameOutput {
+    pub(crate) fn frame(&mut self, mut req: FrameRequest<'_>) -> FrameOutput {
         // 先轮询设备，让完成回调推进；只在 GPU Cull 间接绘制路径启用。
         self.gpu_timing_supported = req.renderer.supports_gpu_timestamps();
         let now = Instant::now();
@@ -53,6 +54,7 @@ impl ProgressiveState {
             self.target_generation = target_generation;
             self.front = None;
             self.detail = None;
+            self.horizontal = None;
             self.prev_scene = None;
             self.front_changed_at = None;
         }
@@ -72,6 +74,11 @@ impl ProgressiveState {
         let scene = SceneKey::new(req.uniforms);
         self.last_content_sig = req.content_sig;
         self.prev_scene = Some(scene);
+
+        // 横向纯平移：单纹理循环寻址只补新增列；失败时清掉横向状态并回退常规路径。
+        if let Some(out) = self.try_horizontal_frame(&mut req, (actual_w, actual_h)) {
+            return out;
+        }
 
         // 数据变化（编辑/显隐/切文档/LOD 开关）后旧音符几何立即失效，绝不允许
         // 把旧内容贴到新视口上；只有幽灵/选区等样式变化时保留旧画面作忙时兜底。
@@ -182,17 +189,20 @@ impl ProgressiveState {
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {
-        if let PaintPlan::Preview(_) = paint
+        let is_horizontal = matches!(paint, PaintPlan::Horizontal(_));
+        if let PaintPlan::Preview(_) | PaintPlan::Horizontal(_) = paint
             && let Some(front) = self.front
         {
             let scene_exact = self
                 .prev_scene
                 .is_some_and(|scene| front.scene.eq_bits(&scene));
             let content_exact = front.content_sig == self.last_content_sig;
+            let horizontal_partial =
+                is_horizontal && self.horizontal.as_ref().is_some_and(|c| c.has_pending());
             let partial = self.detail.is_some()
+                || horizontal_partial
                 || front.quality == RenderedQuality::Partial
-                || !scene_exact
-                || !content_exact;
+                || (!is_horizontal && (!scene_exact || !content_exact));
             if partial {
                 self.note_partial_frame();
                 if let Some(at) = self.front_changed_at {

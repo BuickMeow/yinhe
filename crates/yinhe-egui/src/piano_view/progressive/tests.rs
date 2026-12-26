@@ -395,6 +395,232 @@ fn run_progressive_frame(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_progressive_frame_sig(
+    state: &mut ProgressiveState,
+    renderer: &mut yinhe_wgpu::InstanceRenderer,
+    render_ctx: &mut crate::render_context::RenderContext,
+    budget: &mut crate::paint_budget::SharedFrameBudget,
+    uniforms: &Uniforms,
+    viewport: (u32, u32),
+    content_sig: u64,
+    data_sig: u64,
+    selected_has_notes: bool,
+) -> FrameOutput {
+    budget.begin_frame();
+    renderer.upload_uniforms(*uniforms);
+    state.frame(FrameRequest {
+        render_ctx,
+        renderer,
+        uniforms,
+        content_sig,
+        data_sig,
+        requested_physical: viewport,
+        lod_enabled: false,
+        selected_has_notes,
+        paint_budget: budget,
+    })
+}
+
+struct RichFixture {
+    wgpu_state: std::sync::Arc<eframe::egui_wgpu::RenderState>,
+    renderer: yinhe_wgpu::InstanceRenderer,
+    render_ctx: crate::render_context::RenderContext,
+    base: Uniforms,
+}
+
+fn rich_fixture(viewport: (u32, u32)) -> Option<RichFixture> {
+    use yinhe_wgpu::{InstanceRenderer, NoteInstance};
+    let wgpu_state = headless_render_state()?;
+    let mut renderer = InstanceRenderer::new(
+        wgpu_state.device.clone(),
+        wgpu_state.queue.clone(),
+        wgpu_state.target_format,
+    );
+    if !renderer.supports_progressive_batches() {
+        return None;
+    }
+    renderer.begin_streaming_cull_upload();
+    for (idx, key) in [48u8, 52, 56].into_iter().enumerate() {
+        let mut notes = Vec::new();
+        // 跨多屏的长音符：覆盖切片接缝、最小宽度与稳定像素。
+        notes.push(NoteInstance {
+            start_tick: 0,
+            end_tick: 900,
+            packed: NoteInstance::pack(key, 0, 84),
+        });
+        let mut t = 11 + idx as u32 * 7;
+        while t < 850 {
+            let len = if (t / 31).is_multiple_of(3) {
+                1
+            } else {
+                9 + (t % 7)
+            };
+            let track = ((t / 31) % 3) as u16;
+            notes.push(NoteInstance {
+                start_tick: t,
+                end_tick: t + len,
+                packed: NoteInstance::pack(key, track, 40 + (t % 80) as u8),
+            });
+            t += 31;
+        }
+        notes.sort_by_key(|n| n.start_tick);
+        assert!(renderer.stream_upload_key_raw(key, &notes, 1));
+    }
+    renderer.upload_track_colors(&[
+        [0.85, 0.25, 0.2, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.9, 1.0],
+    ]);
+    renderer.upload_track_mask(&[true, true, true]);
+    renderer.upload_track_selected(&[1u16].into_iter().collect());
+    renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
+        &yinhe_core::Selection::default(),
+    ));
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |_| {});
+    let render_ctx = crate::render_context::RenderContext::from_render_state(
+        std::sync::Arc::clone(&wgpu_state),
+        viewport.0,
+        viewport.1,
+    );
+    let mut base = uniforms(0, 2.0, 200.0, 620.0, 10.0, 0);
+    base.note_outline = 1;
+    Some(RichFixture {
+        wgpu_state,
+        renderer,
+        render_ctx,
+        base,
+    })
+}
+
+fn render_full_reference(
+    wgpu_state: &eframe::egui_wgpu::RenderState,
+    renderer: &mut yinhe_wgpu::InstanceRenderer,
+    viewport: (u32, u32),
+    uniforms: &Uniforms,
+) -> Vec<[u8; 4]> {
+    renderer.upload_uniforms(*uniforms);
+    let texture = wgpu_state.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("horizontal_reference"),
+        size: wgpu::Extent3d {
+            width: viewport.0,
+            height: viewport.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu_state.target_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let mut enc = wgpu_state
+        .device
+        .create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &view, viewport.0, viewport.1);
+    wgpu_state.queue.submit([enc.finish()]);
+    let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+    read_rgba(
+        &wgpu_state.device,
+        &wgpu_state.queue,
+        &texture,
+        viewport.0,
+        viewport.1,
+    )
+}
+
+/// 按 egui nearest 采样规则，把 HorizontalDisplay 逻辑片段映射回物理像素。
+fn sample_horizontal_display(
+    display: &super::horizontal::HorizontalDisplay,
+    uniforms: &Uniforms,
+    viewport: (u32, u32),
+    texture_pixels: &[[u8; 4]],
+) -> (Vec<[u8; 4]>, usize) {
+    let content_rect = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(uniforms.width, uniforms.height),
+    );
+    let pieces = display.pieces(content_rect);
+    assert!(!pieces.is_empty(), "显示片段不应为空");
+    let sx = f64::from(viewport.0) / f64::from(uniforms.width);
+    let sy = f64::from(viewport.1) / f64::from(uniforms.height);
+    let px0 = (f64::from(uniforms.keyboard_width) * sx).ceil() as u32;
+    let mut out = vec![[0u8; 4]; (viewport.0 * viewport.1) as usize];
+    let mut uncovered = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let logical = egui::pos2(
+                ((f64::from(px) + 0.5) / sx) as f32,
+                ((f64::from(py) + 0.5) / sy) as f32,
+            );
+            let mut found = false;
+            for (dest, uv) in &pieces {
+                if dest.contains(logical) {
+                    let fx = (logical.x - dest.min.x) / dest.width();
+                    let fy = (logical.y - dest.min.y) / dest.height();
+                    let u = uv.min.x + fx * uv.width();
+                    let v = uv.min.y + fy * uv.height();
+                    let rx = ((u * viewport.0 as f32).floor() as i64)
+                        .clamp(0, i64::from(viewport.0) - 1) as u32;
+                    let ry = ((v * viewport.1 as f32).floor() as i64)
+                        .clamp(0, i64::from(viewport.1) - 1) as u32;
+                    out[(py * viewport.0 + px) as usize] =
+                        texture_pixels[(ry * viewport.0 + rx) as usize];
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                uncovered += 1;
+            }
+        }
+    }
+    (out, uncovered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_horizontal(
+    state: &mut ProgressiveState,
+    renderer: &mut yinhe_wgpu::InstanceRenderer,
+    render_ctx: &mut crate::render_context::RenderContext,
+    budget: &mut crate::paint_budget::SharedFrameBudget,
+    device: &wgpu::Device,
+    uniforms: &Uniforms,
+    viewport: (u32, u32),
+    content_sig: u64,
+    data_sig: u64,
+    selected_has_notes: bool,
+) -> FrameOutput {
+    let expected_covered = state
+        .horizontal_test_shift_floor(uniforms, viewport)
+        .expect("横向状态应可计算平移目标");
+    for _ in 0..2000 {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let out = run_progressive_frame_sig(
+            state,
+            renderer,
+            render_ctx,
+            budget,
+            uniforms,
+            viewport,
+            content_sig,
+            data_sig,
+            selected_has_notes,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let status = state.horizontal_test_status().expect("横向状态应保持");
+        if status.0 == expected_covered && !status.1 && state.in_flight.is_none() {
+            return out;
+        }
+    }
+    panic!(
+        "横向补画未在有限帧内收敛: status={:?}",
+        state.horizontal_test_status()
+    );
+}
+
 /// 单纹理原地渐进期间视口移动时，批处理仍必须按任务锚定视口绘制，
 /// 否则会把锚定坐标的批次画成当前视口，重投影后错位。
 #[test]
@@ -760,17 +986,11 @@ fn moving_never_idles_gpu_when_over_budget() {
         viewport,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let mut prev_pixels = read_rgba(
-        &device,
-        &queue,
-        render_ctx.front_texture(),
-        viewport.0,
-        viewport.1,
-    );
+    let mut prev_shown: Option<Vec<[u8; 4]>> = None;
     let mut last_scene = base;
     for step in 1..=4u32 {
         last_scene.scroll_x = step as f32 * 3.0;
-        let _ = run_progressive_frame(
+        let out = run_progressive_frame(
             &mut state,
             &mut renderer,
             &mut render_ctx,
@@ -790,11 +1010,26 @@ fn moving_never_idles_gpu_when_over_budget() {
             viewport.0,
             viewport.1,
         );
-        assert_ne!(
-            pixels, prev_pixels,
-            "连续移动的中间帧必须实际更新像素，而不是停留在旧帧"
-        );
-        prev_pixels = pixels;
+        let shown = match out.paint {
+            PaintPlan::Horizontal(display) => {
+                let (shown, uncovered) =
+                    sample_horizontal_display(&display, &last_scene, viewport, &pixels);
+                assert_eq!(uncovered, 0, "横向移动中间帧不得留下未覆盖空白");
+                assert!(
+                    shown.iter().any(|px| px[3] > 0),
+                    "横向移动中间帧必须保留可见旧画面"
+                );
+                shown
+            }
+            _ => pixels,
+        };
+        if let Some(prev) = prev_shown.take() {
+            assert_ne!(
+                shown, prev,
+                "连续移动的中间帧必须实际更新画面，而不是停留在旧帧"
+            );
+        }
+        prev_shown = Some(shown);
     }
 
     for _ in 0..16 {
@@ -818,7 +1053,10 @@ fn moving_never_idles_gpu_when_over_budget() {
         &moving_view,
         viewport,
     );
-    assert!(matches!(out.paint, PaintPlan::Preview(_)));
+    assert!(matches!(
+        out.paint,
+        PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
+    ));
     let updated_now = state.front.is_some_and(|f| {
         f.scene.eq_bits(&SceneKey::new(&moving_view)) && f.quality == RenderedQuality::Raw
     });
@@ -853,4 +1091,92 @@ fn gpu_per_chunk_estimate_is_smoothed_against_single_outlier() {
     // 后续恢复正常样本后预测继续下降。
     state.record_gpu_ms_per_chunk(10.0, 1000);
     assert!((state.gpu_ms_per_chunk - 0.0142).abs() < 1e-9);
+}
+
+/// 横向纯平移：只补新增列，最终合成必须与同视口完整绘制逐像素一致。
+#[test]
+fn horizontal_pan_matches_full_render_pixel_exact() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.budget.set_chunk_budget(2);
+
+    let first = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        7,
+        7,
+        true,
+    );
+    assert!(
+        state.horizontal.is_some(),
+        "完整 Raw 帧应建立横向循环状态（paint={:?}）",
+        first.paint
+    );
+
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let px0 = (f64::from(base.keyboard_width) * sx).ceil() as u32;
+    let mut u = base;
+    for step_px in [1.0f64, 8.0, 32.0] {
+        u.scroll_x += (step_px / sx) as f32;
+        let out = drain_horizontal(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &device,
+            &u,
+            viewport,
+            7,
+            7,
+            true,
+        );
+        let PaintPlan::Horizontal(display) = out.paint else {
+            panic!("横向平移应保持单纹理循环合成: {:?}", out.paint);
+        };
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let tex = read_rgba(
+            &device,
+            &queue,
+            render_ctx.front_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &u);
+        let (sampled, uncovered) = sample_horizontal_display(&display, &u, viewport, &tex);
+        assert_eq!(uncovered, 0, "step={step_px}: 音乐内容区不应有未覆盖像素");
+        let mut mismatches = 0usize;
+        let mut compared = 0usize;
+        for py in 0..viewport.1 {
+            for px in px0..viewport.0 {
+                let idx = (py * viewport.0 + px) as usize;
+                compared += 1;
+                if sampled[idx] != reference[idx] {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert!(compared > 0);
+        assert_eq!(
+            mismatches, 0,
+            "step={step_px}px: 横向补画合成与完整绘制存在 {mismatches}/{compared} 像素差"
+        );
+    }
 }

@@ -1362,8 +1362,8 @@ fn cull_mid_song_exact_per_key() {
                     if n.end_tick > n.start_tick {
                         let px = x_offset + n.start_tick as f32 * ppu;
                         let pr = x_offset + n.end_tick as f32 * ppu;
-                        // 与 cull.wgsl 一致：左边界 = keyboard_width（键盘列下不画）
-                        if pr >= kb_w && px <= w {
+                        // 与 cull.wgsl 一致：横向 PR 连续世界几何（最小 2px 延展）
+                        if pr.max(px + 2.0) > kb_w && px < w {
                             let k = (n.packed & 0x1FF) as f32;
                             let pb = bottom_y - k * kh;
                             let py = bottom_y - (k + 1.0) * kh;
@@ -1541,8 +1541,8 @@ fn cull_real_large_midi_relative_viewport() {
                     if n.end_tick > n.start_tick {
                         let px = xo + n.start_tick as f32 * ppu;
                         let pr = xo + n.end_tick as f32 * ppu;
-                        // 与 cull.wgsl 一致：左边界 = keyboard_width（键盘列下不画）
-                        if pr >= kb_w && px <= w {
+                        // 与 cull.wgsl 一致：横向 PR 连续世界几何（最小 2px 延展）
+                        if pr.max(px + 2.0) > kb_w && px < w {
                             let k = (n.packed & 0x1FF) as f32;
                             let pb = bottom_y - k * kh;
                             let py = bottom_y - (k + 1.0) * kh;
@@ -1806,8 +1806,8 @@ fn cull_multi_frame_interaction_sequence() {
                 {
                     let px = xo + n.start_tick as f32 * ppu;
                     let pr = xo + n.end_tick as f32 * ppu;
-                    // 与 cull.wgsl 一致：左边界 = keyboard_width（键盘列下不画）
-                    if pr >= kb_w && px <= w {
+                    // 与 cull.wgsl 一致：横向 PR 连续世界几何（最小 2px 延展）
+                    if pr.max(px + 2.0) > kb_w && px < w {
                         let k = key as f32;
                         let pb = bottom_y - k * kh;
                         let py = bottom_y - (k + 1.0) * kh;

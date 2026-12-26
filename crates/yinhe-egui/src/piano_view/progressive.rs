@@ -18,6 +18,7 @@ mod budget;
 mod detail;
 mod diag;
 mod feedback;
+mod horizontal;
 mod placement;
 mod state;
 
@@ -38,6 +39,8 @@ pub(crate) enum PaintPlan {
     LegacyDraw,
     /// 当前纹理按 placement 重投影显示，缺失区域由 ClampToEdge 自动补齐。
     Preview(TexturePlacement),
+    /// 横向纯平移：单纹理循环寻址合成，只补画新增列。
+    Horizontal(horizontal::HorizontalDisplay),
     /// 没有有效内容（切换文档/数据失效且 GPU 仍忙）：本帧不画旧内容。
     Blank,
 }
@@ -67,6 +70,7 @@ struct DetailFill {
     scene: SceneKey,
     uniforms: Uniforms,
     uv_max: (f32, f32),
+    requested: (u32, u32),
     /// 本批补全哪一层：原始层或指定摘要档。
     layer: yinhe_wgpu::ProgressiveLayer,
     work: yinhe_wgpu::ProgressiveWork,
@@ -170,6 +174,7 @@ pub(crate) struct ProgressivePerfSnapshot {
 pub(crate) struct ProgressiveState {
     front: Option<FrontInfo>,
     detail: Option<DetailFill>,
+    horizontal: Option<horizontal::HorizontalCanvas>,
     in_flight: Option<InFlight>,
     budget: BudgetController,
     target_generation: u64,
@@ -246,6 +251,7 @@ impl Default for ProgressiveState {
         Self {
             front: None,
             detail: None,
+            horizontal: None,
             in_flight: None,
             budget: BudgetController::default(),
             target_generation: 0,

@@ -12,6 +12,7 @@ impl ProgressiveState {
         level: usize,
     ) -> FrameOutput {
         let (width, height) = req.render_ctx.actual_size();
+        self.horizontal = None;
         let target = req.render_ctx.preview_view().clone();
         let ok = if force_summary {
             req.renderer
@@ -70,6 +71,15 @@ impl ProgressiveState {
             .total_chunks;
         let gpu_timed = req.renderer.last_submit_gpu_timed();
         self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed, true);
+        self.seed_horizontal(
+            req.uniforms,
+            (width, height),
+            req.requested_physical,
+            uv_max,
+            req.content_sig,
+            req.data_sig,
+            quality,
+        );
         let paint = self.plan_for_front(req.data_sig, &req);
         self.output(paint, false)
     }
@@ -97,12 +107,14 @@ impl ProgressiveState {
             quality: RenderedQuality::Partial,
             uv_max,
         });
+        self.horizontal = None;
         self.detail = Some(DetailFill {
             content_sig: req.content_sig,
             data_sig: req.data_sig,
             scene,
             uniforms: *req.uniforms,
             uv_max,
+            requested: req.requested_physical,
             layer,
             work,
             cursor: yinhe_wgpu::ProgressiveCursor::default(),
@@ -170,6 +182,7 @@ impl ProgressiveState {
             cursor_done && selected_phase && phase == yinhe_wgpu::ProgressivePhase::UnselectedOnly;
         let finish = cursor_done && !switch_to_selected;
         let uniforms = detail.uniforms;
+        let requested = detail.requested;
         let content_sig = detail.content_sig;
         let data_sig = detail.data_sig;
         let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
@@ -228,6 +241,15 @@ impl ProgressiveState {
             });
             self.detail = None;
             self.front_changed_at = Some(Instant::now());
+            self.seed_horizontal(
+                &uniforms,
+                (width, height),
+                requested,
+                anchor_uv_max,
+                content_sig,
+                data_sig,
+                quality,
+            );
             let gpu_timed = req.renderer.last_submit_gpu_timed();
             self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed, false);
             let current_scene = SceneKey::new(req.uniforms);

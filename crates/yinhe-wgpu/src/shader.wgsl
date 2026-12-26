@@ -84,6 +84,10 @@ struct Uniforms {
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
     unfilled_factor: f32, // PR 力度未填充背景亮度系数（1=与音符本色相同）
+    viewport_scale_x: f32, // 物理像素 / 逻辑像素，供片元精确重建局部坐标
+    viewport_scale_y: f32,
+    reserved0: u32,
+    reserved1: u32,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 }
@@ -277,6 +281,10 @@ struct VertexOutput {
     @location(7) @interpolate(flat) label_rect: vec4<f32>,
     /// 标签图集 UV (u0, v0, u1, v1)。
     @location(8) @interpolate(flat) label_uv: vec4<f32>,
+    /// quad 中心逻辑坐标（flat，供片元用窗口像素坐标精确重建局部坐标）。
+    @location(9) @interpolate(flat) quad_center: vec2<f32>,
+    /// 1=音符管线，使用窗口像素坐标精确计算局部坐标；0=decor/velocity 保持 uv。
+    @location(10) @interpolate(flat) note_space: u32,
 }
 
 @group(0) @binding(0)
@@ -336,6 +344,8 @@ fn vs_main(
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
+    out.quad_center = vec2<f32>(0.0);
+    out.note_space = 0u;
     out.label_rect = vec4<f32>(0.0);
     out.label_uv = vec4<f32>(0.0);
 
@@ -368,6 +378,8 @@ fn note_geometry(
     var out: VertexOutput;
     out.label_rect = vec4<f32>(0.0);
     out.label_uv = vec4<f32>(0.0);
+    out.quad_center = vec2<f32>(0.0);
+    out.note_space = 1u;
 
     // tick 最高位可能是 selected/ghost 标志：几何只看真 tick。
     let is_ghost = (end_tick & 0x80000000u) != 0u;
@@ -422,16 +434,28 @@ fn note_geometry(
         // 完全在视口左/右侧的音符直接退化。legacy 路径（GPU cull 未就绪）
         // 只靠顶点几何，若不剔除，滚出左边界的长音符会在键盘列右缘留下
         // 1~2px 的“旧音符”残影。
-        if raw_right <= u.keyboard_width || raw_x >= u.width {
+        // 横向 PR 使用连续世界几何：视口左缘不截断音符本体，最小可视宽度
+        // 按真实起点向右延展；视口边界只负责裁剪。这样单纹理增量复用的
+        // 既有像素与整帧绘制保持逐像素一致。
+        if u.mode == 1u {
+            // 宽度用整数 tick 差直接乘 ppu，避免用两个大坐标相减造成
+            // 亚像素宽度误差；环形切片与整帧因此得到完全一致的边框/最小宽度。
+            let duration_ticks = select(0u, e_tick - s_tick, e_tick > s_tick);
+            let note_w = max(f32(duration_ticks) * ppu, 2.0);
+            if raw_x + note_w <= u.keyboard_width || raw_x >= u.width {
+                pixel_x = u.width + 100.0;
+                pixel_w = 0.0;
+            } else {
+                pixel_x = raw_x;
+                pixel_w = note_w;
+            }
+        } else if raw_right <= u.keyboard_width || raw_x >= u.width {
             pixel_x = u.width + 100.0;
             pixel_w = 0.0;
         } else {
             pixel_x = max(raw_x, u.keyboard_width);
-            // AR 保留 1px 可视下限；PR 仍保留 2px，避免短音符消失。
+            // AR 保留 1px 可视下限，避免短音符消失。
             pixel_w = max(raw_right - pixel_x, 1.0);
-            if u.mode == 1u {
-                pixel_w = max(pixel_w, 2.0);
-            }
         }
 
         if u.mode == 1u {
@@ -547,6 +571,7 @@ fn note_geometry(
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
+    out.quad_center = vec2<f32>(pixel_x + pixel_w * 0.5, pixel_y + pixel_h * 0.5);
 
     // 音名标签：只在横向 PR 原始层、非 ghost 预览时参与；适配判断在顶点阶段
     // 一次算出标签矩形，fragment 只采样图集（不给每个像素重复读度量 buffer）。
@@ -722,6 +747,8 @@ fn vs_main_velocity(
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
     out.label_rect = vec4<f32>(center_local_x, 0.0, 0.0, 0.0);
     out.label_uv = vec4<f32>(0.0);
+    out.quad_center = vec2<f32>(0.0);
+    out.note_space = 0u;
 
     // key 目前未参与着色；保留解析以保证 packed 布局变化时不会静默错位。
     let _key = key;
@@ -835,7 +862,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         unfilled_color = base_color.rgb * u.unfilled_factor;
     }
 
-    let p = (in.uv - 0.5) * in.half_size * 2.0;
+    var p = (in.uv - 0.5) * in.half_size * 2.0;
+    if in.note_space != 0u {
+        // 音符由窗口物理像素坐标与 flat 中心精确重建局部坐标，避免大矩形
+        // 裁剪/平移时线性插值产生的 1 ulp 抖动。
+        let scale = vec2<f32>(u.viewport_scale_x, u.viewport_scale_y);
+        p = in.clip_position.xy * scale - in.quad_center;
+    }
 
     // Fast path: no rounded corners — 外缘保守 0.5px 硬边防漏底+消 epsilon 闪，内缘平滑保留 <1px 边框平均色
     if in.radius < 0.5 {

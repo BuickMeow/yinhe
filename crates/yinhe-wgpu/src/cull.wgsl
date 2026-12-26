@@ -62,6 +62,10 @@ struct Uniforms {
     velocity_marker_radius: f32,
     velocity_line_width: f32,
     unfilled_factor: f32,
+    viewport_scale_x: f32,
+    viewport_scale_y: f32,
+    reserved0: u32,
+    reserved1: u32,
     // 256 键 → 行号表（每 vec4 打包 4 个键；隐藏键 = HIDDEN_ROW）。
     row_map: array<vec4<u32>, 64>,
 };
@@ -212,8 +216,15 @@ fn main(
                 // 由 egui 层绘制，音符不画到其下方，避免浪费填充率）。
                 let pixel_x = x_offset + tick_delta_f32(start_tick, u.tick_origin) * ppu;
                 let pixel_right = x_offset + tick_delta_f32(end_tick, u.tick_origin) * ppu;
+                // 与 shader.wgsl 横向 PR 连续世界几何一致：最小 2px 可视宽度
+                // 从真实起点向右延展，视口左缘不截断音符本体。
+                var x_visible = pixel_right >= u.keyboard_width && pixel_x <= u.width;
+                if u.mode == 1u {
+                    let note_w = max(f32(end_tick - start_tick) * ppu, 2.0);
+                    x_visible = pixel_x + note_w > u.keyboard_width && pixel_x < u.width;
+                }
 
-                if pixel_right >= u.keyboard_width && pixel_x <= u.width {
+                if x_visible {
                     // Y bounds in pixels
                     var pixel_y: f32;
                     var pixel_bottom: f32;

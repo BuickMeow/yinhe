@@ -48,7 +48,13 @@ pub(crate) fn culling_relevant_eq(a: &Uniforms, b: &Uniforms) -> bool {
 pub(crate) fn visible_tick_range(uniforms: &Uniforms) -> (u32, u32) {
     let ppu = f64::from(uniforms.pixels_per_tick);
     let origin = i64::from(uniforms.tick_origin);
-    let pad = (1.0 / ppu).ceil() as i64 + 2;
+    // 横向 PR 的最小可视宽度为 2px，范围余量需覆盖最小宽度延展。
+    let margin_px = if uniforms.mode == 1 && uniforms.orientation == 0 {
+        2.0
+    } else {
+        1.0
+    };
+    let pad = (margin_px / ppu).ceil() as i64 + 2;
     if uniforms.orientation == 1 {
         let rel_lo = f64::from(uniforms.scroll_y) / ppu;
         let rel_hi = (f64::from(uniforms.scroll_y) + f64::from(uniforms.height)) / ppu;

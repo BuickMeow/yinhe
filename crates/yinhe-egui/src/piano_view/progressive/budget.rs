@@ -44,6 +44,11 @@ impl BudgetController {
         self.chunk_budget
     }
 
+    #[cfg(test)]
+    pub(super) fn set_chunk_budget(&mut self, chunks: u64) {
+        self.chunk_budget = chunks.max(1) as f64;
+    }
+
     /// 同一笔提交在下一帧检查时仍未完成：`waited_frames == 0` 表示首次发现，
     /// 按本批实际提交量减半；同一提交后续等待帧不重复惩罚。
     pub(super) fn on_batch_still_busy(&mut self, chunks: u64, waited_frames: u32) {

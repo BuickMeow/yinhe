@@ -415,7 +415,8 @@ pub fn show(
             placement.paint(render_ctx, &painter, rect);
         }
         crate::piano_view::progressive::PaintPlan::Blank => {}
-        crate::piano_view::progressive::PaintPlan::LegacyDraw => {
+        crate::piano_view::progressive::PaintPlan::LegacyDraw
+        | crate::piano_view::progressive::PaintPlan::Horizontal(_) => {
             render_ctx.paint(renderer, pw, ph, "arrangement_frame", &painter, rect, true);
         }
     }

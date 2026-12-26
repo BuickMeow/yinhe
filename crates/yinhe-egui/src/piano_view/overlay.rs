@@ -145,6 +145,9 @@ pub(crate) fn draw_overlays(
             PaintPlan::Preview(placement) => {
                 placement.paint(render_ctx, painter, content_rect);
             }
+            PaintPlan::Horizontal(display) => {
+                display.paint(render_ctx, painter, content_rect);
+            }
             PaintPlan::Blank => {}
         }
     } else {

@@ -77,6 +77,40 @@ pub(super) fn begin_pianoroll_pass_clear<'a>(
     )
 }
 
+/// 在目标纹理的指定物理矩形内开启保留内容的渲染通道（局部更新）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn begin_pianoroll_pass_rect_load_ts<'a>(
+    encoder: &'a mut CommandEncoder,
+    target: &'a TextureView,
+    pipeline: &'a RenderPipeline,
+    bind_group: &'a BindGroup,
+    viewport: (u32, u32),
+    scissor: (u32, u32, u32, u32),
+    timestamp_writes: Option<RenderPassTimestampWrites<'a>>,
+) -> RenderPass<'a> {
+    let (x, y, w, h) = scissor;
+    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+        label: Some("pianoroll_rect_pass"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            depth_slice: None,
+            ops: Operations {
+                load: LoadOp::Load,
+                store: StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes,
+        ..Default::default()
+    });
+    pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
+    pass.set_scissor_rect(x, y, w, h);
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind_group, &[]);
+    pass
+}
+
 /// 同 `begin_pianoroll_pass_clear`，可选写入 RenderPass 时间戳。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn begin_pianoroll_pass_clear_ts<'a>(

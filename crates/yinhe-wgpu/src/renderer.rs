@@ -278,6 +278,29 @@ impl InstanceRenderer {
         }
     }
 
+    /// 为当前绘制目标尺寸写入带物理/逻辑比例的 uniforms 副本。
+    ///
+    /// `cached_uniforms` 继续保存调用方的逻辑 uniforms（供比较/查询），GPU
+    /// buffer 则携带片元重建局部坐标所需的比例字段。
+    fn scaled_viewport_uniforms(
+        &mut self,
+        uniforms: &Uniforms,
+        width: u32,
+        height: u32,
+    ) -> Uniforms {
+        let mut u = *uniforms;
+        if u.width > 0.0 && u.height > 0.0 && width > 0 && height > 0 {
+            // 片元坐标(物理像素) → shader 逻辑坐标：逻辑/物理。
+            u.viewport_scale_x = u.width / width as f32;
+            u.viewport_scale_y = u.height / height as f32;
+        }
+        self.queue
+            .write_buffer(&self.render.uniform_buffer, 0, bytemuck::bytes_of(&u));
+        self.upload_stats.uniform_bytes += bytemuck::bytes_of(&u).len() as u64;
+        self.upload_stats.uniform_calls += 1;
+        u
+    }
+
     /// 累计实际写入统计（基准/诊断）。调用方可取前后差值得到单帧写入。
     pub fn gpu_upload_stats(&self) -> GpuUploadStats {
         self.upload_stats
@@ -925,6 +948,8 @@ impl InstanceRenderer {
             self.last_submit_gpu_timed = query.is_some();
             self.draw_with_cull_mode(target, width, height, true, true, query);
         } else {
+            let base = self.cached_uniforms.unwrap_or_default();
+            self.scaled_viewport_uniforms(&base, width, height);
             let query = self.gpu_timer.as_mut().and_then(|t| t.start(0));
             self.last_submit_gpu_timed = query.is_some();
             let had_query = query.is_some();
@@ -984,6 +1009,8 @@ impl InstanceRenderer {
         height: u32,
         clear: bool,
     ) {
+        let base = self.cached_uniforms.unwrap_or_default();
+        self.scaled_viewport_uniforms(&base, width, height);
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
@@ -1171,7 +1198,8 @@ impl InstanceRenderer {
             return false;
         };
         let (key_lo, key_hi) = self.visible_key_range();
-        let uniforms = self.cached_uniforms.unwrap_or_default();
+        let base = self.cached_uniforms.unwrap_or_default();
+        let uniforms = self.scaled_viewport_uniforms(&base, width, height);
         self.cull.invalidate_dispatch_cache();
         let query = self.gpu_timer.as_mut().and_then(|timer| timer.start(0));
         let mut enc = self
@@ -1245,6 +1273,14 @@ impl InstanceRenderer {
         self.last_draw_calls = calls;
         self.last_draw_entries = entries;
         true
+    }
+
+    /// 渐进收尾是否会实际提交 ghost Note 层绘制。
+    pub fn progressive_has_ghost_layer(&self) -> bool {
+        self.layers
+            .iter()
+            .rfind(|l| l.kind() == LayerKind::Note)
+            .is_some()
     }
 
     /// 选中轨道两阶段渐进所需：当前是否存在需要置顶的选中轨道。
@@ -1450,6 +1486,8 @@ impl InstanceRenderer {
         if !self.cull.use_indirect() {
             return false;
         }
+        let scaled_uniforms = self.scaled_viewport_uniforms(uniforms, width, height);
+        let uniforms = &scaled_uniforms;
         let has_work = !segments.is_empty();
         let segment_chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
         // 仅对含 compute cull 的真实批次记录时间戳；空 segments 的收尾 pass
@@ -1572,6 +1610,163 @@ impl InstanceRenderer {
         true
     }
 
+    /// 在单张纹理的局部物理矩形内执行一次渐进批次：
+    /// - 首个批次可在局部矩形内清透明（保留纹理其他区域）；
+    /// - 后续批次只叠加绘制；`finish` 时在本矩形内追加 ghost 层；
+    /// - 使用调用方提供的虚拟 uniforms（局部坐标），结束恢复原 uniforms。
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_progressive_rect_batch_phase(
+        &mut self,
+        target: &TextureView,
+        viewport: (u32, u32),
+        rect: (u32, u32, u32, u32),
+        clear_rect: bool,
+        uniforms: &Uniforms,
+        restore_uniforms: &Uniforms,
+        layer: ProgressiveLayer,
+        segments: &[KeyChunkRange],
+        phase: ProgressivePhase,
+        finish: bool,
+    ) -> bool {
+        let (_px, _py, pw, ph) = rect;
+        if pw == 0 || ph == 0 {
+            return false;
+        }
+        let has_work = !segments.is_empty();
+        let has_ghost = finish
+            && self
+                .layers
+                .iter()
+                .rfind(|l| l.kind() == LayerKind::Note)
+                .is_some();
+        if !clear_rect && !has_work && !has_ghost {
+            return true;
+        }
+        if !self.cull.use_indirect() {
+            return false;
+        }
+        let segment_chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
+        let restore = *restore_uniforms;
+        let scaled_uniforms = self.scaled_viewport_uniforms(uniforms, viewport.0, viewport.1);
+        let uniforms = &scaled_uniforms;
+        let query = if has_work {
+            self.gpu_timer
+                .as_mut()
+                .and_then(|timer| timer.start(segment_chunks))
+        } else {
+            None
+        };
+        let mut enc = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("progressive_rect_batch"),
+            });
+        if has_work {
+            let dispatched = self.cull.dispatch_progressive_batch(
+                &mut enc,
+                &self.queue,
+                layer,
+                segments,
+                uniforms,
+                query.as_ref(),
+            );
+            if !dispatched {
+                if let Some(timer) = self.gpu_timer.as_mut() {
+                    timer.cancel_recording();
+                }
+                self.cached_uniforms = None;
+                self.upload_uniforms(restore);
+                self.last_submit_gpu_timed = false;
+                return false;
+            }
+            self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
+            self.upload_stats.args_calls += 1;
+        }
+        let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
+            query_set: qs,
+            beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
+            end_of_pass_write_index: None,
+        });
+        let mut pass = crate::util::begin_pianoroll_pass_rect_load_ts(
+            &mut enc,
+            target,
+            &self.render.clear_pipeline,
+            &self.render.bind_group,
+            viewport,
+            rect,
+            notes_ts,
+        );
+        if clear_rect {
+            pass.draw(0..6, 0..1);
+        }
+        let mut calls = 0u32;
+        let mut entries = 0u32;
+        if has_work {
+            let (c, e) = self.cull.draw_progressive_batch_indirect(
+                &mut pass,
+                &self.render.note_pipeline,
+                &self.render.bind_group,
+                &self.render.index_buffer,
+                layer,
+                segments,
+                phase,
+            );
+            calls += c;
+            entries += e;
+        }
+        if has_ghost && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
+        {
+            pass.set_pipeline(&self.render.note_direct_pipeline);
+            pass.set_bind_group(0, &self.render.bind_group, &[]);
+            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
+            calls += n;
+            entries += n;
+        }
+        drop(pass);
+        if let Some(qs) = query.as_ref() {
+            self.encode_timing_end(&mut enc, target, qs);
+            self.mark_gpu_timing_encoded();
+        }
+        self.queue.submit([enc.finish()]);
+        if query.is_some() {
+            self.notify_submitted();
+            self.last_submit_gpu_timed = true;
+        } else {
+            self.last_submit_gpu_timed = false;
+        }
+        if has_work {
+            self.cull.workspace().frame_submitted(&self.queue);
+        }
+        if finish {
+            self.last_lod_block = match layer {
+                ProgressiveLayer::Raw => None,
+                ProgressiveLayer::Summary(level) => {
+                    crate::pianoroll::SUMMARY_BLOCK_TICKS.get(level).copied()
+                }
+            };
+        }
+        self.last_draw_calls = calls;
+        self.last_draw_entries = entries;
+        self.cached_uniforms = None;
+        self.upload_uniforms(restore);
+        true
+    }
+
+    /// 指定 key 子树范围的渐进可见工作（用于缩放按音高行分区更新）。
+    #[allow(dead_code)]
+    pub fn progressive_visible_work_in_keys(
+        &self,
+        layer: ProgressiveLayer,
+        uniforms: &Uniforms,
+        key_lo: u8,
+        key_hi: u8,
+    ) -> ProgressiveWork {
+        if self.cached_uniforms.is_none() || key_hi < key_lo {
+            return ProgressiveWork::default();
+        }
+        self.cull.visible_work(layer, key_lo, key_hi, uniforms)
+    }
+
     /// GPU compute cull draw: dispatch cull pass, then draw layers.
     ///
     /// Z-order: decor (bg + grid) → velocity bars → curve (automation) → culled notes → ghost notes.
@@ -1592,7 +1787,8 @@ impl InstanceRenderer {
             self.cached_uniforms.as_ref().map(|u| u.mode),
         );
         let (key_lo, key_hi) = self.visible_key_range();
-        let uniforms = self.cached_uniforms.unwrap_or_default();
+        let base = self.cached_uniforms.unwrap_or_default();
+        let uniforms = self.scaled_viewport_uniforms(&base, width, height);
         // 桌面间接绘制（零回读）vs Adreno 回读分支
         if self.cull.use_indirect() {
             // ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时改走 LOD 摘要层：cull 与
