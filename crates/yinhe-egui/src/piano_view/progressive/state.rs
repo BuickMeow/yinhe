@@ -84,8 +84,8 @@ impl ProgressiveState {
         self.last_content_sig = req.content_sig;
         self.prev_scene = Some(scene);
 
-        // 横向纯平移：单纹理循环寻址只补新增列；失败时清掉横向状态并回退常规路径。
-        if let Some(out) = self.try_horizontal_frame(&mut req, (actual_w, actual_h)) {
+        // 横向纯平移/缩放：低负载一次局部更新或整帧完成，超预算才跨帧增量。
+        if let Some(out) = self.try_horizontal_frame(&mut req, (actual_w, actual_h), uv_max) {
             return out;
         }
 
@@ -274,7 +274,8 @@ impl ProgressiveState {
         }
     }
 
-    /// 基准/回归测试可显式锁定每帧 chunk 预算，避免自适应增长掩盖分批行为。
+    /// 基准/回归测试可显式锁定每帧 chunk 预算并迫使有前缓冲后走分批，
+    /// 避免自适应增长和整帧快速路径掩盖分批行为。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn force_chunk_budget(&mut self, chunks: u64) {
         self.forced_budget_chunks = Some(chunks.max(1));
@@ -290,6 +291,11 @@ impl ProgressiveState {
     ) -> bool {
         if chunks == 0 {
             return true;
+        }
+        // 强迫分批模式（基准/超预算回归）禁止整帧快速路径绕过渐进状态机；
+        // 尚无可见前缓冲时仍允许首帧整帧建立基线，与真实首帧一致。
+        if self.forced_budget_chunks.is_some() && self.front.is_some() {
+            return false;
         }
         if let Some(estimated_ms) = self.estimate_full_gpu_ms(chunks) {
             estimated_ms <= paint_budget.available_ms(crate::paint_budget::CanvasKind::Pr)

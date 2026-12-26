@@ -74,9 +74,9 @@ impl HorizontalKey {
 }
 
 /// 一段待绘制的横向新增切片（物理目标矩形连续、对应规范列 `[u0, u0+width)`）。
+#[derive(Clone)]
 pub(super) struct HorizontalPending {
     directions_sign: i32,
-    u0: i64,
     width: u32,
     rect: (u32, u32, u32, u32),
     render_uniforms: Uniforms,
@@ -88,15 +88,18 @@ pub(super) struct HorizontalPending {
 }
 
 impl HorizontalPending {
+    /// 在给定覆盖区起点 `covered_floor` 规划下一段新增切片；可连续调用，
+    /// 每完成一段后以推进后的覆盖区起点规划下一段（同一提交内可包含多段）。
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    fn plan(
         canvas: &HorizontalCanvas,
+        covered_floor: i64,
+        target_floor: i64,
         renderer: &yinhe_wgpu::InstanceRenderer,
         base: &Uniforms,
-        target_floor: i64,
         selected_has_notes: bool,
     ) -> Option<Self> {
-        let diff = target_floor - canvas.covered_floor;
+        let diff = target_floor - covered_floor;
         if diff == 0 {
             return None;
         }
@@ -107,15 +110,15 @@ impl HorizontalPending {
         let m = canvas.m_px;
         let (max_w, u0, physical_x) = if direction > 0 {
             // 向右：免费列紧接覆盖区物理起点之前，从 C mod P 起向右不跨 P。
-            let free_start = canvas.covered_floor.rem_euclid(p);
+            let free_start = covered_floor.rem_euclid(p);
             let w = remaining.min(k as u64).min((p - free_start) as u64);
-            (w, canvas.covered_floor + m, free_start)
+            (w, covered_floor + m, free_start)
         } else {
             // 向左：新列占免费区末尾，止于覆盖区物理起点，避免跨 P 回绕。
-            let covered_start = (canvas.covered_floor + k).rem_euclid(p);
+            let covered_start = (covered_floor + k).rem_euclid(p);
             let free_end = if covered_start == 0 { p } else { covered_start };
             let w = remaining.min(k as u64).min(free_end as u64);
-            let u0 = canvas.covered_floor - w as i64;
+            let u0 = covered_floor - w as i64;
             let physical_x = (u0 + k).rem_euclid(p);
             (w, u0, physical_x)
         };
@@ -162,7 +165,6 @@ impl HorizontalPending {
         };
         Some(Self {
             directions_sign: direction,
-            u0,
             width,
             rect: (physical_x as u32, 0, width, canvas.key.actual_h),
             render_uniforms,
@@ -175,6 +177,7 @@ impl HorizontalPending {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct HorizontalCanvas {
     key: HorizontalKey,
     anchor_o: f64,
@@ -542,6 +545,131 @@ impl HorizontalDisplay {
     }
 }
 
+/// 一帧内按预算编排的横向平移任务集合（可跨多段新增切片）。
+pub(super) struct HorizontalBatchPlan {
+    pub(super) canvas: HorizontalCanvas,
+    pub(super) tasks: Vec<yinhe_wgpu::ProgressiveRectBatch>,
+    pub(super) total_chunks: u64,
+    pub(super) any_segments: bool,
+    pub(super) completed_slice: bool,
+    pub(super) complete: bool,
+}
+
+/// 在预算内连续规划横向新增切片：完成一段后立即以推进后的覆盖区起点规划
+/// 下一段，直到追平目标或预算耗尽；因此单次提交可包含多个切片，不再受
+/// 单个键盘宽度/单切片每帧的限制。
+pub(super) fn plan_horizontal_batch(
+    canvas: &HorizontalCanvas,
+    renderer: &yinhe_wgpu::InstanceRenderer,
+    base: &Uniforms,
+    selected_has_notes: bool,
+    has_ghost_layer: bool,
+    target_floor: i64,
+    budget_chunks: u64,
+) -> Option<HorizontalBatchPlan> {
+    let mut canvas = canvas.clone();
+    let mut budget_left = budget_chunks.max(1);
+    let mut tasks = Vec::new();
+    let mut total_chunks = 0u64;
+    let mut any_segments = false;
+    let mut completed_slice = false;
+    // 已规划切片若与当前目标方向/所需宽度不符则取消重规划。
+    if let Some(p) = canvas.pending.as_ref() {
+        let expected_sign = (target_floor - canvas.covered_floor).signum() as i32;
+        let needed = (target_floor - canvas.covered_floor).unsigned_abs();
+        if p.directions_sign != expected_sign || u64::from(p.width) > needed {
+            canvas.pending = None;
+        }
+    }
+    while canvas.covered_floor != target_floor && budget_left > 0 {
+        if canvas.pending.is_none() {
+            let pending = HorizontalPending::plan(
+                &canvas,
+                canvas.covered_floor,
+                target_floor,
+                renderer,
+                base,
+                selected_has_notes,
+            )?;
+            canvas.pending = Some(pending);
+        }
+        let mut pending = canvas.pending.take()?;
+        let mut stalled = false;
+        loop {
+            if budget_left == 0 {
+                canvas.pending = Some(pending);
+                stalled = true;
+                break;
+            }
+            let segments = pending.work.next_batch(&mut pending.cursor, budget_left);
+            let cursor_done = pending.cursor.is_finished(&pending.work);
+            let switch_selected = cursor_done
+                && pending.selected_phase
+                && pending.phase == yinhe_wgpu::ProgressivePhase::UnselectedOnly;
+            let finish_slice = cursor_done && !switch_selected;
+            let segments_empty = segments.is_empty();
+            let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
+            let clear_rect = !pending.cleared;
+            let has_ghost = finish_slice && has_ghost_layer;
+            let submitted = clear_rect || !segments.is_empty() || has_ghost;
+            if submitted {
+                let cost = chunks.max(1);
+                if cost > budget_left {
+                    canvas.pending = Some(pending);
+                    stalled = true;
+                    break;
+                }
+                budget_left -= cost;
+                total_chunks += chunks;
+                any_segments |= !segments_empty;
+                tasks.push(yinhe_wgpu::ProgressiveRectBatch {
+                    rect: pending.rect,
+                    clear_rect,
+                    uniforms: pending.render_uniforms,
+                    layer: yinhe_wgpu::ProgressiveLayer::Raw,
+                    segments,
+                    phase: pending.phase,
+                    finish: finish_slice,
+                });
+                pending.cleared = true;
+            }
+            if finish_slice {
+                canvas.covered_floor +=
+                    i64::from(pending.directions_sign) * i64::from(pending.width);
+                completed_slice = true;
+                break;
+            }
+            if switch_selected {
+                pending.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
+                pending.cursor = yinhe_wgpu::ProgressiveCursor::default();
+                continue;
+            }
+            if budget_left == 0 {
+                canvas.pending = Some(pending);
+                stalled = true;
+                break;
+            }
+            if !submitted && segments_empty {
+                canvas.pending = Some(pending);
+                stalled = true;
+                break;
+            }
+        }
+        if stalled {
+            break;
+        }
+    }
+    let complete = canvas.covered_floor == target_floor && canvas.pending.is_none();
+    Some(HorizontalBatchPlan {
+        canvas,
+        tasks,
+        total_chunks,
+        any_segments,
+        completed_slice,
+        complete,
+    })
+}
+
 impl ProgressiveState {
     #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
     pub(super) fn seed_horizontal(
@@ -600,16 +728,60 @@ impl ProgressiveState {
         self.output(PaintPlan::Horizontal(display), repaint)
     }
 
+    /// 执行一帧内的一个或多个局部矩形渐进批次（单次提交）。
+    pub(super) fn execute_horizontal_rect_tasks(
+        &mut self,
+        req: &mut FrameRequest<'_>,
+        actual: (u32, u32),
+        tasks: &[yinhe_wgpu::ProgressiveRectBatch],
+        total_chunks: u64,
+        any_segments: bool,
+    ) -> bool {
+        if tasks.is_empty() {
+            return true;
+        }
+        let target_view = req.render_ctx.preview_view().clone();
+        let restore = *req.uniforms;
+        let ok =
+            req.renderer
+                .render_progressive_rect_batches(&target_view, actual, &restore, tasks);
+        if !ok {
+            return false;
+        }
+        if any_segments {
+            self.note_texture_update();
+        }
+        let gpu_timed = req.renderer.last_submit_gpu_timed();
+        self.watch_submit(
+            req.render_ctx,
+            total_chunks,
+            total_chunks > 0,
+            gpu_timed,
+            false,
+        );
+        true
+    }
+
+    /// 低负载快速路径：先尝试在一次提交内完成局部更新，否则仅当整帧耗时
+    /// 预测在预算内才直接整帧绘制；真正超预算才进入跨帧增量。
+    pub(super) fn raw_full_frame_fits(&self, req: &FrameRequest<'_>) -> bool {
+        let work = req
+            .renderer
+            .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, req.uniforms);
+        self.full_render_fits(work.total_chunks, req.paint_budget)
+    }
+
     /// 尝试横向循环寻址路径；返回 None 表示需要走现有完整渐进/重绘路径。
     pub(super) fn try_horizontal_frame(
         &mut self,
         req: &mut FrameRequest<'_>,
         actual: (u32, u32),
+        uv_max: (f32, f32),
     ) -> Option<FrameOutput> {
         if self.horizontal_zoom.is_some() {
-            return self.try_horizontal_zoom_frame(req, actual);
+            return self.try_horizontal_zoom_frame(req, actual, uv_max);
         }
-        let canvas = self.horizontal.as_ref()?;
+        let canvas = self.horizontal.as_ref()?.clone();
         let base_compatible = canvas.data_sig == req.data_sig
             && canvas.content_sig == req.content_sig
             && canvas.layout_compatible(req.uniforms, actual);
@@ -620,7 +792,20 @@ impl ProgressiveState {
             return None;
         }
         if !canvas.pan_compatible(req.uniforms, actual) {
-            // 仅 ppu 变化的横向缩放：旧纹理拉伸显示，按音高带逐步替换。
+            // GPU 正忙：只重投影拉伸旧画面，不启动新的整帧/分带提交。
+            if self.in_flight.is_some() {
+                let display = self.horizontal.as_ref()?.display(req.uniforms, actual)?;
+                return Some(self.horizontal_output(req, display, true));
+            }
+            // 低负载缩放直接整帧精确绘制，不创建音高带/多视口快照。
+            if self.raw_full_frame_fits(req) {
+                self.horizontal = None;
+                self.horizontal_zoom = None;
+                let scene = SceneKey::new(req.uniforms);
+                let full_req = req.reborrow();
+                return Some(self.draw_full_to_front(full_req, scene, uv_max, false, 0));
+            }
+            // 仅 ppu 变化的超预算横向缩放：旧纹理拉伸显示，按音高带逐步替换。
             let mut old = self.horizontal.take()?;
             old.pending = None;
             let Some(zoom) = horizontal_zoom::HorizontalZoom::new(
@@ -634,7 +819,7 @@ impl ProgressiveState {
                 return None;
             };
             self.horizontal_zoom = Some(zoom);
-            return self.try_horizontal_zoom_frame(req, actual);
+            return self.try_horizontal_zoom_frame(req, actual, uv_max);
         }
         let shift = match canvas.shift(req.uniforms, actual) {
             Some(s) => s,
@@ -659,145 +844,47 @@ impl ProgressiveState {
         }
 
         let target_floor = shift.floor() as i64;
-        // 验证未完成切片是否仍严格落在当前所需新增区间内；不满足则取消重规划。
-        let mut cancel_pending = false;
-        if let Some(p) = self.horizontal.as_ref().and_then(|c| c.pending.as_ref()) {
-            let covered = self.horizontal.as_ref().map_or(0, |c| c.covered_floor);
-            let expected_sign = (target_floor - covered).signum() as i32;
-            let needed = (target_floor - covered).unsigned_abs();
-            if p.directions_sign != expected_sign || u64::from(p.width) > needed {
-                cancel_pending = true;
-            }
-        }
-        if cancel_pending && let Some(c) = self.horizontal.as_mut() {
-            c.pending = None;
-        }
-        let needs_plan = {
-            let canvas = self.horizontal.as_ref()?;
-            canvas.pending.is_none() && target_floor != canvas.covered_floor
-        };
-        if needs_plan {
-            let pending = {
-                let canvas = self.horizontal.as_ref()?;
-                HorizontalPending::new(
-                    canvas,
-                    req.renderer,
-                    req.uniforms,
-                    target_floor,
-                    req.selected_has_notes,
-                )
-            };
-            match pending {
-                Some(p) => {
-                    if let Some(canvas) = self.horizontal.as_mut() {
-                        canvas.pending = Some(p);
-                    }
-                }
-                None => {
-                    self.horizontal = None;
-                    self.front = None;
-                    return None;
-                }
-            }
-        }
-        if self
-            .horizontal
-            .as_ref()
-            .and_then(|c| c.pending.as_ref())
-            .is_some()
-        {
-            return Some(self.advance_horizontal_pending(req, actual));
-        }
-        let display = self.horizontal.as_ref()?.display(req.uniforms, actual)?;
-        Some(self.horizontal_output(req, display, false))
-    }
-
-    fn advance_horizontal_pending(
-        &mut self,
-        req: &mut FrameRequest<'_>,
-        actual: (u32, u32),
-    ) -> FrameOutput {
         let budget = self.budget_chunks();
-        let Some(pending) = self.horizontal.as_mut().and_then(|c| c.pending.take()) else {
-            return FrameOutput {
-                paint: PaintPlan::Blank,
-                repaint: true,
-            };
+        let Some(plan) = plan_horizontal_batch(
+            &canvas,
+            req.renderer,
+            req.uniforms,
+            req.selected_has_notes,
+            req.renderer.progressive_has_ghost_layer(),
+            target_floor,
+            budget,
+        ) else {
+            self.horizontal = None;
+            self.front = None;
+            return None;
         };
-        let mut pending = pending;
-        let segments = pending.work.next_batch(&mut pending.cursor, budget);
-        let cursor_done = pending.cursor.is_finished(&pending.work);
-        // 预算为 0 且尚未完成：保留切片，不清空也不提交，下一帧继续。
-        if segments.is_empty() && !cursor_done {
-            if let Some(canvas) = self.horizontal.as_mut() {
-                canvas.pending = Some(pending);
-            }
-            let display = self
-                .horizontal
-                .as_ref()
-                .and_then(|c| c.display(req.uniforms, actual));
-            if let Some(display) = display {
-                return self.horizontal_output(req, display, true);
-            }
+        if !plan.complete && self.raw_full_frame_fits(req) {
+            // 局部更新一次提交放不进预算，但整帧本身在预算内：直接整帧完成。
             self.horizontal = None;
-            self.front = None;
-            return FrameOutput {
-                paint: PaintPlan::LegacyDraw,
-                repaint: false,
-            };
+            self.horizontal_zoom = None;
+            let scene = SceneKey::new(req.uniforms);
+            let full_req = req.reborrow();
+            return Some(self.draw_full_to_front(full_req, scene, uv_max, false, 0));
         }
-        let switch_selected = cursor_done
-            && pending.selected_phase
-            && pending.phase == yinhe_wgpu::ProgressivePhase::UnselectedOnly;
-        let finish_slice = cursor_done && !switch_selected;
-        let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
-        let clear_rect = !pending.cleared;
-        let target_view = req.render_ctx.preview_view().clone();
-        let restore = *req.uniforms;
-        let has_ghost = finish_slice && req.renderer.progressive_has_ghost_layer();
-        let submitted = clear_rect || !segments.is_empty() || has_ghost;
-        let ok = req.renderer.render_progressive_rect_batch_phase(
-            &target_view,
-            actual,
-            pending.rect,
-            clear_rect,
-            &pending.render_uniforms,
-            &restore,
-            yinhe_wgpu::ProgressiveLayer::Raw,
-            &segments,
-            pending.phase,
-            finish_slice,
-        );
-        if !ok {
-            self.horizontal = None;
-            self.front = None;
-            return FrameOutput {
-                paint: PaintPlan::LegacyDraw,
-                repaint: false,
-            };
-        }
-        pending.cleared = true;
-        if !segments.is_empty() {
-            self.note_texture_update();
-        }
-        if finish_slice {
-            if let Some(canvas) = self.horizontal.as_mut() {
-                canvas.covered_floor +=
-                    i64::from(pending.directions_sign) * i64::from(pending.width);
+        let completed_slice = plan.completed_slice;
+        let tasks = plan.tasks;
+        let total_chunks = plan.total_chunks;
+        let any_segments = plan.any_segments;
+        self.horizontal = Some(plan.canvas);
+        if !tasks.is_empty() {
+            let ok =
+                self.execute_horizontal_rect_tasks(req, actual, &tasks, total_chunks, any_segments);
+            if !ok {
+                self.horizontal = None;
+                self.front = None;
+                return Some(FrameOutput {
+                    paint: PaintPlan::LegacyDraw,
+                    repaint: false,
+                });
             }
-            self.front_changed_at = Some(Instant::now());
-        } else {
-            if switch_selected {
-                pending.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
-                pending.cursor = yinhe_wgpu::ProgressiveCursor::default();
+            if completed_slice {
+                self.front_changed_at = Some(Instant::now());
             }
-            if let Some(canvas) = self.horizontal.as_mut() {
-                canvas.pending = Some(pending);
-            }
-        }
-        if submitted {
-            let gpu_timed = req.renderer.last_submit_gpu_timed();
-            self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed, false);
         }
         let display = match self
             .horizontal
@@ -808,10 +895,10 @@ impl ProgressiveState {
             None => {
                 self.horizontal = None;
                 self.front = None;
-                return FrameOutput {
+                return Some(FrameOutput {
                     paint: PaintPlan::LegacyDraw,
                     repaint: false,
-                };
+                });
             }
         };
         let more = self.horizontal.as_ref().is_some_and(|c| {
@@ -819,8 +906,6 @@ impl ProgressiveState {
                 || c.shift(req.uniforms, actual)
                     .is_some_and(|shift| shift.floor() as i64 != c.covered_floor)
         });
-        let repaint = more;
-        let _ = pending.u0;
-        self.horizontal_output(req, display, repaint)
+        Some(self.horizontal_output(req, display, more))
     }
 }

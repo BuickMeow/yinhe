@@ -11,6 +11,13 @@ impl ProgressiveState {
         self.record_full_gpu_ms(100_000.0, 1000);
         self.record_full_gpu_ms(100_000.0, 1000);
     }
+
+    /// 测试辅助：填充 3 个极快完整帧样本，使整帧预测确定在预算内。
+    fn force_full_gpu_estimate_fast(&mut self) {
+        self.record_full_gpu_ms(0.001, 1000);
+        self.record_full_gpu_ms(0.001, 1000);
+        self.record_full_gpu_ms(0.001, 1000);
+    }
 }
 
 fn uniforms(
@@ -1297,6 +1304,7 @@ fn horizontal_zoom_replaces_pitch_bands_and_matches_full_render() {
         true,
     );
     assert!(state.horizontal.is_some(), "完整帧后应处于横向单纹理状态");
+    state.force_chunk_budget(1);
 
     let mut zoomed = base;
     zoomed.pixels_per_tick = 3.0;
@@ -1692,7 +1700,13 @@ fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
         19,
         true,
     );
-    assert!(matches!(first.paint, PaintPlan::HorizontalPieces(_)));
+    assert!(
+        matches!(
+            first.paint,
+            PaintPlan::HorizontalPieces(_) | PaintPlan::Horizontal(_)
+        ),
+        "缩放首帧：GPU 空闲则进入分带过渡，GPU 仍忙则先拉伸旧画面"
+    );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let mut panned = zoomed;
     panned.scroll_x += (8.0 / sx) as f32;
@@ -1867,3 +1881,6 @@ fn dense_single_pitch_row_zoom_does_not_blank_whole_screen() {
     }
     assert_eq!(mismatches, 0, "单行超预算缩放完成后应与完整绘制逐像素一致");
 }
+
+mod low_load;
+mod zoom_scheduling;

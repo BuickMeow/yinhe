@@ -133,6 +133,23 @@ pub(crate) struct FrameRequest<'a> {
     pub paint_budget: &'a mut crate::paint_budget::SharedFrameBudget,
 }
 
+impl FrameRequest<'_> {
+    /// 重借用上下文，供低负载整帧快速路径等按值接收请求的内部调用。
+    pub(super) fn reborrow(&mut self) -> FrameRequest<'_> {
+        FrameRequest {
+            render_ctx: &mut *self.render_ctx,
+            renderer: &mut *self.renderer,
+            uniforms: self.uniforms,
+            content_sig: self.content_sig,
+            data_sig: self.data_sig,
+            requested_physical: self.requested_physical,
+            lod_enabled: self.lod_enabled,
+            selected_has_notes: self.selected_has_notes,
+            paint_budget: &mut *self.paint_budget,
+        }
+    }
+}
+
 /// 每帧调度结果。
 pub(crate) struct FrameOutput {
     pub paint: PaintPlan,

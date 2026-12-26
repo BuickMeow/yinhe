@@ -43,6 +43,7 @@ struct ZoomBand {
     state: ZoomBandState,
 }
 
+#[derive(Clone)]
 struct ZoomPending {
     band_index: usize,
     rect: (u32, u32, u32, u32),
@@ -54,6 +55,7 @@ struct ZoomPending {
     cleared: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct HorizontalZoom {
     old: HorizontalCanvas,
     bands: Vec<ZoomBand>,
@@ -62,6 +64,8 @@ pub(super) struct HorizontalZoom {
     p_px: i64,
     content_sig: u64,
     data_sig: u64,
+    /// 下一轮选择过期音高带的轮转起点，避免连续缩放时首个带永远饥饿。
+    next_band: usize,
 }
 
 impl HorizontalZoom {
@@ -90,6 +94,7 @@ impl HorizontalZoom {
             old,
             bands,
             pending: None,
+            next_band: 0,
         })
     }
 
@@ -244,6 +249,193 @@ fn clip_pieces_y(
     out
 }
 
+/// 一帧内按预算编排的横向缩放替换任务集合。
+struct ZoomBatchPlan {
+    zoom: HorizontalZoom,
+    tasks: Vec<yinhe_wgpu::ProgressiveRectBatch>,
+    total_chunks: u64,
+    any_segments: bool,
+    complete: bool,
+    snapshot: ZoomSnapshot,
+}
+
+/// 选择下一个需要替换的音高带：优先从未替换带中按轮转顺序选择；
+/// 都替换过后再按轮转顺序选择快照已过期的带，避免连续缩放饥饿。
+fn choose_zoom_band(zoom: &mut HorizontalZoom, current: &ZoomSnapshot) -> Option<usize> {
+    let n = zoom.bands.len();
+    if n == 0 {
+        return None;
+    }
+    let start = zoom.next_band % n;
+    let mut chosen = None;
+    for off in 0..n {
+        let i = (start + off) % n;
+        if matches!(&zoom.bands[i].state, ZoomBandState::Old) {
+            chosen = Some(i);
+            break;
+        }
+    }
+    if chosen.is_none() {
+        for off in 0..n {
+            let i = (start + off) % n;
+            if let ZoomBandState::Written(snap) = &zoom.bands[i].state
+                && !snap.matches(current)
+            {
+                chosen = Some(i);
+                break;
+            }
+        }
+    }
+    if let Some(i) = chosen {
+        zoom.next_band = (i + 1) % n;
+    }
+    chosen
+}
+
+/// 在预算内连续推进多个音高带（以及每带内选中/未选中两阶段），不再强制每个
+/// 音高带/阶段独占一帧。返回的 plan 已把本次提交覆盖的带标记为同一快照。
+fn plan_zoom_batch(
+    zoom: &HorizontalZoom,
+    req: &FrameRequest<'_>,
+    actual: (u32, u32),
+    budget_chunks: u64,
+) -> Option<ZoomBatchPlan> {
+    let mut zoom = zoom.clone();
+    let current_snapshot = ZoomSnapshot {
+        uniforms: *req.uniforms,
+        view: ViewParams::from_uniforms(req.uniforms),
+        content_sig: req.content_sig,
+        data_sig: req.data_sig,
+    };
+    let mut budget_left = budget_chunks.max(1);
+    let mut tasks = Vec::new();
+    let mut total_chunks = 0u64;
+    let mut any_segments = false;
+    let has_ghost_layer = req.renderer.progressive_has_ghost_layer();
+    // 已开始的音高带批次按锚定快照继续完成，不因视口连续变化中途取消；
+    // 完成后由轮转选择继续推进其他过期带，最终收敛到最新快照。
+    while budget_left > 0 {
+        if zoom.pending.is_none() {
+            let Some(band_index) = choose_zoom_band(&mut zoom, &current_snapshot) else {
+                break;
+            };
+            let (band_y0, band_y1, band_keys, kb_phys, p_px) = {
+                let band = &zoom.bands[band_index];
+                (band.y0, band.y1, band.keys, zoom.kb_phys, zoom.p_px)
+            };
+            let width = p_px - kb_phys;
+            let height = band_y1.saturating_sub(band_y0);
+            if width <= 0 || height == 0 || kb_phys < 0 || width > i64::from(actual.0) {
+                return None;
+            }
+            let work = match band_keys {
+                Some((lo, hi)) => req.renderer.progressive_visible_work_in_keys(
+                    yinhe_wgpu::ProgressiveLayer::Raw,
+                    &current_snapshot.uniforms,
+                    lo,
+                    hi,
+                ),
+                None => yinhe_wgpu::ProgressiveWork::default(),
+            };
+            let has_work = work.total_chunks > 0;
+            let selected_phase = has_work
+                && req.selected_has_notes
+                && req.renderer.progressive_has_selected_tracks();
+            let phase = if selected_phase {
+                yinhe_wgpu::ProgressivePhase::UnselectedOnly
+            } else {
+                yinhe_wgpu::ProgressivePhase::Both
+            };
+            zoom.pending = Some(ZoomPending {
+                band_index,
+                rect: (kb_phys as u32, band_y0, width as u32, height),
+                snapshot: current_snapshot,
+                work,
+                cursor: yinhe_wgpu::ProgressiveCursor::default(),
+                selected_phase,
+                phase,
+                cleared: false,
+            });
+        }
+        let mut pending = zoom.pending.take()?;
+        let mut stalled = false;
+        loop {
+            if budget_left == 0 {
+                zoom.pending = Some(pending);
+                stalled = true;
+                break;
+            }
+            let segments = pending.work.next_batch(&mut pending.cursor, budget_left);
+            let cursor_done = pending.cursor.is_finished(&pending.work);
+            let switch_selected = cursor_done
+                && pending.selected_phase
+                && pending.phase == yinhe_wgpu::ProgressivePhase::UnselectedOnly;
+            let finish_band = cursor_done && !switch_selected;
+            let segments_empty = segments.is_empty();
+            let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
+            let clear_rect = !pending.cleared;
+            let has_ghost = finish_band && has_ghost_layer;
+            let submitted = clear_rect || !segments.is_empty() || has_ghost;
+            if submitted {
+                let cost = chunks.max(1);
+                if cost > budget_left {
+                    zoom.pending = Some(pending);
+                    stalled = true;
+                    break;
+                }
+                budget_left -= cost;
+                total_chunks += chunks;
+                any_segments |= !segments_empty;
+                tasks.push(yinhe_wgpu::ProgressiveRectBatch {
+                    rect: pending.rect,
+                    clear_rect,
+                    uniforms: pending.snapshot.uniforms,
+                    layer: yinhe_wgpu::ProgressiveLayer::Raw,
+                    segments,
+                    phase: pending.phase,
+                    finish: finish_band,
+                });
+                pending.cleared = true;
+                zoom.bands[pending.band_index].state =
+                    ZoomBandState::Written(Box::new(pending.snapshot));
+            }
+            if finish_band {
+                break;
+            }
+            if switch_selected {
+                pending.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
+                pending.cursor = yinhe_wgpu::ProgressiveCursor::default();
+                continue;
+            }
+            if budget_left == 0 {
+                zoom.pending = Some(pending);
+                stalled = true;
+                break;
+            }
+            if !submitted && segments_empty {
+                zoom.pending = Some(pending);
+                stalled = true;
+                break;
+            }
+        }
+        if stalled {
+            break;
+        }
+    }
+    let complete = zoom.pending.is_none()
+        && zoom
+            .all_written_same()
+            .is_some_and(|snap| snap.matches(&current_snapshot));
+    Some(ZoomBatchPlan {
+        zoom,
+        tasks,
+        total_chunks,
+        any_segments,
+        complete,
+        snapshot: current_snapshot,
+    })
+}
+
 impl ProgressiveState {
     fn clear_zoom_state(&mut self) {
         self.horizontal_zoom = None;
@@ -335,11 +527,13 @@ impl ProgressiveState {
         Some(self.zoom_pieces_output(req, pieces, true))
     }
 
-    /// 横向缩放过渡帧；返回 None 时调用方回退常规路径。
+    /// 横向缩放过渡帧；低负载一次提交/整帧立即完成，超预算才跨帧分带替换。
+    /// 返回 None 时调用方回退常规路径。
     pub(super) fn try_horizontal_zoom_frame(
         &mut self,
         req: &mut FrameRequest<'_>,
         actual: (u32, u32),
+        uv_max: (f32, f32),
     ) -> Option<FrameOutput> {
         let zoom = self.horizontal_zoom.as_ref()?;
         if zoom.content_sig != req.content_sig
@@ -354,178 +548,34 @@ impl ProgressiveState {
             let pieces = self.compose_zoom_pieces(req, actual)?;
             return Some(self.zoom_pieces_output(req, pieces, true));
         }
-
-        // 未完成批次若期间视口变化则丢弃，但已清空写入的带保留为旧快照显示。
-        let mut cancel_pending = false;
-        if let Some(p) = self
-            .horizontal_zoom
-            .as_ref()
-            .and_then(|z| z.pending.as_ref())
-        {
-            let current_view = ViewParams::from_uniforms(req.uniforms);
-            let current = ZoomSnapshot {
-                uniforms: *req.uniforms,
-                view: current_view,
-                content_sig: req.content_sig,
-                data_sig: req.data_sig,
-            };
-            if !p.snapshot.matches(&current) {
-                cancel_pending = true;
-            }
-        }
-        if cancel_pending
-            && let Some(zoom) = self.horizontal_zoom.as_mut()
-            && let Some(p) = zoom.pending.take()
-            && p.cleared
-        {
-            zoom.bands[p.band_index].state = ZoomBandState::Written(Box::new(p.snapshot));
-        }
-
-        // 全部音高带已完成：用快照建立新的平移锚点；若当前视口已平移/再缩放，
-        // 先用纹理重投影显示，下一帧再用新的 HorizontalCanvas 继续追平。
-        let all_same = self
-            .horizontal_zoom
-            .as_ref()
-            .and_then(|z| z.all_written_same());
-        if let Some(snap) = all_same {
-            return self.complete_zoom_with_snapshot(req, actual, snap);
-        }
-
-        // 推进当前未完成带。
-        if self
-            .horizontal_zoom
-            .as_ref()
-            .and_then(|z| z.pending.as_ref())
-            .is_some()
-        {
-            return self.advance_zoom_pending(req, actual);
-        }
-
-        // 选择下一条过期音高带：优先从旧纹理/旧快照开始，按行顺序推进。
-        let current_view = ViewParams::from_uniforms(req.uniforms);
-        let current_snapshot = ZoomSnapshot {
-            uniforms: *req.uniforms,
-            view: current_view,
-            content_sig: req.content_sig,
-            data_sig: req.data_sig,
-        };
-        let next = self.horizontal_zoom.as_ref().and_then(|z| {
-            z.bands.iter().position(|band| match &band.state {
-                ZoomBandState::Old => true,
-                ZoomBandState::Written(snap) => !snap.matches(&current_snapshot),
-            })
-        });
-        let Some(band_index) = next else {
-            // 所有带都已匹配当前视口；构造新锚点后输出。
-            return self.complete_zoom_with_snapshot(req, actual, current_snapshot);
-        };
-        let (band_y0, band_y1, band_keys, kb_phys, p_px) = {
-            let zoom = self.horizontal_zoom.as_ref()?;
-            let b = zoom.bands.get(band_index)?;
-            (b.y0, b.y1, b.keys, zoom.kb_phys, zoom.p_px)
-        };
-        let width = p_px - kb_phys;
-        let height = band_y1.saturating_sub(band_y0);
-        if width <= 0 || height == 0 {
+        // 低负载缩放恢复直接整帧绘制：只要整帧预测在预算内，不进入分区替换。
+        if self.raw_full_frame_fits(req) {
             self.clear_zoom_state();
-            return None;
+            let scene = SceneKey::new(req.uniforms);
+            let full_req = req.reborrow();
+            return Some(self.draw_full_to_front(full_req, scene, uv_max, false, 0));
         }
-        let work = match band_keys {
-            Some((lo, hi)) => req.renderer.progressive_visible_work_in_keys(
-                yinhe_wgpu::ProgressiveLayer::Raw,
-                req.uniforms,
-                lo,
-                hi,
-            ),
-            None => yinhe_wgpu::ProgressiveWork::default(),
-        };
-        let has_work = work.total_chunks > 0;
-        let selected_phase =
-            has_work && req.selected_has_notes && req.renderer.progressive_has_selected_tracks();
-        let phase = if selected_phase {
-            yinhe_wgpu::ProgressivePhase::UnselectedOnly
-        } else {
-            yinhe_wgpu::ProgressivePhase::Both
-        };
-        if let Some(zoom) = self.horizontal_zoom.as_mut() {
-            zoom.pending = Some(ZoomPending {
-                band_index,
-                rect: (kb_phys as u32, band_y0, width as u32, height),
-                snapshot: current_snapshot,
-                work,
-                cursor: yinhe_wgpu::ProgressiveCursor::default(),
-                selected_phase,
-                phase,
-                cleared: false,
-            });
-        }
-        self.advance_zoom_pending(req, actual)
-    }
-
-    fn advance_zoom_pending(
-        &mut self,
-        req: &mut FrameRequest<'_>,
-        actual: (u32, u32),
-    ) -> Option<FrameOutput> {
         let budget = self.budget_chunks();
-        let Some(mut pending) = self.horizontal_zoom.as_mut().and_then(|z| z.pending.take()) else {
-            let pieces = self.compose_zoom_pieces(req, actual)?;
-            return Some(self.zoom_pieces_output(req, pieces, false));
-        };
-        let segments = pending.work.next_batch(&mut pending.cursor, budget);
-        let cursor_done = pending.cursor.is_finished(&pending.work);
-        if segments.is_empty() && !cursor_done {
-            if let Some(zoom) = self.horizontal_zoom.as_mut() {
-                zoom.pending = Some(pending);
-            }
-            let pieces = self.compose_zoom_pieces(req, actual)?;
-            return Some(self.zoom_pieces_output(req, pieces, true));
-        }
-        let switch_selected = cursor_done
-            && pending.selected_phase
-            && pending.phase == yinhe_wgpu::ProgressivePhase::UnselectedOnly;
-        let finish_band = cursor_done && !switch_selected;
-        let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
-        let clear_rect = !pending.cleared;
-        let target_view = req.render_ctx.preview_view().clone();
-        let restore = *req.uniforms;
-        let has_ghost = finish_band && req.renderer.progressive_has_ghost_layer();
-        let submitted = clear_rect || !segments.is_empty() || has_ghost;
-        let ok = req.renderer.render_progressive_rect_batch_phase(
-            &target_view,
-            actual,
-            pending.rect,
-            clear_rect,
-            &pending.snapshot.uniforms,
-            &restore,
-            yinhe_wgpu::ProgressiveLayer::Raw,
-            &segments,
-            pending.phase,
-            finish_band,
-        );
-        if !ok {
+        let Some(plan) = plan_zoom_batch(zoom, req, actual, budget) else {
             self.clear_zoom_state();
             return None;
-        }
-        pending.cleared = true;
-        if !segments.is_empty() {
-            self.note_texture_update();
-        }
-        if let Some(zoom) = self.horizontal_zoom.as_mut() {
-            // 一旦清空并写入，该音高带即按此快照显示（哪怕尚未画完）。
-            zoom.bands[pending.band_index].state =
-                ZoomBandState::Written(Box::new(pending.snapshot));
-            if !finish_band {
-                if switch_selected {
-                    pending.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
-                    pending.cursor = yinhe_wgpu::ProgressiveCursor::default();
-                }
-                zoom.pending = Some(pending);
+        };
+        let tasks = plan.tasks;
+        let total_chunks = plan.total_chunks;
+        let any_segments = plan.any_segments;
+        let complete = plan.complete;
+        let snapshot = plan.snapshot;
+        self.horizontal_zoom = Some(plan.zoom);
+        if !tasks.is_empty() {
+            let ok =
+                self.execute_horizontal_rect_tasks(req, actual, &tasks, total_chunks, any_segments);
+            if !ok {
+                self.clear_zoom_state();
+                return None;
             }
         }
-        if submitted {
-            let gpu_timed = req.renderer.last_submit_gpu_timed();
-            self.watch_submit(req.render_ctx, chunks, chunks > 0, gpu_timed, false);
+        if complete {
+            return self.complete_zoom_with_snapshot(req, actual, snapshot);
         }
         let pieces = self.compose_zoom_pieces(req, actual)?;
         Some(self.zoom_pieces_output(req, pieces, true))
@@ -534,5 +584,17 @@ impl ProgressiveState {
     #[cfg(test)]
     pub(super) fn horizontal_zoom_test_bands(&self) -> Option<Vec<(u32, u32, bool)>> {
         self.horizontal_zoom.as_ref().map(|z| z.test_bands())
+    }
+
+    /// 测试观察：未完成音高带批次的锚定快照 ppu 与剩余 chunks。
+    #[cfg(test)]
+    pub(super) fn horizontal_zoom_test_pending_ppu(&self) -> Option<(usize, f32, u64)> {
+        let zoom = self.horizontal_zoom.as_ref()?;
+        let pending = zoom.pending.as_ref()?;
+        Some((
+            pending.band_index,
+            pending.snapshot.uniforms.pixels_per_tick,
+            pending.work.remaining_chunks(&pending.cursor),
+        ))
     }
 }

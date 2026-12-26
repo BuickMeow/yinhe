@@ -1141,6 +1141,163 @@ fn run_forced_pr_scenario(
     *pr_shared = Some(driver.renderer);
 }
 
+fn count_note_starts_between(model: &YinModel, lo: u32, hi: u32) -> usize {
+    if hi <= lo {
+        return 0;
+    }
+    (0..KEY_COUNT)
+        .map(|idx| {
+            let bucket = &model.notes[idx];
+            bucket
+                .count_before_tick(hi)
+                .saturating_sub(bucket.count_before_tick(lo))
+        })
+        .sum()
+}
+
+/// 扫描全曲均匀候选窗口，找音符起点最少且非空的稀疏段中心。
+fn find_sparse_center(scene: &Scene) -> (usize, f64) {
+    let visible_span = (f64::from(scene.pr_w) - f64::from(PR_KW)).max(1.0) / scene.ppu;
+    let total = scene.model.tick_length.max(1) as f64;
+    let mut best: Option<(usize, f64)> = None;
+    for i in 0..256u32 {
+        let center = total * (f64::from(i) + 0.5) / 256.0;
+        let lo = (center - visible_span * 0.5).max(0.0) as u32;
+        let hi = (center + visible_span * 0.5).min(total) as u32;
+        let count = count_note_starts_between(&scene.model, lo, hi);
+        if count > 0 && best.is_none_or(|(prev, _)| count < prev) {
+            best = Some((count, center));
+        }
+    }
+    best.unwrap_or((scene.visible_notes_est, scene.center_tick))
+}
+
+fn settle_pr_lowload(
+    driver: &mut PrDriver,
+    uniforms: &Uniforms,
+    budget: &mut SharedFrameBudget,
+    device: &wgpu::Device,
+    max_frames: u32,
+) -> (u32, f64) {
+    let start = Instant::now();
+    let mut frames = 0u32;
+    loop {
+        budget.begin_frame();
+        let repaint = driver.frame(uniforms, budget);
+        wait_gpu(device);
+        frames += 1;
+        if !repaint || frames >= max_frames {
+            break;
+        }
+    }
+    (frames, start.elapsed().as_secs_f64() * 1000.0)
+}
+
+/// 真实 Broken World 低负载交互延迟场景：记录从输入（横移/缩放/反向）到
+/// `repaint=false` 且 GPU 完成的 UI 帧数与墙钟延迟；密集段超预算时按实际
+/// 跨帧收敛帧数报告，稀疏段预期一次调度完成。
+fn run_pr_lowload_scenario(
+    scene: &Scene,
+    wgpu_state: &Arc<eframe::egui_wgpu::RenderState>,
+    pr_shared: &mut Option<InstanceRenderer>,
+    name: &str,
+) {
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let pr_vp = (scene.pr_w as u32, scene.pr_h as u32);
+    let ppu0 = scene.ppu;
+    let main_w = f64::from(scene.pr_w) - f64::from(PR_KW);
+    let base_scroll = (scene.center_tick * ppu0 - main_w * 0.5).max(0.0);
+    let renderer = pr_shared
+        .take()
+        .unwrap_or_else(|| setup_pr_renderer(&device, &queue, &scene.model));
+    let mut driver = PrDriver::new(wgpu_state, renderer, pr_vp);
+    let mut budget = SharedFrameBudget::default();
+    let base_uniforms = make_pr_uniforms(&scene.model, base_scroll, ppu0, scene.pr_w, scene.pr_h);
+    driver.prewarm(&base_uniforms, &mut budget, &device);
+
+    let measure = |driver: &mut PrDriver,
+                   budget: &mut SharedFrameBudget,
+                   label: &str,
+                   scroll: f64,
+                   ppu: f64| {
+        let uniforms = make_pr_uniforms(&scene.model, scroll, ppu, scene.pr_w, scene.pr_h);
+        let (frames, latency_ms) = settle_pr_lowload(driver, &uniforms, budget, &device, 4000);
+        eprintln!("[bench-lowload] {name} case={label} frames={frames} latency_ms={latency_ms:.2}");
+    };
+
+    for px in [120.0f64, 600.0, 1200.0] {
+        measure(
+            &mut driver,
+            &mut budget,
+            &format!("pan_{px:.0}px"),
+            base_scroll + px,
+            ppu0,
+        );
+    }
+    let zoom_scroll = base_scroll + 1200.0;
+    for (idx, factor) in [1.05f64, 1.10, 0.95, 1.20].into_iter().enumerate() {
+        measure(
+            &mut driver,
+            &mut budget,
+            &format!("zoom_{idx}"),
+            zoom_scroll,
+            ppu0 * factor,
+        );
+    }
+    measure(
+        &mut driver,
+        &mut budget,
+        "reverse_right_600px",
+        base_scroll + 600.0,
+        ppu0,
+    );
+    measure(
+        &mut driver,
+        &mut budget,
+        "reverse_left_600px",
+        (base_scroll - 600.0).max(0.0),
+        ppu0,
+    );
+    *pr_shared = Some(driver.renderer);
+}
+
+/// Broken World 44M 音符稀疏段/密集段低负载交互延迟基准（ignored）。
+/// 可与 `YIN_BENCH_SCENARIOS=pr_lowload_sparse` 或 `pr_lowload_dense` 单独运行。
+#[test]
+#[ignore = "需要本地 Broken World 44M MIDI 与真实 GPU（release 运行，可能较长）"]
+fn broken_world_low_load_bench() {
+    let scene = load_scene();
+    let Some(wgpu_state) = gpu_device() else {
+        eprintln!("[bench] no wgpu adapter; skipped");
+        return;
+    };
+    let filter = std::env::var("YIN_BENCH_SCENARIOS").unwrap_or_default();
+    let want = |name: &str| filter.is_empty() || filter.split(',').any(|s| s == name);
+    let mut pr_renderer: Option<InstanceRenderer> = None;
+    if want("pr_lowload_dense") {
+        run_pr_lowload_scenario(&scene, &wgpu_state, &mut pr_renderer, "pr_lowload_dense");
+    }
+    if want("pr_lowload_sparse") {
+        let (sparse_count, sparse_tick) = find_sparse_center(&scene);
+        eprintln!(
+            "[bench] sparse center_tick={sparse_tick:.0} visible_note_starts={sparse_count} (dense center={:.0} visible≈{})",
+            scene.center_tick, scene.visible_notes_est
+        );
+        let sparse = Scene {
+            model: Arc::clone(&scene.model),
+            center_tick: sparse_tick,
+            ppu: scene.ppu,
+            ticks_per_frame: scene.ticks_per_frame,
+            visible_notes_est: sparse_count,
+            pr_w: scene.pr_w,
+            pr_h: scene.pr_h,
+            ar_h: scene.ar_h,
+        };
+        run_pr_lowload_scenario(&sparse, &wgpu_state, &mut pr_renderer, "pr_lowload_sparse");
+    }
+}
+
 #[test]
 #[ignore = "需要本地 Broken World MIDI 与真实 GPU（release 运行）"]
 fn broken_world_bench() {
