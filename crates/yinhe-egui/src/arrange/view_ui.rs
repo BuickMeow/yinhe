@@ -30,6 +30,8 @@ pub fn show(
     edit: &mut super::ArrangeEdit<'_>,
     cfg: &mut super::ArrangeViewCfg<'_>,
 ) {
+    #[cfg(feature = "tracy")]
+    let _ar_show_span = tracy_client::span!("AR::Show");
     let _arrange_total_start = if yinhe_memtrace::perf_probe::enabled() {
         Some(std::time::Instant::now())
     } else {
@@ -234,19 +236,23 @@ pub fn show(
         acc.wrapping_mul(0x9e3779b97f4a7c15)
             .wrapping_add(o.to_bits() as u64)
     });
-    let note_prep = render::upload_note_layers(
-        renderer,
-        view,
-        row_layout,
-        &data,
-        &hidden_notes,
-        &mut ghost_notes,
-        w as f32,
-        h as f32,
-        tv_hash,
-        cfg.revision,
-        track_range,
-    );
+    let note_prep = {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("AR::NotePrep");
+        render::upload_note_layers(
+            renderer,
+            view,
+            row_layout,
+            &data,
+            &hidden_notes,
+            &mut ghost_notes,
+            w as f32,
+            h as f32,
+            tv_hash,
+            cfg.revision,
+            track_range,
+        )
+    };
     let am_rows = super::am_lanes::visible_am_rows(
         row_layout,
         first_row,
@@ -290,29 +296,36 @@ pub fn show(
         }
     }
     let folded_start = std::time::Instant::now();
-    let folded_previews =
-        render::collect_folded_previews(row_layout, &data, scroll_y, h as f32, lh);
+    let folded_previews = {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("AR::Folded");
+        render::collect_folded_previews(row_layout, &data, scroll_y, h as f32, lh)
+    };
     let folded_ms = folded_start.elapsed().as_secs_f64() * 1000.0;
     let had_am_ghost = am_ghost.is_some();
-    let automation_start = std::time::Instant::now();
-    render::prepare_automation(
-        renderer,
-        view,
-        &data,
-        edit,
-        &am_rows,
-        &folded_previews,
-        am_ghost,
-        w as f32,
-        h as f32,
-        vh,
-        wh,
-        tv_hash,
-        offsets_hash,
-        cfg.revision,
-        *cfg.active_tool,
-    );
-    let automation_ms = automation_start.elapsed().as_secs_f64() * 1000.0;
+    let automation_ms = {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("AR::AutomationPrep");
+        let automation_start = std::time::Instant::now();
+        render::prepare_automation(
+            renderer,
+            view,
+            &data,
+            edit,
+            &am_rows,
+            &folded_previews,
+            am_ghost,
+            w as f32,
+            h as f32,
+            vh,
+            wh,
+            tv_hash,
+            offsets_hash,
+            cfg.revision,
+            *cfg.active_tool,
+        );
+        automation_start.elapsed().as_secs_f64() * 1000.0
+    };
     render::draw_track_lanes(
         &painter,
         rect,
@@ -335,6 +348,8 @@ pub fn show(
     );
     // AR 单纹理调度：保持一致时零 GPU 工作；移动/缩放先重投影旧画面，
     // 忙时复用，能整帧完成或停稳/旧画面将失去覆盖时再提交整帧。
+    #[cfg(feature = "tracy")]
+    let _sig_span = tracy_client::span!("AR::Signatures");
     let model_id = data
         .model
         .map(|m| m as *const yinhe_core::YinModel as usize as u64)
@@ -386,6 +401,22 @@ pub fn show(
     }
     csig.bool(had_am_ghost);
     let content_sig = csig.finish();
+    #[cfg(feature = "tracy")]
+    {
+        tracy_client::plot!("AR note prep ms", note_prep.total_ms);
+        tracy_client::plot!("AR folded ms", folded_ms);
+        tracy_client::plot!("AR automation ms", automation_ms);
+        tracy_client::plot!(
+            "AR prep sum ms",
+            note_prep.total_ms + folded_ms + automation_ms
+        );
+        tracy_client::plot!("AR note candidates", note_prep.build.raw_candidates as f64);
+        tracy_client::plot!("AR note emitted", note_prep.build.emitted as f64);
+        tracy_client::plot!(
+            "AR summary segments",
+            note_prep.build.summary_segments as f64
+        );
+    }
     let transient = !ghost_notes.is_empty() || !hidden_notes.is_empty() || had_am_ghost;
     let prep = super::scheduler::ArrPrepSample {
         note_rebuilt: note_prep.rebuilt,
@@ -399,6 +430,8 @@ pub fn show(
         folded_ms,
         automation_ms,
     };
+    #[cfg(feature = "tracy")]
+    let _sched_span = tracy_client::span!("AR::SchedulerCall");
     let out = scheduler.frame(super::scheduler::ArrFrameRequest {
         render_ctx,
         renderer,

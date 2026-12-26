@@ -232,6 +232,8 @@ impl ArrScheduler {
             GpuTimingPoll::Ready(t) => {
                 self.perf.gpu_ready = self.perf.gpu_ready.saturating_add(1);
                 self.perf.gpu_total_ms_sum += t.total_ms;
+                #[cfg(feature = "tracy")]
+                tracy_client::plot!("AR GPU ms", t.total_ms);
                 self.last_gpu_ms = Some(match self.last_gpu_ms {
                     Some(old) => old * 0.7 + t.total_ms * 0.3,
                     None => t.total_ms,
@@ -265,6 +267,8 @@ impl ArrScheduler {
     }
 
     pub(crate) fn frame(&mut self, req: ArrFrameRequest<'_>) -> ArrFrameOutput {
+        #[cfg(feature = "tracy")]
+        let _sched_span = tracy_client::span!("AR::Scheduler");
         let prep = req.prep;
         self.record_prep(prep);
         let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
@@ -311,6 +315,8 @@ impl ArrScheduler {
                     && f.scene.bits_eq(&scene)
             });
         if exact {
+            #[cfg(feature = "tracy")]
+            let _exact_span = tracy_client::span!("AR::Exact");
             self.perf.exact_frames = self.perf.exact_frames.saturating_add(1);
             let paint = self
                 .preview_for(&scene)
@@ -323,6 +329,8 @@ impl ArrScheduler {
         }
 
         if self.in_flight.is_some() {
+            #[cfg(feature = "tracy")]
+            let _busy_span = tracy_client::span!("AR::BusyReuse");
             self.perf.busy_reuse_frames = self.perf.busy_reuse_frames.saturating_add(1);
             let paint = preview.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
             return ArrFrameOutput {
@@ -336,6 +344,8 @@ impl ArrScheduler {
         let _ = moving;
 
         // 绘制整帧：更新失败不存在半途回退路径，直接写入唯一目标纹理。
+        #[cfg(feature = "tracy")]
+        let _draw_span = tracy_client::span!("AR::Draw");
         req.renderer.upload_uniforms(*req.uniforms);
         let mut enc =
             req.render_ctx

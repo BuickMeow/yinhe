@@ -130,7 +130,11 @@ pub(crate) fn upload_note_layers(
     ]);
     let mut build = yinhe_wgpu::ArrNoteBuildStats::default();
     let mut build_ms = 0.0;
+    #[cfg(feature = "tracy")]
+    let note_upload_started = std::time::Instant::now();
     let rebuilt = renderer.upload_note_layer(0, notes_key, |out| {
+        #[cfg(feature = "tracy")]
+        let _build_span = tracy_client::span!("AR::NoteBuild");
         if let Some(midi) = data.midi {
             let t = std::time::Instant::now();
             build = yinhe_wgpu::build_arr_notes_culled_in_window_timed(
@@ -153,12 +157,30 @@ pub(crate) fn upload_note_layers(
     } else {
         0
     };
+    #[cfg(feature = "tracy")]
+    let note_upload_call_ms = note_upload_started.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(feature = "tracy")]
+    let ghost_upload_started = std::time::Instant::now();
     renderer.upload_note_layer(1, ghost_key, |out| {
         build_ghost_notes(out, ghost_notes, w, view, track_range, data.track_visible);
     });
+    #[cfg(feature = "tracy")]
+    let ghost_upload_ms = ghost_upload_started.elapsed().as_secs_f64() * 1000.0;
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(feature = "tracy")]
+    {
+        tracy_client::plot!("AR note build wall ms", build_ms);
+        tracy_client::plot!(
+            "AR note upload ms",
+            (note_upload_call_ms - build_ms).max(0.0)
+        );
+        tracy_client::plot!("AR note rebuilt", f64::from(rebuilt));
+        tracy_client::plot!("AR ghost upload ms", ghost_upload_ms);
+        tracy_client::plot!("AR note layer total ms", total_ms);
+    }
     ArNoteLayerPrep {
         rebuilt,
-        total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
+        total_ms,
         build_ms,
         build,
     }

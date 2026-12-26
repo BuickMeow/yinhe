@@ -9,6 +9,20 @@ use yinhe_types::NoteSource;
 
 use crate::vertex::NoteInstance;
 
+/// P0.1 Tracy 诊断：单 key 摘要构建的耗时与遍历规模（仅 tracy 构建启用计时）。
+#[cfg_attr(not(feature = "tracy"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SummaryRangeStats {
+    pub alloc_ns: u64,
+    pub first_ns: u64,
+    pub second_ns: u64,
+    pub flush_ns: u64,
+    pub first_candidates: u64,
+    pub first_visible: u64,
+    pub second_candidates: u64,
+    pub second_visible: u64,
+}
+
 /// 构建单个 key 在 `[tick_start, tick_end]` 查询窗口内的 AR 逐轨摘要。
 ///
 /// 语义与旧 `KeySummary` 的窗口切片一致：
@@ -16,6 +30,7 @@ use crate::vertex::NoteInstance;
 /// - 每组输出 `[min_start, max_end]` 与最大力度；
 /// - 为覆盖跨越视口起点的长音符，块范围从与查询相交的 note 的最小起始块开始；
 /// - 只输出与查询区间相交的段（`end >= tick_start && start <= tick_end`）。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn build_key_track_summary_in_range(
     midi: &dyn NoteSource,
@@ -27,9 +42,34 @@ pub(crate) fn build_key_track_summary_in_range(
     trk_last: usize,
     track_visible: &[bool],
 ) -> Vec<NoteInstance> {
+    build_key_track_summary_in_range_stats(
+        midi,
+        key,
+        tick_start,
+        tick_end,
+        block_ticks,
+        trk_first,
+        trk_last,
+        track_visible,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub(crate) fn build_key_track_summary_in_range_stats(
+    midi: &dyn NoteSource,
+    key: u8,
+    tick_start: u32,
+    tick_end: u32,
+    block_ticks: u32,
+    trk_first: usize,
+    trk_last: usize,
+    track_visible: &[bool],
+) -> (Vec<NoteInstance>, SummaryRangeStats) {
     let block_ticks = block_ticks.max(1);
+    let mut stats = SummaryRangeStats::default();
     if tick_end <= tick_start || trk_last <= trk_first {
-        return Vec::new();
+        return (Vec::new(), stats);
     }
 
     // 与 PR 摘要相同的窗口块边界：先找与查询相交音符所在块，再纳入完整块。
@@ -38,7 +78,13 @@ pub(crate) fn build_key_track_summary_in_range(
     let mut first_block: Option<u32> = None;
     let mut last_block: Option<u32> = None;
     let mut any_visible_note = false;
+    #[cfg(feature = "tracy")]
+    let first_started = std::time::Instant::now();
     for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
+        #[cfg(feature = "tracy")]
+        {
+            stats.first_candidates += 1;
+        }
         let ti = note.track as usize;
         if ti < trk_first || ti >= trk_last {
             continue;
@@ -46,13 +92,21 @@ pub(crate) fn build_key_track_summary_in_range(
         if !track_visible.get(ti).copied().unwrap_or(true) {
             continue;
         }
+        #[cfg(feature = "tracy")]
+        {
+            stats.first_visible += 1;
+        }
         any_visible_note = true;
         let block = note.start_tick / block_ticks;
         first_block.get_or_insert(block);
         last_block = Some(block);
     }
+    #[cfg(feature = "tracy")]
+    {
+        stats.first_ns = first_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    }
     if !any_visible_note {
-        return Vec::new();
+        return (Vec::new(), stats);
     }
     let end_block = tick_end.saturating_sub(1) / block_ticks;
     let lo_block = first_block.unwrap_or(end_block).min(end_block);
@@ -61,18 +115,34 @@ pub(crate) fn build_key_track_summary_in_range(
     let hi_tick = hi_block.saturating_add(1).saturating_mul(block_ticks);
 
     let bucket_count = trk_last - trk_first;
+    #[cfg(feature = "tracy")]
+    let alloc_started = std::time::Instant::now();
     let mut acc: Vec<Option<(u32, u32, u8)>> = vec![None; bucket_count];
     let mut touched: Vec<usize> = Vec::new();
     let mut out = Vec::new();
+    #[cfg(feature = "tracy")]
+    {
+        stats.alloc_ns = alloc_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    }
     let mut current_block: Option<u32> = None;
 
+    #[cfg(feature = "tracy")]
+    let second_started = std::time::Instant::now();
     for note in midi.key_notes_all_start_range(key, lo_tick, hi_tick) {
+        #[cfg(feature = "tracy")]
+        {
+            stats.second_candidates += 1;
+        }
         let ti = note.track as usize;
         if ti < trk_first || ti >= trk_last {
             continue;
         }
         if !track_visible.get(ti).copied().unwrap_or(true) {
             continue;
+        }
+        #[cfg(feature = "tracy")]
+        {
+            stats.second_visible += 1;
         }
         let block = note.start_tick / block_ticks;
         if let Some(cur) = current_block
@@ -86,6 +156,7 @@ pub(crate) fn build_key_track_summary_in_range(
                 &mut acc,
                 &mut touched,
                 &mut out,
+                &mut stats,
             );
         }
         current_block = Some(block);
@@ -111,9 +182,14 @@ pub(crate) fn build_key_track_summary_in_range(
             &mut acc,
             &mut touched,
             &mut out,
+            &mut stats,
         );
     }
-    out
+    #[cfg(feature = "tracy")]
+    {
+        stats.second_ns = second_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    }
+    (out, stats)
 }
 
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
@@ -125,7 +201,10 @@ fn flush_block(
     acc: &mut [Option<(u32, u32, u8)>],
     touched: &mut Vec<usize>,
     out: &mut Vec<NoteInstance>,
+    _stats: &mut SummaryRangeStats,
 ) {
+    #[cfg(feature = "tracy")]
+    let started = std::time::Instant::now();
     touched.sort_unstable();
     for &bi in touched.iter() {
         let Some((start, end, velocity)) = acc[bi].take() else {
@@ -141,6 +220,12 @@ fn flush_block(
         });
     }
     touched.clear();
+    #[cfg(feature = "tracy")]
+    {
+        _stats.flush_ns = _stats
+            .flush_ns
+            .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+    }
 }
 
 #[cfg(test)]

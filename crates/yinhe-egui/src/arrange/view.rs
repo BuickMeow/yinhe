@@ -46,6 +46,8 @@ pub fn show(
     // 音乐区右键菜单动作（调用方 `App` 落地）。
     menu_actions: &mut Vec<context_menu::TimelineMenuAction>,
 ) {
+    #[cfg(feature = "tracy")]
+    let _ar_outer_span = tracy_client::span!("AR::Outer");
     *last_cursor_tick = doc.edit.cursor_tick;
 
     if crate::ui_kit::animation::step_reset_anim(
@@ -136,15 +138,19 @@ pub fn show(
                 .collect()
         };
     let am_progress = layout::am_expand_progress(ui.ctx(), doc.doc_id, &doc.edit.arr_am_expanded);
-    let mut row_layout = build_row_layout(
-        &doc.edit,
-        &doc.data.model,
-        num_tracks,
-        conductor_idx,
-        &track_mixer_lanes,
-        midi_only,
-        Some(&am_progress),
-    );
+    let mut row_layout = {
+        #[cfg(feature = "tracy")]
+        let _ar_layout_span = tracy_client::span!("AR::RowLayout");
+        build_row_layout(
+            &doc.edit,
+            &doc.data.model,
+            num_tracks,
+            conductor_idx,
+            &track_mixer_lanes,
+            midi_only,
+            Some(&am_progress),
+        )
+    };
     // 清理已删除 lane 的残留视图状态（undo 删除 lane 后）
     let lane_exists = |t: u16, target: &yinhe_types::AutomationTarget| {
         if Some(t) == conductor_idx && matches!(target, yinhe_types::AutomationTarget::Tempo) {

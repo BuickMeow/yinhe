@@ -348,6 +348,57 @@ pub struct ArrNoteBuildStats {
     pub emitted: u64,
 }
 
+#[cfg(feature = "tracy")]
+struct ArrBuildTrace {
+    summary_alloc_ns: AtomicU64,
+    summary_first_ns: AtomicU64,
+    summary_second_ns: AtomicU64,
+    summary_flush_ns: AtomicU64,
+    summary_first_candidates: AtomicU64,
+    summary_first_visible: AtomicU64,
+    summary_second_candidates: AtomicU64,
+    summary_second_visible: AtomicU64,
+    merge_push_ns: AtomicU64,
+    merge_finish_ns: AtomicU64,
+}
+
+#[cfg(feature = "tracy")]
+impl ArrBuildTrace {
+    fn new() -> Self {
+        Self {
+            summary_alloc_ns: AtomicU64::new(0),
+            summary_first_ns: AtomicU64::new(0),
+            summary_second_ns: AtomicU64::new(0),
+            summary_flush_ns: AtomicU64::new(0),
+            summary_first_candidates: AtomicU64::new(0),
+            summary_first_visible: AtomicU64::new(0),
+            summary_second_candidates: AtomicU64::new(0),
+            summary_second_visible: AtomicU64::new(0),
+            merge_push_ns: AtomicU64::new(0),
+            merge_finish_ns: AtomicU64::new(0),
+        }
+    }
+
+    fn add_summary(&self, s: super::summary::SummaryRangeStats) {
+        self.summary_alloc_ns
+            .fetch_add(s.alloc_ns, Ordering::Relaxed);
+        self.summary_first_ns
+            .fetch_add(s.first_ns, Ordering::Relaxed);
+        self.summary_second_ns
+            .fetch_add(s.second_ns, Ordering::Relaxed);
+        self.summary_flush_ns
+            .fetch_add(s.flush_ns, Ordering::Relaxed);
+        self.summary_first_candidates
+            .fetch_add(s.first_candidates, Ordering::Relaxed);
+        self.summary_first_visible
+            .fetch_add(s.first_visible, Ordering::Relaxed);
+        self.summary_second_candidates
+            .fetch_add(s.second_candidates, Ordering::Relaxed);
+        self.summary_second_visible
+            .fetch_add(s.second_visible, Ordering::Relaxed);
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn build_notes_culled_in_window(
     out: &mut Vec<NoteInstance>,
@@ -456,6 +507,10 @@ fn build_notes_culled_range(
     let raw_ns = AtomicU64::new(0);
     let summary_segments = AtomicU64::new(0);
     let raw_candidates = AtomicU64::new(0);
+    #[cfg(feature = "tracy")]
+    let trace = ArrBuildTrace::new();
+    #[cfg(feature = "tracy")]
+    let collect_started = Instant::now();
     let key_instances: Vec<Vec<NoteInstance>> = (0u8..=yinhe_types::MAX_KEY)
         .into_par_iter()
         .filter_map(|key| {
@@ -474,19 +529,26 @@ fn build_notes_culled_range(
                     // AR 每轨独立行，必须按 (track, block) 聚合；只构建当前可见
                     // tick 窗口涉及的块，保留区域音符窗口查询能力。
                     let started = Instant::now();
-                    let segments = super::summary::build_key_track_summary_in_range(
-                        midi,
-                        key,
-                        tick_start,
-                        tick_end,
-                        block_ticks,
-                        trk_first,
-                        trk_last,
-                        track_visible,
-                    );
+                    let (segments, summary_stats) =
+                        super::summary::build_key_track_summary_in_range_stats(
+                            midi,
+                            key,
+                            tick_start,
+                            tick_end,
+                            block_ticks,
+                            trk_first,
+                            trk_last,
+                            track_visible,
+                        );
+                    #[cfg(feature = "tracy")]
+                    trace.add_summary(summary_stats);
+                    #[cfg(not(feature = "tracy"))]
+                    let _ = summary_stats;
                     let ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     summary_ns.fetch_add(ns, Ordering::Relaxed);
                     summary_segments.fetch_add(segments.len() as u64, Ordering::Relaxed);
+                    #[cfg(feature = "tracy")]
+                    let push_started = Instant::now();
                     push_summary_segments(
                         &mut local,
                         &mut merges,
@@ -495,7 +557,19 @@ fn build_notes_culled_range(
                         trk_last,
                         track_visible,
                     );
+                    #[cfg(feature = "tracy")]
+                    trace.merge_push_ns.fetch_add(
+                        push_started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                        Ordering::Relaxed,
+                    );
+                    #[cfg(feature = "tracy")]
+                    let finish_started = Instant::now();
                     merges.finish(&mut local);
+                    #[cfg(feature = "tracy")]
+                    trace.merge_finish_ns.fetch_add(
+                        finish_started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                        Ordering::Relaxed,
+                    );
                 } else {
                     let started = Instant::now();
                     let mut candidates = 0u64;
@@ -536,8 +610,41 @@ fn build_notes_culled_range(
         })
         .collect();
 
+    #[cfg(feature = "tracy")]
+    let collect_wall_ms = collect_started.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(feature = "tracy")]
+    let flatten_started = Instant::now();
     let emitted = key_instances.iter().map(|v| v.len() as u64).sum();
     out.extend(key_instances.into_iter().flatten());
+    #[cfg(feature = "tracy")]
+    {
+        let flatten_wall_ms = flatten_started.elapsed().as_secs_f64() * 1000.0;
+        let ns_ms = |v: &AtomicU64| v.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+        tracy_client::plot!("AR collect wall ms", collect_wall_ms);
+        tracy_client::plot!("AR flatten wall ms", flatten_wall_ms);
+        tracy_client::plot!("AR summary alloc cpu ms", ns_ms(&trace.summary_alloc_ns));
+        tracy_client::plot!("AR summary first cpu ms", ns_ms(&trace.summary_first_ns));
+        tracy_client::plot!("AR summary second cpu ms", ns_ms(&trace.summary_second_ns));
+        tracy_client::plot!("AR summary flush cpu ms", ns_ms(&trace.summary_flush_ns));
+        tracy_client::plot!("AR merge push cpu ms", ns_ms(&trace.merge_push_ns));
+        tracy_client::plot!("AR merge finish cpu ms", ns_ms(&trace.merge_finish_ns));
+        tracy_client::plot!(
+            "AR summary first notes",
+            trace.summary_first_candidates.load(Ordering::Relaxed) as f64
+        );
+        tracy_client::plot!(
+            "AR summary first visible",
+            trace.summary_first_visible.load(Ordering::Relaxed) as f64
+        );
+        tracy_client::plot!(
+            "AR summary second notes",
+            trace.summary_second_candidates.load(Ordering::Relaxed) as f64
+        );
+        tracy_client::plot!(
+            "AR summary second visible",
+            trace.summary_second_visible.load(Ordering::Relaxed) as f64
+        );
+    }
     ArrNoteBuildStats {
         summary_ms: summary_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0,
         raw_ms: raw_ns.load(Ordering::Relaxed) as f64 / 1_000_000.0,
