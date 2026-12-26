@@ -16,9 +16,13 @@
 // all chunks first, then list B — so every selected-track note lands on top of
 // every unselected note (global z priority), not just within a chunk.
 //
-// Within each group, the workgroup prefix sum (Hillis-Steele scan) keeps the
-// input order (= all_notes order = tick order), so overlapping notes are stable
-// across frames — no flickering, no atomics, no scheduling dependence.
+// Within each group, the workgroup prefix sum (Hillis-Steele scan) writes
+// visible indices and chunk draw args in reverse input order (= descending
+// tick order), so the topmost (last drawn in the old forward order) note is
+// submitted first. Together with the monotonic depth encoding in shader.wgsl
+// this lets early-Z / TBDR hidden-surface removal discard occluded fragments
+// while the final pixels stay identical to forward overdraw; within a frame
+// there is still no atomics or scheduling dependence.
 //
 // The vertex stage reads back the full NoteInstance from `all_instances`
 // (bound via the same per-key bind group, @group(1) in shader.wgsl) using
@@ -291,17 +295,19 @@ fn main(
     let n0 = wg_prefix[255u];
     let n1 = wg_sel[255u];
     let candidate_chunks = dispatch_info.candidate_chunks;
+    let draw_slot = candidate_chunks - 1u - out_chunk;
     if local_id.x == 0u {
-        draw_args[out_chunk] = DrawIndexedIndirectArgs(6u, n0, 0u, 0i, out_chunk * 256u);
-        draw_args[out_chunk + candidate_chunks] =
+        draw_args[draw_slot] = DrawIndexedIndirectArgs(6u, n0, 0u, 0i, out_chunk * 256u);
+        draw_args[draw_slot + candidate_chunks] =
             DrawIndexedIndirectArgs(6u, n1, 0u, 0i, out_chunk * 256u + n0);
     }
     if visible == 1u {
         var dst: u32;
         if selected == 1u {
-            dst = out_chunk * 256u + n0 + wg_sel[local_id.x] - 1u;
+            // 槽位内按输入索引降序排列：先画最上层（原顺序最后绘制）的音符。
+            dst = out_chunk * 256u + n0 + (n1 - wg_sel[local_id.x]);
         } else {
-            dst = out_chunk * 256u + wg_prefix[local_id.x] - 1u;
+            dst = out_chunk * 256u + (n0 - wg_prefix[local_id.x]);
         }
         visible_indices[dst] = index;
     }
@@ -543,17 +549,18 @@ fn main_compact(
 
     let n0 = wg_prefix[255u];
     let n1 = wg_sel[255u];
+    let draw_slot = candidate_chunks - 1u - out_chunk;
     if local_id.x == 0u {
-        draw_args[out_chunk] = DrawIndexedIndirectArgs(6u, n0, 0u, 0i, out_chunk * 256u);
-        draw_args[out_chunk + candidate_chunks] =
+        draw_args[draw_slot] = DrawIndexedIndirectArgs(6u, n0, 0u, 0i, out_chunk * 256u);
+        draw_args[draw_slot + candidate_chunks] =
             DrawIndexedIndirectArgs(6u, n1, 0u, 0i, out_chunk * 256u + n0);
     }
     if visible {
         var dst: u32;
         if selected {
-            dst = out_chunk * 256u + n0 + wg_sel[local_id.x] - 1u;
+            dst = out_chunk * 256u + n0 + (n1 - wg_sel[local_id.x]);
         } else {
-            dst = out_chunk * 256u + wg_prefix[local_id.x] - 1u;
+            dst = out_chunk * 256u + (n0 - wg_prefix[local_id.x]);
         }
         visible_indices[dst] = index;
     }

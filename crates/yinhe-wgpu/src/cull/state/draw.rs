@@ -96,9 +96,6 @@ impl CullState {
             };
             pass.set_bind_group(1, bg, &[]);
             pass.set_vertex_buffer(0, vis_buf.slice(vis_offset..vis_offset + vis_size));
-            pass.multi_draw_indexed_indirect(args_buf, args_offset, chunk_count);
-            commands += 1;
-            entries += chunk_count;
             if selected_nonempty {
                 pass.multi_draw_indexed_indirect(
                     args_buf,
@@ -108,6 +105,9 @@ impl CullState {
                 commands += 1;
                 entries += chunk_count;
             }
+            pass.multi_draw_indexed_indirect(args_buf, args_offset, chunk_count);
+            commands += 1;
+            entries += chunk_count;
         }
         (commands, entries)
     }
@@ -157,9 +157,6 @@ impl CullState {
             };
             pass.set_bind_group(1, bg, &[]);
             pass.set_vertex_buffer(0, vis_buf.slice(vis_offset..vis_offset + vis_size));
-            pass.multi_draw_indexed_indirect(args_buf, args_offset, chunk_count);
-            commands += 1;
-            entries += chunk_count;
             if selected_nonempty {
                 pass.multi_draw_indexed_indirect(
                     args_buf,
@@ -169,6 +166,9 @@ impl CullState {
                 commands += 1;
                 entries += chunk_count;
             }
+            pass.multi_draw_indexed_indirect(args_buf, args_offset, chunk_count);
+            commands += 1;
+            entries += chunk_count;
         }
         (commands, entries)
     }

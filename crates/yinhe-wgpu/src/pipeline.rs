@@ -6,6 +6,39 @@ use crate::vertex::{
     CurveInstance, DrawInstance, NoteInstance, SelectionUniform, Uniforms, VelocityBarInstance,
 };
 
+/// 参考（PR 离屏）渲染通道统一深度格式。
+pub(crate) const PR_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+fn depth_always() -> Option<DepthStencilState> {
+    Some(DepthStencilState {
+        format: PR_DEPTH_FORMAT,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(CompareFunction::Always),
+        stencil: StencilState::default(),
+        bias: DepthBiasState::default(),
+    })
+}
+
+fn depth_less_equal_write() -> Option<DepthStencilState> {
+    Some(DepthStencilState {
+        format: PR_DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(CompareFunction::LessEqual),
+        stencil: StencilState::default(),
+        bias: DepthBiasState::default(),
+    })
+}
+
+fn depth_clear_write() -> Option<DepthStencilState> {
+    Some(DepthStencilState {
+        format: PR_DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(CompareFunction::Always),
+        stencil: StencilState::default(),
+        bias: DepthBiasState::default(),
+    })
+}
+
 /// Owns the render pipelines and their shared uniform buffers / bind group.
 ///
 /// Five pipelines share the uniform buffer, track-colors buffer, selection
@@ -401,7 +434,7 @@ impl RenderPipelineState {
                 topology: PrimitiveTopology::TriangleList,
                 ..PrimitiveState::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth_always(),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -437,7 +470,7 @@ impl RenderPipelineState {
                 topology: PrimitiveTopology::TriangleList,
                 ..PrimitiveState::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth_less_equal_write(),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -474,7 +507,7 @@ impl RenderPipelineState {
                 topology: PrimitiveTopology::TriangleList,
                 ..PrimitiveState::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth_always(),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -507,7 +540,7 @@ impl RenderPipelineState {
                 topology: PrimitiveTopology::TriangleList,
                 ..PrimitiveState::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth_clear_write(),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -574,7 +607,7 @@ impl RenderPipelineState {
                 topology: PrimitiveTopology::TriangleList,
                 ..PrimitiveState::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth_always(),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -628,7 +661,7 @@ impl RenderPipelineState {
                 topology: PrimitiveTopology::TriangleList,
                 ..PrimitiveState::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth_always(),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -667,7 +700,7 @@ impl RenderPipelineState {
                 topology: PrimitiveTopology::TriangleList,
                 ..PrimitiveState::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth_always(),
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,

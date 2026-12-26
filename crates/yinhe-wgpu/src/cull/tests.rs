@@ -437,11 +437,14 @@ fn check_track_partition(selected: u16) {
     let args: Vec<u32> = bytemuck::cast_slice(&read(args_buf, args_offset, 40)).to_vec();
 
     let split = u32::from(selected) * 10;
+    // 组间仍是「未选中槽位在前、选中槽位在后」；组内槽位按输入索引降序，
+    // 让 draw 先提交原顺序最后绘制（最上层）的音符供早期深度剔除。
     let expected: Vec<_> = (0..20)
         .filter(|i| i / 10 != u32::from(selected))
-        .chain(split..split + 10)
+        .rev()
+        .chain((split..split + 10).rev())
         .collect();
-    assert_eq!(vis, expected, "未选中在前，选中在后，组内保持输入序");
+    assert_eq!(vis, expected, "未选中在前，选中在后，组内按输入序倒排");
     // args A（未选中）：instance_count=10, first_instance=0。
     assert_eq!((args[1], args[4]), (10, 0), "未选中组 args");
     // args B（选中）：instance_count=10, first_instance=n0=10。

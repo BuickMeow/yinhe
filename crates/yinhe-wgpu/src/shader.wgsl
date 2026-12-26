@@ -371,6 +371,7 @@ var<storage, read> all_instances: array<NoteData>;
 // - 1 纵向瀑布流：时间轴沿 Y（tick 0 在顶部，向下增长），音高沿 X（key 0 在左）。
 fn note_geometry(
     vertex_index: u32,
+    order_index: u32,
     start_tick: u32,
     end_tick: u32,
     packed: u32,
@@ -513,7 +514,16 @@ fn note_geometry(
         ndc_x = (pixel_pos.x / u.width) * 2.0 - 1.0;
         ndc_y = 1.0 - (pixel_pos.y / u.height) * 2.0;
     }
-    out.clip_position = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
+    // 不透明音符按绘制顺序编码深度：同组内 order_index 越大越靠近相机，
+    // 选中组整体比未选中组更靠近。直接递减正浮点数位模式，得到严格单调
+    // 且互不重叠的两段（未选中 [0x37800001, 0x3F800000]，选中
+    // [0x2F800001, 0x37800000]），不依赖 f32 在 1.0 附近的有限步长。
+    // 配合 LessEqual，即使极端数量触到截断上限也仍是后绘制覆盖先绘制。
+    // 关闭 discard 后 GPU（尤其 Apple TBDR HSR/早期深度）可跳过被完全
+    // 覆盖的片元，消除小 ppu 下最小 2px 宽度造成的大量重复填充。
+    let order = min(order_index, 0x07FFFFFEu) + 1u;
+    let depth_bits = select(0x3F800000u, 0x37800000u, selected) - order;
+    out.clip_position = vec4<f32>(ndc_x, ndc_y, bitcast<f32>(depth_bits), 1.0);
 
     // Color: from track_colors storage buffer
     var base_color: vec4<f32>;
@@ -610,7 +620,13 @@ fn vs_main_note(
     @location(0) idx: u32,
 ) -> VertexOutput {
     let inst = all_instances[idx];
-    return note_geometry(vertex_index, inst.start_tick, inst.end_tick, inst.packed);
+    return note_geometry(
+        vertex_index,
+        idx,
+        inst.start_tick,
+        inst.end_tick,
+        inst.packed,
+    );
 }
 
 // CPU-built note layers（ghost / legacy CPU 渲染路径）：12B 实例数据直接从
@@ -620,7 +636,7 @@ fn vs_main_note_direct(
     @builtin(vertex_index) vertex_index: u32,
     instance: NoteInstance,
 ) -> VertexOutput {
-    return note_geometry(vertex_index, instance.data.x, instance.data.y, instance.data.z);
+    return note_geometry(vertex_index, 0u, instance.data.x, instance.data.y, instance.data.z);
 }
 
 // ── Velocity marker pipeline vertex shader ────────────────────────────────
@@ -776,8 +792,10 @@ fn composite_border_fill(
     fill_color: vec3<f32>,
 ) -> vec4<f32> {
     let total_a = fill_a + unfilled_a + border_a;
+    // 不透明音符片元都在四边形内部，这里的零覆盖率分支不可达；不用
+    // discard 以保留 GPU 对 Depth Compare=Less 的早期深度测试。
     if total_a <= 0.0 {
-        discard;
+        return vec4<f32>(0.0);
     }
     let rgb = (
         fill_color * fill_a + unfilled_color * unfilled_a + border_color * border_a
@@ -1115,7 +1133,8 @@ fn vs_clear(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
         vec2<f32>( 1.0, -1.0),
         vec2<f32>( 1.0,  1.0),
     );
-    return vec4<f32>(pos[vi], 0.0, 1.0);
+    // 局部矩形清屏同时写深度=1（最远），让该矩形内音符重新按深度排序。
+    return vec4<f32>(pos[vi], 1.0, 1.0);
 }
 
 @fragment

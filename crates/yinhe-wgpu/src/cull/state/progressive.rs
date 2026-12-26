@@ -368,17 +368,17 @@ impl CullState {
             };
             pass.set_bind_group(1, all_bg, &[]);
             pass.set_vertex_buffer(0, vis_buf.slice(vis_offset..vis_offset + vis_size));
-            if draw_unselected {
-                pass.multi_draw_indexed_indirect(args_buf, args_offset, chunks);
-                commands += 1;
-                entries += chunks;
-            }
             if draw_selected {
                 pass.multi_draw_indexed_indirect(
                     args_buf,
                     args_offset + u64::from(chunks) * 20,
                     chunks,
                 );
+                commands += 1;
+                entries += chunks;
+            }
+            if draw_unselected {
+                pass.multi_draw_indexed_indirect(args_buf, args_offset, chunks);
                 commands += 1;
                 entries += chunks;
             }

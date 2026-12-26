@@ -26,7 +26,7 @@ use crate::gpu_timer::{
 };
 use crate::layer::{AnyLayer, LayerKind};
 use crate::pipeline::RenderPipelineState;
-use crate::resource::TrackedBuffer;
+use crate::resource::{TrackedBuffer, TrackedTexture};
 use crate::vertex::{
     CurveInstance, DrawInstance, NoteInstance, SelectionUniform, Uniforms, VelocityBarInstance,
 };
@@ -150,6 +150,11 @@ pub struct InstanceRenderer {
     last_submit_gpu_timed: bool,
     /// 单提交多任务局部批次的 command staging（复用扩容，不承载画布图像）。
     progressive_staging: Option<TrackedBuffer>,
+    /// PR 离屏目标配套深度缓冲：不透明音符按绘制顺序写深度，GPU 早期深度
+    /// 测试剔除被后续音符完全覆盖的片元，消除小 ppu 下的大量重叠填充。
+    depth_texture: Option<TrackedTexture>,
+    depth_view: Option<TextureView>,
+    depth_size: (u32, u32),
 }
 
 /// Generates a typed `upload_*_layer` method for one layer variant.
@@ -276,8 +281,43 @@ impl InstanceRenderer {
                 last_draw_entries: 0,
                 last_submit_gpu_timed: false,
                 progressive_staging: None,
+                depth_texture: None,
+                depth_view: None,
+                depth_size: (0, 0),
             }
         })
+    }
+
+    fn ensure_depth(&mut self, width: u32, height: u32) -> TextureView {
+        let width = width.max(1);
+        let height = height.max(1);
+        if self.depth_size != (width, height) || self.depth_view.is_none() {
+            let texture = TrackedTexture::new(
+                &self.device,
+                &TextureDescriptor {
+                    label: Some("pianoroll_depth"),
+                    size: Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Depth32Float,
+                    usage: TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                },
+            );
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            self.depth_texture = Some(texture);
+            self.depth_view = Some(view);
+            self.depth_size = (width, height);
+        }
+        self.depth_view
+            .as_ref()
+            .expect("depth view initialized")
+            .clone()
     }
 
     fn queue_submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(&mut self, cmds: I) {
@@ -1010,12 +1050,14 @@ impl InstanceRenderer {
             return;
         }
         // 空块：仅清屏（无 draw call）。
+        let depth = self.ensure_depth(width, height);
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
         let pass = crate::util::begin_pianoroll_pass_clear(
             &mut enc,
             target,
+            Some(&depth),
             &self.render.pipeline,
             &self.render.bind_group,
             width,
@@ -1037,12 +1079,14 @@ impl InstanceRenderer {
     ) {
         let base = self.cached_uniforms.unwrap_or_default();
         self.scaled_viewport_uniforms(&base, width, height);
+        let depth = self.ensure_depth(width, height);
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
         let mut pass = crate::util::begin_pianoroll_pass_clear(
             &mut enc,
             target,
+            Some(&depth),
             &self.render.pipeline,
             &self.render.bind_group,
             width,
@@ -1101,7 +1145,7 @@ impl InstanceRenderer {
     ///
     /// Z-order: decor (bg + grid) → velocity bars → curve (automation) → notes
     fn draw_legacy(
-        &self,
+        &mut self,
         encoder: &mut CommandEncoder,
         target: &TextureView,
         width: u32,
@@ -1113,9 +1157,11 @@ impl InstanceRenderer {
             beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
             end_of_pass_write_index: None,
         });
+        let depth = self.ensure_depth(width, height);
         let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             encoder,
             target,
+            Some(&depth),
             &self.render.pipeline,
             &self.render.bind_group,
             width,
@@ -1186,6 +1232,7 @@ impl InstanceRenderer {
         if width == 0 || height == 0 {
             return;
         }
+        let depth = self.ensure_depth(width, height);
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
@@ -1193,6 +1240,7 @@ impl InstanceRenderer {
             let mut pass = crate::util::begin_pianoroll_pass_clear(
                 &mut enc,
                 target,
+                Some(&depth),
                 &self.render.pipeline,
                 &self.render.bind_group,
                 width,
@@ -1253,9 +1301,11 @@ impl InstanceRenderer {
             beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
             end_of_pass_write_index: None,
         });
+        let depth = self.ensure_depth(width, height);
         let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             &mut enc,
             target,
+            Some(&depth),
             &self.render.pipeline,
             &self.render.bind_group,
             width,
@@ -1591,6 +1641,7 @@ impl InstanceRenderer {
         }
         let mut calls = 0u32;
         let mut entries = 0u32;
+        let depth = self.ensure_depth(width, height);
         if clear_target || has_work {
             let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
                 query_set: qs,
@@ -1600,6 +1651,7 @@ impl InstanceRenderer {
             let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                 &mut enc,
                 target,
+                Some(&depth),
                 &self.render.pipeline,
                 &self.render.bind_group,
                 width,
@@ -1635,6 +1687,7 @@ impl InstanceRenderer {
             let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                 &mut enc,
                 target,
+                Some(&depth),
                 &self.render.pipeline,
                 &self.render.bind_group,
                 width,
@@ -1755,9 +1808,11 @@ impl InstanceRenderer {
             beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
             end_of_pass_write_index: None,
         });
+        let depth = self.ensure_depth(viewport.0, viewport.1);
         let mut pass = crate::util::begin_pianoroll_pass_rect_load_ts(
             &mut enc,
             target,
+            Some(&depth),
             &self.render.clear_pipeline,
             &self.render.bind_group,
             viewport,
@@ -1933,6 +1988,7 @@ impl InstanceRenderer {
         let mut entries = 0u32;
         let mut uniform_offset = 0u64;
         let mut args_offset = active.len() as u64 * uniform_stride;
+        let depth = self.ensure_depth(viewport.0, viewport.1);
         for &index in &active {
             let b = &batches[index];
             let scaled = Self::scaled_uniforms(&b.uniforms, viewport.0, viewport.1);
@@ -1972,6 +2028,7 @@ impl InstanceRenderer {
             let mut pass = crate::util::begin_pianoroll_pass_rect_load_ts(
                 &mut enc,
                 target,
+                Some(&depth),
                 &self.render.clear_pipeline,
                 &self.render.bind_group,
                 viewport,
@@ -2072,6 +2129,7 @@ impl InstanceRenderer {
         let (key_lo, key_hi) = self.visible_key_range();
         let base = self.cached_uniforms.unwrap_or_default();
         let uniforms = self.scaled_viewport_uniforms(&base, width, height);
+        let depth = self.ensure_depth(width, height);
         // 桌面间接绘制（零回读）vs Adreno 回读分支
         if self.cull.use_indirect() {
             // ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时改走 LOD 摘要层：cull 与
@@ -2115,6 +2173,7 @@ impl InstanceRenderer {
                 let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                     &mut enc,
                     target,
+                    Some(&depth),
                     &self.render.pipeline,
                     &self.render.bind_group,
                     width,
@@ -2184,6 +2243,7 @@ impl InstanceRenderer {
             let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
                 &mut enc,
                 target,
+                Some(&depth),
                 &self.render.pipeline,
                 &self.render.bind_group,
                 width,
@@ -2262,6 +2322,7 @@ impl InstanceRenderer {
         let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             &mut enc2,
             target,
+            Some(&depth),
             &self.render.pipeline,
             &self.render.bind_group,
             width,

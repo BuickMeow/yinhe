@@ -3,6 +3,24 @@ use wgpu::*;
 use crate::resource::TrackedBuffer;
 use crate::vertex::Uniforms;
 
+fn depth_attachment<'a>(
+    depth: Option<&'a TextureView>,
+    clear: bool,
+) -> Option<RenderPassDepthStencilAttachment<'a>> {
+    depth.map(|view| RenderPassDepthStencilAttachment {
+        view,
+        depth_ops: Some(Operations {
+            load: if clear {
+                LoadOp::Clear(1.0)
+            } else {
+                LoadOp::Load
+            },
+            store: StoreOp::Store,
+        }),
+        stencil_ops: None,
+    })
+}
+
 // Re-export hash utilities from yinhe-types for backward compatibility.
 pub use yinhe_types::{hash_bools, hash_f32s, hash_f64s, hash_time_sigs};
 
@@ -52,20 +70,25 @@ pub(super) fn write_uniforms_if_changed(
 pub(super) fn begin_pianoroll_pass<'a>(
     encoder: &'a mut CommandEncoder,
     target: &'a TextureView,
+    depth: Option<&'a TextureView>,
     pipeline: &'a RenderPipeline,
     bind_group: &'a BindGroup,
     width: u32,
     height: u32,
 ) -> RenderPass<'a> {
-    begin_pianoroll_pass_clear(encoder, target, pipeline, bind_group, width, height, true)
+    begin_pianoroll_pass_clear(
+        encoder, target, depth, pipeline, bind_group, width, height, true,
+    )
 }
 
 /// Same pass, optionally loading the existing target content instead of
 /// clearing it (bench/prototype overlay passes draw several block-local cull
 /// states into one target).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn begin_pianoroll_pass_clear<'a>(
     encoder: &'a mut CommandEncoder,
     target: &'a TextureView,
+    depth: Option<&'a TextureView>,
     pipeline: &'a RenderPipeline,
     bind_group: &'a BindGroup,
     width: u32,
@@ -73,7 +96,7 @@ pub(super) fn begin_pianoroll_pass_clear<'a>(
     clear: bool,
 ) -> RenderPass<'a> {
     begin_pianoroll_pass_clear_ts(
-        encoder, target, pipeline, bind_group, width, height, clear, None,
+        encoder, target, depth, pipeline, bind_group, width, height, clear, None,
     )
 }
 
@@ -82,6 +105,7 @@ pub(super) fn begin_pianoroll_pass_clear<'a>(
 pub(super) fn begin_pianoroll_pass_rect_load_ts<'a>(
     encoder: &'a mut CommandEncoder,
     target: &'a TextureView,
+    depth: Option<&'a TextureView>,
     pipeline: &'a RenderPipeline,
     bind_group: &'a BindGroup,
     viewport: (u32, u32),
@@ -100,7 +124,7 @@ pub(super) fn begin_pianoroll_pass_rect_load_ts<'a>(
                 store: StoreOp::Store,
             },
         })],
-        depth_stencil_attachment: None,
+        depth_stencil_attachment: depth_attachment(depth, false),
         timestamp_writes,
         ..Default::default()
     });
@@ -116,6 +140,7 @@ pub(super) fn begin_pianoroll_pass_rect_load_ts<'a>(
 pub(super) fn begin_pianoroll_pass_clear_ts<'a>(
     encoder: &'a mut CommandEncoder,
     target: &'a TextureView,
+    depth: Option<&'a TextureView>,
     pipeline: &'a RenderPipeline,
     bind_group: &'a BindGroup,
     width: u32,
@@ -144,7 +169,7 @@ pub(super) fn begin_pianoroll_pass_clear_ts<'a>(
                 store: StoreOp::Store,
             },
         })],
-        depth_stencil_attachment: None,
+        depth_stencil_attachment: depth_attachment(depth, clear),
         timestamp_writes,
         ..Default::default()
     });

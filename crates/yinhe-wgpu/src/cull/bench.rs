@@ -202,6 +202,21 @@ fn bench_args_scaling(
         .expect("key0 visible workspace slice");
     let bg = renderer.cull.raw().all_bind_group(0).expect("key0 bg");
 
+    let depth = device.create_texture(&TextureDescriptor {
+        label: Some("bench_depth"),
+        size: Extent3d {
+            width: pw.max(1),
+            height: ph.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: crate::pipeline::PR_DEPTH_FORMAT,
+        usage: TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth_view = depth.create_view(&TextureViewDescriptor::default());
     println!("\nargs 数量 → CPU 提交成本（multi_draw，instance_count=0）");
     for &n in &[390_625u32, 24_414, 12_207, 3_052, 765, 128] {
         let mut min_cpu = f64::MAX;
@@ -212,6 +227,7 @@ fn bench_args_scaling(
                 let mut pass = crate::util::begin_pianoroll_pass(
                     &mut enc,
                     target_view,
+                    Some(&depth_view),
                     &rs.pipeline,
                     &rs.bind_group,
                     pw,
