@@ -31,6 +31,8 @@ impl ProgressiveState {
 
     /// UI 帧入口：更新最新请求参数，GPU 空闲时同步推进一批，返回本帧显示计划。
     pub(crate) fn frame(&mut self, req: FrameRequest<'_>) -> FrameOutput {
+        #[cfg(feature = "tracy")]
+        let _pr_frame_span = tracy_client::span!("PR::Frame");
         let now = Instant::now();
         let frame_gap = self
             .last_frame_start
@@ -168,6 +170,8 @@ impl ProgressiveState {
             {
                 return false;
             }
+            #[cfg(feature = "tracy")]
+            let _visible_work_span = tracy_client::span!("PR::VisibleWork");
             let work = renderer.progressive_visible_work(
                 yinhe_wgpu::ProgressiveLayer::Summary(level),
                 &ctx.uniforms,
@@ -192,6 +196,8 @@ impl ProgressiveState {
         {
             return false;
         }
+        #[cfg(feature = "tracy")]
+        let _visible_work_span = tracy_client::span!("PR::VisibleWork");
         let raw_work =
             renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms);
         if self.full_render_fits(raw_work.total_chunks) {

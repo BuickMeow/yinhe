@@ -471,6 +471,8 @@ pub fn show(
         .flatten();
     let mut t_prepare_end = None;
     let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
+    #[cfg(feature = "tracy")]
+    let _prepare_span = tracy_client::span!("PR::Prepare");
     let prepared = gpu::upload_and_prepare(
         pianoroll,
         note_cache,

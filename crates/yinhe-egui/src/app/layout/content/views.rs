@@ -657,10 +657,16 @@ impl App {
                     None => project_key,
                 };
                 let pr_render = std::sync::Arc::clone(&self.gpu.pr_render);
+                #[cfg(feature = "tracy")]
+                let pr_wait_lock_span = tracy_client::span!("PR::WaitLock");
                 let mut pr_guard = match pr_render.lock() {
                     Ok(g) => g,
                     Err(poisoned) => poisoned.into_inner(),
                 };
+                #[cfg(feature = "tracy")]
+                drop(pr_wait_lock_span);
+                #[cfg(feature = "tracy")]
+                let pr_hold_lock_span = tracy_client::span!("PR::HoldLock");
                 let pr = &mut *pr_guard;
                 event = piano_view::show(
                     ui,
@@ -729,6 +735,8 @@ impl App {
                     }),
                 );
                 drop(pr_guard);
+                #[cfg(feature = "tracy")]
+                drop(pr_hold_lock_span);
                 // 后台推进器在 GPU 完成提交后、下一 UI 帧前继续利用剩余时间片。
                 self.gpu.pr_pump.notify();
                 if let Some(t0) = _piano_total_start {

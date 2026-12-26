@@ -13,6 +13,8 @@ impl ProgressiveState {
         force_summary: bool,
         level: usize,
     ) -> bool {
+        #[cfg(feature = "tracy")]
+        let _draw_full_span = tracy_client::span!("PR::DrawFull");
         let (width, height) = ctx.actual;
         self.horizontal = None;
         let ok = if force_summary {
@@ -138,6 +140,8 @@ impl ProgressiveState {
         clear_target: bool,
         budget: u64,
     ) -> bool {
+        #[cfg(feature = "tracy")]
+        let _draw_detail_span = tracy_client::span!("PR::DrawDetail");
         let (width, height) = ctx.actual;
         let Some(mut detail) = self.detail.take() else {
             return false;

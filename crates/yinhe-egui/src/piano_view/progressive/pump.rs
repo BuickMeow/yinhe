@@ -108,12 +108,20 @@ fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, ctx: egui
         };
         loop {
             let (submitted, wait) = {
+                #[cfg(feature = "tracy")]
+                let wait_lock_span = tracy_client::span!("Pump::WaitLock");
                 let mut pr = lock_pr(&pr_arc);
+                #[cfg(feature = "tracy")]
+                drop(wait_lock_span);
                 let PrRender {
                     renderer,
                     progressive,
                 } = &mut *pr;
+                #[cfg(feature = "tracy")]
+                let pump_work_span = tracy_client::span!("Pump::Work");
                 let submitted = progressive.pump_worker(renderer, Instant::now());
+                #[cfg(feature = "tracy")]
+                drop(pump_work_span);
                 let wait = if progressive.has_in_flight() {
                     progressive.submission_wait()
                 } else {
@@ -128,6 +136,8 @@ fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, ctx: egui
                 break;
             };
             // 只等待本次提交完成；不持有 PrRender 锁，UI 帧可随时抢占。
+            #[cfg(feature = "tracy")]
+            let _pump_poll_span = tracy_client::span!("Pump::Poll");
             let deadline = Instant::now() + Duration::from_millis(34);
             while !done.load(Ordering::Acquire) {
                 let _ = device.poll(wgpu::PollType::Poll);

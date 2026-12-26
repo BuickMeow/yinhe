@@ -740,6 +740,8 @@ impl ProgressiveState {
         if tasks.is_empty() {
             return true;
         }
+        #[cfg(feature = "tracy")]
+        let _draw_rects_span = tracy_client::span!("PR::DrawRects");
         let ok =
             renderer.render_progressive_rect_batches(&ctx.target, ctx.actual, &ctx.uniforms, tasks);
         if !ok {
@@ -761,6 +763,8 @@ impl ProgressiveState {
         budget: u64,
         capped: bool,
     ) -> Option<bool> {
+        #[cfg(feature = "tracy")]
+        let _plan_horizontal_span = tracy_client::span!("PR::PlanHorizontal");
         let canvas = self.horizontal.as_ref()?.clone();
         if canvas.data_sig != ctx.data_sig
             || canvas.content_sig != ctx.content_sig

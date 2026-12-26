@@ -21,6 +21,8 @@ where
     fn on_close(&self, id: Id, ctx: Context<'_, S>) {
         if ctx.span(&id).is_some_and(|span| span.name() == "present") {
             yinhe_memtrace::perf_probe::record_present();
+            #[cfg(feature = "tracy")]
+            tracy_client::frame_mark();
         }
     }
 }

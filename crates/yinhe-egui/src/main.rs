@@ -99,6 +99,8 @@ fn main() {
         }
     }
     perf_present::init(env_filter);
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
     let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]);
 
     // macOS: with_transparent + fullsize_content_view avoids a white flash and

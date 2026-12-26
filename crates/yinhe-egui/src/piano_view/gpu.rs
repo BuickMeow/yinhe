@@ -165,6 +165,8 @@ pub(crate) fn upload_and_prepare(
 
     // ── Upload all notes to GPU cull buffer ──
     if use_gpu_cull {
+        #[cfg(feature = "tracy")]
+        let _upload_span = tracy_client::span!("PR::Upload");
         gpu_upload::upload(gpu_upload::GpuUploadState {
             pianoroll,
             midi,
