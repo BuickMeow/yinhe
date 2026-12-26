@@ -331,19 +331,9 @@ impl ArrScheduler {
             };
         }
 
-        let fits = match self.last_gpu_ms {
-            Some(ms) => ms <= req.paint_budget.available_ms(CanvasKind::Ar),
-            None => true,
-        };
-        let old_complete_and_covers = self.front.is_some()
-            && preview.is_some_and(|p| p.has_valid_overlap() && p.covers_current_center());
-        if !req.force_redraw && !fits && moving && old_complete_and_covers {
-            self.perf.deferred_frames = self.perf.deferred_frames.saturating_add(1);
-            return ArrFrameOutput {
-                paint: preview.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank),
-                repaint: true,
-            };
-        }
+        // 重投影只负责显示：GPU 空闲且有待更新内容时必须立即推进绘制，
+        // 不能因历史耗时估算或旧纹理仍可显示而主动跳过工作。
+        let _ = moving;
 
         // 绘制整帧：更新失败不存在半途回退路径，直接写入唯一目标纹理。
         req.renderer.upload_uniforms(*req.uniforms);
@@ -520,11 +510,12 @@ mod tests {
         renderer.upload_row_heights(&[40.0]);
         renderer.ensure_layers(1);
         renderer.upload_note_layer(0, 1, |out| {
-            for i in 0..120u32 {
-                let start = i * 3;
+            // 稀疏短音符：平移后像素图案必须变化，避免连续覆盖导致误判。
+            for i in 0..80u32 {
+                let start = i * 12;
                 out.push(NoteInstance {
                     start_tick: start,
-                    end_tick: start + 20,
+                    end_tick: start + 5,
                     packed: NoteInstance::pack(60, 0, 100),
                 });
             }
@@ -655,7 +646,7 @@ mod tests {
         assert!(!out.repaint);
         assert_eq!(scheduler.perf_snapshot().draws, 1);
 
-        // 预算不够且正在移动：复用旧完整画面重投影，不提交新帧。
+        // GPU 空闲时，即使历史估算很慢且正在移动，也必须立即绘制新内容。
         scheduler.last_gpu_ms = Some(1000.0);
         let mut moved = base;
         moved.scroll_x = 10.0;
@@ -671,30 +662,11 @@ mod tests {
             false,
         );
         assert!(matches!(out.paint, PaintPlan::Preview(_)));
-        assert!(out.repaint, "复用旧画面期间应请求下一帧以捕捉停止时刻");
-        assert_eq!(scheduler.perf_snapshot().draws, 1);
-        let deferred_pixels =
-            read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
-        assert_eq!(
-            deferred_pixels, first_pixels,
-            "重投影复用期间不能改写/清空旧纹理"
-        );
-
-        // 同视口下一帧表示移动已停止：即使估算超预算也要立即推进新画面。
-        let out = run_ar_frame(
-            &mut scheduler,
-            &mut renderer,
-            &mut ctx,
-            &mut budget,
-            &moved,
-            viewport,
-            11,
-            7,
-            false,
-        );
-        assert!(matches!(out.paint, PaintPlan::Preview(_)));
         assert_eq!(scheduler.perf_snapshot().draws, 2);
+        assert_eq!(scheduler.perf_snapshot().deferred_frames, 0);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let moved_pixels = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert_ne!(moved_pixels, first_pixels, "新视口应立即更新像素");
 
         // GPU 在途：新视口请求只显示旧画面并请求下一帧，不叠加提交。
         scheduler.in_flight = Some(ArrInFlight {
@@ -798,67 +770,5 @@ mod tests {
         let want = read_rgba(&device, &queue, &reference, viewport.0, viewport.1);
         let diff = got.iter().zip(want.iter()).filter(|(a, b)| a != b).count();
         assert_eq!(diff, 0, "AR 重投影/整帧更新后应与完整绘制逐像素一致");
-    }
-    /// 持续移动且超预算时，旧画面中心离开覆盖范围后必须立即推进新帧，
-    /// 不能无限复用旧纹理。
-    #[test]
-    fn scheduler_advances_when_view_center_leaves_old_coverage() {
-        let Some((wgpu_state, mut renderer, mut ctx, base, viewport)) = ar_fixture() else {
-            return;
-        };
-        let device = wgpu_state.device.clone();
-        let mut scheduler = ArrScheduler::default();
-        let mut budget = SharedFrameBudget::default();
-        let _ = run_ar_frame(
-            &mut scheduler,
-            &mut renderer,
-            &mut ctx,
-            &mut budget,
-            &base,
-            viewport,
-            11,
-            7,
-            false,
-        );
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        assert_eq!(scheduler.perf_snapshot().draws, 1);
-
-        scheduler.last_gpu_ms = Some(1000.0);
-        let mut shifted = base;
-        shifted.scroll_x = 10.0;
-        let out = run_ar_frame(
-            &mut scheduler,
-            &mut renderer,
-            &mut ctx,
-            &mut budget,
-            &shifted,
-            viewport,
-            11,
-            7,
-            false,
-        );
-        assert_eq!(scheduler.perf_snapshot().draws, 1, "小幅移动仍可复用旧画面");
-        assert!(matches!(out.paint, PaintPlan::Preview(_)));
-
-        // 移到半个视口外：与旧画面仍有部分重叠，但当前视口中心已不在旧覆盖内。
-        shifted.scroll_x = 150.0;
-        let out = run_ar_frame(
-            &mut scheduler,
-            &mut renderer,
-            &mut ctx,
-            &mut budget,
-            &shifted,
-            viewport,
-            11,
-            7,
-            false,
-        );
-        assert_eq!(
-            scheduler.perf_snapshot().draws,
-            2,
-            "视口中心离开旧覆盖范围必须推进新画面"
-        );
-        assert!(matches!(out.paint, PaintPlan::Preview(_)));
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
 }

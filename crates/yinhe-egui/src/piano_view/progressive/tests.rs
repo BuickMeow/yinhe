@@ -729,9 +729,9 @@ fn full_render_fits_uses_measured_gpu_time_and_shared_headroom() {
     assert!(!state.full_render_fits(1800, &budget));
 }
 
-/// 连续移动中间帧像素回归 + 超预算移动时保留完整旧画面、停稳后立即渐进。
+/// 连续移动中间帧像素回归 + 超预算移动时不能因旧画面可显示而拒绝 GPU 工作。
 #[test]
-fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
+fn moving_never_idles_gpu_when_over_budget() {
     use crate::paint_budget::SharedFrameBudget;
 
     let viewport = (320u32, 200u32);
@@ -749,8 +749,8 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
     let queue = wgpu_state.queue.clone();
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
-    // 先让整帧预测在预算内：连续移动的每个中间帧都应立即更新。
     state.gpu_ms_per_chunk = 0.001;
+
     let _ = run_progressive_frame(
         &mut state,
         &mut renderer,
@@ -797,7 +797,6 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
         prev_pixels = pixels;
     }
 
-    // 清空上一笔 GPU 时间戳，手动把估算推到超预算。
     for _ in 0..16 {
         if matches!(
             renderer.poll_gpu_timing(),
@@ -820,46 +819,13 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
         viewport,
     );
     assert!(matches!(out.paint, PaintPlan::Preview(_)));
-    assert!(out.repaint);
+    let updated_now = state.front.is_some_and(|f| {
+        f.scene.eq_bits(&SceneKey::new(&moving_view)) && f.quality == RenderedQuality::Raw
+    });
     assert!(
-        state.detail.is_none(),
-        "超预算移动期间应优先保留完整旧画面，而不是立刻清屏扫描"
+        state.detail.is_some() || updated_now,
+        "GPU 空闲且超预算时必须立即推进绘制，不能只重投影旧画面"
     );
-    let deferred = read_rgba(
-        &device,
-        &queue,
-        render_ctx.front_texture(),
-        viewport.0,
-        viewport.1,
-    );
-    assert_eq!(
-        deferred, prev_pixels,
-        "复用旧画面期间纹理必须保持完整旧内容，不能被清空"
-    );
-
-    // 同一视口下一帧表示移动停止：立即开始原地渐进，不能长期停在旧画面。
-    let _ = run_progressive_frame(
-        &mut state,
-        &mut renderer,
-        &mut render_ctx,
-        &mut budget,
-        &moving_view,
-        viewport,
-    );
-    let moving_scene = SceneKey::new(&moving_view);
-    let updated_current = state
-        .front
-        .is_some_and(|f| f.scene.eq_bits(&moving_scene) && f.quality == RenderedQuality::Raw);
-    assert!(
-        state.detail.is_some() || updated_current,
-        "停稳后必须立即启动补全并推进当前视口（预算足够时也应在首帧完成）"
-    );
-    if state.detail.is_some() {
-        assert_eq!(
-            state.front.expect("front").quality,
-            RenderedQuality::Partial
-        );
-    }
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let first_batch = read_rgba(
         &device,
@@ -872,7 +838,7 @@ fn moving_reuses_complete_texture_until_stop_then_starts_detail() {
         first_batch
             .iter()
             .any(|px| px[0] > 8 || px[1] > 8 || px[2] > 8),
-        "停稳后的补全首帧必须立即绘制可见内容，不能留下纯空白帧"
+        "超预算移动启动的首批必须绘制可见内容，不能留下空白帧"
     );
 }
 
