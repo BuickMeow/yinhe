@@ -191,7 +191,7 @@ fn build_zoom_bands(uniforms: &Uniforms, actual: (u32, u32)) -> Option<Vec<ZoomB
         let mut merged = Vec::with_capacity(TARGET_BANDS);
         for chunk in bands.chunks(per) {
             let Some(first) = chunk.first() else { continue };
-            let last = chunk.last().unwrap();
+            let Some(last) = chunk.last() else { continue };
             let mut lo: Option<u8> = None;
             let mut hi: Option<u8> = None;
             for b in chunk {
@@ -295,6 +295,46 @@ impl ProgressiveState {
         (!pieces.is_empty()).then_some(pieces)
     }
 
+    fn complete_zoom_with_snapshot(
+        &mut self,
+        req: &FrameRequest<'_>,
+        actual: (u32, u32),
+        snap: ZoomSnapshot,
+    ) -> Option<FrameOutput> {
+        let Some(canvas) = HorizontalCanvas::seed(
+            &snap.uniforms,
+            actual,
+            actual,
+            (1.0, 1.0),
+            req.content_sig,
+            req.data_sig,
+            RenderedQuality::Raw,
+        ) else {
+            self.clear_zoom_state();
+            return None;
+        };
+        self.horizontal_zoom = None;
+        self.horizontal = Some(canvas);
+        let current_view = ViewParams::from_uniforms(req.uniforms);
+        if snap.view.bits_eq(&current_view) {
+            let Some(display) = self
+                .horizontal
+                .as_ref()
+                .and_then(|c| c.display(req.uniforms, actual))
+            else {
+                self.clear_zoom_state();
+                return None;
+            };
+            return Some(self.horizontal_output(req, display, false));
+        }
+        let Some(placement) = texture_placement(&snap.view, &current_view, (1.0, 1.0)) else {
+            self.clear_zoom_state();
+            return None;
+        };
+        let pieces = placement.pieces(unit_rect());
+        Some(self.zoom_pieces_output(req, pieces, true))
+    }
+
     /// 横向缩放过渡帧；返回 None 时调用方回退常规路径。
     pub(super) fn try_horizontal_zoom_frame(
         &mut self,
@@ -348,25 +388,7 @@ impl ProgressiveState {
             .as_ref()
             .and_then(|z| z.all_written_same());
         if let Some(snap) = all_same {
-            let canvas = HorizontalCanvas::seed(
-                &snap.uniforms,
-                actual,
-                actual,
-                (1.0, 1.0),
-                req.content_sig,
-                req.data_sig,
-                RenderedQuality::Raw,
-            )?;
-            self.horizontal_zoom = None;
-            self.horizontal = Some(canvas);
-            let current_view = ViewParams::from_uniforms(req.uniforms);
-            if snap.view.bits_eq(&current_view) {
-                let display = self.horizontal.as_ref()?.display(req.uniforms, actual)?;
-                return Some(self.horizontal_output(req, display, false));
-            }
-            let placement = texture_placement(&snap.view, &current_view, (1.0, 1.0))?;
-            let pieces = placement.pieces(unit_rect());
-            return Some(self.zoom_pieces_output(req, pieces, true));
+            return self.complete_zoom_with_snapshot(req, actual, snap);
         }
 
         // 推进当前未完成带。
@@ -395,19 +417,7 @@ impl ProgressiveState {
         });
         let Some(band_index) = next else {
             // 所有带都已匹配当前视口；构造新锚点后输出。
-            let canvas = HorizontalCanvas::seed(
-                req.uniforms,
-                actual,
-                actual,
-                (1.0, 1.0),
-                req.content_sig,
-                req.data_sig,
-                RenderedQuality::Raw,
-            )?;
-            self.horizontal_zoom = None;
-            self.horizontal = Some(canvas);
-            let display = self.horizontal.as_ref()?.display(req.uniforms, actual)?;
-            return Some(self.horizontal_output(req, display, false));
+            return self.complete_zoom_with_snapshot(req, actual, current_snapshot);
         };
         let (band_y0, band_y1, band_keys, kb_phys, p_px) = {
             let zoom = self.horizontal_zoom.as_ref()?;
