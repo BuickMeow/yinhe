@@ -649,10 +649,20 @@ impl InstanceRenderer {
 
     /// 上传 CPU 构建的完整实例数组（所有权移交；key 相同则跳过）。
     /// 桌面渲染线程和基准共用；返回实际写入统计可用 `note_layer_upload_stats` 查询。
-    pub fn upload_owned_notes(&mut self, index: usize, key: u64, notes: Vec<NoteInstance>) {
+    pub fn upload_owned_notes(&mut self, index: usize, key: u64, notes: Vec<NoteInstance>) -> bool {
         self.ensure_layer(index, LayerKind::Note);
         if let AnyLayer::Note(slot) = &mut self.layers[index] {
-            slot.upload_owned(&self.device, &self.queue, key, notes);
+            slot.upload_owned(&self.device, &self.queue, key, notes)
+        } else {
+            false
+        }
+    }
+
+    /// 查询指定音符层当前内容对应的缓存键；层尚未建立或不是 Note 层返回 None。
+    pub fn note_layer_cache_key(&self, index: usize) -> Option<u64> {
+        match self.layers.get(index)? {
+            AnyLayer::Note(slot) => Some(slot.cache_key()),
+            _ => None,
         }
     }
 

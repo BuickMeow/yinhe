@@ -78,6 +78,11 @@ impl<T: Pod> LayerSlot<T> {
         }
     }
 
+    /// 当前图层内容对应的缓存键（0 表示强制/未上传）。
+    pub(crate) fn cache_key(&self) -> u64 {
+        self.cache_key
+    }
+
     /// Upload with cache: skips rebuild if `cache_key` matches the previous call.
     /// Returns `true` if the layer was actually rebuilt.
     pub fn upload(
@@ -135,15 +140,22 @@ impl<T: Pod> LayerSlot<T> {
     }
 
     // 桌面线程移交完整数组，旧 scratch 正好对应上一次提交的 GPU 内容。
-    pub(crate) fn upload_owned(&mut self, device: &Device, queue: &Queue, key: u64, data: Vec<T>) {
+    pub(crate) fn upload_owned(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        key: u64,
+        data: Vec<T>,
+    ) -> bool {
         self.upload_stats = LayerUploadStats::default();
         if key != 0 && key == self.cache_key {
-            return;
+            return false;
         }
         let previous = std::mem::replace(&mut self.scratch, data);
         self.cache_key = key;
         self.count = self.scratch.len();
         self.flush(device, queue, if key == 0 { &[] } else { &previous });
+        true
     }
 
     fn flush(&mut self, device: &Device, queue: &Queue, previous: &[T]) {
