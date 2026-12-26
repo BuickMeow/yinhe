@@ -227,7 +227,7 @@ pub fn show(
     let lh = view.lane_height();
     let scroll_y = view.base.scroll_y;
     let (first_row, last_row) = row_layout.visible_row_range(scroll_y as f32, h as f32, lh);
-    let track_range = row_layout.visible_track_range(scroll_y as f32, h as f32, lh);
+    let track_range = row_layout.prefetch_track_range(scroll_y as f32, h as f32, lh);
     let track_offsets = row_layout.track_offsets(lh);
     renderer.upload_track_offsets(&track_offsets);
     // 轨道 AR 每行均为全行高：上传全 lane_height，shader 行为与 row_heights 引入前一致。

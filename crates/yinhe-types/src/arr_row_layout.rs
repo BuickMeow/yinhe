@@ -319,6 +319,49 @@ impl ArRowLayout {
             .min(num_tracks);
         (first.min(last), last)
     }
+
+    /// AR 音符层的稳定预取音轨范围：在可见音轨范围外按固定行跨度对齐扩展，
+    /// 使垂直滚动在窗口内只改 uniforms、不重建整层音符实例。
+    ///
+    /// 窗口按 `span = ceil(viewport 高度 / 行高) + 1` 行对齐，宽度为 `2 * span`
+    /// （不足时覆盖全部行）；可见范围始终被窗口包含。固定行高时 span 不随
+    /// 亚行滚动变化，窗口只在跨过对齐边界时切换。
+    pub fn prefetch_track_range(
+        &self,
+        scroll_y: f32,
+        height: f32,
+        lane_height: f32,
+    ) -> (usize, usize) {
+        let total_rows = self.total_rows as usize;
+        if total_rows == 0 || lane_height <= 0.0 || height <= 0.0 {
+            return (0, 0);
+        }
+        let (first_row, last_row) = self.visible_row_range(scroll_y, height, lane_height);
+        if first_row >= last_row || first_row >= total_rows {
+            return self.visible_track_range(scroll_y, height, lane_height);
+        }
+        let span = ((height / lane_height).ceil() as usize + 1)
+            .max(last_row - first_row)
+            .max(1);
+        let window_rows = span
+            .saturating_mul(2)
+            .min(total_rows)
+            .max(last_row - first_row);
+        let aligned_start = (first_row / span) * span;
+        let max_start = total_rows.saturating_sub(window_rows);
+        let start_row = aligned_start.min(max_start);
+        let end_row = (start_row + window_rows).min(total_rows);
+        let Some(first) = self.row_hit(start_row) else {
+            return self.visible_track_range(scroll_y, height, lane_height);
+        };
+        let Some(last) = self.row_hit(end_row.saturating_sub(1)) else {
+            return self.visible_track_range(scroll_y, height, lane_height);
+        };
+        let num_tracks = self.row_starts.len();
+        let first_track = first.track().min(num_tracks.saturating_sub(1));
+        let last_track = last.track().saturating_add(1).min(num_tracks);
+        (first_track.min(last_track), last_track)
+    }
 }
 
 impl ArRow {
@@ -439,5 +482,50 @@ mod tests {
         assert_eq!(l.row_hit(1), Some(ArRow::Track(2)));
         assert_eq!(l.track_rows(1), 0);
         assert!(l.track_offsets(10.0)[1] < 0.0);
+    }
+    #[test]
+    fn prefetch_track_range_is_stable_and_covers_visible_range() {
+        let l = ArRowLayout::new([0u32; 40]);
+        let lh = 40.0;
+        let height = 200.0;
+        let first_window = l.prefetch_track_range(0.0, height, lh);
+        assert_eq!(first_window, (0, 12));
+        // 一行内与跨若干行的垂直滚动，只要仍在同一预取窗口内，范围不变。
+        for scroll in [0.0f32, 17.0, 79.0, 80.0, 159.0, 160.0, 239.0] {
+            let (vis_first, vis_last) = l.visible_track_range(scroll, height, lh);
+            let (pf_first, pf_last) = l.prefetch_track_range(scroll, height, lh);
+            assert!(
+                pf_first <= vis_first && pf_last >= vis_last,
+                "scroll={scroll} visible=({vis_first},{vis_last}) prefetch=({pf_first},{pf_last})"
+            );
+            assert_eq!((pf_first, pf_last), first_window, "scroll={scroll}");
+        }
+        let scroll = 240.0;
+        let (vis_first, vis_last) = l.visible_track_range(scroll, height, lh);
+        let (pf_first, pf_last) = l.prefetch_track_range(scroll, height, lh);
+        assert_eq!((pf_first, pf_last), (6, 18));
+        assert!(pf_first <= vis_first && pf_last >= vis_last);
+
+        let scroll = 40.0 * 40.0 - 200.0;
+        let (vis_first, vis_last) = l.visible_track_range(scroll, height, lh);
+        let (pf_first, pf_last) = l.prefetch_track_range(scroll, height, lh);
+        assert_eq!(pf_last, 40);
+        assert!(pf_first <= vis_first && pf_last >= vis_last);
+    }
+
+    #[test]
+    fn prefetch_track_range_handles_expanded_automation_tracks() {
+        let l = layout();
+        let lh = 40.0;
+        for scroll in [0.0f32, 40.0, 80.0, 120.0, 160.0, 200.0] {
+            let (vis_first, vis_last) = l.visible_track_range(scroll, 80.0, lh);
+            let (pf_first, pf_last) = l.prefetch_track_range(scroll, 80.0, lh);
+            assert!(pf_first <= vis_first && pf_last >= vis_last);
+        }
+        assert_eq!(l.prefetch_track_range(0.0, 400.0, lh), (0, 3));
+        assert_eq!(
+            ArRowLayout::new([]).prefetch_track_range(0.0, 100.0, lh),
+            (0, 0)
+        );
     }
 }
