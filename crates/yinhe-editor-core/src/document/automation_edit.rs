@@ -1804,6 +1804,67 @@ mod tests {
     }
 
     #[test]
+    fn dense_cc_lod_scale_move_undo_redo_keeps_exact_events() {
+        let mut doc = make_doc_with_anchor();
+        let original: Vec<AutomationEvent> = (0..13u32)
+            .map(|i| AutomationEvent {
+                id: i + 1,
+                tick: 100 + i * 2,
+                value: (i as f32 + 1.0) * 7.0 / 127.0,
+                shape: if i % 3 == 0 {
+                    SegmentShape::from_css_bezier(0.25, 0.1, 0.25, 1.0)
+                } else if i % 3 == 1 {
+                    SegmentShape::linear_curve()
+                } else {
+                    SegmentShape::Step
+                },
+            })
+            .collect();
+        {
+            let model = Arc::make_mut(&mut doc.data.model);
+            let track = Arc::make_mut(&mut model.tracks[0]);
+            track.automation_lanes[0].events = original.clone();
+            model.next_automation_id = 100;
+        }
+        let target = AutomationTarget::CC { controller: 7 };
+        let before = doc.capture_snapshot();
+        let actions = doc.apply_automation_edits(vec![AutomationEdit::Move {
+            track_idx: 0,
+            lane_idx: 0,
+            target: target.clone(),
+            old_tick: 112,
+            new_tick: 333,
+            new_value: 0.42,
+        }]);
+        assert_eq!(actions.len(), 1);
+        doc.push_undo(actions.into_iter().next().unwrap(), "dense move", before);
+
+        let moved = doc.data.model.tracks[0].automation_lanes[0].events.clone();
+        assert_eq!(moved.len(), original.len());
+        assert!(!moved.iter().any(|e| e.tick == 112));
+        let new_ev = moved
+            .iter()
+            .find(|e| e.tick == 333)
+            .expect("应移动到新 tick");
+        assert_eq!(new_ev.id, original[6].id, "移动保留锚点 id");
+        assert!((new_ev.value - 0.42).abs() < 1e-6);
+        for ev in original.iter().filter(|e| e.tick != 112) {
+            assert!(moved.contains(ev), "无关事件不得被密集编辑误改：{ev:?}");
+        }
+
+        assert!(doc.undo());
+        let undone = &doc.data.model.tracks[0].automation_lanes[0].events;
+        assert_eq!(undone, &original, "undo 应逐事件恢复原始 lane");
+        assert!(doc.redo());
+        let redone = &doc.data.model.tracks[0].automation_lanes[0].events;
+        assert_eq!(
+            redone.iter().find(|e| e.tick == 333).map(|e| e.value),
+            Some(0.42)
+        );
+        assert_eq!(redone.len(), original.len());
+    }
+
+    #[test]
     fn mixer_gain_lane_lives_on_lc_node_and_undoes() {
         let mut doc = Document::empty();
         let channel = doc.track_channel_id(1).expect("track 1 channel");

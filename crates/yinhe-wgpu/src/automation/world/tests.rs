@@ -389,6 +389,101 @@ fn lod_dense_buckets_compact_and_selected_anchor_stays_exact() {
 }
 
 #[test]
+fn lod_dense_same_tick_keeps_envelope_and_no_cross_bucket_diagonal() {
+    let mut events = Vec::new();
+    for (i, value) in [0.2f32, 0.9, 0.4, 0.7, 0.35].into_iter().enumerate() {
+        events.push(AutomationEvent {
+            id: i as u32 + 1,
+            tick: 100,
+            value,
+            shape: SegmentShape::Step,
+        });
+    }
+    events.push(AutomationEvent {
+        id: 10,
+        tick: 101,
+        value: 0.3,
+        shape: SegmentShape::Step,
+    });
+    // 跨过空桶 112..127。
+    events.push(AutomationEvent {
+        id: 11,
+        tick: 130,
+        value: 0.8,
+        shape: SegmentShape::Step,
+    });
+    let lane = AutomationLane {
+        target: AutomationTarget::CC { controller: 7 },
+        track: 0,
+        events,
+    };
+    let window = AutomationCurveWindow {
+        tick_lo: 0,
+        tick_hi: 256,
+        lod_block: 16,
+        tile_ticks: 256,
+    };
+    let make = |lod_block: u32| AutomationCurveInput {
+        window: AutomationCurveWindow {
+            lod_block,
+            ..window
+        },
+        anchor_scale: crate::automation::ANCHOR_SCALE_DESKTOP,
+        dark_mode: true,
+        lanes: vec![AutomationCurveLaneInput::collect(
+            &lane,
+            AutomationCurveWindow {
+                lod_block,
+                ..window
+            },
+            1.0,
+            0.0,
+            80.0,
+            &[[1.0; 4]],
+            false,
+            false,
+            &[],
+            AnchorSelection::None,
+        )],
+    };
+    let raw = build_snapshot(1, &make(0));
+    let lod = build_snapshot(1, &make(16));
+    assert!(
+        lod.instances.len() < raw.instances.len(),
+        "同 tick 多事件桶应压缩：lod={} raw={}",
+        lod.instances.len(),
+        raw.instances.len()
+    );
+    let mut min_at_100 = f32::INFINITY;
+    let mut max_at_100 = f32::NEG_INFINITY;
+    for inst in lod
+        .instances
+        .iter()
+        .filter(|i| i.shape & CurveInstance::WORLD_BIT != 0 && i.shape & 0xFF == 0)
+    {
+        if (inst.x1 - inst.x2).abs() < 1e-5 {
+            if (inst.x1 - 100.0).abs() < 1e-5 {
+                min_at_100 = min_at_100.min(inst.y1.min(inst.y2));
+                max_at_100 = max_at_100.max(inst.y1.max(inst.y2));
+            }
+        } else {
+            assert!(
+                (inst.y1 - inst.y2).abs() < 1e-6,
+                "全 Step 数据在 LOD 下不得出现跨桶斜线: ({}, {}) -> ({}, {})",
+                inst.x1,
+                inst.y1,
+                inst.x2,
+                inst.y2
+            );
+        }
+    }
+    assert!(
+        min_at_100 <= 0.2 + 1e-6 && max_at_100 >= 0.9 - 1e-6,
+        "同 tick 桶应保留 min..max 包络，实际 {min_at_100}..{max_at_100}"
+    );
+}
+
+#[test]
 fn manager_reuses_snapshot_within_window_and_prefetches_next_page() {
     let mut manager = AutomationCurveManager::default();
     let lane = lane_with_events(0, &(0..2000).map(|i| i * 40).collect::<Vec<_>>(), |i| {

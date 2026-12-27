@@ -211,6 +211,43 @@ fn tempo_anchor_drag_above_panel_exceeds_display_max() {
     }
 }
 
+/// 密集事件（相邻 tick、同一 LOD 桶）下拖动锚点：命中、ghost 预览与提交
+/// 都基于原始模型事件，不因渲染摘要压缩而漂移。
+#[test]
+fn dense_lane_anchor_drag_preview_and_commit_use_exact_event() {
+    let ctx = egui::Context::default();
+    let panel = tempo_panel();
+    let events: Vec<(u32, f32)> = (100..=130u32)
+        .map(|tick| (tick, if tick % 2 == 0 { 120.0 } else { 60.0 }))
+        .collect();
+    let lane = tempo_lane(events);
+    // 110..130 相邻 tick 均落在同一 2-tick LOD 桶附近；tick 120 对齐 1/16 量化网格。
+    let anchor = egui::pos2(120.0, 0.0);
+    // y=40 对应 BPM 60（面板高度 80，max=120）。
+    let target = egui::pos2(240.0, 40.0);
+    let _ = run_frame_full(&ctx, press_event(anchor), &panel, &lane, Tool::Pencil);
+    let (_, _, _, _, ghost) = run_frame_full(&ctx, drag_event(target), &panel, &lane, Tool::Pencil);
+    assert!(ghost.is_some(), "密集锚点拖动应生成 ghost 预览");
+    let (edits, _, _, _, _) =
+        run_frame_full(&ctx, release_event(target), &panel, &lane, Tool::Pencil);
+    let commit = edits.iter().find_map(|e| match e {
+        AutomationEdit::Move {
+            old_tick,
+            new_tick,
+            new_value,
+            ..
+        } => Some((*old_tick, *new_tick, *new_value)),
+        _ => None,
+    });
+    let (old_tick, new_tick, new_value) = commit.expect("松手应提交 Move");
+    assert_eq!(old_tick, 120, "应命中精确的密集锚点 tick");
+    assert_eq!(new_tick, 240, "落点按 1/16 量化");
+    assert!(
+        (new_value - 60.0).abs() < 1.0,
+        "新值应跟随鼠标 y，实际 {new_value}"
+    );
+}
+
 #[test]
 fn select_tool_marquee_is_vertical() {
     let ctx = egui::Context::default();

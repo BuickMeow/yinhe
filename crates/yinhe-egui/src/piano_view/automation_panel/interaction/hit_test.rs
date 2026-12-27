@@ -277,6 +277,34 @@ mod tests {
         }
     }
 
+    /// 密集事件（每个 LOD 桶多事件）下，插点/命中仍按原始模型事件精确计算，
+    /// 不受渲染摘要的桶中心/包络影响。
+    #[test]
+    fn dense_lane_insertion_uses_exact_model_value() {
+        let events: Vec<AutomationEvent> = (0..=10u32)
+            .map(|i| AutomationEvent {
+                id: i + 1,
+                tick: 100 + i * 2,
+                value: 20.0 + i as f32 * 5.0,
+                shape: SegmentShape::linear_curve(),
+            })
+            .collect();
+        let target = AutomationTarget::Tempo;
+        let lane = AutomationLane {
+            target,
+            track: 0,
+            events,
+        };
+        // tick=103 位于原始事件 102(值 25) 与 104(值 30) 之间，线性插值 = 27.5。
+        let (value, shape) = line_value_and_shape(&lane, 103).expect("应命中模型线段");
+        assert!((value - 27.5).abs() < 1e-5, "实际 {value}");
+        assert!(shape.is_linear());
+        let insertion = line_insertion(&lane, 103).expect("应能插点");
+        assert_eq!(insertion.prev_tick, 102);
+        assert!((insertion.value - 27.5).abs() < 1e-5);
+        assert!(insertion.left_shape.is_linear());
+    }
+
     #[test]
     fn line_insertion_inherits_shape_and_evaluates_value() {
         let step = lane(SegmentShape::Step);
