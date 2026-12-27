@@ -94,8 +94,26 @@ fn encode_text(encoding: MidiImportEncoding, s: &str) -> Vec<u8> {
     }
 }
 
-fn leak_bytes(v: Vec<u8>) -> &'static [u8] {
-    Box::leak(v.into_boxed_slice())
+/// 导出事件：普通事件直接借用模型；文本 meta 保留原文引用，
+/// 写到 `EventBuf` 时才按导出编码转码，不泄漏内存。
+enum ExportEvent<'a> {
+    Kind(TrackEventKind<'a>),
+    TextMeta { type_byte: u8, text: &'a str },
+}
+
+impl ExportEvent<'_> {
+    fn push_to(&self, buf: &mut EventBuf, tick: u32, encoding: MidiImportEncoding) {
+        match self {
+            Self::Kind(kind) => buf.push(tick, kind),
+            Self::TextMeta { type_byte, text } => {
+                buf.push_text_meta(tick, *type_byte, text, encoding)
+            }
+        }
+    }
+}
+
+fn push_kind<'a>(events: &mut Vec<(u32, ExportEvent<'a>)>, tick: u32, kind: TrackEventKind<'a>) {
+    events.push((tick, ExportEvent::Kind(kind)));
 }
 
 /// Serialize a `YinModel` to SMF bytes (Standard MIDI File, format 1).
@@ -371,18 +389,10 @@ fn write_prepared<W: Write>(
 
     let mut conductor = EventBuf::new();
     if !model.meta.name.is_empty() {
-        if opts.encoding == MidiImportEncoding::Utf8 {
-            conductor.push(
-                0,
-                &TrackEventKind::Meta(MetaMessage::TrackName(model.meta.name.as_bytes())),
-            );
-        } else {
-            let encoded = encode_text(opts.encoding, &model.meta.name);
-            conductor.push(0, &TrackEventKind::Meta(MetaMessage::TrackName(&encoded)));
-        }
+        conductor.push_text_meta(0, 0x03, &model.meta.name, opts.encoding);
     }
-    for (tick, kind) in build_conductor_events(model, opts.encoding) {
-        conductor.push(tick, &kind);
+    for (tick, event) in build_conductor_events(model) {
+        event.push_to(&mut conductor, tick, opts.encoding);
     }
     write_chunk(out, conductor.finish())?;
 
@@ -664,15 +674,7 @@ fn write_note_track<W: Write>(
         .saturating_add(4096);
     let mut buf = EventBuf::with_capacity(buf_capacity);
     if !track.name.is_empty() {
-        if opts.encoding == MidiImportEncoding::Utf8 {
-            buf.push(
-                0,
-                &TrackEventKind::Meta(MetaMessage::TrackName(track.name.as_bytes())),
-            );
-        } else {
-            let encoded = encode_text(opts.encoding, &track.name);
-            buf.push(0, &TrackEventKind::Meta(MetaMessage::TrackName(&encoded)));
-        }
+        buf.push_text_meta(0, 0x03, &track.name, opts.encoding);
     }
 
     let mut on_pos = 0usize;
@@ -699,7 +701,7 @@ fn write_note_track<W: Write>(
         // CC/弯音等）必须先于音符写入：否则 tick 0 的 NoteOn 会落在 MidiPort meta
         // 之前，解析端按旧端口配对而丢失音符；Program Change/CC 也应在同刻起音前生效。
         while aux.get(aux_pos).map(|e| e.0) == Some(tick) {
-            buf.push(tick, &aux[aux_pos].1);
+            aux[aux_pos].1.push_to(&mut buf, tick, opts.encoding);
             aux_pos += 1;
         }
 
@@ -787,11 +789,8 @@ fn write_note_track<W: Write>(
     Ok(())
 }
 
-fn build_conductor_events<'a>(
-    model: &'a YinModel,
-    encoding: MidiImportEncoding,
-) -> Vec<(u32, TrackEventKind<'a>)> {
-    let mut events: Vec<(u32, TrackEventKind<'a>)> = Vec::new();
+fn build_conductor_events(model: &YinModel) -> Vec<(u32, ExportEvent<'_>)> {
+    let mut events: Vec<(u32, ExportEvent<'_>)> = Vec::new();
 
     for ev in &model.conductor.tempo.events {
         // 0 BPM 是“跳转”标记；MIDI 无法表示 BPM 0，写成 24-bit 最大 MPQ
@@ -801,13 +800,15 @@ fn build_conductor_events<'a>(
         } else {
             0x00FF_FFFF
         };
-        events.push((
+        push_kind(
+            &mut events,
             ev.tick,
             TrackEventKind::Meta(MetaMessage::Tempo(u24::new(mpq))),
-        ));
+        );
     }
     for ev in &model.conductor.time_sig {
-        events.push((
+        push_kind(
+            &mut events,
             ev.tick,
             TrackEventKind::Meta(MetaMessage::TimeSignature(
                 ev.numerator,
@@ -815,30 +816,33 @@ fn build_conductor_events<'a>(
                 24,
                 8,
             )),
-        ));
+        );
     }
     for ev in &model.conductor.key_sig {
         let (sf, mi) = ev.scale.to_midi_sf_mi(ev.root);
-        events.push((
+        push_kind(
+            &mut events,
             ev.tick,
             TrackEventKind::Meta(MetaMessage::KeySignature(sf, mi != 0)),
-        ));
+        );
     }
     for ev in &model.conductor.markers {
-        let bytes: &'a [u8] = if encoding == MidiImportEncoding::Utf8 {
-            ev.text.as_bytes()
-        } else {
-            leak_bytes(encode_text(encoding, &ev.text))
-        };
-        events.push((ev.tick, TrackEventKind::Meta(MetaMessage::Marker(bytes))));
+        events.push((
+            ev.tick,
+            ExportEvent::TextMeta {
+                type_byte: 0x06,
+                text: &ev.text,
+            },
+        ));
     }
     for ev in &model.conductor.lyrics {
-        let bytes: &'a [u8] = if encoding == MidiImportEncoding::Utf8 {
-            ev.text.as_bytes()
-        } else {
-            leak_bytes(encode_text(encoding, &ev.text))
-        };
-        events.push((ev.tick, TrackEventKind::Meta(MetaMessage::Lyric(bytes))));
+        events.push((
+            ev.tick,
+            ExportEvent::TextMeta {
+                type_byte: 0x05,
+                text: &ev.text,
+            },
+        ));
     }
 
     // 艺术家写回 track 0 的 Copyright（FF 02），每位一条，编码方式与 name 一致。
@@ -854,12 +858,13 @@ fn build_conductor_events<'a>(
         artist_names.push(model.meta.artist.trim());
     }
     for name in artist_names {
-        let bytes: &'a [u8] = if encoding == MidiImportEncoding::Utf8 {
-            name.as_bytes()
-        } else {
-            leak_bytes(encode_text(encoding, name))
-        };
-        events.push((0, TrackEventKind::Meta(MetaMessage::Copyright(bytes))));
+        events.push((
+            0,
+            ExportEvent::TextMeta {
+                type_byte: 0x02,
+                text: name,
+            },
+        ));
     }
 
     events.sort_by_key(|e| e.0);
@@ -876,25 +881,31 @@ fn build_aux_events<'a>(
     opts: &MidiExportOptions,
     port: u8,
     channel: u8,
-) -> Vec<(u32, TrackEventKind<'a>)> {
+) -> Vec<(u32, ExportEvent<'a>)> {
     let ch = u4::new(channel & 0x0F);
-    let mut events: Vec<(u32, TrackEventKind<'a>)> = Vec::new();
+    let mut events: Vec<(u32, ExportEvent<'a>)> = Vec::new();
 
     // 端口/颜色/通道前缀 meta 先于同 tick 的控制与音符事件写入。
     if port != 0 {
-        events.push((
+        push_kind(
+            &mut events,
             0,
             TrackEventKind::Meta(MetaMessage::MidiPort(midly::num::u7::new(port & 0x7F))),
-        ));
+        );
     }
     if let Some(payload) = color_payload {
-        events.push((0, TrackEventKind::Meta(MetaMessage::Unknown(0x0A, payload))));
+        push_kind(
+            &mut events,
+            0,
+            TrackEventKind::Meta(MetaMessage::Unknown(0x0A, payload)),
+        );
     }
     if let Some(ch) = track.channel_prefix {
-        events.push((
+        push_kind(
+            &mut events,
             0,
             TrackEventKind::Meta(MetaMessage::MidiChannel(midly::num::u4::new(ch & 0x0F))),
-        ));
+        );
     }
 
     for lane in &track.automation_lanes {
@@ -928,7 +939,8 @@ fn build_aux_events<'a>(
 
     for ev in &track.program_change {
         if ev.bank_msb != 0xFF {
-            events.push((
+            push_kind(
+                &mut events,
                 ev.tick,
                 TrackEventKind::Midi {
                     channel: ch,
@@ -937,10 +949,11 @@ fn build_aux_events<'a>(
                         value: u7::new(ev.bank_msb & 0x7F),
                     },
                 },
-            ));
+            );
         }
         if ev.bank_lsb != 0xFF {
-            events.push((
+            push_kind(
+                &mut events,
                 ev.tick,
                 TrackEventKind::Midi {
                     channel: ch,
@@ -949,9 +962,10 @@ fn build_aux_events<'a>(
                         value: u7::new(ev.bank_lsb & 0x7F),
                     },
                 },
-            ));
+            );
         }
-        events.push((
+        push_kind(
+            &mut events,
             ev.tick,
             TrackEventKind::Midi {
                 channel: ch,
@@ -959,16 +973,17 @@ fn build_aux_events<'a>(
                     program: u7::new(ev.program & 0x7F),
                 },
             },
-        ));
+        );
     }
 
     for ev in &track.lyrics {
-        let bytes: &'a [u8] = if opts.encoding == MidiImportEncoding::Utf8 {
-            ev.text.as_bytes()
-        } else {
-            leak_bytes(encode_text(opts.encoding, &ev.text))
-        };
-        events.push((ev.tick, TrackEventKind::Meta(MetaMessage::Lyric(bytes))));
+        events.push((
+            ev.tick,
+            ExportEvent::TextMeta {
+                type_byte: 0x05,
+                text: &ev.text,
+            },
+        ));
     }
 
     events.sort_by_key(|e| e.0);
@@ -981,13 +996,14 @@ fn normalized_to_raw(value: f32, max: f32) -> u16 {
 }
 
 fn push_cc<'a>(
-    events: &mut Vec<(u32, TrackEventKind<'a>)>,
+    events: &mut Vec<(u32, ExportEvent<'a>)>,
     tick: u32,
     ch: u4,
     controller: u8,
     value: u8,
 ) {
-    events.push((
+    push_kind(
+        events,
         tick,
         TrackEventKind::Midi {
             channel: ch,
@@ -996,13 +1012,13 @@ fn push_cc<'a>(
                 value: u7::new(value),
             },
         },
-    ));
+    );
 }
 
 /// RPN/NRPN 数据输入序列：选择参数（CC101/100 或 CC99/98）+ CC6 高 7 位
 /// + 14-bit 时的 CC38 低 7 位。
 fn push_data_entry<'a>(
-    events: &mut Vec<(u32, TrackEventKind<'a>)>,
+    events: &mut Vec<(u32, ExportEvent<'a>)>,
     tick: u32,
     ch: u4,
     nrpn: bool,
@@ -1017,7 +1033,7 @@ fn push_data_entry<'a>(
 }
 
 fn push_lane_event<'a>(
-    events: &mut Vec<(u32, TrackEventKind<'a>)>,
+    events: &mut Vec<(u32, ExportEvent<'a>)>,
     lane: &AutomationLane,
     tick: u32,
     value: f32,
@@ -1042,7 +1058,8 @@ fn push_lane_event<'a>(
                     );
                 }
                 MidiBinding::PitchBend => {
-                    events.push((
+                    push_kind(
+                        events,
                         tick,
                         TrackEventKind::Midi {
                             channel: ch,
@@ -1052,7 +1069,7 @@ fn push_lane_event<'a>(
                                 ))),
                             },
                         },
-                    ));
+                    );
                 }
                 MidiBinding::Rpn(parameter) => {
                     push_data_entry(events, tick, ch, false, parameter, value, rpn_full);
@@ -1069,7 +1086,8 @@ fn push_lane_event<'a>(
             );
         }
         AutomationTarget::PitchBend => {
-            events.push((
+            push_kind(
+                events,
                 tick,
                 TrackEventKind::Midi {
                     channel: ch,
@@ -1077,7 +1095,7 @@ fn push_lane_event<'a>(
                         bend: PitchBend(midly::num::u14::new(normalized_to_raw(value, 16383.0))),
                     },
                 },
-            ));
+            );
         }
         AutomationTarget::Rpn { parameter } => {
             push_data_entry(events, tick, ch, false, *parameter, value, rpn_full);
@@ -1153,6 +1171,27 @@ impl EventBuf {
         }
     }
 
+    /// 追加文本类 meta 事件（TrackName/Lyric/Marker/Copyright 等）：
+    /// 仅在此处临时转码，不把编码结果泄漏到 `'static`。
+    fn push_text_meta(
+        &mut self,
+        tick: u32,
+        type_byte: u8,
+        text: &str,
+        encoding: MidiImportEncoding,
+    ) {
+        write_varlen(&mut self.buf, tick.saturating_sub(self.last_tick));
+        self.last_tick = tick;
+        self.running_status = None;
+        self.buf.push(0xFF);
+        if encoding == MidiImportEncoding::Utf8 {
+            write_meta_message(&mut self.buf, type_byte, text.as_bytes());
+        } else {
+            let encoded = encode_text(encoding, text);
+            write_meta_message(&mut self.buf, type_byte, &encoded);
+        }
+    }
+
     /// 追加 EndOfTrack 并取走字节缓冲。
     fn finish(mut self) -> Vec<u8> {
         self.push(
@@ -1221,42 +1260,43 @@ fn push_midi_message(out: &mut Vec<u8>, message: &MidiMessage) {
     }
 }
 
+fn write_meta_message(out: &mut Vec<u8>, type_byte: u8, data: &[u8]) {
+    out.push(type_byte);
+    write_varlen(out, data.len() as u32);
+    out.extend_from_slice(data);
+}
+
 fn push_meta(out: &mut Vec<u8>, meta: &MetaMessage<'_>) {
-    fn write_msg(out: &mut Vec<u8>, type_byte: u8, data: &[u8]) {
-        out.push(type_byte);
-        write_varlen(out, data.len() as u32);
-        out.extend_from_slice(data);
-    }
     match meta {
         MetaMessage::TrackNumber(track_num) => match track_num {
-            None => write_msg(out, 0x00, &[]),
-            Some(n) => write_msg(out, 0x00, &n.to_be_bytes()),
+            None => write_meta_message(out, 0x00, &[]),
+            Some(n) => write_meta_message(out, 0x00, &n.to_be_bytes()),
         },
-        MetaMessage::Text(data) => write_msg(out, 0x01, data),
-        MetaMessage::Copyright(data) => write_msg(out, 0x02, data),
-        MetaMessage::TrackName(data) => write_msg(out, 0x03, data),
-        MetaMessage::InstrumentName(data) => write_msg(out, 0x04, data),
-        MetaMessage::Lyric(data) => write_msg(out, 0x05, data),
-        MetaMessage::Marker(data) => write_msg(out, 0x06, data),
-        MetaMessage::CuePoint(data) => write_msg(out, 0x07, data),
-        MetaMessage::ProgramName(data) => write_msg(out, 0x08, data),
-        MetaMessage::DeviceName(data) => write_msg(out, 0x09, data),
-        MetaMessage::MidiChannel(chan) => write_msg(out, 0x20, &[chan.as_int()]),
-        MetaMessage::MidiPort(port) => write_msg(out, 0x21, &[port.as_int()]),
-        MetaMessage::EndOfTrack => write_msg(out, 0x2F, &[]),
+        MetaMessage::Text(data) => write_meta_message(out, 0x01, data),
+        MetaMessage::Copyright(data) => write_meta_message(out, 0x02, data),
+        MetaMessage::TrackName(data) => write_meta_message(out, 0x03, data),
+        MetaMessage::InstrumentName(data) => write_meta_message(out, 0x04, data),
+        MetaMessage::Lyric(data) => write_meta_message(out, 0x05, data),
+        MetaMessage::Marker(data) => write_meta_message(out, 0x06, data),
+        MetaMessage::CuePoint(data) => write_meta_message(out, 0x07, data),
+        MetaMessage::ProgramName(data) => write_meta_message(out, 0x08, data),
+        MetaMessage::DeviceName(data) => write_meta_message(out, 0x09, data),
+        MetaMessage::MidiChannel(chan) => write_meta_message(out, 0x20, &[chan.as_int()]),
+        MetaMessage::MidiPort(port) => write_meta_message(out, 0x21, &[port.as_int()]),
+        MetaMessage::EndOfTrack => write_meta_message(out, 0x2F, &[]),
         MetaMessage::Tempo(micros_per_beat) => {
-            write_msg(out, 0x51, &micros_per_beat.as_int().to_be_bytes()[1..])
+            write_meta_message(out, 0x51, &micros_per_beat.as_int().to_be_bytes()[1..])
         }
         // 导出器不会产生 SmpteOffset；midly 的编码函数不公开，这里留空。
-        MetaMessage::SmpteOffset(_) => write_msg(out, 0x54, &[]),
+        MetaMessage::SmpteOffset(_) => write_meta_message(out, 0x54, &[]),
         MetaMessage::TimeSignature(num, den, ticks_per_click, thirty_seconds) => {
-            write_msg(out, 0x58, &[*num, *den, *ticks_per_click, *thirty_seconds])
+            write_meta_message(out, 0x58, &[*num, *den, *ticks_per_click, *thirty_seconds])
         }
         MetaMessage::KeySignature(sharps, minor) => {
-            write_msg(out, 0x59, &[*sharps as u8, u8::from(*minor)])
+            write_meta_message(out, 0x59, &[*sharps as u8, u8::from(*minor)])
         }
-        MetaMessage::SequencerSpecific(data) => write_msg(out, 0x7F, data),
-        MetaMessage::Unknown(type_byte, data) => write_msg(out, *type_byte, data),
+        MetaMessage::SequencerSpecific(data) => write_meta_message(out, 0x7F, data),
+        MetaMessage::Unknown(type_byte, data) => write_meta_message(out, *type_byte, data),
     }
 }
 
@@ -1523,5 +1563,64 @@ mod tests {
             2,
             "写盘失败后必须清理临时文件"
         );
+    }
+
+    #[test]
+    fn non_utf8_text_export_encodes_name_marker_lyric_and_copyright() {
+        let text = "Café";
+        let expected = MidiImportEncoding::Windows1252.encode(text);
+        let mut model_track = track(TrackKind::Midi);
+        model_track.name = text.to_string();
+        model_track.lyrics.push(LyricsEvent {
+            tick: 120,
+            text: text.to_string(),
+        });
+        let mut model = YinModel {
+            tracks: vec![Arc::new(model_track)],
+            meta: ProjectMeta {
+                name: text.to_string(),
+                artist: text.to_string(),
+                ppq: 480,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        let conductor = Arc::make_mut(&mut model.conductor);
+        conductor.markers.push(yinhe_types::MarkerEvent {
+            tick: 0,
+            text: text.to_string(),
+        });
+        conductor.lyrics.push(LyricsEvent {
+            tick: 240,
+            text: text.to_string(),
+        });
+        let opts = MidiExportOptions {
+            encoding: MidiImportEncoding::Windows1252,
+            ..MidiExportOptions::default()
+        };
+        let bytes = write_with_options(&model, &opts).unwrap();
+        // 重复导出逐字节一致，且文本 meta 已是目标编码而非 UTF-8。
+        assert_eq!(bytes, write_with_options(&model, &opts).unwrap());
+        assert!(!bytes.windows(5).any(|w| w == text.as_bytes()));
+
+        let smf = midly::Smf::parse(&bytes).unwrap();
+        let mut seen = std::collections::BTreeMap::<u8, usize>::new();
+        for event in smf.tracks.iter().flatten() {
+            if let TrackEventKind::Meta(meta) = event.kind {
+                let (type_byte, data) = match meta {
+                    MetaMessage::TrackName(data) => (0x03, data),
+                    MetaMessage::Lyric(data) => (0x05, data),
+                    MetaMessage::Marker(data) => (0x06, data),
+                    MetaMessage::Copyright(data) => (0x02, data),
+                    _ => continue,
+                };
+                assert_eq!(data, expected.as_slice(), "meta {type_byte:#x} 编码不符");
+                *seen.entry(type_byte).or_default() += 1;
+            }
+        }
+        assert_eq!(seen.get(&0x03), Some(&2), "工程名与轨道名");
+        assert_eq!(seen.get(&0x02), Some(&1), "版权/艺术家");
+        assert_eq!(seen.get(&0x05), Some(&2), "工程歌词与轨歌词");
+        assert_eq!(seen.get(&0x06), Some(&1), "标记");
     }
 }
