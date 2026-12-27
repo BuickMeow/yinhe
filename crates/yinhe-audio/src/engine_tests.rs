@@ -577,6 +577,74 @@ fn blackmidi_chase_matches_playback_filter_for_param_lanes() {
 }
 
 /// 测试用 insert：持续输出一个按样本衰减的"尾音"，忽略输入。
+/// 自构造 SFZ 测试音色：4.8k 帧双声道正弦 + 循环区间（测试共用，不依赖外部音色）。
+fn write_test_tone(dir: &std::path::Path, sr: u32) -> std::path::PathBuf {
+    let wav_path = dir.join("tone.wav");
+    let sfz_path = dir.join("tone.sfz");
+    let frames = 4_800usize;
+    let left: Vec<f32> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / sr as f32).sin() * 0.2)
+        .collect();
+    let right: Vec<f32> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 330.0 * i as f32 / sr as f32).sin() * 0.15)
+        .collect();
+    std::fs::write(
+        &wav_path,
+        crate::audio_source::encode_wav_bytes(&left, &right, sr).expect("wav"),
+    )
+    .expect("write wav");
+    std::fs::write(
+        &sfz_path,
+        "<region>\nsample=tone.wav\nloop_mode=loop_continuous\nloop_start=0\nloop_end=4000\nampeg_release=0.02\n",
+    )
+    .expect("write sfz");
+    sfz_path
+}
+
+/// 新建工程（Master + 1 条音轨，OwnLc）引擎：加载空模型 + 测试音色 +
+/// App spawn 后的混音参数，最后同步 OwnLc 输出路由。
+fn new_project_engine(doc: &Document, sr: u32, sfz: &std::path::Path) -> AudioEngine {
+    let layout = crate::spawn::channels_for_model(&doc.data.model);
+    let mut engine = AudioEngine::new(sr, layout);
+    engine.handle_command(AudioCommand::LoadModel {
+        model: Arc::clone(&doc.data.model),
+    });
+    // 源通道 0 的 dense=0，挂自构造测试音色。
+    engine
+        .synth
+        .cpu_synth
+        .load_dense_soundfonts(0, &[sfz.to_path_buf()])
+        .expect("load test tone");
+    let params = yinhe_editor_core::engine_mixer_params(
+        &doc.mixer,
+        yinhe_editor_core::profile::Profile::BlackMidi,
+    );
+    engine.set_mixer_params(params);
+    engine.sync_track_lc_routing();
+    engine
+}
+
+fn add_first_note_and_prepare(
+    doc: &mut Document,
+    sr: u32,
+) -> (crate::audio_model::AudioModel, Arc<YinModel>, u64) {
+    let action = doc
+        .add_note(
+            1,
+            NoteEvent {
+                start_tick: 0,
+                end_tick: 480,
+                key: 60,
+                velocity: 100,
+                id: 0,
+            },
+        )
+        .expect("应添加音符");
+    doc.push_undo(action, "add", doc.capture_snapshot());
+    doc.data.bump_revision();
+    crate::prepare_model::prepare_notes(&doc.data.model, sr)
+}
+
 struct TailInsert {
     value: f32,
 }
@@ -651,6 +719,8 @@ fn tail_peak(engine: &mut AudioEngine) -> f32 {
     buf.iter().fold(0.0_f32, |m, s| m.max(s.abs()))
 }
 
+#[path = "engine_tests/audio_correctness.rs"]
+mod audio_correctness;
 #[path = "engine_tests/dispatch.rs"]
 mod dispatch;
 #[path = "engine_tests/lifecycle.rs"]

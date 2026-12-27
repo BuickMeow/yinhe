@@ -34,6 +34,10 @@ const NAMES: &[(&str, &str)] = &[
         "edit",
         "基础编辑 / Undo / Redo 核心基准（--notes N --rounds N）",
     ),
+    (
+        "audio-correctness",
+        "音频正确性回归（自主构造音色/事件；运行 yinhe-audio 回归测试）",
+    ),
     ("quick", "快速核心性能回归（合成工程，写入历史 JSON）"),
     ("baseline", "运行 quick 并显式写入 perf/baseline.json"),
     (
@@ -56,6 +60,25 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("未知基准: {name}\n");
         print_usage();
         return ExitCode::from(2);
+    }
+    // 音频正确性回归是测试套件而非性能基准：直接跑 release 测试，不经过
+    // yinhe-bench（该进程只服务单场景计时 JSON）。
+    if name == "audio-correctness" {
+        let mut cmd = cargo();
+        cmd.args([
+            "test",
+            "--release",
+            "-p",
+            "yinhe-audio",
+            "--lib",
+            "audio_correctness",
+            "--",
+            "--nocapture",
+        ]);
+        return match status(&mut cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(code) => code,
+        };
     }
     let mut cmd = cargo();
     cmd.args(["run", "--release", "-p", "yinhe-bench", "--"]);
