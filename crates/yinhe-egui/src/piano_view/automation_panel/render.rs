@@ -89,6 +89,8 @@ pub(crate) fn render_panel_content(
             "AM PR prep ms",
             am_prep_started.elapsed().as_secs_f64() * 1000.0
         );
+        tracy_client::plot!("AM PR input ms", am_stats.input_ms);
+        tracy_client::plot!("AM PR input events", am_stats.input_events as f64);
         tracy_client::plot!("AM PR build ms", am_stats.build_ms);
         tracy_client::plot!("AM PR upload ms", am_stats.upload_ms);
         tracy_client::plot!("AM PR lanes", am_stats.lanes as f64);

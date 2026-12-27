@@ -423,6 +423,8 @@ pub fn show(
         tracy_client::plot!("AR automation ms", automation_ms);
         tracy_client::plot!("AR prep sum ms", note_sync_ms + folded_ms + automation_ms);
         tracy_client::plot!("AM AR prep ms", automation_ms);
+        tracy_client::plot!("AM AR input ms", am_stats.input_ms);
+        tracy_client::plot!("AM AR input events", am_stats.input_events as f64);
         tracy_client::plot!("AM AR build ms", am_stats.build_ms);
         tracy_client::plot!("AM AR upload ms", am_stats.upload_ms);
         tracy_client::plot!("AM AR lanes", am_stats.lanes as f64);

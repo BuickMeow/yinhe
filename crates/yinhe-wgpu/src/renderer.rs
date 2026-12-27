@@ -1017,6 +1017,12 @@ impl InstanceRenderer {
         self.automation_curves.reset();
     }
 
+    /// A/B 基准用：关闭/开启世界曲线后台预取（默认开启）。
+    #[cfg(test)]
+    pub(crate) fn set_automation_prefetch_enabled(&mut self, enabled: bool) {
+        self.automation_curves.set_prefetch_enabled(enabled);
+    }
+
     /// 推进 AM 力度摘要后台生命周期；返回摘要是否被替换。
     pub fn poll_velocity_summary(
         &mut self,

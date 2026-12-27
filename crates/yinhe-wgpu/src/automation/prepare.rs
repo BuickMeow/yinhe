@@ -38,6 +38,10 @@ pub struct AutomationPrepStats {
     pub overlay_instances: usize,
     /// 本次真正重建的曲线层数量（数据层 + 折叠预览层；不含 ghost）。
     pub layers_rebuilt: usize,
+    /// UI 线程构造构建输入（收集/复制窗口事件）耗时（毫秒）。
+    pub input_ms: f64,
+    /// 本次输入构造复制的事件数（含窗口前后边界事件）；未构造输入时为 0。
+    pub input_events: usize,
     /// 闭包内纯 CPU 构建耗时（毫秒）。
     pub build_ms: f64,
     /// 曲线层上传调用扣除 CPU 构建后的耗时（毫秒，包含 queue.write_buffer）。
@@ -540,9 +544,12 @@ pub fn prepare_with_stats_and_wake(
             u64::from(max_val.to_bits()),
         ]);
         let plan = AutomationCurvePlan::new(identity, vis_lo_u, vis_hi_u, ppu);
+        let mut input_ms = 0.0f64;
+        let mut input_events = 0usize;
         let update = renderer.update_automation_curves(
             plan,
             |window: AutomationCurveWindow| {
+                let started = Instant::now();
                 // 选中轨道置顶：lane 绘制顺序 = (未选中在前, 选中在后, 组内轨道号大的在前)。
                 let mut ordered: Vec<&AutomationLane> = lanes.to_vec();
                 ordered.sort_unstable_by(|a, b| {
@@ -570,16 +577,21 @@ pub fn prepare_with_stats_and_wake(
                             anchor_selection,
                         )
                     })
-                    .collect();
-                AutomationCurveInput {
+                    .collect::<Vec<_>>();
+                input_events = lanes.iter().map(|lane| lane.events.len()).sum();
+                let input = AutomationCurveInput {
                     window,
                     anchor_scale,
                     dark_mode: theme.dark_mode,
                     lanes,
-                }
+                };
+                input_ms = started.elapsed().as_secs_f64() * 1000.0;
+                input
             },
             wake,
         );
+        stats.input_ms = input_ms;
+        stats.input_events = input_events;
         stats.sync_build = update.sync_built;
         stats.prefetch_accepted = update.accepted_prefetch;
         match update.snapshot {
@@ -1077,9 +1089,12 @@ pub fn prepare_arr_automation_with_stats_and_wake(
         u64::from(theme.dark_mode),
     ]);
     let plan = AutomationCurvePlan::new(identity, vis_lo_u, vis_hi_u, ppu);
+    let mut input_ms = 0.0f64;
+    let mut input_events = 0usize;
     let update = renderer.update_automation_curves(
         plan,
         |window: AutomationCurveWindow| {
+            let started = Instant::now();
             let mut inputs = Vec::new();
             for l in lanes {
                 if !track_visible
@@ -1108,15 +1123,20 @@ pub fn prepare_arr_automation_with_stats_and_wake(
                     l.selection,
                 ));
             }
-            AutomationCurveInput {
+            input_events = inputs.iter().map(|lane| lane.events.len()).sum();
+            let input = AutomationCurveInput {
                 window,
                 anchor_scale,
                 dark_mode: theme.dark_mode,
                 lanes: inputs,
-            }
+            };
+            input_ms = started.elapsed().as_secs_f64() * 1000.0;
+            input
         },
         wake,
     );
+    stats.input_ms = input_ms;
+    stats.input_events = input_events;
     stats.sync_build = update.sync_built;
     stats.prefetch_accepted = update.accepted_prefetch;
     if let Some(snapshot) = update.snapshot {
@@ -1383,12 +1403,23 @@ mod tests {
         let build_avg = stats.iter().map(|s| s.build_ms).sum::<f64>() / frames as f64;
         let worker_avg = stats.iter().map(|s| s.worker_build_ms).sum::<f64>() / frames as f64;
         let upload_avg = stats.iter().map(|s| s.upload_ms).sum::<f64>() / frames as f64;
+        let input_avg = stats.iter().map(|s| s.input_ms).sum::<f64>() / frames as f64;
+        let input_max = stats.iter().map(|s| s.input_ms).fold(0.0, f64::max);
+        let input_events_max = stats.iter().map(|s| s.input_events).max().unwrap_or(0);
+        let input_bytes_max =
+            input_events_max * std::mem::size_of::<crate::automation::AutomationCurveEvent>();
         let write_bytes: u64 = stats.iter().map(|s| s.upload_write_bytes).sum();
+        let snapshot_bytes = last.instances * std::mem::size_of::<crate::vertex::CurveInstance>()
+            + last.overlay_instances * std::mem::size_of::<crate::vertex::CurveInstance>();
         println!(
-            "[am_bench][{name}] frames={frames} upload_frames={rebuilt} sync_builds={sync_builds} worker_builds={worker_builds} total_ms[p50={:.2} p95={:.2} max={:.2}] sync_build_avg={:.2} worker_build_avg={:.2} upload_avg={:.2} | lanes={} events={} instances={} overlay_lanes={} overlay_events={} overlay_instances={} write_bytes={}",
+            "[am_bench][{name}] frames={frames} upload_frames={rebuilt} sync_builds={sync_builds} worker_builds={worker_builds} total_ms[p50={:.2} p95={:.2} max={:.2}] input_avg={:.2} input_max={:.2} input_events_max={} input_bytes_max={} sync_build_avg={:.2} worker_build_avg={:.2} upload_avg={:.2} | lanes={} events={} instances={} overlay_lanes={} overlay_events={} overlay_instances={} snapshot_bytes={} write_bytes={}",
             pct(0.5),
             pct(0.95),
             total.last().copied().unwrap_or(0.0),
+            input_avg,
+            input_max,
+            input_events_max,
+            input_bytes_max,
             build_avg,
             worker_avg,
             upload_avg,
@@ -1398,39 +1429,38 @@ mod tests {
             last.overlay_lanes,
             last.overlay_events,
             last.overlay_instances,
+            snapshot_bytes,
             write_bytes,
         );
     }
 
-    /// 合成密集 CC 基准（AM-0 基线 e00b29f8 每帧重建；AM-1 后复用世界快照，
-    /// 仅跨分页时后台预取并上传）。
-    /// 运行：`cargo test --release -p yinhe-wgpu automation_prepare_bench -- --ignored --nocapture`
-    #[test]
-    #[ignore = "需要真实/headless GPU（release 运行）"]
-    fn automation_prepare_bench() {
-        let Some((device, queue)) = crate::cull::tests::headless_device() else {
-            eprintln!("[am_bench] no wgpu adapter; skipped");
-            return;
-        };
-        let mut renderer = InstanceRenderer::new(
-            device.clone(),
-            queue.clone(),
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-        );
-        let frames = 120usize;
+    fn cc_lane_with_events(track: u16, events: Vec<AutomationEvent>) -> AutomationLane {
+        AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track,
+            events,
+        }
+    }
 
-        // PR AM 面板：8 条 lane × 40k 事件，平移 120 帧。
-        let pr_lanes: Vec<AutomationLane> = (0..8).map(|t| dense_lane(t, 40_000, 40)).collect();
-        let pr_refs: Vec<&AutomationLane> = pr_lanes.iter().collect();
-        let colors: Vec<[f32; 4]> = (0..8)
-            .map(|i| [0.2 + i as f32 * 0.08, 0.4, 0.8, 1.0])
-            .collect();
-        let visible = vec![true; 8];
-        let selected = std::collections::HashSet::new();
-        let mut view = AutomationPanelView {
+    fn dense_cc_lane(track: u16, count: usize, step: u32) -> AutomationLane {
+        cc_lane_with_events(
+            track,
+            (0..count)
+                .map(|i| AutomationEvent {
+                    id: i as u32 + 1,
+                    tick: i as u32 * step,
+                    value: ((i * 37) % 101) as f32 / 100.0,
+                    shape: SegmentShape::Step,
+                })
+                .collect(),
+        )
+    }
+
+    fn bench_view(ppu: f64, scroll_x: f64, height: f32) -> AutomationPanelView {
+        AutomationPanelView {
             base: TimelineViewBase {
-                pixels_per_tick: 0.05,
-                scroll_x: 30_000.0,
+                pixels_per_tick: ppu,
+                scroll_x,
                 scroll_y: 0.0,
                 left_panel_width: 60.0,
                 dirty: false,
@@ -1440,7 +1470,7 @@ mod tests {
                 follow_anim_start: 0.0,
                 follow_anim_elapsed: 0.0,
             },
-            panel_height: 200.0,
+            panel_height: height,
             selected_target: AutomationTarget::CC { controller: 7 },
             show_velocity: false,
             dirty: false,
@@ -1450,27 +1480,68 @@ mod tests {
             anchor_sel_rects: Vec::new(),
             anchor_members: None,
             materialized_anchor_rects: 0,
-        };
-        let mut stats = Vec::with_capacity(frames);
-        let mut total_ms = Vec::with_capacity(frames);
-        for f in 0..frames {
-            view.base.scroll_x = 30_000.0 + f as f64 * 24.0;
+        }
+    }
+
+    fn wait_worker_idle() {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let s = crate::automation::world::curve_worker_stats();
+            if s.executed + s.skipped_cancelled >= s.submitted {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "等待世界曲线 worker 空闲超时: {s:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bench_pr_frames(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        name: &str,
+        lanes: &[&AutomationLane],
+        view: &AutomationPanelView,
+        scrolls: &[f64],
+        show_anchors: bool,
+        prefetch: bool,
+    ) {
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        renderer.set_automation_prefetch_enabled(prefetch);
+        let colors: Vec<[f32; 4]> = (0..lanes.len())
+            .map(|i| [0.2 + (i % 8) as f32 * 0.08, 0.4, 0.8, 1.0])
+            .collect();
+        let visible = vec![true; lanes.len()];
+        let selected = std::collections::HashSet::new();
+        let mut stats = Vec::with_capacity(scrolls.len());
+        let mut total_ms = Vec::with_capacity(scrolls.len());
+        for &scroll in scrolls {
+            let mut frame_view = view.clone();
+            frame_view.base.scroll_x = scroll;
             let mut s = AutomationPrepStats::default();
+            let frame_started = Instant::now();
             let t = Instant::now();
             prepare_with_stats(
                 &mut renderer,
                 0,
                 1280,
                 200,
-                &view,
-                &pr_refs,
+                &frame_view,
+                lanes,
                 None,
                 &visible,
                 &selected,
                 &colors,
                 1.0,
                 3.0,
-                true,
+                show_anchors,
                 0.5,
                 1.0,
                 None,
@@ -1483,23 +1554,47 @@ mod tests {
             );
             total_ms.push(t.elapsed().as_secs_f64() * 1000.0);
             stats.push(s);
+            // 模拟 60Hz UI 帧间隔，让后台 worker 有真实可运行时间。
+            let elapsed = frame_started.elapsed();
+            if let Some(wait) = std::time::Duration::from_micros(16_666).checked_sub(elapsed) {
+                std::thread::sleep(wait);
+            }
         }
-        bench_line("pr_am_pan", frames, &stats, &total_ms);
+        bench_line(
+            &format!("{name}[{}]", if prefetch { "bg" } else { "sync" }),
+            scrolls.len(),
+            &stats,
+            &total_ms,
+        );
+        wait_worker_idle();
+    }
 
-        // AR 折叠预览：32 条 lane × 40k 事件（全部折叠竖线），平移 120 帧。
-        let ar_lanes: Vec<AutomationLane> = (0..32).map(|t| dense_lane(t, 40_000, 40)).collect();
-        let colors32: Vec<[f32; 4]> = (0..32)
+    #[allow(clippy::too_many_arguments)]
+    fn bench_ar_frames(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        name: &str,
+        lanes: &[AutomationLane],
+        base: &TimelineViewBase,
+        scrolls: &[f64],
+        prefetch: bool,
+    ) {
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        renderer.set_automation_prefetch_enabled(prefetch);
+        let colors: Vec<[f32; 4]> = (0..lanes.len())
             .map(|i| [0.2 + (i % 8) as f32 * 0.08, 0.4, 0.8, 1.0])
             .collect();
-        let visible32 = vec![true; 32];
-        let mut base = view.base.clone();
-        base.pixels_per_tick = 0.05;
-        base.left_panel_width = 200.0;
-        let mut stats = Vec::with_capacity(frames);
-        let mut total_ms = Vec::with_capacity(frames);
-        for f in 0..frames {
-            base.scroll_x = 30_000.0 + f as f64 * 24.0;
-            let lanes: Vec<ArrAutomationLane<'_>> = ar_lanes
+        let visible = vec![true; lanes.len()];
+        let mut stats = Vec::with_capacity(scrolls.len());
+        let mut total_ms = Vec::with_capacity(scrolls.len());
+        for &scroll in scrolls {
+            let mut frame_base = base.clone();
+            frame_base.scroll_x = scroll;
+            let render_lanes: Vec<ArrAutomationLane<'_>> = lanes
                 .iter()
                 .enumerate()
                 .map(|(i, lane)| ArrAutomationLane {
@@ -1514,15 +1609,16 @@ mod tests {
                 })
                 .collect();
             let mut s = AutomationPrepStats::default();
+            let frame_started = Instant::now();
             let t = Instant::now();
             prepare_arr_automation_with_stats(
                 &mut renderer,
                 1280.0,
                 400.0,
-                &base,
-                &lanes,
-                &visible32,
-                &colors32,
+                &frame_base,
+                &render_lanes,
+                &visible,
+                &colors,
                 false,
                 0.5,
                 None,
@@ -1531,8 +1627,184 @@ mod tests {
             );
             total_ms.push(t.elapsed().as_secs_f64() * 1000.0);
             stats.push(s);
+            let elapsed = frame_started.elapsed();
+            if let Some(wait) = std::time::Duration::from_micros(16_666).checked_sub(elapsed) {
+                std::thread::sleep(wait);
+            }
         }
-        bench_line("ar_am_folded_pan", frames, &stats, &total_ms);
+        bench_line(
+            &format!("{name}[{}]", if prefetch { "bg" } else { "sync" }),
+            scrolls.len(),
+            &stats,
+            &total_ms,
+        );
+        wait_worker_idle();
+    }
+
+    fn ab_pair(mut run: impl FnMut(bool)) {
+        run(false);
+        run(true);
+    }
+
+    /// 合成密集 CC 基准（AM-0 基线 e00b29f8 每帧重建；AM-1 后复用世界快照，
+    /// 仅跨分页时后台预取并上传）。每组同时跑同步世界分页与后台预取 A/B。
+    /// 运行：`cargo test --release -p yinhe-wgpu automation_prepare_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "需要真实/headless GPU（release 运行）"]
+    fn automation_prepare_bench() {
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            eprintln!("[am_bench] no wgpu adapter; skipped");
+            return;
+        };
+        let frames = 120usize;
+
+        // 1) PR AM 面板：8 条 lane × 40k 事件，平移 120 帧（历史基线）。
+        let pr_lanes: Vec<AutomationLane> = (0..8).map(|t| dense_lane(t, 40_000, 40)).collect();
+        let pr_refs: Vec<&AutomationLane> = pr_lanes.iter().collect();
+        let pr_view = bench_view(0.05, 30_000.0, 200.0);
+        let pr_scrolls: Vec<f64> = (0..frames).map(|f| 30_000.0 + f as f64 * 24.0).collect();
+        ab_pair(|prefetch| {
+            bench_pr_frames(
+                &device,
+                &queue,
+                "pr_am_pan",
+                &pr_refs,
+                &pr_view,
+                &pr_scrolls,
+                true,
+                prefetch,
+            )
+        });
+
+        // 2) 百万级 CC：单 lane 1,000,000 事件，缩小视图跨页移动，
+        //    验证主线程窗口收集/复制与后台构建的代价。
+        let million_lane = dense_cc_lane(0, 1_000_000, 10);
+        let million_refs = [&million_lane];
+        let million_view = bench_view(0.0005, 100.0, 200.0);
+        // 64 帧 × 8px 平移：跨分页触发预取，同时不超出初始快照预取覆盖。
+        let million_scrolls: Vec<f64> = (0..64).map(|f| 100.0 + f as f64 * 8.0).collect();
+        ab_pair(|prefetch| {
+            bench_pr_frames(
+                &device,
+                &queue,
+                "million_cc",
+                &million_refs,
+                &million_view,
+                &million_scrolls,
+                false,
+                prefetch,
+            )
+        });
+
+        // 3) 单 lane 极密：同 tick 多事件，高像素/ tick 原始路径（无 LOD）。
+        let mut dense_events = Vec::with_capacity(200_000);
+        for tick in 0..25_000u32 {
+            for j in 0..8u32 {
+                let i = tick * 8 + j;
+                dense_events.push(AutomationEvent {
+                    id: i + 1,
+                    tick,
+                    value: ((i * 37) % 101) as f32 / 100.0,
+                    shape: if j == 0 {
+                        SegmentShape::linear_curve()
+                    } else {
+                        SegmentShape::Step
+                    },
+                });
+            }
+        }
+        let ultra_dense = cc_lane_with_events(0, dense_events);
+        let ultra_refs = [&ultra_dense];
+        let ultra_view = bench_view(2.0, 64.0, 200.0);
+        let ultra_scrolls: Vec<f64> = (0..30).map(|f| 64.0 + f as f64 * 40.0).collect();
+        ab_pair(|prefetch| {
+            bench_pr_frames(
+                &device,
+                &queue,
+                "single_lane_ultra_dense",
+                &ultra_refs,
+                &ultra_view,
+                &ultra_scrolls,
+                true,
+                prefetch,
+            )
+        });
+
+        // 4) 高 PPU + 超大 tick 原点（旧 Q27.5 会截断的区域），平移跨页。
+        let base_tick = 3_000_000_000u32;
+        let offset_lane = cc_lane_with_events(
+            0,
+            (0..40_000u32)
+                .map(|i| AutomationEvent {
+                    id: i + 1,
+                    tick: base_tick + i * 2,
+                    value: ((i * 37) % 101) as f32 / 100.0,
+                    shape: if i % 5 == 0 {
+                        SegmentShape::from_css_bezier(0.25, 0.1, 0.25, 1.0)
+                    } else {
+                        SegmentShape::Step
+                    },
+                })
+                .collect(),
+        );
+        let offset_refs = [&offset_lane];
+        let offset_view = bench_view(16.0, f64::from(base_tick) * 16.0 + 64.0, 200.0);
+        let offset_scrolls: Vec<f64> = (0..48)
+            .map(|f| f64::from(base_tick) * 16.0 + 64.0 + f as f64 * 40.0)
+            .collect();
+        ab_pair(|prefetch| {
+            bench_pr_frames(
+                &device,
+                &queue,
+                "extreme_ppu_large_tick",
+                &offset_refs,
+                &offset_view,
+                &offset_scrolls,
+                true,
+                prefetch,
+            )
+        });
+
+        // 5) 大跨度跳转：每帧跳到完全不同的分页（每帧同步重建的最坏路径）。
+        // 40k 事件 × step 40 × ppu 0.05 ≈ 80k px 工程宽；跳到四个相距很远的页。
+        let jump_scrolls: Vec<f64> = (0..24)
+            .map(|f| match f % 4 {
+                0 => 0.0,
+                1 => 60_000.0,
+                2 => 1_500.0,
+                _ => 78_000.0,
+            } + f as f64 * 13.0)
+            .collect();
+        ab_pair(|prefetch| {
+            bench_pr_frames(
+                &device,
+                &queue,
+                "large_span_jump",
+                &pr_refs,
+                &pr_view,
+                &jump_scrolls,
+                true,
+                prefetch,
+            )
+        });
+
+        // 6) AR 折叠预览：32 条 lane × 40k 事件（全部折叠竖线），平移 120 帧。
+        let ar_lanes: Vec<AutomationLane> = (0..32).map(|t| dense_lane(t, 40_000, 40)).collect();
+        let mut base = pr_view.base.clone();
+        base.pixels_per_tick = 0.05;
+        base.left_panel_width = 200.0;
+        let ar_scrolls: Vec<f64> = (0..frames).map(|f| 30_000.0 + f as f64 * 24.0).collect();
+        ab_pair(|prefetch| {
+            bench_ar_frames(
+                &device,
+                &queue,
+                "ar_am_folded_pan",
+                &ar_lanes,
+                &base,
+                &ar_scrolls,
+                prefetch,
+            )
+        });
     }
 
     #[test]
