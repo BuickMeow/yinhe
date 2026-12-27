@@ -423,6 +423,14 @@ fn write_prepared<W: Write>(
     if !batch.is_empty() {
         batches.push(batch);
     }
+    // 进入写出阶段先报一次，并行编码/排序期间 UI 与阶段归因都能落在 Writing。
+    progress(MidiExportProgress {
+        stage: MidiExportStage::Writing,
+        notes_done: written,
+        notes_total,
+        track_index: 0,
+        total_tracks,
+    });
 
     for batch in batches {
         if batch.len() == 1 || rayon::current_num_threads() <= 1 {
