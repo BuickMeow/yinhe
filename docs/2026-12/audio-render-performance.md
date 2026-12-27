@@ -182,3 +182,193 @@
     未在本轮做额外性能优化；`start.mid` 仅测 0.25 s 窗口；SF2 仅测 GeneralUser-GS 16 声道 5k/1s。
   - Tracy trace 未采集（本机 capture 版本握手不兼容），系统采样与 `PROF_*` 已覆盖归因结论。
   - 机器负载波动大：表中加速比是同一时段交替运行的相对值；跨时段绝对值可差 2 倍以上。
+
+## 6. 第二轮（2026-12-27 续，基线 `a70545f1`）
+
+### 6.1 提交与测量口径
+
+- 本轮提交：`f0c64394`（单层 NoteOn 出生帧预淘汰）、`32cc6e23`（SF2 合唱/混响按块处理）、
+  `3e30d361`（SF2 每轨效果器与尾音并行）、`62c14f2e`（导出基准 `YINHE_BENCH_FRAMES`），以及本报告。
+- 环境：Apple M5（4P+6E）/ 32GB / macOS 27.3，release；共享机 load average 约 4.7–9.6
+  （最差样本有孤立尖峰）。所有 A/B 同轮交替 5 轮取中位数并记录 min–max；`wall_ms` 是
+  `ExportStart` 到导出完成的端到端墙钟（音色库加载不计入），`cpu_ms` 是进程累计 CPU，
+  `PROF_*` 是各阶段中位墙钟/阶段累计，峰值内存取进程峰值 RSS。
+- 统计注意：共享机不同轮次绝对值可差 1.3–2 倍；跨提交的单次值只作趋势参考，不把
+  不同轮次的绝对毫秒直接相减。Tracy 采集构建与关闭 feature 的普通 release 构建分别验证。
+
+### 6.2 单层 NoteOn 出生帧预淘汰（`f0c64394`）
+
+**语义与改动**：只在单层可合批 NoteOn 的 `CpuVoice::new` 之前，按
+`enforce_key_voice_limit` 完全相同口径计算最弱旧组：新组排序更弱、旧最弱组同帧 pending、
+淘汰新组后旧组不超过每键上限时，跳过创建（新组原本出生包络为 0，同帧 kill 不贡献
+音频）。同时维护 `evicted_per_key` 与存活时长统计；多层、历史组已超限或任意不确定
+条件继续走原循环。回归测试 `early_key_reject_matches_reference_state_and_audio` 对比
+开关 `set_early_key_reject(false/true)` 的音频（≤1e-6）以及活跃 voice、索引、淘汰计数、
+存活时长分桶完全一致。
+
+**最终同轮 5 轮 A/B（`yinhe-bench audio-render --scenario burst --notes 1000000 --seconds 1 --breakdown`）**：
+
+| 指标 | 基线 `a70545f1` | 当前 | 变化 |
+|---|---:|---:|---:|
+| wall（中位数，范围） | 439.3 ms（434.7–697.3，含一次尖峰） | 263.8 ms（259.7–289.9） | **1.66×** |
+| render（端到端） | 427.9 ms | 250.9 ms | 1.71× |
+| CPU 累计 | 707.5 ms | 376.4 ms | 1.88× |
+| 峰值 RSS | 1046.6 MB | 628.6 MB | **-418 MB** |
+| `note_on` 阶段 | 189.6 ms | 90.7 ms | 2.09× |
+| `par` 阶段 | 92.7 ms | 41.5 ms | 2.23× |
+| `voice_calls` / `voice_frames` | 948,494 / 71.1M | 52,682 / 26.3M | -94% / -63% |
+| `retain` / `block_end` | 6.3 / 9.6 ms | 0.2 / 0.3 ms | 预淘汰后的顺带收益 |
+
+- 小规模定点 A/B（同轮 5 轮，另一时段）：10k burst 64.1→58.0 ms，100k burst
+  105.8→82.3 ms；100k burst 的 `on_new_ms` 5.4→0.1 ms。
+- 实时合成核 `realtime_synth_bench --scenario burst --sf starry --block 256`：
+  60k 同采样爆发首块 max 20.5→13.1 ms（3 轮交替，`audio_peak` 完全一致）；100k 首块
+  max 35–38→19–21 ms。`live_midi_e2e` 60k 同采样爆发 null 路径测试也完成，无队列丢弃。
+- 边界：只覆盖单层、可合批、出生帧必被每键上限淘汰的组；多层组、同帧最后强弱竞争、
+  全局上限淘汰和释放层继续走原路径。同一 tick 原始顺序、跨轨道合批、`dup` 引用计数和
+  显式 NoteOff/end_sample 语义不变。
+
+### 6.3 SF2 效果器按块处理与并行（`32cc6e23`、`3e30d361`）
+
+**算法改动（`32cc6e23`）**：
+
+- Reverb 的 Comb/Allpass 按循环缓冲回绕切段连续扫完整块，去掉每帧回绕分支和重复索引；
+  Comb 的 `damp` 原本恒为 0，删除无效的 `store` 状态；Allpass 串联顺序不变。
+- Chorus 局部保存 `idx`，去掉每帧 `rem_euclid`/取模，负位置用加 len 与回绕判断。
+- 与逐帧参考实现的差分回归 `optimized_reverb_chorus_match_reference`（`effects.rs`，
+  64/512/513 帧、多块）通过：Reverb 最大差 ≤1e-6、Chorus ≤1e-5。
+- 隔离微基准（390×512，单轨）：Chorus 3.92→2.81 ms、Reverb 6.58→1.50 ms、
+  TrackFx 8.25→5.01 ms。SF2 5k/1s 的 `reduce_ms` 在仅算法提交前后约 78.9→46.6 ms。
+
+**并行改动（`3e30d361`）**：
+
+- 活跃轨：先把需处理的 TrackFx 借到按 slot 的临时数组，按轨道并行处理，再按原 slot
+  顺序写回、取峰值、汇总通道；只有 1 个任务时直接顺序处理。
+- 无声部轨道的 4 秒效果尾音：各轨独立处理到临时块，再按原轨道顺序累加并扣减尾音计时。
+- 回归 `parallel_track_fx_and_tails_match_single_track_runs` 覆盖活跃段 + 尾音段，
+  多轨并行与逐轨串行输出最大差 ≤1e-6；`fx_tail`/湿声断言确认进入尾音路径。
+
+**最终同轮 5 轮 A/B（`sf2 --notes 5000 --seconds 1 --breakdown`，5 轮交替）**：
+
+| 指标 | 基线 | 当前 | 备注 |
+|---|---:|---:|---|
+| wall（中位数，范围） | 355.2 ms（333.8–453.5） | 326.3 ms（306.8–335.4） | 约 1.09× |
+| render | 346.2 ms | 319.1 ms | |
+| CPU 累计 | 939.1 ms | 1023.8 ms | 并行唤醒 Rayon 线程的额外 CPU（约 +9%） |
+| `reduce_ms` | 84.6 ms | 40.9 ms | 效果器算法 + 并行尾音 |
+| `par_ms` | 248.2 ms | 262.7 ms | 该轮工作线程调度/负载波动，非优化方向 |
+| `note_on` / `retain` / `block_end` | 3.8 / 3.2 / 3.8 ms | 4.0 / 2.8 / 4.0 ms | sf2 主成本是 voice + 效果器 |
+
+- 并行提交同轮（算法版 vs 并行版，7 轮交替）：wall 276.1（258.7–292.9）→
+  267.6（266.2–284.7）ms，`reduce_ms` 48.2→34.5 ms；CPU 840.1→912.0 ms。
+- 代价与边界：并行只对多条独立效果轨道启用，单轨/单任务不唤醒线程；CPU 累计会高于
+  串行（此处约 +8%），共享机或 CPU 受限时会压缩 wall 收益。多引擎并发、SF2 轨道数
+  很多、Windows/Android 线程调度未测；未给并行化增加人为阈值/缓存。
+
+### 6.4 Tracy 采集链路修正与埋点开销复核
+
+- 版本：`tracy-client 0.19.1` / `tracy-client-sys 0.31.0`（Tracy 0.15.0，
+  ProtocolVersion=83）与本机 `tracy-capture 0.15.0` **兼容**。此前握手失败是
+  capture 在客户端监听 8086 前就连接/重试；不是版本不兼容。
+- 正确顺序（客户端先启动并监听，capture 后连接）：
+
+```sh
+cargo build --release -p yinhe-bench --features tracy
+./target/release/yinhe-bench audio-render --scenario sf2 --notes 50000 --seconds 10 &
+for i in $(seq 1 400); do nc -z 127.0.0.1 8086 2>/dev/null && break; sleep 0.005; done
+tracy-capture -o /tmp/final.tracy -s 4
+wait
+tracy-csvexport /tmp/final.tracy > /tmp/final.csv
+```
+
+- 本次得到的 trace：1.76 s / 12,523 zones / 18 个命名 zone（`Frames: 3` 是 Tracy
+  帧统计，不是音频块）；所有音频阶段计数都是 1228 次（每块/每段），没有逐音符/逐事件
+  Zone。`sf2 50000/10s` 的 trace 阶段分解（占总 trace 时间）：
+
+| 阶段 | 次数 | 累计墙钟 | 占比 | 说明 |
+|---|---:|---:|---:|---|
+| `Export::RenderBlock` | 1228 | 1683.0 ms | 84.5% | 导出主循环 |
+| `Audio::Render` / `RenderSpan` | 1228 | 1682.8 / 1671.0 ms | 84.5 / 83.9% | 引擎渲染/span |
+| `Audio::CpuSynth` / `Synth::RenderRange` | 1228 / 1228 | 1666.8 / 1666.8 ms | 83.7% | 软音源渲染段 |
+| `Synth::VoiceFrames` | 1238 | 1601.1 ms | 80.4% | voice 主循环 |
+| `Audio::Mixer` / `ChannelDsp` | 1228 | 6.9 / 1.9 ms | 0.3 / 0.1% | 混音/通道 DSP |
+| `Export::WriteBlock` / `LimitBlock` | 1228 | 5.9 / 2.5 ms | 0.3 / 0.1% | 写盘/限幅 |
+| `SF::ReadSamples` / `ExpandPresets` / `BuildKeyMap` | 210 / 1 / 16 | 24.8 / 6.2 / 6.2 ms | 1.2 / 0.3 / 0.3% | 音色库加载（本次暖缓存） |
+
+- 埋点开销复核（同轮交替 5 轮，普通 release vs `--features tracy` 但**不连接 capture**）：
+  - burst 1M：普通 wall 259.9（258.6–262.6）ms vs tracy 261.6（260.1–276.6）ms，
+    render 249.7 vs 251.1 ms，CPU 377.0 vs 378.2 ms，约 +0.7%（范围重叠）。
+  - sf2：普通 wall 271.1（266.8–299.9）ms vs tracy 255.7（247.0–268.3）ms；
+    两种构建在不同时段的差异方向不稳定，说明代码布局/线程调度噪声大于埋点开销，
+    未观察到埋点导致的可复现退化。生产发布不启用 `tracy` feature，所有 span 均在
+    `#[cfg(feature = "tracy")]` 下，普通 release 零 zone 开销；最终端到端数字全部用
+    关闭 feature 的 release 复测。
+
+### 6.5 真实密集 MIDI 持续性能（最终构建）
+
+**离线 `bench_export_matrix`（render 变体，1 轮/项；另有 deadline 变体）**：
+
+| 素材 / 窗口 | 块长 | 峰值 voices | 块数 | render p50 / p95 / max (ms) | x 实时（render/export） | `note_on% / par% / block_end%` |
+|---|---:|---:|---:|---|---:|---|
+| `start.mid` @282.35 s ×1 s | 512 | 3131 | 94 | 7.668 / 8.797 / 10.026 | 1.40 / 1.37 | 6.4 / 83.2 / 0.6 |
+| `start.mid` @282.35 s ×1 s | 256 | 3153 | 188 | 3.682 / 4.653 / 13.558 | 1.46 / 1.42 | 6.8 / 81.6 / 1.1 |
+| `start.mid` @282.35 s ×0.25 s | 512 | 2339 | 24 | 8.440 / 9.164 / 9.577 | 1.38 / 1.29 | 7.4 / 81.6 / 0.6 |
+| Broken World @415.38 s ×1 s | 512 | 2129 | 94 | 1.502 / 3.392 / 6.817 | 6.26 / 6.52 | 1.3 / 93.0 / 1.0 |
+| `tau2.5.9.mid` @321.78 s ×1 s | 512 | 4332 | 94 | 4.826 / 6.282 / 7.070 | 2.19 / 2.20 | 13.8 / 76.7 / 1.5 |
+| `cyber-night.mid` @177.65 s ×1 s | 512 | 1616 | 94 | 1.117 / 1.656 / 2.213 | 9.94 / 9.65 | 3.7 / 87.1 / 1.3 |
+
+- `start.mid` deadline 模式（只跑 render，1 s 窗口）：512 帧 p50/p95/p99/max =
+  7.476/9.013/10.581/10.581 ms，misses=0/94；256 帧 p50/p95/p99/max =
+  3.888/4.582/5.127/5.341 ms，misses=1/188（首位块 1 次超时）。256 帧详细轮出现一个
+  13.558 ms 孤立尖峰（同轮 512 帧 max 10.026 ms）；共享机负载下此类尖峰不能归因于算法。
+- 256 帧 1 s 的 export/export_sleep：x 实时 1.42/1.00，p95 4.573/6.473 ms；
+  512 帧 0.25 s export 为 1.29×、p95 9.903 ms。`start.mid` 仍是 voice 内核主导
+  （`par` 81.6–83.2%），`note_on` 已降到 6–7%，且新增了 1 s 长窗口证据。
+
+**实时链路（release，starry SFZ，256 帧）**：
+
+| 入口/素材 | 指标 |
+|---|---|
+| `realtime_synth_bench` `tau` @321.78 s ×1 s | messages=1,433,456；peak voice=4951；missed=11/188（5.85%）；p50/p99/max=3.641/5.726/5.904 ms；realtime_x=1.44；`evicted_per_key`=632,320 |
+| `realtime_synth_bench` `cyber-night` @177.65 s ×1 s | messages=36,848；peak voice=1615；missed=0/188；p50/p99/max=0.578/1.079/1.289 ms；realtime_x=9.66；`evicted_per_key`=15,857 |
+| `live_midi_e2e --output null` `tau` | received=1,433,456；queue peak=21,717；dropped=0/overflow=0/panic=0；missed=55/188（29.3%）；p50/p99/max=3.964/8.601/8.965 ms；scheduled 全部事件 |
+| `live_midi_e2e --output coreaudio` `cyber-night` | received=36,848；drops=0；missed=0/217；p50/p99/max=1.469/3.324/3.431 ms；underrun_frames=0/underrun_callbacks=0；device_status=ok |
+
+- `live_midi_e2e` 的 null tau 超时率高于直接实时核（29% vs 5.85%），且该轮 load average
+  较高；只能说明实时链路在共享机负载下仍有调度余量风险，不能把差值归因于某一个函数。
+  CoreAudio 仅测了 cyber-night 的 0 欠载；tau 的真实设备欠载本轮未复测。
+
+### 6.6 SIMD 精准调查（未改代码）
+
+- 方法：`cargo rustc -p yinhe-synth --release --lib -- --emit=asm` 与 `--emit=llvm-ir`，
+  定位 `CpuVoice::render_sub` 被内联进 `CpuVoice::render_block` 的符号
+  （`...cpu_synth5voice6renderNt...12render_block`，第 2 个 codegen unit）。
+- 结果：该函数约 2,031 行汇编 / 2,291 行 LLVM IR，**0 个 `<N x float/double>` 向量类型**；
+  153 个标量 `fmul`、88 个 `fadd`、48 个 `fsub`，无 `fmla`；向量指令仅用于 `movi.2d`
+  清零和初始化。也就是说 §4.3 原先假设的“自动向量化”并未发生。
+- 阻塞原因：常数包络立体声快路径每帧都要执行 `t = time0 + (offset+i)*speed`（f64）、
+  `idx = t as u64` 后按数据相关索引 gather `stereo[f]` 与 `stereo[f+1]`，再做线性插值；
+  循环里还有 biquad 的串行 `s1/s2` 状态、`idx < sample_length/max_frame` 边界分支和
+  stride-6 输出写入。LLVM 无法把这些变成连续 load/store 的向量循环；手写 2-lane NEON
+  只能包住少量乘加，gather/滤波递推/分支仍保留，且要维持严格 f32 顺序与跨块一致。
+- 历史证据：`simd-envelope-negative.md` 的包络预计算 SIMD 实测让 realtime
+  4.09→3.57×（ns/voice-sample 9.4→10.7）；剩余主要是逐帧包络/控制流与采样访问，
+  不是单纯乘加。按“不做大规模重写、不保留无收益代码”的约束，本轮仅记录调查，
+  不提交 SIMD/SoA 改动；若后续要在 voice 内核继续提速，应优先做跨 voice SoA 或减少
+  voice/音符数量，而不是局部手写 2-lane。
+
+### 6.7 第二轮未覆盖与遗留
+
+- 未覆盖平台：Windows/Android/iOS 构建与实机性能；并行效果器仅在本机 macOS
+  4 性能核 Rayon 池测试。
+- 未覆盖规模：`start.mid` 只测峰值附近 0.25/1 s；未导出完整 1.64 亿音符工程；
+  真实实时入口用 `tau`/`cyber`，CoreAudio 只测 cyber-night；未测多引擎并发/带插件乐器
+  场景下的效果器并行 CPU 竞争。
+- 未做旧发布包与当前 WAV 逐样本听测对比；差异回归集中在早期淘汰/效果器参考实现与
+  并行/串行输出，真实 MIDI 的 checksum 只作同构建重复性记录。
+- 旧引擎 dispatch 相关探索（缓存 `tick_to_sample`、跳过 span 内结束音符的 active_notes
+  记账）在同轮 A/B 无稳定 wall 收益，已撤销未提交，不保留代码；1M burst 的剩余成本在
+  voice 预淘汰后的 `note_on` 检查（约 90 ms）和引擎事件队列/派发（约 90 ms）两侧，仍是
+  后续低风险优化候选。
+- 机器噪声：本轮多次出现单块 10–13 ms 尖峰，范围列已保留最差值；不要把中位数外的
+  单次异常值当作稳定回归。
