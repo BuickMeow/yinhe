@@ -31,6 +31,37 @@ pub(crate) struct ArrNoteBuildMeta {
     pub visible_tracks: (usize, usize),
 }
 
+impl ArrNoteBuildMeta {
+    /// 文档数据身份与硬失效条件（模型/版本/显隐/隐藏音符身份）。
+    pub(crate) fn same_document_data(&self, other: &Self) -> bool {
+        self.model_id == other.model_id
+            && self.revision == other.revision
+            && self.tv_hash == other.tv_hash
+            && self.hidden_hash == other.hidden_hash
+    }
+
+    /// 影响可见像素几何的构建参数（摘要档位与合并间距）。
+    pub(crate) fn same_build_params(&self, other: &Self) -> bool {
+        self.summary_block == other.summary_block && self.merge_gap_ticks == other.merge_gap_ticks
+    }
+
+    /// 本结果的时间/轨道窗口是否完整覆盖 `other` 的当前可见范围。
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.win_lo <= other.visible_lo
+            && self.win_hi >= other.visible_hi
+            && self.track_range.0 <= other.visible_tracks.0
+            && self.track_range.1 >= other.visible_tracks.1
+    }
+
+    /// 本构建窗口（时间 + 轨道范围）是否包含 `other` 的完整构建窗口。
+    pub(crate) fn covers_window(&self, other: &Self) -> bool {
+        self.win_lo <= other.win_lo
+            && self.win_hi >= other.win_hi
+            && self.track_range.0 <= other.track_range.0
+            && self.track_range.1 >= other.track_range.1
+    }
+}
+
 /// 提交到后台线程的 AR 音符构建输入（只共享 Arc 模型与小组参数，不深拷贝 MIDI）。
 pub(crate) struct ArrNoteBuildInputs {
     pub meta: ArrNoteBuildMeta,

@@ -3,7 +3,7 @@
 //! UI 线程只做非阻塞提交/取回，不持锁等待构建完成；文档切换或失效通过
 //! generation 丢弃旧结果。工作线程只跑纯 CPU 构建（内部使用现有 Rayon 池）。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use super::note_build::{ArrNoteBuildInputs, ArrNoteBuildOutput};
@@ -49,6 +49,8 @@ struct WorkerShared<T: NoteBuildTask> {
     state: Mutex<WorkerState<T>>,
     cv: Condvar,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// 已从后台构建返回的结果总数（含被取消/覆盖丢弃的结果）。
+    builds_completed: AtomicU64,
 }
 
 fn lock<T: NoteBuildTask>(shared: &WorkerShared<T>) -> std::sync::MutexGuard<'_, WorkerState<T>> {
@@ -81,6 +83,7 @@ fn worker_loop<T: NoteBuildTask>(shared: Arc<WorkerShared<T>>) {
         };
         let key = job.key();
         let output = job.run();
+        shared.builds_completed.fetch_add(1, Ordering::Relaxed);
         let cancelled = cancel
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed));
@@ -122,6 +125,7 @@ impl<T: NoteBuildTask> NoteWorker<T> {
             }),
             cv: Condvar::new(),
             wake: Box::new(wake),
+            builds_completed: AtomicU64::new(0),
         });
         let thread_shared = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -172,9 +176,32 @@ impl<T: NoteBuildTask> NoteWorker<T> {
         true
     }
 
-    /// UI 线程非阻塞取回最新完成结果；没有就返回 None。
-    pub(crate) fn take_completed(&self) -> Option<(u64, T::Output)> {
-        lock(&self.shared).completed.take()
+    /// 只观察已完成结果，不取走（用于先判断是否值得上传）。
+    pub(crate) fn with_completed<R>(&self, f: impl FnOnce(&T::Output) -> R) -> Option<R> {
+        let state = lock(&self.shared);
+        state.completed.as_ref().map(|(_, output)| f(output))
+    }
+
+    /// 仅当已完成结果满足条件时原子取回，避免 peek 与 take 之间有新结果覆盖。
+    pub(crate) fn take_completed_where(
+        &self,
+        f: impl FnOnce(&T::Output) -> bool,
+    ) -> Option<(u64, T::Output)> {
+        let mut state = lock(&self.shared);
+        let should_take = match state.completed.as_ref() {
+            Some((_, output)) => f(output),
+            None => false,
+        };
+        if should_take {
+            state.completed.take()
+        } else {
+            None
+        }
+    }
+
+    /// 后台实际完成构建的次数（用于区分构建完成、接收、上传与实际绘制）。
+    pub(crate) fn builds_completed(&self) -> u64 {
+        self.shared.builds_completed.load(Ordering::Relaxed)
     }
 
     /// 请求当前正在执行的构建协作取消（仅对实现了取消标志的任务有效）。
@@ -314,7 +341,7 @@ mod tests {
 
         // UI 取结果不阻塞。
         let t = Instant::now();
-        assert!(worker.take_completed().is_none());
+        assert!(worker.take_completed_where(|_| true).is_none());
         assert!(t.elapsed() < Duration::from_millis(50));
 
         // job1 完成后直接启动最新 pending job3；job2 被覆盖从未启动。
@@ -330,7 +357,7 @@ mod tests {
         // job1 完成后结果先入箱；UI 取走它，随后 job3 完成再取最新结果。
         let deadline = Instant::now() + Duration::from_secs(2);
         let first = loop {
-            if let Some(found) = worker.take_completed() {
+            if let Some(found) = worker.take_completed_where(|_| true) {
                 break found;
             }
             assert!(Instant::now() < deadline, "等待 job1 结果超时");
@@ -341,7 +368,7 @@ mod tests {
         let (key, out) = {
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                if let Some(found) = worker.take_completed() {
+                if let Some(found) = worker.take_completed_where(|_| true) {
                     break found;
                 }
                 assert!(Instant::now() < deadline, "等待后台结果超时");
@@ -381,7 +408,7 @@ mod tests {
         release(&g2);
         let deadline = Instant::now() + Duration::from_secs(2);
         let (key, out) = loop {
-            if let Some(found) = worker.take_completed() {
+            if let Some(found) = worker.take_completed_where(|_| true) {
                 break found;
             }
             assert!(Instant::now() < deadline, "等待新代次结果超时");
@@ -421,6 +448,30 @@ mod tests {
     }
 
     #[test]
+    fn completed_can_be_peeked_and_conditionally_taken() {
+        let worker = NoteWorker::<TestJob>::spawn(|| {}).expect("spawn");
+        let (j1, g1, rx1, _) = job(5, 1);
+        assert!(worker.request(j1));
+        assert_eq!(rx1.recv_timeout(Duration::from_secs(2)).expect("start"), 1);
+        release(&g1);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if worker.with_completed(|out| *out == 5001).unwrap_or(false) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(worker.builds_completed(), 1);
+        assert!(worker.take_completed_where(|out| *out != 5001).is_none());
+        let (key, out) = worker
+            .take_completed_where(|out| *out == 5001)
+            .expect("conditional take");
+        assert_eq!((key, out), (5, 5001));
+        assert!(worker.with_completed(|_| ()).is_none());
+    }
+
+    #[test]
     fn cancel_running_discards_old_result_and_keeps_latest_request_flowing() {
         let worker = NoteWorker::<CancelJob>::spawn(|| {}).expect("spawn");
         let (tx, rx) = mpsc::channel();
@@ -438,7 +489,7 @@ mod tests {
         release(&gate);
         std::thread::sleep(Duration::from_millis(20));
         assert!(
-            worker.take_completed().is_none(),
+            worker.take_completed_where(|_| true).is_none(),
             "已取消任务的输出不得发布"
         );
 
@@ -457,7 +508,7 @@ mod tests {
         );
         let deadline = Instant::now() + Duration::from_secs(2);
         let (key, out) = loop {
-            if let Some(found) = worker.take_completed() {
+            if let Some(found) = worker.take_completed_where(|_| true) {
                 break found;
             }
             assert!(Instant::now() < deadline);

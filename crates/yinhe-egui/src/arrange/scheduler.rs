@@ -121,7 +121,15 @@ pub(crate) struct ArrPerfSnapshot {
     pub automation_ms_max: f64,
     // ── P2 异步音符准备观测 ──
     pub note_jobs_submitted: u64,
+    pub note_worker_builds_completed: u64,
+    pub note_results_received: u64,
+    pub note_results_deferred: u64,
     pub note_results_rejected: u64,
+    pub note_results_rejected_identity: u64,
+    pub note_results_rejected_coverage: u64,
+    pub note_results_rejected_superseded: u64,
+    pub note_results_rejected_upload: u64,
+    pub note_results_rejected_no_request: u64,
     pub note_uploads: u64,
     pub note_worker_build_ms_sum: f64,
     pub note_worker_build_ms_max: f64,
@@ -132,6 +140,7 @@ pub(crate) struct ArrPerfSnapshot {
     pub note_old_texture_age_ms_max: f64,
     pub note_preview_clamp_ratio_max: f32,
     pub note_last_accurate_latency_ms: f64,
+    pub note_effective_displays: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -189,6 +198,17 @@ pub(crate) struct ArrScheduler {
     note_request_started_at: Option<(u64, Instant)>,
     last_scene_change_at: Option<Instant>,
     note_submitted_meta: Option<ArrNoteBuildMeta>,
+    last_worker_builds_completed: u64,
+    note_deferred_key: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NoteRejectReason {
+    Identity,
+    Coverage,
+    Superseded,
+    Upload,
+    NoRequest,
 }
 
 /// 已提交的后台构建是否应协作取消：只对硬失效或已完全离开当前视口的
@@ -206,10 +226,81 @@ fn note_request_should_cancel(old: ArrNoteBuildMeta, current: ArrNoteBuildMeta) 
 }
 
 impl ArrScheduler {
-    fn reject_note_result(&mut self) {
+    fn reject_note_result(&mut self, reason: NoteRejectReason) {
         self.perf.note_results_rejected = self.perf.note_results_rejected.saturating_add(1);
+        let reason_count = match reason {
+            NoteRejectReason::Identity => &mut self.perf.note_results_rejected_identity,
+            NoteRejectReason::Coverage => &mut self.perf.note_results_rejected_coverage,
+            NoteRejectReason::Superseded => &mut self.perf.note_results_rejected_superseded,
+            NoteRejectReason::Upload => &mut self.perf.note_results_rejected_upload,
+            NoteRejectReason::NoRequest => &mut self.perf.note_results_rejected_no_request,
+        };
+        *reason_count = reason_count.saturating_add(1);
         #[cfg(feature = "tracy")]
-        tracy_client::plot!("AR result rejected", 1.0);
+        {
+            tracy_client::plot!("AR result rejected", 1.0);
+            match reason {
+                NoteRejectReason::Identity => tracy_client::plot!("AR reject identity", 1.0),
+                NoteRejectReason::Coverage => tracy_client::plot!("AR reject coverage", 1.0),
+                NoteRejectReason::Superseded => tracy_client::plot!("AR reject superseded", 1.0),
+                NoteRejectReason::Upload => tracy_client::plot!("AR reject upload", 1.0),
+                NoteRejectReason::NoRequest => tracy_client::plot!("AR reject no request", 1.0),
+            }
+        }
+    }
+
+    fn note_received(&mut self) {
+        self.perf.note_results_received = self.perf.note_results_received.saturating_add(1);
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!(
+            "AR results received",
+            self.perf.note_results_received as f64
+        );
+    }
+
+    fn note_deferred(&mut self, meta: ArrNoteBuildMeta) {
+        if self.note_deferred_key == Some(meta.key) {
+            return;
+        }
+        self.note_deferred_key = Some(meta.key);
+        self.perf.note_results_deferred = self.perf.note_results_deferred.saturating_add(1);
+        #[cfg(feature = "tracy")]
+        {
+            tracy_client::plot!(
+                "AR results deferred",
+                self.perf.note_results_deferred as f64
+            );
+            tracy_client::plot!("AR deferred result waiting", 1.0);
+        }
+    }
+
+    fn record_effective_display(&mut self) {
+        self.perf.note_effective_displays = self.perf.note_effective_displays.saturating_add(1);
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!(
+            "AR effective display frames",
+            self.perf.note_effective_displays as f64
+        );
+    }
+
+    /// 当前已上传 GPU 音符层是否覆盖 `current` 的可见视口并匹配文档数据身份。
+    fn gpu_layer_covering(
+        &self,
+        renderer: &InstanceRenderer,
+        current: ArrNoteBuildMeta,
+    ) -> Option<ArrNoteBuildMeta> {
+        let meta = self.gpu_note_meta?;
+        (renderer.note_layer_cache_key(0) == Some(meta.key)
+            && meta.same_document_data(&current)
+            && meta.covers(&current))
+        .then_some(meta)
+    }
+
+    fn take_completed_with_key(&self, key: u64) -> Option<ArrNoteBuildOutput> {
+        self.note_worker
+            .as_ref()?
+            .take_completed_where(|output| output.meta.key == key)
+            .map(|(_, output)| output)
     }
 
     /// 文档切换/破坏性重置：丢弃旧画面与在途跟踪，保留已学习的 GPU 耗时。
@@ -223,6 +314,7 @@ impl ArrScheduler {
         self.note_request_started_at = None;
         self.last_scene_change_at = None;
         self.note_submitted_meta = None;
+        self.note_deferred_key = None;
         if let Some(worker) = &self.note_worker {
             worker.reset();
         }
@@ -350,6 +442,7 @@ impl ArrScheduler {
         current: ArrNoteBuildMeta,
         output: ArrNoteBuildOutput,
     ) {
+        self.note_received();
         let build_ms = output.build_ms;
         let stats = output.stats;
         self.perf.note_worker_build_ms_sum += build_ms;
@@ -366,26 +459,23 @@ impl ArrScheduler {
             tracy_client::plot!("AR summary segments", output.stats.summary_segments as f64);
         }
         let meta = output.meta;
-        let hard_ok = meta.model_id == current.model_id
-            && meta.revision == current.revision
-            && meta.tv_hash == current.tv_hash
-            && meta.hidden_hash == current.hidden_hash;
-        let summary_exact = meta.summary_block == current.summary_block
-            && meta.merge_gap_ticks == current.merge_gap_ticks;
-        let covers = meta.win_lo <= current.visible_lo
-            && meta.win_hi >= current.visible_hi
-            && meta.track_range.0 <= current.visible_tracks.0
-            && meta.track_range.1 >= current.visible_tracks.1;
+        let hard_ok = meta.same_document_data(&current);
+        let summary_exact = meta.same_build_params(&current);
+        let covers = meta.covers(&current);
         #[cfg(feature = "tracy")]
         tracy_client::plot!("AR result summary exact", f64::from(summary_exact));
         let _ = summary_exact;
-        if !hard_ok || !covers {
-            self.reject_note_result();
+        if !hard_ok {
+            self.reject_note_result(NoteRejectReason::Identity);
+            return;
+        }
+        if !covers {
+            self.reject_note_result(NoteRejectReason::Coverage);
             return;
         }
         // GPU 图层已是最新精确 key 时，不允许更旧的 provisional 结果覆盖它。
         if renderer.note_layer_cache_key(0) == Some(current.key) && meta.key != current.key {
-            self.reject_note_result();
+            self.reject_note_result(NoteRejectReason::Superseded);
             return;
         }
         let upload_started = Instant::now();
@@ -420,7 +510,7 @@ impl ArrScheduler {
                 tracy_client::plot!("AR result exact", f64::from(exact));
             }
         } else {
-            self.reject_note_result();
+            self.reject_note_result(NoteRejectReason::Upload);
         }
     }
 
@@ -462,16 +552,83 @@ impl ArrScheduler {
         if current_note_meta.is_some() {
             self.ensure_note_worker(repaint_ctx.as_ref());
         }
-        let completed = self
+        if let Some(worker) = self.note_worker.as_ref() {
+            let completed = worker.builds_completed();
+            if completed > self.last_worker_builds_completed {
+                let delta = completed - self.last_worker_builds_completed;
+                self.last_worker_builds_completed = completed;
+                self.perf.note_worker_builds_completed =
+                    self.perf.note_worker_builds_completed.saturating_add(delta);
+                #[cfg(feature = "tracy")]
+                tracy_client::plot!(
+                    "AR builds completed",
+                    self.perf.note_worker_builds_completed as f64
+                );
+            }
+        }
+        let gpu_cover_current =
+            current_note_meta.and_then(|cur| self.gpu_layer_covering(req.renderer, cur));
+        let completed_meta = self
             .note_worker
             .as_ref()
-            .and_then(|worker| worker.take_completed());
-        if let Some((_key, output)) = completed {
+            .and_then(|worker| worker.with_completed(|output| output.meta));
+        if let Some(meta) = completed_meta {
             if let Some(current) = current_note_meta {
-                self.handle_note_output(req.renderer, current, output);
-            } else {
-                self.reject_note_result();
+                if !meta.same_document_data(&current) {
+                    if let Some(output) = self.take_completed_with_key(meta.key) {
+                        drop(output);
+                        self.note_deferred_key = None;
+                        self.note_received();
+                        self.reject_note_result(NoteRejectReason::Identity);
+                    }
+                } else if let Some(gpu) = gpu_cover_current {
+                    if gpu.same_build_params(&current) {
+                        if meta.same_build_params(&current) {
+                            // GPU 层已覆盖当前视口且参数精确；新窗口即使暂时不覆盖
+                            // 当前视口，也可作为下一步移动的预取留在已完成邮箱。
+                            self.note_deferred(meta);
+                        } else if let Some(output) = self.take_completed_with_key(meta.key) {
+                            drop(output);
+                            self.note_deferred_key = None;
+                            self.note_received();
+                            self.reject_note_result(NoteRejectReason::Superseded);
+                        }
+                    } else if !meta.covers(&current) {
+                        if let Some(output) = self.take_completed_with_key(meta.key) {
+                            drop(output);
+                            self.note_deferred_key = None;
+                            self.note_received();
+                            self.reject_note_result(NoteRejectReason::Coverage);
+                        }
+                    } else if gpu.same_build_params(&meta) {
+                        // 与当前 GPU 层参数相同的覆盖结果对当前可见像素无变化，
+                        // 等 GPU 层失效或参数推进后再取用。
+                        self.note_deferred(meta);
+                    } else if let Some(output) = self.take_completed_with_key(meta.key) {
+                        self.note_deferred_key = None;
+                        self.handle_note_output(req.renderer, current, output);
+                    }
+                } else if !meta.covers(&current) {
+                    if let Some(output) = self.take_completed_with_key(meta.key) {
+                        drop(output);
+                        self.note_deferred_key = None;
+                        self.note_received();
+                        self.reject_note_result(NoteRejectReason::Coverage);
+                    }
+                } else if let Some(output) = self.take_completed_with_key(meta.key) {
+                    self.note_deferred_key = None;
+                    self.handle_note_output(req.renderer, current, output);
+                }
+            } else if let Some(output) = self.take_completed_with_key(meta.key) {
+                drop(output);
+                self.note_deferred_key = None;
+                self.note_received();
+                self.reject_note_result(NoteRejectReason::NoRequest);
             }
+        } else if self.note_worker.is_some() {
+            self.note_deferred_key = None;
+            #[cfg(feature = "tracy")]
+            tracy_client::plot!("AR deferred result waiting", 0.0);
         }
 
         if let (Some(old), Some(current)) = (self.note_submitted_meta, current_note_meta)
@@ -480,11 +637,54 @@ impl ArrScheduler {
         {
             worker.cancel_running();
         }
+        // GPU 层已覆盖且参数精确时，若已完成邮箱里已有预取结果就保留它，
+        // 不再追赶连续变化的目标窗口（否则往返/高速移动会持续空转构建）。
+        let gpu_exact_current_after = current_note_meta.is_some_and(|current| {
+            self.gpu_layer_covering(req.renderer, current)
+                .is_some_and(|gpu| gpu.same_build_params(&current))
+        });
+        let gpu_current_meta = current_note_meta.and_then(|current| {
+            self.gpu_layer_covering(req.renderer, current)
+                .filter(|gpu| gpu.same_build_params(&current))
+        });
+        let waiting_meta = self
+            .note_worker
+            .as_ref()
+            .and_then(|worker| worker.with_completed(|output| output.meta));
+        let mut hold_prefetch = gpu_exact_current_after && waiting_meta.is_some();
+        if gpu_exact_current_after {
+            if let (Some(waiting), Some(request)) = (waiting_meta, note_request.as_ref()) {
+                let desired = request.meta;
+                // 新目标严格包含已完成的预取窗口时才替换它（例如先遇到窄窗口，
+                // 随后扩展成更宽的下一窗口）；往返场景的平移窗口互不包含，不追赶。
+                let strictly_larger = desired.win_lo < waiting.win_lo
+                    || desired.win_hi > waiting.win_hi
+                    || desired.track_range.0 < waiting.track_range.0
+                    || desired.track_range.1 > waiting.track_range.1;
+                if desired.same_document_data(&waiting)
+                    && desired.same_build_params(&waiting)
+                    && desired.covers_window(&waiting)
+                    && strictly_larger
+                {
+                    hold_prefetch = false;
+                }
+            } else if let (Some(gpu), Some(request)) = (gpu_current_meta, note_request.as_ref()) {
+                // 目标窗口完全落在当前 GPU 窗口内时，构建它不会带来任何新内容，
+                // 避免把“先收窄再扩宽”的中间窗口当成下一窗口。
+                if request.meta.same_document_data(&gpu)
+                    && request.meta.same_build_params(&gpu)
+                    && gpu.covers_window(&request.meta)
+                {
+                    hold_prefetch = true;
+                }
+            }
+        }
         // 只有任务仍在当前请求且 GPU 层没有对应 key 时才提交；覆盖旧 pending。
         if let Some(request) = note_request.take() {
             let desired_key = request.meta.key;
             let request_meta = request.meta;
-            if req.renderer.note_layer_cache_key(0) != Some(desired_key)
+            if !hold_prefetch
+                && req.renderer.note_layer_cache_key(0) != Some(desired_key)
                 && let Some(worker) = self.note_worker.as_ref()
                 && worker.would_enqueue(desired_key)
                 && worker.request(request)
@@ -522,21 +722,8 @@ impl ArrScheduler {
         }
 
         let gpu_note_key = req.renderer.note_layer_cache_key(0).unwrap_or(0);
-        let layer_can_cover = if let Some(current) = current_note_meta {
-            self.gpu_note_meta.is_some_and(|meta| {
-                req.renderer.note_layer_cache_key(0) == Some(meta.key)
-                    && meta.model_id == current.model_id
-                    && meta.revision == current.revision
-                    && meta.tv_hash == current.tv_hash
-                    && meta.hidden_hash == current.hidden_hash
-                    && meta.win_lo <= current.visible_lo
-                    && meta.win_hi >= current.visible_hi
-                    && meta.track_range.0 <= current.visible_tracks.0
-                    && meta.track_range.1 >= current.visible_tracks.1
-            })
-        } else {
-            true
-        };
+        let layer_can_cover = current_note_meta
+            .is_none_or(|current| self.gpu_layer_covering(req.renderer, current).is_some());
 
         let preview = self.preview_for(&scene);
         let preview_clamp = preview.map(|p| p.clamp_ratio()).unwrap_or(1.0);
@@ -575,14 +762,18 @@ impl ArrScheduler {
                     && f.note_key == gpu_note_key
             });
         if front_matches_gpu {
-            // 摘要档位/合并间距不同的过渡层仍可原地复用，但不计为精确画面；
-            // 后台精确结果完成后由 worker 唤醒收尾。
-            let exact_params = current_note_meta.is_none_or(|c| c.key == gpu_note_key);
+            // 摘要档位/合并间距相同且覆盖当前视口的层即像素等价精确；
+            // 仅窗口键不同不改变当前可见内容。过渡参数不计精确画面。
+            let exact_params = current_note_meta.is_none_or(|current| {
+                self.gpu_note_meta
+                    .is_some_and(|meta| meta.same_build_params(&current))
+            });
             if exact_params {
                 #[cfg(feature = "tracy")]
                 let _exact_span = tracy_client::span!("AR::Exact");
                 self.perf.exact_frames = self.perf.exact_frames.saturating_add(1);
             }
+            self.record_effective_display();
             let paint = self
                 .preview_for(&scene)
                 .map(PaintPlan::Preview)
@@ -653,8 +844,11 @@ impl ArrScheduler {
         self.front_updated_at = Some(Instant::now());
         self.perf.draws = self.perf.draws.saturating_add(1);
         self.perf.texture_updates = self.perf.texture_updates.saturating_add(1);
+        self.record_effective_display();
         if let Some(current) = current_note_meta
-            && gpu_note_key == current.key
+            && self
+                .gpu_note_meta
+                .is_some_and(|meta| meta.same_build_params(&current))
         {
             let request_started = self.note_request_started_at.map(|(_, at)| at);
             let started = match (self.last_scene_change_at, request_started) {
@@ -1443,6 +1637,152 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(settled_doc, "新文档异步层应自动上传并完成绘制");
+    }
+
+    #[test]
+    fn async_prefetched_result_defers_until_old_layer_loses_coverage() {
+        let Some((_wgpu_state, mut renderer, mut ctx, base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let model = Arc::new(yinhe_test_helpers::make_test_model());
+        let hidden = yinhe_types::HiddenNotes::default();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let repaint = eframe::egui::Context::default();
+        let base_view = async_view_from_uniforms(&base);
+        let initial_key = async_request_for(&model, &base_view, &[true], &hidden, 1, 11)
+            .meta
+            .key;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(async_request_for(
+                &model,
+                &base_view,
+                &[true],
+                &hidden,
+                1,
+                11,
+            )),
+            Some(repaint.clone()),
+        );
+        let mut initial_drawn = false;
+        for _ in 0..500 {
+            let _ = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &base,
+                viewport,
+                Some(async_request_for(
+                    &model,
+                    &base_view,
+                    &[true],
+                    &hidden,
+                    1,
+                    11,
+                )),
+                Some(repaint.clone()),
+            );
+            if renderer.note_layer_cache_key(0) == Some(initial_key)
+                && scheduler.perf_snapshot().draws >= 1
+            {
+                initial_drawn = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(initial_drawn, "初始异步层应上传并绘制");
+        let uploads_before = scheduler.perf_snapshot().note_uploads;
+
+        // 平移半屏：预取窗口切到新 key，但旧层仍完整覆盖当前视口且构建参数
+        // 相同；新结果只留在已完成邮箱，不得上传覆盖旧层。
+        let mut covered = base;
+        covered.scroll_x = 131.0;
+        let covered_view = async_view_from_uniforms(&covered);
+        let prefetched_key = async_request_for(&model, &covered_view, &[true], &hidden, 1, 11)
+            .meta
+            .key;
+        assert_ne!(prefetched_key, initial_key);
+        let mut deferred = false;
+        for _ in 0..500 {
+            let _ = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &covered,
+                viewport,
+                Some(async_request_for(
+                    &model,
+                    &covered_view,
+                    &[true],
+                    &hidden,
+                    1,
+                    11,
+                )),
+                Some(repaint.clone()),
+            );
+            if scheduler.perf_snapshot().note_results_deferred >= 1 {
+                deferred = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(deferred, "预取结果应留在已完成邮箱等待旧层失效");
+        assert_eq!(
+            renderer.note_layer_cache_key(0),
+            Some(initial_key),
+            "旧层仍覆盖当前视口且参数相同时不得上传等价预取层"
+        );
+        assert_eq!(
+            scheduler.perf_snapshot().note_uploads,
+            uploads_before,
+            "延迟上传不应增加内容上传次数"
+        );
+
+        // 继续平移直到旧层不再覆盖：应直接上传邮箱中已完成的预取结果，
+        // 无需重新等待一次后台构建。
+        let mut uncovered = base;
+        uncovered.scroll_x = 400.0;
+        let uncovered_view = async_view_from_uniforms(&uncovered);
+        let mut uploaded_prefetch = false;
+        for _ in 0..500 {
+            let _ = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &uncovered,
+                viewport,
+                Some(async_request_for(
+                    &model,
+                    &uncovered_view,
+                    &[true],
+                    &hidden,
+                    1,
+                    11,
+                )),
+                Some(repaint.clone()),
+            );
+            if renderer.note_layer_cache_key(0) == Some(prefetched_key)
+                && scheduler.perf_snapshot().note_uploads > uploads_before
+            {
+                uploaded_prefetch = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(uploaded_prefetch, "旧层失效时应立刻上传已完成的预取结果");
+        assert!(
+            scheduler.perf_snapshot().note_effective_displays > 0,
+            "应记录有效显示帧"
+        );
     }
 
     #[test]

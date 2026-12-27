@@ -323,9 +323,10 @@ impl ArRowLayout {
     /// AR 音符层的稳定预取音轨范围：在可见音轨范围外按固定行跨度对齐扩展，
     /// 使垂直滚动在窗口内只改 uniforms、不重建整层音符实例。
     ///
-    /// 窗口按 `span = ceil(viewport 高度 / 行高) + 1` 行对齐，宽度为 `2 * span`
+    /// 窗口按 `span = ceil(viewport 高度 / 行高) + 1` 行对齐，宽度为 `3 * span`
     /// （不足时覆盖全部行）；可见范围始终被窗口包含。固定行高时 span 不随
-    /// 亚行滚动变化，窗口只在跨过对齐边界时切换。
+    /// 亚行滚动变化，窗口只在跨过对齐边界时切换；额外一屏让新窗口在旧窗口
+    /// 仍覆盖视口时就能预取完成并留在结果邮箱，等旧层失效立即接续。
     pub fn prefetch_track_range(
         &self,
         scroll_y: f32,
@@ -344,7 +345,7 @@ impl ArRowLayout {
             .max(last_row - first_row)
             .max(1);
         let window_rows = span
-            .saturating_mul(2)
+            .saturating_mul(3)
             .min(total_rows)
             .max(last_row - first_row);
         let aligned_start = (first_row / span) * span;
@@ -489,7 +490,7 @@ mod tests {
         let lh = 40.0;
         let height = 200.0;
         let first_window = l.prefetch_track_range(0.0, height, lh);
-        assert_eq!(first_window, (0, 12));
+        assert_eq!(first_window, (0, 18));
         // 一行内与跨若干行的垂直滚动，只要仍在同一预取窗口内，范围不变。
         for scroll in [0.0f32, 17.0, 79.0, 80.0, 159.0, 160.0, 239.0] {
             let (vis_first, vis_last) = l.visible_track_range(scroll, height, lh);
@@ -503,7 +504,7 @@ mod tests {
         let scroll = 240.0;
         let (vis_first, vis_last) = l.visible_track_range(scroll, height, lh);
         let (pf_first, pf_last) = l.prefetch_track_range(scroll, height, lh);
-        assert_eq!((pf_first, pf_last), (6, 18));
+        assert_eq!((pf_first, pf_last), (6, 24));
         assert!(pf_first <= vis_first && pf_last >= vis_last);
 
         let scroll = 40.0 * 40.0 - 200.0;
