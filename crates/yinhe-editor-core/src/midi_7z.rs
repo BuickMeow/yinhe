@@ -64,15 +64,7 @@ fn replace_archive(tmp: &Path, out_path: &Path) -> Result<(), String> {
         .open(tmp)
         .and_then(|file| file.sync_all())
         .map_err(|e| format!("同步压缩包失败: {e}"))?;
-    match fs::rename(tmp, out_path) {
-        Ok(()) => Ok(()),
-        #[cfg(windows)]
-        Err(_) if out_path.is_file() => {
-            fs::remove_file(out_path).map_err(|e| format!("替换目标文件失败: {e}"))?;
-            fs::rename(tmp, out_path).map_err(|e| format!("替换目标文件失败: {e}"))
-        }
-        Err(e) => Err(format!("替换目标文件失败: {e}")),
-    }
+    yinhe_core::io_util::replace_file(tmp, out_path).map_err(|e| format!("替换目标文件失败: {e}"))
 }
 
 struct ProgressReader<'a, R: Read> {

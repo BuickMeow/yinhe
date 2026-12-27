@@ -54,15 +54,7 @@ pub fn write_zip_to_file_with_progress(
     let file = zip.finish()?;
     file.sync_all()?;
     drop(file);
-    match fs::rename(&zip_tmp, path) {
-        Ok(()) => {}
-        #[cfg(windows)]
-        Err(_) if path.is_file() => {
-            fs::remove_file(path)?;
-            fs::rename(&zip_tmp, path)?;
-        }
-        Err(err) => return Err(err.into()),
-    }
+    yinhe_core::io_util::replace_file(&zip_tmp, path)?;
     drop(zip_guard);
     stats.bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(stats.bytes);
     progress(FlpExportProgress {

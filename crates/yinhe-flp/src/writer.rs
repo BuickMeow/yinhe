@@ -65,16 +65,8 @@ pub fn write_to_file_with_progress(
         let stats = write_stream(model, &mut out, &mut progress)?;
         out.flush()?;
         drop(out);
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => Ok(stats),
-            #[cfg(windows)]
-            Err(_) if path.is_file() => {
-                std::fs::remove_file(path)?;
-                std::fs::rename(&tmp, path)?;
-                Ok(stats)
-            }
-            Err(e) => Err(e.into()),
-        }
+        yinhe_core::io_util::replace_file(&tmp, path)?;
+        Ok(stats)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

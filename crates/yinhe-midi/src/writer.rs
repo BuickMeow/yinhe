@@ -165,16 +165,8 @@ pub fn write_to_file_with_progress(
         out.flush()?;
         drop(out);
         // 写完整后再替换目标；导出中途失败由下方清理临时文件。
-        match std::fs::rename(&tmp_path, path) {
-            Ok(()) => Ok(()),
-            #[cfg(windows)]
-            Err(_) if path.is_file() => {
-                std::fs::remove_file(path)?;
-                std::fs::rename(&tmp_path, path)?;
-                Ok(())
-            }
-            Err(e) => Err(e.into()),
-        }
+        yinhe_core::io_util::replace_file(&tmp_path, path)?;
+        Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
