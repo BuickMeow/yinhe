@@ -114,6 +114,9 @@ pub(crate) struct PlaybackState {
     /// 采样级聚合模型（音频轨、插件参数事件等）。
     pub(crate) model: Option<AudioModel>,
     pub(crate) skip_track: Vec<bool>,
+    /// span 派发用：每轨本次 span 的 dense 输出通道（u32::MAX = 跳过），
+    /// 每次 `try_dispatch_cpu_span` 重算，避免逐 NoteOn 重复路由查询。
+    pub(crate) dispatch_track_dense: Vec<u32>,
     /// AR 自动化 lane 的 M/S 试听旁通集。
     pub(crate) am_ms: Arc<crate::spawn::AmMuteMap>,
     /// 每条音轨的 lane 跳过掩码。
@@ -317,6 +320,7 @@ impl AudioEngine {
                     ended_notes: Vec::new(),
                     model: None,
                     skip_track: Vec::new(),
+                    dispatch_track_dense: Vec::new(),
                     am_ms: Arc::new(crate::spawn::AmMuteMap::new()),
                     am_lane_skip: Vec::new(),
                     pending_play_from_sample: None,

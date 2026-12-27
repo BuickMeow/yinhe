@@ -803,6 +803,39 @@ fn span_dispatch_matches_tick_dispatch_state() {
             fast.playback.active_notes.len(),
             slow.playback.active_notes.len()
         );
+        let mut fast_active: Vec<_> = fast
+            .playback
+            .active_notes
+            .iter()
+            .map(|std::cmp::Reverse(an)| {
+                (
+                    an.end_tick,
+                    an.key,
+                    an.dense,
+                    an.is_instrument,
+                    an.clap_channel,
+                    an.track,
+                )
+            })
+            .collect();
+        let mut slow_active: Vec<_> = slow
+            .playback
+            .active_notes
+            .iter()
+            .map(|std::cmp::Reverse(an)| {
+                (
+                    an.end_tick,
+                    an.key,
+                    an.dense,
+                    an.is_instrument,
+                    an.clap_channel,
+                    an.track,
+                )
+            })
+            .collect();
+        fast_active.sort_unstable();
+        slow_active.sort_unstable();
+        assert_eq!(fast_active, slow_active, "活动音符内容/结束时刻应一致");
         for key in 0..KEY_COUNT {
             assert_eq!(
                 fast.playback.note_cursor[key].raw, slow.playback.note_cursor[key].raw,
