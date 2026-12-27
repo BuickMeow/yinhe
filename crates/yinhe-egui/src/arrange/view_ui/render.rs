@@ -547,7 +547,7 @@ pub(crate) fn collect_folded_previews<'a>(
         {
             continue;
         }
-        let y_top = (f64::from(row_layout.track_y(track, lh)) - scroll_y) as f32;
+        let y_top = row_layout.track_y(track, lh);
         if conductor == Some(track as u16) {
             // Master 主行折叠时显示 Tempo 自动化的半透明竖线；
             // 垂直最大值与展开 lane 一致（本工程 tempo 事件最大 BPM）。
@@ -606,13 +606,14 @@ pub(crate) fn prepare_automation(
     offsets_hash: u64,
     revision: u64,
     active_tool: crate::widgets::tools_panel::Tool,
+    repaint_ctx: Option<&eframe::egui::Context>,
 ) -> yinhe_wgpu::AutomationPrepStats {
     use crate::widgets::tools_panel::Tool;
     let show_anchors = matches!(
         active_tool,
         Tool::Pencil | Tool::Select | Tool::SelectVertical
     );
-    let scroll_y = view.base.scroll_y;
+    let _ = (vh, wh);
     let mut am_render: Vec<yinhe_wgpu::ArrAutomationLane<'_>> = Vec::new();
     for r in am_rows {
         let (lane, track) = match r.sub {
@@ -634,7 +635,8 @@ pub(crate) fn prepare_automation(
             .unwrap_or(yinhe_types::AnchorSelection::None);
         am_render.push(yinhe_wgpu::ArrAutomationLane {
             lane,
-            y_top: (f64::from(r.y_top) - scroll_y) as f32,
+            // 世界坐标：y_top 为布局音乐坐标，shader 统一减 uniforms.scroll_y。
+            y_top: r.y_top,
             height: r.height,
             max_val: crate::arrange::am_lanes::lane_max_val(lane),
             selection,
@@ -645,9 +647,26 @@ pub(crate) fn prepare_automation(
     }
     // 折叠预览（调用方收集：轨道 AR 按轨、通道 AR 按通道）。
     am_render.extend(folded.iter().copied());
-    let am_key = layer_cache_key(&[vh, wh, tv_hash, offsets_hash, show_anchors as u64, revision]);
+    // 身份只含数据/布局相关量；vh/wh（视口 scroll/ppu）不得进入快照键。
+    let model_tag = data
+        .model
+        .map(|m| m as *const yinhe_core::YinModel as usize as u64)
+        .unwrap_or(0);
+    let am_key = layer_cache_key(&[
+        model_tag,
+        tv_hash,
+        offsets_hash,
+        revision,
+        u64::from(show_anchors),
+    ]);
+    let wake: Option<yinhe_wgpu::AutomationCurveWake> = repaint_ctx.map(|ctx| {
+        Box::new({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        }) as yinhe_wgpu::AutomationCurveWake
+    });
     let mut stats = yinhe_wgpu::AutomationPrepStats::default();
-    yinhe_wgpu::prepare_arr_automation_with_stats(
+    yinhe_wgpu::prepare_arr_automation_with_stats_and_wake(
         renderer,
         w,
         h,
@@ -660,6 +679,7 @@ pub(crate) fn prepare_automation(
         am_ghost,
         am_key,
         &mut stats,
+        wake,
     );
     stats
 }

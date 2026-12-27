@@ -585,10 +585,12 @@ impl RenderPipelineState {
                     array_stride: std::mem::size_of::<CurveInstance>() as u64,
                     step_mode: VertexStepMode::Instance,
                     attributes: &vertex_attr_array![
-                        0 => Float32x4,  // endp (x1, y1, x2, y2) @ offset 0
+                        0 => Float32x4,  // endp (x1, y1, x2, y2) 或世界坐标 @ offset 0
                         1 => Float32,    // thickness @ offset 16
                         2 => Uint32,     // rgba_packed @ offset 20
                         3 => Uint32,     // shape @ offset 24
+                        4 => Float32,    // y_offset @ offset 28（世界路径行顶部）
+                        5 => Float32,    // y_height @ offset 32（世界路径行高）
                     ],
                 })],
                 compilation_options: compilation_options(),
@@ -632,6 +634,8 @@ impl RenderPipelineState {
                         1 => Float32,
                         2 => Uint32,
                         3 => Uint32,
+                        4 => Float32,
+                        5 => Float32,
                     ],
                 })],
                 compilation_options: compilation_options(),

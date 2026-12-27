@@ -97,6 +97,8 @@ impl Default for Uniforms {
         u.velocity_marker_radius = 3.0;
         u.velocity_line_width = 1.0;
         u.unfilled_factor = 0.75;
+        // 自动化值域默认满量程（AR / 测试的默认 uniforms 可直接用于世界坐标曲线）。
+        u.value_zoom = 1.0;
         u
     }
 }
@@ -324,10 +326,21 @@ impl VelocityBarInstance {
 ///   `thickness` = half-diagonal. Other fields ignored.
 ///
 /// Layout (matches `vs_main_curve` in shader.wgsl):
-///   - `@location(0)`: Float32x4 = (x1, y1, x2, y2)   — P0, P3 端点
+///   - `@location(0)`: Float32x4 = (x1, y1, x2, y2)   — 像素端点 / 世界端点
 ///   - `@location(1)`: Float32   = thickness
 ///   - `@location(2)`: Uint32    = rgba UNORM8 (R|G<<8|B<<16|A<<24)
-///   - `@location(3)`: Uint32    = shape tag
+///   - `@location(3)`: Uint32    = shape tag（bit8 ghost，bit9 world）
+///   - `@location(4)`: Float32   = world 路径的行顶部 y（像素路径为 0）
+///   - `@location(5)`: Float32   = world 路径的行高（像素路径为 0）
+///
+/// 像素路径（旧/ghost/Flutter 折叠层）：x1/y1/x2/y2 已是目标像素坐标。
+///
+/// 世界路径（自动曲线缓存层，`shape & WORLD_BIT != 0`）：
+/// - `x1`/`x2` 字段的位模式是 Q27.5 固定点 tick（`(tick << 5) | frac`），
+///   支持贝塞尔展开的亚 tick 顶点，同时最大值域仍覆盖 1.34 亿 tick；
+/// - `y1`/`y2` 是归一化值 `value / max_val`；
+/// - 顶点着色器按 uniforms 做 tick→x 与值→y 变换（含 `scroll_y`/`value_zoom`/`value_scroll`），
+///   因此平移/缩放只需更新 uniforms，不用重建实例层。
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CurveInstance {
@@ -337,16 +350,20 @@ pub struct CurveInstance {
     pub y2: f32,
     pub thickness: f32,
     pub rgba_packed: u32,
-    /// 0 = line segment, 1 = filled circle, 2 = filled square,
-    /// 3 = hollow circle, 4 = filled diamond.
+    /// 低 8 位：0 = line segment, 1 = filled circle, 2 = filled square,
+    /// 3 = hollow circle, 4 = filled diamond；bit8 = ghost；bit9 = world。
     pub shape: u32,
+    pub y_offset: f32,
+    pub y_height: f32,
 }
 
 impl CurveInstance {
     /// shape 的高位：ghost 层标记（顶点着色器据此叠加预览动画偏移）。
     pub const GHOST_BIT: u32 = 1 << 8;
+    /// shape 的高位：世界坐标（tick/value）实例，由顶点着色器按 uniforms 变换。
+    pub const WORLD_BIT: u32 = 1 << 9;
 
-    /// Construct a straight-line segment instance.
+    /// Construct a straight-line segment instance（像素坐标路径）。
     pub fn line(x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: [f32; 4]) -> Self {
         CurveInstance {
             x1,
@@ -356,6 +373,8 @@ impl CurveInstance {
             thickness,
             rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
             shape: 0,
+            y_offset: 0.0,
+            y_height: 0.0,
         }
     }
 
@@ -369,6 +388,8 @@ impl CurveInstance {
             thickness: radius,
             rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
             shape: 1,
+            y_offset: 0.0,
+            y_height: 0.0,
         }
     }
 
@@ -382,6 +403,8 @@ impl CurveInstance {
             thickness: half_size,
             rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
             shape: 2,
+            y_offset: 0.0,
+            y_height: 0.0,
         }
     }
 
@@ -396,6 +419,8 @@ impl CurveInstance {
             thickness: radius,
             rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
             shape: 4,
+            y_offset: 0.0,
+            y_height: 0.0,
         }
     }
 
@@ -410,6 +435,68 @@ impl CurveInstance {
             thickness: radius,
             rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
             shape: 3,
+            y_offset: 0.0,
+            y_height: 0.0,
+        }
+    }
+
+    /// 世界路径 Q27.5 tick 编码的最大整数 tick。
+    pub const WORLD_TICK_MAX: u32 = u32::MAX >> 5;
+
+    /// 把整数 tick + 小数部分编码成 Q27.5 固定点 u32（供 `world_line`/`world_anchor`）。
+    #[inline]
+    pub fn encode_world_tick(tick: u32, frac: f32) -> u32 {
+        let tick = tick.min(Self::WORLD_TICK_MAX);
+        let sub = (frac.clamp(0.0, 0.999_999) * 32.0).round() as u32;
+        (tick << 5).saturating_add(sub.min(31))
+    }
+
+    /// Construct a world-coordinate straight-line segment.
+    #[allow(clippy::too_many_arguments)]
+    pub fn world_line(
+        tick_q1: u32,
+        value_norm1: f32,
+        tick_q2: u32,
+        value_norm2: f32,
+        thickness: f32,
+        color: [f32; 4],
+        y_offset: f32,
+        y_height: f32,
+    ) -> Self {
+        CurveInstance {
+            x1: f32::from_bits(tick_q1),
+            y1: value_norm1,
+            x2: f32::from_bits(tick_q2),
+            y2: value_norm2,
+            thickness,
+            rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
+            shape: Self::WORLD_BIT,
+            y_offset,
+            y_height,
+        }
+    }
+
+    /// Construct a world-coordinate anchor shape (1/2/3/4) at `(tick, value_norm)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn world_anchor(
+        shape: u32,
+        tick_q: u32,
+        value_norm: f32,
+        thickness: f32,
+        color: [f32; 4],
+        y_offset: f32,
+        y_height: f32,
+    ) -> Self {
+        CurveInstance {
+            x1: f32::from_bits(tick_q),
+            y1: value_norm,
+            x2: f32::from_bits(tick_q),
+            y2: value_norm,
+            thickness,
+            rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
+            shape: Self::WORLD_BIT | (shape & 0xFF),
+            y_offset,
+            y_height,
         }
     }
 }
@@ -496,8 +583,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<DrawInstance>(), 32);
         assert_eq!(std::mem::size_of::<NoteInstance>(), 12);
         assert_eq!(std::mem::size_of::<VelocityBarInstance>(), 16);
-        // 4×f32 (endp) + f32 (thickness) + u32 (rgba) + u32 (shape) = 16+4+4+4 = 28
-        assert_eq!(std::mem::size_of::<CurveInstance>(), 28);
+        // 4×f32 (endp) + f32 (thickness) + u32 (rgba) + u32 (shape)
+        // + f32 (y_offset) + f32 (y_height) = 16+4+4+4+4+4 = 36
+        assert_eq!(std::mem::size_of::<CurveInstance>(), 36);
     }
 
     #[test]

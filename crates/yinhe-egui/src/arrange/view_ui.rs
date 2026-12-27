@@ -164,7 +164,7 @@ pub fn show(
         // 尤其亮色/窄音符时与轨道色块差异明显）。
         note_outline: 0,
         lane_height: view.lane_height(),
-        value_zoom: 0.0,
+        value_zoom: 1.0,
         value_scroll: 0.0,
         orientation: 0,
         dark_theme: u32::from(yinhe_theme::current_gpu_theme().dark_mode),
@@ -356,6 +356,7 @@ pub fn show(
             offsets_hash,
             cfg.revision,
             *cfg.active_tool,
+            Some(ui.ctx()),
         );
         (automation_start.elapsed().as_secs_f64() * 1000.0, stats)
     };
@@ -412,6 +413,7 @@ pub fn show(
         csig.u32(u32::from(t));
     }
     csig.bool(had_am_ghost);
+    csig.u64(renderer.automation_curve_generation());
     let content_sig = csig.finish();
     #[cfg(feature = "tracy")]
     {

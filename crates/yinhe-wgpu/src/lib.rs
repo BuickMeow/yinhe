@@ -52,11 +52,15 @@ pub use arrangement::{
     plan_arr_window,
 };
 pub use automation::{
-    ANCHOR_SCALE_DESKTOP, ANCHOR_SCALE_TOUCH, ArrAutomationLane, AutomationGhost,
+    ANCHOR_SCALE_DESKTOP, ANCHOR_SCALE_TOUCH, AUTOMATION_LOD_BLOCKS, AUTOMATION_LOD_MAX_PX,
+    ArrAutomationLane, AutomationCurveBuildStats, AutomationCurveEvent, AutomationCurveInput,
+    AutomationCurveLaneInput, AutomationCurveManager, AutomationCurvePlan, AutomationCurveSnapshot,
+    AutomationCurveUpdate, AutomationCurveWake, AutomationCurveWindow, AutomationGhost,
     AutomationGhostPatch, AutomationPrepStats, VelocityBlock, VelocityLine, VelocityRequest,
     VelocitySnapshot, VelocitySummary, VelocitySummaryManager, VelocityViewWindow,
     build_selected_velocity_bars, prepare_arr_automation, prepare_arr_automation_with_stats,
-    prepare_automation, prepare_automation_with_stats, prepare_folded_automation,
+    prepare_arr_automation_with_stats_and_wake, prepare_automation, prepare_automation_with_stats,
+    prepare_automation_with_stats_and_wake, prepare_folded_automation,
     prepare_folded_automation_ghost,
 };
 pub use pianoroll::{

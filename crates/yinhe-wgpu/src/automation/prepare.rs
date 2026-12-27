@@ -8,6 +8,10 @@ use yinhe_types::{
 use super::data_lines;
 use super::ghost::{self, AutomationGhost};
 use super::velocity_bars;
+use super::world::{
+    AutomationCurveInput, AutomationCurveLaneInput, AutomationCurvePlan, AutomationCurveWake,
+    AutomationCurveWindow,
+};
 use crate::layer::layer_cache_key;
 use crate::renderer::{InstanceRenderer, VelocityGeometry};
 use crate::vertex::Uniforms;
@@ -42,6 +46,12 @@ pub struct AutomationPrepStats {
     pub upload_bytes: u64,
     /// 本次实际写入 GPU buffer 的字节数。
     pub upload_write_bytes: u64,
+    /// 本次是否在 UI 线程同步构建了自动化快照。
+    pub sync_build: bool,
+    /// 本次是否采纳了后台预取完成的快照。
+    pub prefetch_accepted: bool,
+    /// 采纳后台快照时该快照在 worker 的构建耗时（仅观测）。
+    pub worker_build_ms: f64,
 }
 
 /// Lane 渲染缓存键：各变体命名空间隔离（区间互不重叠），避免不同 target
@@ -173,6 +183,59 @@ pub fn prepare(
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn prepare_with_stats(
     renderer: &mut InstanceRenderer,
+    layer_base: usize,
+    width: u32,
+    height: u32,
+    view: &AutomationPanelView,
+    lanes: &[&AutomationLane],
+    midi: Option<&dyn NoteSource>,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_colors: &[[f32; 4]],
+    min_border_width: f32,
+    velocity_marker_radius: f32,
+    show_anchors: bool,
+    anchor_scale: f32,
+    max_val: f32,
+    ghost: Option<AutomationGhost>,
+    revision: u64,
+    anchor_selection: AnchorSelection<'_>,
+    selection: Option<&yinhe_core::Selection>,
+    exclude_table: &[[u32; 2]],
+    exclude_mask: u32,
+    stats: &mut AutomationPrepStats,
+) -> bool {
+    prepare_with_stats_and_wake(
+        renderer,
+        layer_base,
+        width,
+        height,
+        view,
+        lanes,
+        midi,
+        track_visible,
+        track_selected,
+        track_colors,
+        min_border_width,
+        velocity_marker_radius,
+        show_anchors,
+        anchor_scale,
+        max_val,
+        ghost,
+        revision,
+        anchor_selection,
+        selection,
+        exclude_table,
+        exclude_mask,
+        stats,
+        None,
+    )
+}
+
+/// 与 [`prepare_with_stats`] 相同，并允许后台预取完成后主动唤醒重绘。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn prepare_with_stats_and_wake(
+    renderer: &mut InstanceRenderer,
     // 数据层起始下标；桌面面板用 0，Flutter AM 叠加层用 1（0 留给背景）。
     layer_base: usize,
     width: u32,
@@ -196,6 +259,7 @@ pub fn prepare_with_stats(
     exclude_table: &[[u32; 2]],
     exclude_mask: u32,
     stats: &mut AutomationPrepStats,
+    wake: Option<AutomationCurveWake>,
 ) -> bool {
     *stats = AutomationPrepStats {
         lanes: lanes.len(),
@@ -236,7 +300,13 @@ pub fn prepare_with_stats(
         note_outline: 1,   // unused in pixel mode
         lane_height: 0.0,  // unused in pixel mode
         value_zoom: view.value_zoom,
-        value_scroll: view.value_scroll,
+        value_scroll: if view.show_velocity {
+            view.value_scroll
+        } else if max_val.is_finite() && max_val > 0.0 {
+            view.value_scroll / max_val
+        } else {
+            0.0
+        },
         orientation: 0, // automation 面板恒为横向像素模式
         velocity_marker_radius,
         velocity_line_width: (velocity_marker_radius * 0.25).max(1.0),
@@ -360,7 +430,6 @@ pub fn prepare_with_stats(
         .as_ref()
         .and_then(|g| lanes.iter().copied().find(|l| g.matches_lane(l)));
     let ghost_ref = ghost.as_ref();
-    let anchor_selection_for_layer0 = anchor_selection;
     let theme = renderer.theme();
 
     // Layer 0 是否真正重建（缓存命中时为 false）。上层据此跳过无变化的离屏重画。
@@ -436,59 +505,110 @@ pub fn prepare_with_stats(
             }
         }
     } else {
-        // Data lines + anchors via curve pipeline (CurveInstance)
-        // Tempo 与 CC/PB/RPN 共用此路径；max_val 由调用方传入。
-        let curve_start = Instant::now();
-        let mut curve_build_ms = 0.0f64;
-        let rebuilt = renderer.upload_curve_layer(layer_base, bars_key, |out| {
-            let build_start = Instant::now();
-            // 选中轨道置顶：lane 绘制顺序 = (未选中在前, 选中在后, 组内轨道号大的在前)。
-            let mut ordered: Vec<&AutomationLane> = lanes.to_vec();
-            ordered.sort_unstable_by(|a, b| {
-                let sa = track_selected.contains(&a.track);
-                let sb = track_selected.contains(&b.track);
-                sa.cmp(&sb).then(b.track.cmp(&a.track))
-            });
-            let (vis_lo, vis_hi) = view.base.visible_tick_range(w);
-            let pad_start = vis_lo.max(0.0) as u32;
-            let pad_end = vis_hi.max(0.0) as u32;
-            stats.events = ordered
-                .iter()
-                .filter(|lane| {
-                    !ghost_base_lane
-                        .is_some_and(|g| g.track == lane.track && g.target == lane.target)
-                })
-                .map(|lane| lane.events_in_range(pad_start, pad_end).len())
-                .sum();
-            data_lines::build_data_lines(
-                out,
-                w,
-                h,
-                view,
-                &ordered,
-                max_val,
-                track_visible,
-                track_colors,
-                show_anchors,
-                anchor_scale,
-                ghost_base_lane,
-                anchor_selection_for_layer0,
-                data_lines::LINE_ALPHA,
-                &theme,
-            );
-            curve_build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
-        });
-        if rebuilt {
-            stats.layers_rebuilt += 1;
-            stats.build_ms += curve_build_ms;
-            stats.upload_ms +=
-                (curve_start.elapsed().as_secs_f64() * 1000.0 - curve_build_ms).max(0.0);
-            if let Some(up) = renderer.curve_layer_upload_stats(layer_base) {
-                stats.upload_bytes += up.prepared_bytes;
-                stats.upload_write_bytes += up.write_bytes;
-            }
+        // 世界坐标自动化曲线快照：平移/缩放只改 uniforms；分页变化由后台预取。
+        let (vis_lo_f, vis_hi_f) = view.base.visible_tick_range(w);
+        let vis_lo_u = vis_lo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let vis_hi_u = (vis_hi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32)
+            .max(vis_lo_u.saturating_add(1));
+        let ppu = view.base.pixels_per_tick as f32;
+        let mut lane_identity = 0xA000_0000_0000_0001u64;
+        for lane in lanes {
+            lane_identity = layer_cache_key(&[
+                lane_identity,
+                u64::from(lane.track),
+                target_hash(&lane.target),
+                lane.events.len() as u64,
+            ]);
         }
-        rebuilt
+        let model_tag = midi
+            .map(|m| m as *const dyn NoteSource as *const () as usize as u64)
+            .unwrap_or(0);
+        let identity = layer_cache_key(&[
+            0xA000_0000_0000_0002u64,
+            model_tag,
+            revision,
+            target_hash(&view.selected_target),
+            tv_hash,
+            tc_hash,
+            lane_identity,
+            ghost_lane_hash,
+            sel_hash,
+            crate::hash_f32s(&[anchor_scale, view.panel_height, view.y_offset]),
+            anchor_selection.state_hash(),
+            u64::from(show_anchors),
+            u64::from(theme.dark_mode),
+            u64::from(max_val.to_bits()),
+        ]);
+        let plan = AutomationCurvePlan::new(identity, vis_lo_u, vis_hi_u, ppu);
+        let update = renderer.update_automation_curves(
+            plan,
+            |window: AutomationCurveWindow| {
+                // 选中轨道置顶：lane 绘制顺序 = (未选中在前, 选中在后, 组内轨道号大的在前)。
+                let mut ordered: Vec<&AutomationLane> = lanes.to_vec();
+                ordered.sort_unstable_by(|a, b| {
+                    let sa = track_selected.contains(&a.track);
+                    let sb = track_selected.contains(&b.track);
+                    sa.cmp(&sb).then(b.track.cmp(&a.track))
+                });
+                let lanes = ordered
+                    .into_iter()
+                    .filter(|lane| {
+                        !ghost_base_lane
+                            .is_some_and(|g| g.track == lane.track && g.target == lane.target)
+                    })
+                    .map(|lane| {
+                        AutomationCurveLaneInput::collect(
+                            lane,
+                            window,
+                            max_val,
+                            view.y_offset,
+                            view.panel_height,
+                            track_colors,
+                            show_anchors,
+                            false,
+                            &[],
+                            anchor_selection,
+                        )
+                    })
+                    .collect();
+                AutomationCurveInput {
+                    window,
+                    anchor_scale,
+                    dark_mode: theme.dark_mode,
+                    lanes,
+                }
+            },
+            wake,
+        );
+        stats.sync_build = update.sync_built;
+        stats.prefetch_accepted = update.accepted_prefetch;
+        match update.snapshot {
+            Some(snapshot) => {
+                if update.sync_built {
+                    stats.build_ms = snapshot.stats.build_ms;
+                }
+                if update.accepted_prefetch {
+                    stats.worker_build_ms = snapshot.stats.build_ms;
+                }
+                let curve_start = Instant::now();
+                let rebuilt =
+                    renderer.upload_curve_layer(layer_base, snapshot.layer_key(1), |out| {
+                        out.extend_from_slice(&snapshot.instances)
+                    });
+                stats.lanes = snapshot.stats.lanes;
+                stats.events = snapshot.stats.events;
+                if rebuilt {
+                    stats.layers_rebuilt += 1;
+                    stats.upload_ms = curve_start.elapsed().as_secs_f64() * 1000.0;
+                    if let Some(up) = renderer.curve_layer_upload_stats(layer_base) {
+                        stats.upload_bytes += up.prepared_bytes;
+                        stats.upload_write_bytes += up.write_bytes;
+                    }
+                }
+                rebuilt
+            }
+            None => false,
+        }
     };
     if is_velocity {
         stats.layers_rebuilt += usize::from(layer0_rebuilt);
@@ -575,7 +695,9 @@ pub fn prepare_with_stats(
 #[derive(Clone, Copy)]
 pub struct ArrAutomationLane<'a> {
     pub lane: &'a AutomationLane,
-    /// 子行顶部在 AR 纹理中的 y（像素）。
+    /// 子行顶部 y：`prepare_arr_automation`（世界路径）为未减 scroll_y 的
+    /// 布局坐标（shader 统一减 uniforms.scroll_y）；`prepare_folded_automation`
+    /// （Flutter 像素路径）为纹理像素坐标。
     pub y_top: f32,
     /// 子行高（= 音轨行高）。
     pub height: f32,
@@ -802,15 +924,13 @@ pub fn prepare_folded_automation_ghost(
 ///   3 = ghost（拖拽预览，无缓存，每帧重建）
 ///   4 = 折叠预览叠加层（收起音轨的全 lane，整层固定不透明度）
 ///
-/// 不碰 uniforms / track_colors：AR 的 view_ui 已上传；curve shader 只用
-/// width/height/scroll，与 AR 的 uniforms 兼容。
-///
-/// cache_key：调用方算（含 render 相关 hash + revision——任何编辑都 bump
-/// revision，展开/布局变化进布局 hash）。ghost 覆盖哪条 lane 的身份 hash 在本
-/// 函数内部额外混入数据层 key（拖拽不 bump revision，见 prepare 的 ghost_lane_hash）；
-/// 可见 lane 集合/位置 hash 也由本函数内部混入（展开/收起不一定改变调用方 hash）。
-///
-/// ghost：(ghost, y_top, height, max_val)——ghost lane 画在哪个子行。
+/// 世界路径把 tick/值/行位置编码到世界坐标实例，由 uniforms 做视口变换；
+/// 调用方需保证当前 AR uniforms 的 `value_zoom = 1`、`value_scroll = 0`、
+/// `scroll_y = view.base.scroll_y`（现有 AR 绘制路径已满足）。
+/// cache_key：调用方算稳定身份（数据/布局/revision，不含视口 scroll/ppu）。
+/// ghost 覆盖哪条 lane 的身份 hash 在本函数内部混入；lane 集合/位置 hash 也
+/// 由本函数内部混入。ghost：(ghost, y_top, height, max_val)，ghost 仍走像素路径
+/// （y_top 为纹理像素坐标）。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn prepare_arr_automation(
     renderer: &mut InstanceRenderer,
@@ -858,6 +978,40 @@ pub fn prepare_arr_automation_with_stats(
     cache_key: u64,
     stats: &mut AutomationPrepStats,
 ) {
+    prepare_arr_automation_with_stats_and_wake(
+        renderer,
+        width,
+        height,
+        base,
+        lanes,
+        track_visible,
+        track_colors,
+        show_anchors,
+        anchor_scale,
+        ghost,
+        cache_key,
+        stats,
+        None,
+    );
+}
+
+/// 与 [`prepare_arr_automation_with_stats`] 相同，并允许后台预取完成后唤醒重绘。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn prepare_arr_automation_with_stats_and_wake(
+    renderer: &mut InstanceRenderer,
+    width: f32,
+    _height: f32,
+    base: &TimelineViewBase,
+    lanes: &[ArrAutomationLane],
+    track_visible: &[bool],
+    track_colors: &[[f32; 4]],
+    show_anchors: bool,
+    anchor_scale: f32,
+    ghost: Option<(AutomationGhost, f32, f32, f32)>,
+    cache_key: u64,
+    stats: &mut AutomationPrepStats,
+    wake: Option<AutomationCurveWake>,
+) {
     *stats = AutomationPrepStats::default();
     // ghost_lane_hash：拖拽 ghost 不经 Document 编辑、revision 不 bump，
     // 需单独混入被覆盖 lane 的身份以触发数据层重建（逻辑同 prepare）。
@@ -872,34 +1026,6 @@ pub fn prepare_arr_automation_with_stats(
         }
         h
     };
-    // 可见 lane 集合 + 位置 hash：展开/收起只改变 AR 行布局，不 bump Document
-    // revision；调用方的 offsets_hash 又只在后续轨道偏移变化时改变（单轨展开/
-    // 收起时不变）。缺此 hash 会导致数据层缓存不失效（回归：单轨展开/收起
-    // 自动化不刷新 GPU、lane 曲线不出现）。
-    //
-    // 展开 lane（curve 层）与折叠预览（overlay 层）分属两层，各自的缓存键只混入
-    // 自己那一半的 lane 集合，避免一边变化导致另一边无谓重建。
-    let (expanded, folded): (Vec<_>, Vec<_>) = lanes.iter().copied().partition(|l| !l.translucent);
-    // 空 lane 层用稳定键缓存，避免没有展开/折叠自动化时仍随视口哈希每帧
-    // 重建空上传；从非空切到空时键不同仍会覆盖清空旧层。
-    const EMPTY_CURVE_LAYER_KEY: u64 = 0x9e37_0000_0000_0002;
-    let expanded_key = if expanded.is_empty() {
-        EMPTY_CURVE_LAYER_KEY
-    } else {
-        layer_cache_key(&[
-            cache_key,
-            ghost_lane_hash,
-            tc_hash,
-            crate::hash_f32s(&[anchor_scale]),
-            lane_set_hash(&expanded),
-        ])
-    };
-    let folded_key = if folded.is_empty() {
-        EMPTY_CURVE_LAYER_KEY
-    } else {
-        layer_cache_key(&[cache_key, tc_hash, lane_set_hash(&folded)])
-    };
-
     // 数据层 skip_lane：被 ghost 覆盖的源 lane 由 ghost 层按 patch 重画。
     let skip_lane = ghost.as_ref().and_then(|(g, ..)| {
         lanes
@@ -907,106 +1033,129 @@ pub fn prepare_arr_automation_with_stats(
             .find(|l| !l.translucent && g.matches_lane(l.lane))
             .map(|l| l.lane)
     });
-
     let theme = renderer.theme();
-    let (vis_lo, vis_hi) = base.visible_tick_range(width);
-    let pad_start = vis_lo.max(0.0) as u32;
-    let pad_end = vis_hi.max(0.0) as u32;
-    stats.lanes = expanded.len();
-    stats.overlay_lanes = folded.len();
-
-    // Layer 2: 展开 lane 数据层——每条可见 lane 构造一个临时 panel view，
-    // y_offset 把曲线平移到所属子行顶部（upload_curve_layer 内部已
-    // ensure_layer(2, Curve)，无需显式调用）。
-    let data_start = Instant::now();
-    let mut data_build_ms = 0.0f64;
-    let data_rebuilt = renderer.upload_curve_layer(2, expanded_key, |out| {
-        let build_start = Instant::now();
-        stats.events = expanded
-            .iter()
-            .filter(|l| {
-                track_visible
+    let (vis_lo_f, vis_hi_f) = base.visible_tick_range(width);
+    let vis_lo_u = vis_lo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+    let vis_hi_u =
+        (vis_hi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32).max(vis_lo_u.saturating_add(1));
+    let ppu = base.pixels_per_tick as f32;
+    let mut lane_identity = 0xA000_0000_0000_0003u64;
+    for l in lanes {
+        lane_identity = layer_cache_key(&[
+            lane_identity,
+            u64::from(l.lane.track),
+            target_hash(&l.lane.target),
+            u64::from(l.y_top.to_bits()),
+            u64::from(l.height.to_bits()),
+            u64::from(l.max_val.to_bits()),
+            u64::from(l.show_anchors),
+            u64::from(l.translucent),
+            l.selection.state_hash(),
+            l.skip_ticks.len() as u64,
+        ]);
+        for &tick in l.skip_ticks {
+            lane_identity = lane_identity
+                .wrapping_mul(0x9e3779b9_7f4a7c15)
+                .wrapping_add(u64::from(tick));
+        }
+    }
+    let identity = layer_cache_key(&[
+        0xA000_0000_0000_0004u64,
+        cache_key,
+        ghost_lane_hash,
+        tc_hash,
+        crate::hash_f32s(&[anchor_scale]),
+        lane_identity,
+        crate::hash_bools(track_visible),
+        u64::from(theme.dark_mode),
+    ]);
+    let plan = AutomationCurvePlan::new(identity, vis_lo_u, vis_hi_u, ppu);
+    let update = renderer.update_automation_curves(
+        plan,
+        |window: AutomationCurveWindow| {
+            let mut inputs = Vec::new();
+            for l in lanes {
+                if !track_visible
                     .get(l.lane.track as usize)
                     .copied()
                     .unwrap_or(true)
-                    && !skip_lane
+                {
+                    continue;
+                }
+                if !l.translucent
+                    && skip_lane
                         .is_some_and(|sl| sl.track == l.lane.track && sl.target == l.lane.target)
-            })
-            .map(|l| l.lane.events_in_range(pad_start, pad_end).len())
-            .sum();
-        for l in &expanded {
-            build_lane_data(
-                out,
-                l,
-                base,
-                width,
-                height,
-                track_visible,
-                track_colors,
-                skip_lane,
-                data_lines::LINE_ALPHA,
+                {
+                    continue;
+                }
+                inputs.push(AutomationCurveLaneInput::collect(
+                    l.lane,
+                    window,
+                    l.max_val,
+                    l.y_top,
+                    l.height,
+                    track_colors,
+                    l.show_anchors && !l.translucent,
+                    l.translucent,
+                    if l.translucent { l.skip_ticks } else { &[] },
+                    l.selection,
+                ));
+            }
+            AutomationCurveInput {
+                window,
                 anchor_scale,
-                &theme,
-            );
+                dark_mode: theme.dark_mode,
+                lanes: inputs,
+            }
+        },
+        wake,
+    );
+    stats.sync_build = update.sync_built;
+    stats.prefetch_accepted = update.accepted_prefetch;
+    if let Some(snapshot) = update.snapshot {
+        if update.sync_built {
+            stats.build_ms += snapshot.stats.build_ms;
         }
-        data_build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
-    });
-    if data_rebuilt {
-        stats.layers_rebuilt += 1;
-        stats.build_ms += data_build_ms;
-        stats.upload_ms += (data_start.elapsed().as_secs_f64() * 1000.0 - data_build_ms).max(0.0);
-        if let Some(up) = renderer.curve_layer_upload_stats(2) {
-            stats.upload_bytes += up.prepared_bytes;
-            stats.upload_write_bytes += up.write_bytes;
+        if update.accepted_prefetch {
+            stats.worker_build_ms = snapshot.stats.build_ms;
         }
-    }
-    stats.instances = renderer.curve_layer_instance_count(2);
+        stats.lanes = snapshot.stats.lanes;
+        stats.events = snapshot.stats.events;
+        stats.overlay_lanes = snapshot.stats.overlay_lanes;
+        stats.overlay_events = snapshot.stats.overlay_events;
 
-    // Layer 4: 折叠预览叠加层——收起音轨的全部 lane 以全行高、无锚点、整层
-    // 固定不透明度叠加（预乘 alpha + Max 混合，重叠不加深）。画在本层之上、
-    // 音符层之下。
-    let overlay_start = Instant::now();
-    let mut overlay_build_ms = 0.0f64;
-    let overlay_rebuilt = renderer.upload_curve_overlay_layer(4, folded_key, |out| {
-        let build_start = Instant::now();
-        stats.overlay_events = folded
-            .iter()
-            .filter(|l| {
-                track_visible
-                    .get(l.lane.track as usize)
-                    .copied()
-                    .unwrap_or(true)
-            })
-            .map(|l| l.lane.events_in_range(pad_start, pad_end).len())
-            .sum();
-        for l in &folded {
-            build_lane_data(
-                out,
-                l,
-                base,
-                width,
-                height,
-                track_visible,
-                track_colors,
-                None,
-                data_lines::FOLDED_ALPHA,
-                1.0,
-                &theme,
-            );
+        let data_start = Instant::now();
+        let data_rebuilt = renderer.upload_curve_layer(2, snapshot.layer_key(2), |out| {
+            out.extend_from_slice(&snapshot.instances)
+        });
+        if data_rebuilt {
+            stats.layers_rebuilt += 1;
+            stats.upload_ms += data_start.elapsed().as_secs_f64() * 1000.0;
+            if let Some(up) = renderer.curve_layer_upload_stats(2) {
+                stats.upload_bytes += up.prepared_bytes;
+                stats.upload_write_bytes += up.write_bytes;
+            }
         }
-        overlay_build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
-    });
-    if overlay_rebuilt {
-        stats.layers_rebuilt += 1;
-        stats.build_ms += overlay_build_ms;
-        stats.upload_ms +=
-            (overlay_start.elapsed().as_secs_f64() * 1000.0 - overlay_build_ms).max(0.0);
-        if let Some(up) = renderer.curve_layer_upload_stats(4) {
-            stats.upload_bytes += up.prepared_bytes;
-            stats.upload_write_bytes += up.write_bytes;
+        stats.instances = renderer.curve_layer_instance_count(2);
+
+        let overlay_start = Instant::now();
+        let overlay_rebuilt =
+            renderer.upload_curve_overlay_layer(4, snapshot.layer_key(3), |out| {
+                out.extend_from_slice(&snapshot.overlay)
+            });
+        if overlay_rebuilt {
+            stats.layers_rebuilt += 1;
+            stats.upload_ms += overlay_start.elapsed().as_secs_f64() * 1000.0;
+            if let Some(up) = renderer.curve_layer_upload_stats(4) {
+                stats.upload_bytes += up.prepared_bytes;
+                stats.upload_write_bytes += up.write_bytes;
+            }
         }
+        stats.overlay_instances = renderer.curve_layer_instance_count(4);
+    } else {
+        let _ = renderer.upload_curve_layer(2, 0, |_| {});
+        let _ = renderer.upload_curve_overlay_layer(4, 0, |_| {});
     }
-    stats.overlay_instances = renderer.curve_layer_instance_count(4);
 
     // Layer 3: ghost（拖拽预览无缓存；无 ghost 时用稳定键跳过空上传）。
     let ghost_key = if ghost.is_some() { 0 } else { EMPTY_GHOST_KEY };
@@ -1221,16 +1370,20 @@ mod tests {
         total.sort_by(|a, b| a.total_cmp(b));
         let pct = |p: f64| total[((total.len() - 1) as f64 * p).round() as usize];
         let rebuilt = stats.iter().filter(|s| s.layers_rebuilt > 0).count();
+        let sync_builds = stats.iter().filter(|s| s.sync_build).count();
+        let worker_builds = stats.iter().filter(|s| s.prefetch_accepted).count();
         let last = stats.last().copied().unwrap_or_default();
         let build_avg = stats.iter().map(|s| s.build_ms).sum::<f64>() / frames as f64;
+        let worker_avg = stats.iter().map(|s| s.worker_build_ms).sum::<f64>() / frames as f64;
         let upload_avg = stats.iter().map(|s| s.upload_ms).sum::<f64>() / frames as f64;
         let write_bytes: u64 = stats.iter().map(|s| s.upload_write_bytes).sum();
         println!(
-            "[am_bench][{name}] frames={frames} rebuilds={rebuilt} total_ms[p50={:.2} p95={:.2} max={:.2}] build_avg={:.2} upload_avg={:.2} | lanes={} events={} instances={} overlay_lanes={} overlay_events={} overlay_instances={} write_bytes={}",
+            "[am_bench][{name}] frames={frames} upload_frames={rebuilt} sync_builds={sync_builds} worker_builds={worker_builds} total_ms[p50={:.2} p95={:.2} max={:.2}] sync_build_avg={:.2} worker_build_avg={:.2} upload_avg={:.2} | lanes={} events={} instances={} overlay_lanes={} overlay_events={} overlay_instances={} write_bytes={}",
             pct(0.5),
             pct(0.95),
             total.last().copied().unwrap_or(0.0),
             build_avg,
+            worker_avg,
             upload_avg,
             last.lanes,
             last.events,
@@ -1365,12 +1518,186 @@ mod tests {
                 false,
                 0.5,
                 None,
-                f as u64 + 1,
+                12345,
                 &mut s,
             );
             total_ms.push(t.elapsed().as_secs_f64() * 1000.0);
             stats.push(s);
         }
         bench_line("ar_am_folded_pan", frames, &stats, &total_ms);
+    }
+
+    #[test]
+    fn world_prepare_reuses_snapshot_and_rebuilds_only_on_identity_change() {
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let lane = dense_lane(0, 400, 4);
+        let colors = [[0.8f32, 0.4, 0.2, 1.0]];
+        let visible = [true];
+        let selected_tracks = std::collections::HashSet::new();
+        let mut view = AutomationPanelView {
+            base: TimelineViewBase {
+                pixels_per_tick: 1.0,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                left_panel_width: 20.0,
+                dirty: false,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            panel_height: 100.0,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            show_velocity: false,
+            dirty: false,
+            value_zoom: 1.0,
+            value_scroll: 0.0,
+            y_offset: 0.0,
+            anchor_sel_rects: Vec::new(),
+            anchor_members: None,
+            materialized_anchor_rects: 0,
+        };
+        let mut revision = 1u64;
+        let call = |renderer: &mut InstanceRenderer, view: &AutomationPanelView, revision: u64| {
+            let mut stats = AutomationPrepStats::default();
+            let rebuilt = prepare_with_stats(
+                renderer,
+                0,
+                240,
+                100,
+                view,
+                &[&lane],
+                None,
+                &visible,
+                &selected_tracks,
+                &colors,
+                1.0,
+                3.0,
+                true,
+                0.5,
+                1.0,
+                None,
+                revision,
+                AnchorSelection::None,
+                None,
+                &[],
+                0,
+                &mut stats,
+            );
+            (rebuilt, stats)
+        };
+        let (rebuilt, stats) = call(&mut renderer, &view, revision);
+        assert!(rebuilt, "首次应同步构建并上传");
+        assert!(stats.sync_build && stats.layers_rebuilt == 1);
+        assert!(stats.instances > 0);
+
+        // 同视口再次准备：命中缓存，不重建也不上传。
+        let (rebuilt, stats) = call(&mut renderer, &view, revision);
+        assert!(!rebuilt && !stats.sync_build && stats.layers_rebuilt == 0);
+        assert!(stats.instances > 0);
+
+        // 页内平移 + 值域缩放/滚动：同一世界快照，只更新 uniforms。
+        view.base.scroll_x = 4.0;
+        view.value_zoom = 2.0;
+        view.value_scroll = 0.2;
+        let (rebuilt, stats) = call(&mut renderer, &view, revision);
+        assert!(!rebuilt && !stats.sync_build && stats.layers_rebuilt == 0);
+
+        // 数据 revision 变化必须同步重建（编辑响应不能滞后）。
+        revision += 1;
+        let (rebuilt, stats) = call(&mut renderer, &view, revision);
+        assert!(rebuilt && stats.sync_build && stats.layers_rebuilt == 1);
+    }
+
+    #[test]
+    fn world_arr_prepare_reuses_snapshot_with_stable_cache_key() {
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let expanded_lane = dense_lane(0, 500, 4);
+        let folded_lane = dense_lane(1, 500, 4);
+        let colors = [[0.8f32, 0.4, 0.2, 1.0], [0.2, 0.6, 0.8, 1.0]];
+        let visible = [true, true];
+        let base = TimelineViewBase {
+            pixels_per_tick: 1.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            left_panel_width: 20.0,
+            dirty: false,
+            track_panel_row_height: 40.0,
+            track_panel_scroll_y: 0.0,
+            follow_target: None,
+            follow_anim_start: 0.0,
+            follow_anim_elapsed: 0.0,
+        };
+        let lanes = [
+            ArrAutomationLane {
+                lane: &expanded_lane,
+                y_top: 0.0,
+                height: 40.0,
+                max_val: 1.0,
+                selection: AnchorSelection::None,
+                skip_ticks: &[],
+                show_anchors: true,
+                translucent: false,
+            },
+            ArrAutomationLane {
+                lane: &folded_lane,
+                y_top: 40.0,
+                height: 40.0,
+                max_val: 1.0,
+                selection: AnchorSelection::None,
+                skip_ticks: &[],
+                show_anchors: false,
+                translucent: true,
+            },
+        ];
+        let call = |renderer: &mut InstanceRenderer, base: &TimelineViewBase, cache_key: u64| {
+            let mut stats = AutomationPrepStats::default();
+            prepare_arr_automation_with_stats(
+                renderer,
+                240.0,
+                100.0,
+                base,
+                &lanes,
+                &visible,
+                &colors,
+                true,
+                crate::automation::ANCHOR_SCALE_DESKTOP,
+                None,
+                cache_key,
+                &mut stats,
+            );
+            stats
+        };
+        let first = call(&mut renderer, &base, 77);
+        assert!(first.sync_build && first.layers_rebuilt >= 1);
+        assert!(first.instances > 0 && first.overlay_instances > 0);
+        let second = call(&mut renderer, &base, 77);
+        assert!(!second.sync_build && second.layers_rebuilt == 0);
+        assert!(second.instances > 0 && second.overlay_instances > 0);
+
+        // 页内小幅平移不改变分页窗口：不重建、只更新 uniforms。
+        let mut moved = base.clone();
+        moved.scroll_x = 4.0;
+        let third = call(&mut renderer, &moved, 77);
+        assert!(!third.sync_build && third.layers_rebuilt == 0);
+
+        // revision 变化（cache key 变化）必须同步重建。
+        let fourth = call(&mut renderer, &moved, 78);
+        assert!(fourth.sync_build && fourth.layers_rebuilt >= 1);
     }
 }

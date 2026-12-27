@@ -248,10 +248,12 @@ struct VelocityBarInstance {
 /// Curve/line/anchor instance (28 bytes).
 /// See `CurveInstance` in vertex.rs for the CPU-side layout.
 struct CurveInstance {
-    @location(0) endp: vec4<f32>,      // (x1, y1, x2, y2) — P0, P3 端点
+    @location(0) endp: vec4<f32>,      // 像素端点 / 世界 (tick1 bits, v1_norm, tick2 bits, v2_norm)
     @location(1) thickness: f32,       // line thickness / anchor radius
     @location(2) rgba: u32,             // UNORM8: R|G<<8|B<<16|A<<24
-    @location(3) shape: u32,            // 0 = line, 1 = filled circle, 2 = filled square, 3 = hollow circle
+    @location(3) shape: u32,            // 低8位形状；bit8 ghost；bit9 world
+    @location(4) y_offset: f32,         // 世界路径：行顶部 y（未减 scroll_y）
+    @location(5) y_height: f32,         // 世界路径：行高
 }
 
 struct CurveOutput {
@@ -262,6 +264,8 @@ struct CurveOutput {
     @location(3) thickness: f32,
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) shape: u32,
+    /// 1 = 世界坐标路径；左侧固定控制区（keyboard_width 之前）必须裁掉。
+    @location(6) @interpolate(flat) is_world: u32,
 }
 
 struct VertexOutput {
@@ -1029,15 +1033,54 @@ fn sd_line(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
+fn world_curve_x(tick_q: f32) -> f32 {
+    let q = bitcast<u32>(tick_q);
+    let tick = q >> 5u;
+    let frac = f32(q & 31u) / 32.0;
+    return (u.keyboard_width - u.scroll_x)
+        + (tick_delta_f32(tick, u.tick_origin) + frac) * u.pixels_per_tick;
+}
+
+fn world_curve_point(
+    tick_q: f32,
+    value_norm: f32,
+    y_offset: f32,
+    y_height: f32,
+) -> vec2<f32> {
+    let x = world_curve_x(tick_q);
+    // value_norm = value/max_val；u.value_scroll 在曲线路径下也按 max_val 归一化。
+    let y_norm = 1.0 - (value_norm - u.value_scroll) * u.value_zoom;
+    let y = y_offset + y_height * y_norm - u.scroll_y;
+    return vec2<f32>(x, y);
+}
+
 @vertex
 fn vs_main_curve(
     @builtin(vertex_index) vertex_index: u32,
     instance: CurveInstance,
 ) -> CurveOutput {
+    let is_world = (instance.shape & 0x200u) != 0u;
     let is_ghost = (instance.shape & 0x100u) != 0u;
     let ghost_offset = select(vec2<f32>(0.0), vec2<f32>(u.ghost_dx, u.ghost_dy), is_ghost);
-    let p0 = instance.endp.xy + ghost_offset;  // P0
-    let p3 = instance.endp.zw + ghost_offset;  // P3
+    var p0: vec2<f32>;
+    var p3: vec2<f32>;
+    if is_world {
+        p0 = world_curve_point(
+            instance.endp.x,
+            instance.endp.y,
+            instance.y_offset,
+            instance.y_height,
+        );
+        p3 = world_curve_point(
+            instance.endp.z,
+            instance.endp.w,
+            instance.y_offset,
+            instance.y_height,
+        );
+    } else {
+        p0 = instance.endp.xy + ghost_offset;  // P0
+        p3 = instance.endp.zw + ghost_offset;  // P3
+    }
 
     // AABB 包含 P0, P3（对 circle/square/hollow，全部重合）
     let pad = instance.thickness + 1.0;
@@ -1066,6 +1109,7 @@ fn vs_main_curve(
     out.p3 = p3;
     out.thickness = instance.thickness;
     out.shape = instance.shape & 0xFFu;
+    out.is_world = u32(is_world);
 
     out.color = to_target_space(unpack_rgba(instance.rgba));
     return out;
@@ -1087,6 +1131,9 @@ fn fs_main_curve_premul(in: CurveOutput) -> @location(0) vec4<f32> {
 /// 曲线/线段/锚点的覆盖度 alpha（0..1，含 1px AA）。
 fn curve_coverage(in: CurveOutput) -> f32 {
     let p = in.local;
+    if (in.is_world != 0u && p.x < u.keyboard_width) {
+        return 0.0;
+    }
 
     var d: f32;
     if (in.shape == 1u) {

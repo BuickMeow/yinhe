@@ -18,7 +18,9 @@ use wgpu::*;
 use yinhe_types::KEY_COUNT;
 
 use crate::automation::{
-    VelocityRequest, VelocitySnapshot, VelocitySummaryManager, VelocityViewWindow,
+    AutomationCurveInput, AutomationCurveManager, AutomationCurvePlan, AutomationCurveSnapshot,
+    AutomationCurveUpdate, AutomationCurveWake, AutomationCurveWindow, VelocityRequest,
+    VelocitySnapshot, VelocitySummaryManager, VelocityViewWindow,
 };
 use crate::cull::{CullState, KeyChunkRange, ProgressiveLayer, ProgressivePhase, ProgressiveWork};
 use crate::gpu_timer::{
@@ -139,6 +141,8 @@ pub struct InstanceRenderer {
     note_label_atlas_ready: bool,
     /// AM 力度摘要生命周期（当前快照、世代、后台任务）。
     velocity_summary: VelocitySummaryManager,
+    /// 世界坐标自动化曲线快照/分页预取（单个在途后台构建）。
+    automation_curves: AutomationCurveManager,
     /// 上一次 AM 力度层使用的选择指纹（选区变化时触发重画，不重建实例）。
     velocity_selection_hash: u64,
     /// 当前 Layer 0 力度实例覆盖的数据身份与 tick 范围。
@@ -274,6 +278,7 @@ impl InstanceRenderer {
                 lod_enabled: true,
                 note_label_atlas_ready: false,
                 velocity_summary: VelocitySummaryManager::new(),
+                automation_curves: AutomationCurveManager::default(),
                 velocity_layer_geometry: None,
                 velocity_selection_hash: 0,
                 upload_stats: GpuUploadStats::default(),
@@ -974,6 +979,34 @@ impl InstanceRenderer {
     pub fn clear_velocity_summary(&mut self) {
         self.velocity_summary.clear();
         self.velocity_layer_geometry = None;
+    }
+
+    /// 当前世界坐标自动化曲线快照（含身份/分页窗口/实例）。
+    pub fn current_automation_curve_snapshot(&self) -> Option<Arc<AutomationCurveSnapshot>> {
+        self.automation_curves.current()
+    }
+
+    /// 自动化曲线快照世代（快照切换时递增；供上层内容指纹判断重绘）。
+    pub fn automation_curve_generation(&self) -> u64 {
+        self.automation_curves.generation()
+    }
+
+    /// 推进世界坐标自动化曲线快照：首次/身份变化同步构建，页内平移复用，
+    /// 分页变化时单在途后台预取。
+    pub fn update_automation_curves<F>(
+        &mut self,
+        plan: AutomationCurvePlan,
+        build_input: F,
+        wake: Option<AutomationCurveWake>,
+    ) -> AutomationCurveUpdate
+    where
+        F: FnOnce(AutomationCurveWindow) -> AutomationCurveInput,
+    {
+        self.automation_curves.update(plan, build_input, wake)
+    }
+
+    pub fn reset_automation_curves(&mut self) {
+        self.automation_curves.reset();
     }
 
     /// 推进 AM 力度摘要后台生命周期；返回摘要是否被替换。

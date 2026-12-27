@@ -4,10 +4,10 @@ use yinhe_types::AutomationPanelView;
 use yinhe_types::{AnchorSelection, AutomationEvent, AutomationLane, SegmentShape, TRACK_PALETTE};
 
 /// 选中锚点的放大倍数与提亮比例：保留轨道色，通过明度与尺寸表达选中。
-const SELECTED_ANCHOR_SCALE: f32 = 1.35;
-const SELECTED_ANCHOR_LIFT: f32 = 0.55;
+pub(crate) const SELECTED_ANCHOR_SCALE: f32 = 1.35;
+pub(crate) const SELECTED_ANCHOR_LIFT: f32 = 0.55;
 
-fn selected_anchor_color(color: [f32; 3], dark_mode: bool) -> [f32; 4] {
+pub(crate) fn selected_anchor_color(color: [f32; 3], dark_mode: bool) -> [f32; 4] {
     let target = if dark_mode { 1.0 } else { 0.0 };
     [
         color[0] + (target - color[0]) * SELECTED_ANCHOR_LIFT,
@@ -19,21 +19,21 @@ fn selected_anchor_color(color: [f32; 3], dark_mode: bool) -> [f32; 4] {
 
 /// 自动化曲线的线宽（SDF 半宽，像素）。视觉宽度 ≈ 2×thickness + 1px AA。
 /// 移动端触屏需要更明显的曲线：比原 0.5 翻倍。
-const LINE_THICKNESS: f32 = 1.0;
+pub(crate) const LINE_THICKNESS: f32 = 1.0;
 /// Step 锚点（实心方块）的半边长，像素。移动端默认显示，做大方便手指命中。
-const ANCHOR_SQUARE_HALF: f32 = 5.0;
+pub(crate) const ANCHOR_SQUARE_HALF: f32 = 5.0;
 /// 缓动锚点（实心菱形）的半对角线，像素。
-const ANCHOR_DIAMOND_RADIUS: f32 = 6.0;
+pub(crate) const ANCHOR_DIAMOND_RADIUS: f32 = 6.0;
 /// 桌面端锚点缩放：恢复移动端放大前的视觉尺寸（3px 半径档）。
 pub const ANCHOR_SCALE_DESKTOP: f32 = 0.5;
 /// 触屏端（Flutter）锚点缩放：手指命中友好。
 pub const ANCHOR_SCALE_TOUCH: f32 = 1.0;
 /// 贝塞尔控制点（空心圆）外半径，像素。
-const CTRL_POINT_RADIUS: f32 = 4.0;
+pub(crate) const CTRL_POINT_RADIUS: f32 = 4.0;
 /// 控制点到锚点的连线线宽。
-const CTRL_HANDLE_THICKNESS: f32 = 0.5;
+pub(crate) const CTRL_HANDLE_THICKNESS: f32 = 0.5;
 /// 控制点连线的不透明度（比锚点淡）。
-const CTRL_HANDLE_ALPHA: f32 = 0.5;
+pub(crate) const CTRL_HANDLE_ALPHA: f32 = 0.5;
 /// 自动化线段的不透明度（展开 lane）。
 pub(crate) const LINE_ALPHA: f32 = 0.85;
 /// 折叠预览曲线的不透明度：比展开时更淡，避免压过音符。
@@ -191,7 +191,7 @@ fn collect_segments(
 }
 
 /// lane 的曲线 RGB 颜色（按轨道色；越界回退调色板）。
-fn lane_rgb(lane: &AutomationLane, track_color: &[[f32; 4]]) -> [f32; 3] {
+pub(crate) fn lane_rgb(lane: &AutomationLane, track_color: &[[f32; 4]]) -> [f32; 3] {
     let idx = lane.track as usize;
     let c = track_color.get(idx).copied().unwrap_or_else(|| {
         let p = TRACK_PALETTE[idx % TRACK_PALETTE.len()];

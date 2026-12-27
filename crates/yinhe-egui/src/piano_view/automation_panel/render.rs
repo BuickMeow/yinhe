@@ -3,7 +3,7 @@ use crate::render_context::RenderContext;
 use eframe::egui;
 use rust_i18n::t;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
-use yinhe_wgpu::{AutomationGhost, InstanceRenderer, prepare_automation_with_stats};
+use yinhe_wgpu::{AutomationGhost, InstanceRenderer, prepare_automation_with_stats_and_wake};
 
 use super::value::format_display_value;
 
@@ -53,7 +53,11 @@ pub(crate) fn render_panel_content(
     };
     let mut am_stats = yinhe_wgpu::AutomationPrepStats::default();
     let am_prep_started = std::time::Instant::now();
-    let gpu_dirty = prepare_automation_with_stats(
+    let wake: Option<yinhe_wgpu::AutomationCurveWake> = Some(Box::new({
+        let ctx = ui.ctx().clone();
+        move || ctx.request_repaint()
+    }));
+    let gpu_dirty = prepare_automation_with_stats_and_wake(
         renderer,
         0,
         gw,
@@ -77,6 +81,7 @@ pub(crate) fn render_panel_content(
         exclude_table,
         exclude_mask,
         &mut am_stats,
+        wake,
     );
     #[cfg(feature = "tracy")]
     {

@@ -797,7 +797,7 @@ impl ArDriver {
     }
 
     /// 近似生产 AR 可见 lane 的自动化层准备耗时：只收集可见轨道行 + Master
-    /// 折叠 Tempo 预览，并像生产一样用含视口参数变化的缓存键每帧重建。
+    /// 折叠 Tempo 预览；与生产一致用稳定身份复用世界坐标快照。
     fn prepare_automation_bench(
         &mut self,
         model: &YinModel,
@@ -860,9 +860,7 @@ impl ArDriver {
         let folded_ms = t_lanes.elapsed().as_secs_f64() * 1000.0;
         let visible = vec![true; model.tracks.len()];
         let am_key = yinhe_wgpu::layer_cache_key(&[
-            view.render_hash(),
-            w.to_bits() as u64,
-            h.to_bits() as u64,
+            model as *const YinModel as usize as u64,
             trk_first as u64,
             trk_last as u64,
         ]);
