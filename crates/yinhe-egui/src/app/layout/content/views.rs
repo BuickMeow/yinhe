@@ -140,69 +140,78 @@ impl App {
         let audio_edit_enabled = self.cap(Cap::AudioTrack);
         let clip_enabled = self.cap(Cap::Clip) && self.settings.audio().clip_enabled;
         {
-            let mut guard = crate::app::main_loop::ReplaceGuard::new(
-                &mut self.docs.workspace_mut().documents[idx],
-            );
+            let Self {
+                docs,
+                settings,
+                gpu,
+                layout,
+                last_cursor_tick,
+                audio,
+                track_selection_anchor,
+                mix_host,
+                layout_needs_save,
+                ..
+            } = self;
+            let doc = &mut docs.workspace_mut().documents[idx];
             // 走带视图始终使用普通选框工具：工具选择只作用于钢琴卷帘。
             let arrange_tool = crate::widgets::tools_panel::Tool::Select;
             let cfg = crate::arrange::ArrangeViewCfg {
                 is_playing,
                 follow_mode,
                 active_tool: &arrange_tool,
-                min_border_width: self.settings.audio_mut().min_border_width,
-                revision: guard.as_ref().data.revision,
+                min_border_width: settings.audio_mut().min_border_width,
+                revision: doc.data.revision,
                 clip_enabled,
                 midi_only_automation,
                 audio_edit_enabled,
             };
             let (renderer, render_ctx, arr_scheduler) = if floating {
                 (
-                    &mut self.gpu.float_arr_renderer,
-                    &mut self.gpu.float_arr_ctx,
-                    &mut self.gpu.float_arr_scheduler,
+                    &mut gpu.float_arr_renderer,
+                    &mut gpu.float_arr_ctx,
+                    &mut gpu.float_arr_scheduler,
                 )
             } else {
                 (
-                    &mut self.gpu.arr_renderer,
-                    &mut self.gpu.arr_ctx,
-                    &mut self.gpu.arr_scheduler,
+                    &mut gpu.arr_renderer,
+                    &mut gpu.arr_ctx,
+                    &mut gpu.arr_scheduler,
                 )
             };
             arrange::show(
                 ui,
-                guard.as_mut(),
+                doc,
                 crate::arrange::ArrangeLayout {
                     remaining,
                     arr_h,
-                    transport_panel_width: &mut self.layout.transport_panel_width,
-                    drag_ended: &mut self.layout_needs_save,
+                    transport_panel_width: &mut layout.transport_panel_width,
+                    drag_ended: layout_needs_save,
                 },
                 renderer,
                 render_ctx,
                 arr_scheduler,
-                &mut self.gpu.paint_budget,
+                &mut gpu.paint_budget,
                 cfg,
-                &mut self.last_cursor_tick,
-                self.audio.state.handle.as_ref(),
-                &self.audio.library,
+                last_cursor_tick,
+                audio.state.handle.as_ref(),
+                &audio.library,
                 &mut request_pianoroll,
-                &mut self.track_selection_anchor,
+                track_selection_anchor,
                 &mut arr_drag_delta,
                 &mut arr_eraser_rect,
                 &mut arr_scale_span,
                 &mut arr_riff_steps,
-                &mut self.layout.info_content,
-                &mut self.layout.right_tab,
+                &mut layout.info_content,
+                &mut layout.right_tab,
                 &mut needs_audio_rebuild,
                 &mut needs_audio_notify,
                 sel_hint.as_ref(),
                 &mut automation_picker_req,
-                &self.mix_host.ui.track_display,
-                &self.mix_host.ui.master_display,
+                &mix_host.ui.track_display,
+                &mix_host.ui.master_display,
                 &mut dock_req,
                 &mut menu_actions,
             );
-            // guard dropped here
         }
         self.apply_timeline_menu_actions(ui.ctx(), menu_actions);
         if request_pianoroll {
@@ -393,10 +402,19 @@ impl App {
             selection_velocity_delta,
             preview_reqs,
         ) = {
-            let mut guard = crate::app::main_loop::ReplaceGuard::new(
-                &mut self.docs.workspace_mut().documents[idx],
-            );
-            let doc = guard.as_mut();
+            let Self {
+                docs,
+                settings,
+                gpu,
+                layout,
+                automation_drag_ghost,
+                piano_square_prev,
+                piano_square_doc,
+                piano_last_cursor_tick,
+                active_tool,
+                ..
+            } = self;
+            let doc = &mut docs.workspace_mut().documents[idx];
             let piano_rect = pr_content_rect;
 
             let mut event = None;
@@ -420,13 +438,13 @@ impl App {
             // 未手选/未采样时（全部模式）跟随当前光标工程调号；
             // 首次进入高亮/音阶时采样并固定，此后不自动换轴。
             let expand_allowed = !ui.ctx().text_edit_focused()
-                && !self.settings.audio().ui_session.show_settings
-                && !self.settings.audio().ui_session.shortcut_recording;
+                && !settings.audio().ui_session.show_settings
+                && !settings.audio().ui_session.shortcut_recording;
             let focused = ui.input(|i| i.focused);
             let expand_held = if !focused || !expand_allowed {
                 false
             } else {
-                let kb = &self.settings.audio().keybindings;
+                let kb = &settings.audio().keybindings;
                 let combos = kb.get(yinhe_editor_core::shortcuts::ACTION_PR_SCALE_EXPAND);
                 ui.input(|i| combos.iter().any(|c| crate::shortcuts::combo_down(c, i)))
             };
@@ -435,7 +453,7 @@ impl App {
                 doc.edit.scale_expand_latched = false;
             }
             let clip_enabled =
-                self.settings.audio().profile.has(Cap::Clip) && self.settings.audio().clip_enabled;
+                settings.audio().profile.has(Cap::Clip) && settings.audio().clip_enabled;
             crate::chrome::pr_toolbar::show(
                 ui,
                 tool_rect,
@@ -448,7 +466,7 @@ impl App {
                 chord.as_deref(),
                 is_playing,
                 doc.data.model.meta.ppq,
-                self.settings.audio_mut(),
+                settings.audio_mut(),
             );
             if doc.edit.scale_view_mode != yinhe_types::ScaleViewMode::Chromatic
                 && doc.edit.working_scale.is_none()
@@ -496,7 +514,7 @@ impl App {
                 // 这样只有当前 Clip 所在轨可编辑，其他轨点击/框选直接被忽略。
                 let clip_mode = doc.edit.pr_clip_mode;
                 // PR 其他轨道去色：普通模式保留用户勾选轨；CLIP 模式只保留当前轨。
-                let gray_others = self.settings.audio_mut().gray_other_tracks || clip_mode;
+                let gray_others = settings.audio_mut().gray_other_tracks || clip_mode;
                 let pr_colors = if gray_others {
                     let keep: Vec<bool> = (0..doc.edit.track_cache.colors.len())
                         .map(|i| {
@@ -605,7 +623,7 @@ impl App {
                     .unwrap_or(100);
                 let auto_ctx = Some(piano_view::AutomationPanelsCtx {
                     panels: &mut doc.edit.controller_panels,
-                    renderers: &mut self.gpu.controller[idx],
+                    renderers: &mut gpu.controller[idx],
                     lanes: &automation_lanes,
                     render_lanes: &automation_render_lanes,
                     show: &mut doc.edit.show_controller_panels,
@@ -613,9 +631,9 @@ impl App {
                 });
                 let mut feedback = piano_view::PianoViewFeedback {
                     auto_edit_events: &mut auto_edit_events,
-                    info_content: &mut self.layout.info_content,
-                    right_tab: &mut self.layout.right_tab,
-                    automation_drag_ghost: &mut self.automation_drag_ghost,
+                    info_content: &mut layout.info_content,
+                    right_tab: &mut layout.right_tab,
+                    automation_drag_ghost,
                     note_drag_delta: &mut note_drag_delta,
                     pencil_note_drag: &mut pencil_note_drag,
                     note_resize_delta: &mut note_resize_delta,
@@ -639,16 +657,16 @@ impl App {
                 };
                 // 方形比例锁定：把基准时值折算成本帧的 tick 数（关闭/无效时 None）。
                 let square_lock_ticks = {
-                    let audio = self.settings.audio();
+                    let audio = settings.audio();
                     let ticks = audio.square_note_base.tick_interval(tpb);
                     (audio.square_note_lock && ticks > 0).then_some(ticks)
                 };
                 // 上一帧两轴缩放按文档保存：切换文档时重置基准，不跨文档套用。
-                if self.piano_square_doc != Some(doc.doc_id) {
-                    self.piano_square_prev = None;
-                    self.piano_square_doc = Some(doc.doc_id);
+                if *piano_square_doc != Some(doc.doc_id) {
+                    *piano_square_prev = None;
+                    *piano_square_doc = Some(doc.doc_id);
                 }
-                let show_note_labels = self.settings.audio().show_note_labels;
+                let show_note_labels = settings.audio().show_note_labels;
                 let working = match doc.edit.working_scale {
                     Some((root, scale)) => yinhe_types::WorkingScale {
                         root: root % 12,
@@ -656,7 +674,7 @@ impl App {
                     },
                     None => project_key,
                 };
-                let pr_render = std::sync::Arc::clone(&self.gpu.pr_render);
+                let pr_render = std::sync::Arc::clone(&gpu.pr_render);
                 #[cfg(feature = "tracy")]
                 let pr_wait_lock_span = tracy_client::span!("PR::WaitLock");
                 let mut pr_guard = match pr_render.lock() {
@@ -672,15 +690,15 @@ impl App {
                     ui,
                     ui.available_size(),
                     &mut pr.renderer,
-                    &mut self.gpu.pr_cache,
-                    &mut self.gpu.pr_ctx,
-                    &mut self.gpu.paint_budget,
-                    self.gpu.render_thread.as_ref(),
+                    &mut gpu.pr_cache,
+                    &mut gpu.pr_ctx,
+                    &mut gpu.paint_budget,
+                    gpu.render_thread.as_ref(),
                     &mut doc.edit.pianoroll_view,
                     &mut doc.edit.event_rows_pr,
                     &mut doc.edit.playback,
                     doc.edit.pr_clip_mode,
-                    &mut self.gpu.upload_sync,
+                    &mut gpu.upload_sync,
                     &mut pr.progressive,
                     Some(doc.data.model.as_ref()),
                     Some(&doc.data.model),
@@ -694,18 +712,18 @@ impl App {
                     pr_quantize,
                     tpb,
                     Some((tpb, ts_num, ts_den, &ts_events)),
-                    &mut self.piano_last_cursor_tick,
+                    piano_last_cursor_tick,
                     follow_mode,
-                    &self.active_tool,
+                    active_tool,
                     auto_ctx,
-                    self.settings.audio_mut().min_border_width,
+                    settings.audio_mut().min_border_width,
                     crate::theme::CONTENT_OPACITY,
-                    self.settings.audio_mut().note_outline,
+                    settings.audio_mut().note_outline,
                     show_note_labels,
-                    self.settings.audio_mut().velocity_fill_mode.shader_code(),
-                    self.settings.audio_mut().note_unfilled_factor,
-                    self.settings.audio_mut().use_gpu_cull,
-                    self.settings.audio_mut().lod_enabled,
+                    settings.audio_mut().velocity_fill_mode.shader_code(),
+                    settings.audio_mut().note_unfilled_factor,
+                    settings.audio_mut().use_gpu_cull,
+                    settings.audio_mut().lod_enabled,
                     &doc.data.model.conductor.tempo,
                     &mut doc.edit.sel_rect,
                     &mut doc.edit.region,
@@ -723,10 +741,10 @@ impl App {
                     &mut doc.data.pending_gpu_note_deltas,
                     &mut feedback,
                     sel_hint,
-                    self.settings.audio_mut().quick_delete_mode,
+                    settings.audio_mut().quick_delete_mode,
                     default_gate,
                     square_lock_ticks,
-                    &mut self.piano_square_prev,
+                    piano_square_prev,
                     Some(piano_view::ScaleTarget {
                         working,
                         mode: effective_mode,
@@ -738,7 +756,7 @@ impl App {
                 #[cfg(feature = "tracy")]
                 drop(pr_hold_lock_span);
                 // 后台推进器在 GPU 完成提交后、下一 UI 帧前继续利用剩余时间片。
-                self.gpu.pr_pump.notify();
+                gpu.pr_pump.notify();
                 if let Some(t0) = _piano_total_start {
                     yinhe_memtrace::perf_probe::record_piano_total(t0.elapsed());
                 }

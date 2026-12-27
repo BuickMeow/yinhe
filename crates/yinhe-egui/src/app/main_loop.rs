@@ -9,43 +9,6 @@ use crate::chrome::playback_bar;
 use crate::chrome::status_bar;
 use yinhe_editor_core::profile::Cap;
 
-// ── Panic-safe take guard ──
-/// Restores a taken value back into its slot on drop, preventing data loss
-/// if a panic occurs between `std::mem::take` and the manual put-back.
-pub(super) struct ReplaceGuard<'a, T> {
-    slot: &'a mut T,
-    value: Option<T>,
-}
-
-impl<'a, T> ReplaceGuard<'a, T> {
-    pub(super) fn new(slot: &'a mut T) -> Self
-    where
-        T: Default,
-    {
-        let value = std::mem::take(slot);
-        ReplaceGuard {
-            slot,
-            value: Some(value),
-        }
-    }
-
-    pub(super) fn as_mut(&mut self) -> &mut T {
-        self.value.as_mut().expect("ReplaceGuard already consumed")
-    }
-
-    pub(super) fn as_ref(&self) -> &T {
-        self.value.as_ref().expect("ReplaceGuard already consumed")
-    }
-}
-
-impl<'a, T> Drop for ReplaceGuard<'a, T> {
-    fn drop(&mut self) {
-        if let Some(value) = self.value.take() {
-            *self.slot = value;
-        }
-    }
-}
-
 /// 会改动文档选择或内容的编辑/选区类原生菜单命令。
 /// 文本输入框聚焦时这些命令必须让位给文本编辑（例如 macOS 的 ⌘A/⌘C/⌘V）。
 fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
