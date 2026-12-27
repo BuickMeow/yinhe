@@ -1157,9 +1157,21 @@ fn cmd_audio_render(args: &Args) -> Result<Value, String> {
     let pause = Arc::new(AtomicBool::new(false));
     let tmp_monitor = TempMonitor::start(dir.path().to_path_buf());
     let breakdown = args.flag("breakdown");
+    let prof_mode = match args.value("prof-mode") {
+        Some(v) => v
+            .parse::<u8>()
+            .map_err(|_| format!("参数 --prof-mode 非整数: {v}"))?,
+        None => 0,
+    };
+    if prof_mode > 3 {
+        return Err(format!("参数 --prof-mode 只支持 0..=3: {prof_mode}"));
+    }
     if breakdown {
         yinhe_audio::synth::cpu_synth::reset_prof_counters();
         yinhe_audio::synth::cpu_synth::set_prof_timing(true);
+    }
+    if prof_mode != 0 {
+        yinhe_audio::synth::cpu_synth::CPU_PROFILE_MODE.store(prof_mode, Ordering::Relaxed);
     }
     let (cpu0, _) = unix_cpu_and_peak_rss();
     let rss_before = current_rss_mb();
@@ -1207,6 +1219,9 @@ fn cmd_audio_render(args: &Args) -> Result<Value, String> {
     let _ = poller.join();
     if breakdown {
         yinhe_audio::synth::cpu_synth::set_prof_timing(false);
+    }
+    if prof_mode != 0 {
+        yinhe_audio::synth::cpu_synth::CPU_PROFILE_MODE.store(0, Ordering::Relaxed);
     }
     let (error, error_storage_full, peak_voices, render_ns, limiter_ns, write_ns) = {
         let p = progress.lock().unwrap();
