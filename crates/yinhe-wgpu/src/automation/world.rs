@@ -1,8 +1,10 @@
 //! 世界坐标自动化曲线快照：tick/value 实例 + 分页预取 + 密集 CC 的 LOD。
 //!
-//! 与旧像素坐标 `CurveInstance` 不同，世界路径把 tick（Q27.5 固定点）和
-//! 归一化值交给顶点着色器，由 uniforms 变换到屏幕像素，因此平移/缩放只需
+//! 与旧像素坐标 `CurveInstance` 不同，世界路径把相对快照窗口原点的 tick
+//! 和归一化值交给顶点着色器，由 uniforms 变换到屏幕像素，因此平移/缩放只需
 //! 更新 uniforms；只有数据、布局、选区、工具或分页窗口变化时才重建实例。
+//! 快照原点 `window.tick_lo` 通过 `Uniforms::automation_tick_origin` 与视口
+//! 原点做整数差，覆盖完整 u32 tick 范围且保持亚 tick 精度。
 //!
 //! 引擎分页按 256px 目标宽度量化成 2 的幂 tick 页：快照覆盖当前可见页
 //! 左右各 2 页的预取窗口。连续滚动/缩放时旧快照仍覆盖当前视口就继续用，
@@ -61,7 +63,7 @@ impl AutomationCurveWindow {
         let tick_lo = (start_page.saturating_mul(tile)).min(max_tick) as u32;
         let tick_hi = (end_page.saturating_mul(tile))
             .min(max_tick)
-            .max(u64::from(tick_lo) + 1) as u32;
+            .max((u64::from(tick_lo) + 1).min(max_tick)) as u32;
         Self {
             tick_lo,
             tick_hi,
@@ -298,6 +300,12 @@ fn count_window_events(lane: &AutomationCurveLaneInput, window: AutomationCurveW
         .count()
 }
 
+/// 相对快照窗口原点 `window_lo` 的 f32 tick（完整覆盖 u32 工程时间范围）。
+#[inline]
+fn rel_tick(window_lo: u32, tick: u32, frac: f32) -> f32 {
+    (i64::from(tick) - i64::from(window_lo)) as f32 + frac
+}
+
 fn enqueue_selected(
     selected_out: &mut Vec<CurveInstance>,
     lane: &AutomationCurveLaneInput,
@@ -307,9 +315,18 @@ fn enqueue_selected(
 ) {
     let color = data_lines::selected_anchor_color(lane.color, input.dark_mode);
     let scale = input.anchor_scale * data_lines::SELECTED_ANCHOR_SCALE;
-    push_anchor(selected_out, lane, ev, inv_max, scale, color);
+    push_anchor(
+        selected_out,
+        lane,
+        ev,
+        inv_max,
+        scale,
+        color,
+        input.window.tick_lo,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_anchor(
     out: &mut Vec<CurveInstance>,
     lane: &AutomationCurveLaneInput,
@@ -317,6 +334,7 @@ fn push_anchor(
     inv_max: f32,
     scale: f32,
     color: [f32; 4],
+    window_lo: u32,
 ) {
     let (shape, thickness) = match ev.shape {
         SegmentShape::Step => (2u32, data_lines::ANCHOR_SQUARE_HALF * scale),
@@ -324,7 +342,7 @@ fn push_anchor(
     };
     out.push(CurveInstance::world_anchor(
         shape,
-        CurveInstance::encode_world_tick(ev.tick, 0.0),
+        rel_tick(window_lo, ev.tick, 0.0),
         ev.value * inv_max,
         thickness,
         color,
@@ -352,7 +370,7 @@ fn build_lane(
         if window.lod_block > 0 {
             build_folded_lod(out, lane, window, inv_max, first, end);
         } else {
-            build_folded_raw(out, lane, inv_max, first, end);
+            build_folded_raw(out, lane, window.tick_lo, inv_max, first, end);
         }
         return;
     }
@@ -438,15 +456,7 @@ fn build_expanded_raw(
     ];
     let stream = stream_events(lane, window, first, end);
     for pair in stream.windows(2) {
-        emit_segment(
-            out,
-            pair[0],
-            pair[1],
-            inv_max,
-            line_color,
-            lane,
-            window.tile_ticks,
-        );
+        emit_segment(out, pair[0], pair[1], inv_max, line_color, lane, window);
     }
     if lane.show_anchors {
         for ev in &lane.events[first..end] {
@@ -460,6 +470,7 @@ fn build_expanded_raw(
                     inv_max,
                     input.anchor_scale,
                     [lane.color[0], lane.color[1], lane.color[2], 1.0],
+                    window.tick_lo,
                 );
             }
         }
@@ -469,7 +480,7 @@ fn build_expanded_raw(
             }
             let prev = &lane.events[j - 1];
             let ev = &lane.events[j];
-            push_curve_controls(out, prev, ev, lane, inv_max);
+            push_curve_controls(out, prev, ev, lane, inv_max, window.tick_lo);
         }
     }
 }
@@ -491,97 +502,99 @@ fn build_expanded_lod(
         lane.color[2],
         data_lines::LINE_ALPHA,
     ];
-    let mut buckets: Vec<Bucket> = Vec::new();
-    for ev in &lane.events[first..end] {
-        let bucket_id = ev.tick / block;
-        if let Some(last) = buckets.last_mut()
-            && last.id == bucket_id
-        {
-            last.include(ev);
-        } else {
-            buckets.push(Bucket::new(bucket_id, block, ev));
-        }
-    }
-    if buckets.is_empty() {
+    if first == end {
         // 窗口内无事件：保持与 raw 一致的 chase/曲线段。
         let stream = stream_events(lane, window, first, end);
         for pair in stream.windows(2) {
-            emit_segment(
-                out,
-                pair[0],
-                pair[1],
-                inv_max,
-                line_color,
-                lane,
-                window.tile_ticks,
-            );
+            emit_segment(out, pair[0], pair[1], inv_max, line_color, lane, window);
         }
         return;
     }
-    let mut prev_center: Option<(u32, f32)> = None;
-    let max_center = window.tick_hi.saturating_sub(1).max(window.tick_lo);
-    for bucket in &buckets {
-        let center_tick = bucket.center_tick().clamp(window.tick_lo, max_center);
-        let center_q = CurveInstance::encode_world_tick(center_tick, 0.5);
-        if let Some((prev_tick, prev_last)) = prev_center {
-            let prev_q = CurveInstance::encode_world_tick(prev_tick, 0.5);
-            out.push(CurveInstance::world_line(
-                prev_q,
-                prev_last * inv_max,
-                center_q,
-                bucket.first.value * inv_max,
-                data_lines::LINE_THICKNESS,
-                line_color,
-                lane.y_offset,
-                lane.height,
-            ));
+    // 按 tick 桶压缩密集事件：单事件桶原样保留（稀疏处与 raw 完全一致，
+    // Step/线性/贝塞尔形状不丢）；多事件桶保留 first/last/min/max 代表，
+    // 继续复用 raw 的段构建器，避免跨空桶连成错误斜线。
+    let mut reduced: Vec<AutomationCurveEvent> = Vec::new();
+    let mut i = first;
+    while i < end {
+        let bucket_id = lane.events[i].tick / block;
+        let mut j = i + 1;
+        while j < end && lane.events[j].tick / block == bucket_id {
+            j += 1;
         }
-        if (bucket.max.value - bucket.min.value).abs() > f32::EPSILON {
-            out.push(CurveInstance::world_line(
-                center_q,
-                bucket.min.value * inv_max,
-                center_q,
-                bucket.max.value * inv_max,
-                data_lines::LINE_THICKNESS,
-                line_color,
-                lane.y_offset,
-                lane.height,
-            ));
+        if j - i == 1 {
+            reduced.push(lane.events[i]);
+        } else {
+            let mut reps = [
+                lane.events[i],
+                lane.events[j - 1],
+                lane.events[i],
+                lane.events[i],
+            ];
+            for ev in &lane.events[i..j] {
+                if ev.value < reps[2].value {
+                    reps[2] = *ev;
+                }
+                if ev.value > reps[3].value {
+                    reps[3] = *ev;
+                }
+            }
+            reps.sort_unstable_by_key(|e| (e.tick, e.value.to_bits()));
+            for k in 0..reps.len() {
+                if k == 0
+                    || reps[k].tick != reps[k - 1].tick
+                    || reps[k].value.to_bits() != reps[k - 1].value.to_bits()
+                {
+                    reduced.push(reps[k]);
+                }
+            }
         }
-        prev_center = Some((center_tick, bucket.last.value));
+        i = j;
     }
-    // 右边界保持（无下一事件时延续最后一桶值到窗口末端）。
-    if let Some((last_tick, last_value)) = prev_center
-        && window.tick_hi > last_tick
-    {
-        let end_q = CurveInstance::encode_world_tick(window.tick_hi, 0.0);
-        let last_q = CurveInstance::encode_world_tick(last_tick, 0.5);
-        out.push(CurveInstance::world_line(
-            last_q,
-            last_value * inv_max,
-            end_q,
-            last_value * inv_max,
-            data_lines::LINE_THICKNESS,
-            line_color,
-            lane.y_offset,
-            lane.height,
-        ));
+    let prev = first.checked_sub(1).map(|idx| lane.events[idx]);
+    let next = lane.events.get(end).copied();
+    let mut stream: Vec<AutomationCurveEvent> = Vec::with_capacity(reduced.len() + 2);
+    if let Some(prev) = prev {
+        stream.push(prev);
+    } else {
+        stream.push(AutomationCurveEvent {
+            tick: window.tick_lo,
+            value: 0.0,
+            shape: SegmentShape::Step,
+            selected: false,
+        });
+    }
+    stream.extend_from_slice(&reduced);
+    if let Some(next) = next {
+        stream.push(next);
+    } else {
+        stream.push(AutomationCurveEvent {
+            tick: window.tick_hi,
+            value: lane.events[end - 1].value,
+            shape: SegmentShape::Step,
+            selected: false,
+        });
+    }
+    for pair in stream.windows(2) {
+        emit_segment(out, pair[0], pair[1], inv_max, line_color, lane, window);
     }
     if lane.show_anchors {
-        for bucket in &buckets {
-            for ev in bucket.reps() {
-                if ev.selected {
-                    continue;
-                }
+        let mut prev_ev = prev;
+        for ev in &reduced {
+            if !ev.selected {
                 push_anchor(
                     out,
                     lane,
-                    &ev,
+                    ev,
                     inv_max,
                     input.anchor_scale,
                     [lane.color[0], lane.color[1], lane.color[2], 1.0],
+                    window.tick_lo,
                 );
             }
+            if let Some(p) = prev_ev {
+                push_curve_controls(out, &p, ev, lane, inv_max, window.tick_lo);
+            }
+            prev_ev = Some(*ev);
         }
     }
     // 被选中的事件即使不在代表集合里也要精确高亮（全窗口只入一次）。
@@ -592,66 +605,10 @@ fn build_expanded_lod(
     }
 }
 
-#[derive(Clone, Copy)]
-struct Bucket {
-    id: u32,
-    block: u32,
-    first: AutomationCurveEvent,
-    last: AutomationCurveEvent,
-    min: AutomationCurveEvent,
-    max: AutomationCurveEvent,
-}
-
-impl Bucket {
-    fn new(id: u32, block: u32, ev: &AutomationCurveEvent) -> Self {
-        Self {
-            id,
-            block,
-            first: *ev,
-            last: *ev,
-            min: *ev,
-            max: *ev,
-        }
-    }
-
-    fn include(&mut self, ev: &AutomationCurveEvent) {
-        self.last = *ev;
-        if ev.value < self.min.value {
-            self.min = *ev;
-        }
-        if ev.value > self.max.value {
-            self.max = *ev;
-        }
-    }
-
-    fn center_tick(&self) -> u32 {
-        self.id
-            .saturating_mul(self.block)
-            .saturating_add(self.block / 2)
-    }
-
-    fn reps(&self) -> Vec<AutomationCurveEvent> {
-        let mut out = vec![self.first, self.min, self.max, self.last];
-        out.sort_unstable_by_key(|e| {
-            (
-                e.tick,
-                e.value.to_bits(),
-                matches!(e.shape, SegmentShape::Curve { .. }) as u8,
-            )
-        });
-        out.dedup_by(|a, b| {
-            a.tick == b.tick
-                && a.value.to_bits() == b.value.to_bits()
-                && matches!(a.shape, SegmentShape::Curve { .. })
-                    == matches!(b.shape, SegmentShape::Curve { .. })
-        });
-        out
-    }
-}
-
 fn build_folded_raw(
     out: &mut Vec<CurveInstance>,
     lane: &AutomationCurveLaneInput,
+    window_lo: u32,
     inv_max: f32,
     first: usize,
     end: usize,
@@ -670,7 +627,7 @@ fn build_folded_raw(
         if (ev.value - base) * inv_max * lane.height.abs() < 0.5 {
             continue;
         }
-        let q = CurveInstance::encode_world_tick(ev.tick, 0.0);
+        let q = rel_tick(window_lo, ev.tick, 0.0);
         out.push(CurveInstance::world_line(
             q,
             base * inv_max,
@@ -726,7 +683,7 @@ fn build_folded_lod(
             .saturating_mul(block)
             .saturating_add(block / 2)
             .clamp(window.tick_lo, max_center);
-        let q = CurveInstance::encode_world_tick(center_tick, 0.5);
+        let q = rel_tick(window.tick_lo, center_tick, 0.5);
         out.push(CurveInstance::world_line(
             q,
             lo * inv_max,
@@ -747,10 +704,12 @@ fn emit_segment(
     inv_max: f32,
     color: [f32; 4],
     lane: &AutomationCurveLaneInput,
-    tile_ticks: u32,
+    window: AutomationCurveWindow,
 ) {
-    let qa = CurveInstance::encode_world_tick(a.tick, 0.0);
-    let qb = CurveInstance::encode_world_tick(b.tick, 0.0);
+    let tile_ticks = window.tile_ticks;
+    let window_lo = window.tick_lo;
+    let qa = rel_tick(window_lo, a.tick, 0.0);
+    let qb = rel_tick(window_lo, b.tick, 0.0);
     match a.shape {
         SegmentShape::Step => {
             if b.tick > a.tick {
@@ -822,28 +781,26 @@ fn emit_segment(
             let span = u64::from(b.tick - a.tick);
             let desired = (span as f64 * 256.0 / f64::from(tile_ticks.max(1)) / 1.5).ceil();
             let n = (desired.max(2.0) as usize).min(MAX_CURVE_SAMPLES);
-            let mut prev_tick = (a.tick, 0.0f32);
+            let a_rel = i64::from(a.tick) - i64::from(window_lo);
+            let tick_span = i64::from(b.tick) - i64::from(a.tick);
+            let mut prev_rel = a_rel as f32;
             let mut prev_val = a.value;
             for i in 1..=n {
                 let t = i as f32 / n as f32;
                 let f = a.shape.interpolate(t);
                 let val = a.value + (b.value - a.value) * f;
-                let tick_float = a.tick as f64 + f64::from(b.tick - a.tick) * f64::from(t);
-                let tick = tick_float.floor().min(f64::from(u32::MAX)) as u32;
-                let frac = (tick_float - f64::from(tick)) as f32;
-                let q_prev = CurveInstance::encode_world_tick(prev_tick.0, prev_tick.1);
-                let q_cur = CurveInstance::encode_world_tick(tick, frac);
+                let rel = (a_rel as f64 + tick_span as f64 * f64::from(t)) as f32;
                 out.push(CurveInstance::world_line(
-                    q_prev,
+                    prev_rel,
                     prev_val * inv_max,
-                    q_cur,
+                    rel,
                     val * inv_max,
                     data_lines::LINE_THICKNESS,
                     color,
                     lane.y_offset,
                     lane.height,
                 ));
-                prev_tick = (tick, frac);
+                prev_rel = rel;
                 prev_val = val;
             }
         }
@@ -856,6 +813,7 @@ fn push_curve_controls(
     b: &AutomationCurveEvent,
     lane: &AutomationCurveLaneInput,
     inv_max: f32,
+    window_lo: u32,
 ) {
     let SegmentShape::Curve { x1, y1, x2, y2 } = a.shape else {
         return;
@@ -870,23 +828,20 @@ fn push_curve_controls(
         data_lines::CTRL_HANDLE_ALPHA,
     ];
     let ctrl_color = [lane.color[0], lane.color[1], lane.color[2], 1.0];
-    let tick_span = f64::from(b.tick.saturating_sub(a.tick));
+    let a_rel = (i64::from(a.tick) - i64::from(window_lo)) as f64;
+    let tick_span = (i64::from(b.tick) - i64::from(a.tick)) as f64;
     let value_span = b.value - a.value;
-    let ctrl = |dx: f32, dy: f32| -> (u32, f32, f32) {
-        let tick_float = f64::from(a.tick) + tick_span * f64::from(dx);
-        let tick = tick_float.floor().min(f64::from(u32::MAX)) as u32;
-        let frac = (tick_float - f64::from(tick)) as f32;
-        (tick, frac, a.value + value_span * dy)
+    let ctrl = |dx: f32, dy: f32| -> (f32, f32) {
+        let rel = (a_rel + tick_span * f64::from(dx)) as f32;
+        (rel, a.value + value_span * dy)
     };
-    let (t1, f1, v1) = ctrl(x1 * SegmentShape::SCALE, y1 * SegmentShape::SCALE);
-    let (t2, f2, v2) = ctrl(
+    let (q1, v1) = ctrl(x1 * SegmentShape::SCALE, y1 * SegmentShape::SCALE);
+    let (q2, v2) = ctrl(
         1.0 + x2 * SegmentShape::SCALE,
         1.0 + y2 * SegmentShape::SCALE,
     );
-    let qa = CurveInstance::encode_world_tick(a.tick, 0.0);
-    let qb = CurveInstance::encode_world_tick(b.tick, 0.0);
-    let q1 = CurveInstance::encode_world_tick(t1, f1);
-    let q2 = CurveInstance::encode_world_tick(t2, f2);
+    let qa = rel_tick(window_lo, a.tick, 0.0);
+    let qb = rel_tick(window_lo, b.tick, 0.0);
     out.push(CurveInstance::world_line(
         qa,
         a.value * inv_max,
@@ -1126,6 +1081,111 @@ mod tests {
     }
 
     #[test]
+    fn window_plan_handles_timeline_end_without_wrap() {
+        // 工程接近 u32::MAX 时，分页窗口不得回绕到 0。
+        for ppu in [0.05f32, 1.0, 300.0] {
+            let lo = u32::MAX - 500;
+            let hi = u32::MAX - 100;
+            let w = AutomationCurveWindow::plan(lo, hi, ppu);
+            assert!(w.tick_lo <= lo, "ppu={ppu} window={w:?}");
+            assert!(w.tick_hi >= hi, "ppu={ppu} window={w:?}");
+            assert!(w.tick_hi > w.tick_lo, "ppu={ppu} window={w:?}");
+            assert!(w.covers(lo, hi), "ppu={ppu} window={w:?}");
+            let end = AutomationCurveWindow::plan(u32::MAX, u32::MAX, ppu);
+            assert!(end.tick_lo < end.tick_hi, "ppu={ppu} end={end:?}");
+        }
+    }
+
+    #[test]
+    fn relative_tick_keeps_subtick_curve_precision_near_u32_max() {
+        let base = u32::MAX - 4096;
+        let lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: base + 100,
+                    value: 0.0,
+                    shape: SegmentShape::from_css_bezier(0.25, 0.1, 0.25, 1.0),
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: base + 148,
+                    value: 1.0,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let window = AutomationCurveWindow {
+            tick_lo: base,
+            tick_hi: base + 2048,
+            lod_block: 0,
+            tile_ticks: 256,
+        };
+        let input = AutomationInputForTest { lane, window }.build();
+        let snap = build_snapshot(9, &input);
+        let curves: Vec<&CurveInstance> = snap
+            .instances
+            .iter()
+            .filter(|inst| {
+                if inst.shape & CurveInstance::WORLD_BIT == 0 || inst.shape & 0xFF != 0 {
+                    return false;
+                }
+                let lo = inst.x1.min(inst.x2);
+                let hi = inst.x1.max(inst.x2);
+                // 只取贝塞尔段 [100, 148] 内的采样子段，排除窗口起点的 chase 段。
+                lo >= 99.999 && hi <= 148.001 && hi > lo
+            })
+            .collect();
+        assert!(!curves.is_empty());
+        let min_x = curves
+            .iter()
+            .map(|c| c.x1.min(c.x2))
+            .fold(f32::INFINITY, f32::min);
+        let max_x = curves
+            .iter()
+            .map(|c| c.x1.max(c.x2))
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - 100.0).abs() < 1e-3, "曲线起点失真：{min_x}");
+        assert!((max_x - 148.0).abs() < 1e-3, "曲线终点失真：{max_x}");
+        // 贝塞尔采样点应保留亚 tick 小数（不能因高 tick 基数被量化成整数）。
+        assert!(
+            curves
+                .iter()
+                .any(|c| c.x1.fract().abs() > 1e-4 || c.x2.fract().abs() > 1e-4),
+            "高 tick 下亚 tick 采样点被抹平（x 范围 {min_x}..{max_x}）"
+        );
+    }
+
+    struct AutomationInputForTest {
+        lane: AutomationLane,
+        window: AutomationCurveWindow,
+    }
+
+    impl AutomationInputForTest {
+        fn build(&self) -> AutomationCurveInput {
+            AutomationCurveInput {
+                window: self.window,
+                anchor_scale: crate::automation::ANCHOR_SCALE_DESKTOP,
+                dark_mode: true,
+                lanes: vec![AutomationCurveLaneInput::collect(
+                    &self.lane,
+                    self.window,
+                    1.0,
+                    0.0,
+                    80.0,
+                    &[[1.0; 4]],
+                    true,
+                    false,
+                    &[],
+                    AnchorSelection::None,
+                )],
+            }
+        }
+    }
+
+    #[test]
     fn lod_buckets_keep_envelope_and_base_union_for_folded() {
         let lane = lane_with_events(0, &[100, 105, 110, 115], |i| [0.2, 0.9, 0.1, 0.5][i]);
         let colors = [[0.8, 0.4, 0.2, 1.0]];
@@ -1210,6 +1270,164 @@ mod tests {
         );
         // 事件 100→500 的 Step 横线 + 竖跳，500→900 横线（被窗口裁剪）。
         assert!(snap.instances.len() >= 2);
+    }
+
+    #[test]
+    fn lod_sparse_single_event_buckets_match_raw_exactly() {
+        let lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 100,
+                    value: 0.2,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 220,
+                    value: 0.8,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 3,
+                    tick: 360,
+                    value: 0.35,
+                    shape: SegmentShape::linear_curve(),
+                },
+                AutomationEvent {
+                    id: 4,
+                    tick: 520,
+                    value: 0.9,
+                    shape: SegmentShape::from_css_bezier(0.17, 0.67, 0.83, 0.67),
+                },
+                AutomationEvent {
+                    id: 5,
+                    tick: 700,
+                    value: 0.4,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let colors = [[0.8, 0.4, 0.2, 1.0]];
+        let make_input = |lod_block: u32| AutomationCurveInput {
+            window: AutomationCurveWindow {
+                tick_lo: 0,
+                tick_hi: 1024,
+                lod_block,
+                tile_ticks: 4096,
+            },
+            anchor_scale: crate::automation::ANCHOR_SCALE_DESKTOP,
+            dark_mode: true,
+            lanes: vec![AutomationCurveLaneInput::collect(
+                &lane,
+                AutomationCurveWindow {
+                    tick_lo: 0,
+                    tick_hi: 1024,
+                    lod_block,
+                    tile_ticks: 4096,
+                },
+                1.0,
+                4.0,
+                80.0,
+                &colors,
+                true,
+                false,
+                &[],
+                AnchorSelection::None,
+            )],
+        };
+        // 每桶最多 1 个事件时，LOD 必须与 raw 生成完全相同实例（形状/控制点/锚点）。
+        let raw = build_snapshot(1, &make_input(0));
+        let lod = build_snapshot(1, &make_input(64));
+        assert!(!raw.instances.is_empty());
+        assert_eq!(
+            bytemuck::cast_slice::<CurveInstance, u8>(&raw.instances),
+            bytemuck::cast_slice::<CurveInstance, u8>(&lod.instances),
+            "稀疏事件 LOD 不应改变 Step/线性/贝塞尔几何"
+        );
+    }
+
+    #[test]
+    fn lod_dense_buckets_compact_and_selected_anchor_stays_exact() {
+        let mut events = Vec::new();
+        for i in 0..256u32 {
+            // 每 tick 多个事件，覆盖同 tick 多值跳变，全部落在同一 LOD 桶内。
+            for (j, value) in [0.1f32, 0.9, 0.4].into_iter().enumerate() {
+                events.push(AutomationEvent {
+                    id: i * 3 + j as u32 + 1,
+                    tick: 1000 + i,
+                    value: value + f32::from(i as u16 % 7) * 0.01,
+                    shape: if j == 2 {
+                        SegmentShape::linear_curve()
+                    } else {
+                        SegmentShape::Step
+                    },
+                });
+            }
+        }
+        // 选中一个非极值中间事件，验证 LOD 仍给出精确锚点位置。
+        let selected_tick = events[100].tick;
+        let selected_value = events[100].value;
+        let lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events,
+        };
+        let colors = [[0.8, 0.4, 0.2, 1.0]];
+        let window = AutomationCurveWindow {
+            tick_lo: 1000,
+            tick_hi: 1300,
+            lod_block: 64,
+            tile_ticks: 4096,
+        };
+        let input = AutomationCurveInput {
+            window,
+            anchor_scale: crate::automation::ANCHOR_SCALE_DESKTOP,
+            dark_mode: true,
+            lanes: vec![AutomationCurveLaneInput::collect(
+                &lane,
+                window,
+                1.0,
+                0.0,
+                80.0,
+                &colors,
+                true,
+                false,
+                &[],
+                AnchorSelection::Rects(&[yinhe_types::AnchorSelRect {
+                    tick_start: f64::from(selected_tick),
+                    tick_end: f64::from(selected_tick),
+                    value_range: Some((selected_value, selected_value)),
+                    include_tick_end: true,
+                }]),
+            )],
+        };
+        let snap = build_snapshot(3, &input);
+        let raw_window = AutomationCurveWindow {
+            lod_block: 0,
+            ..window
+        };
+        let raw_input = AutomationCurveInput {
+            window: raw_window,
+            ..input.clone()
+        };
+        let raw = build_snapshot(3, &raw_input);
+        assert!(
+            snap.instances.len() * 4 < raw.instances.len(),
+            "密集桶应显著压缩实例：lod={} raw={}",
+            snap.instances.len(),
+            raw.instances.len()
+        );
+        let last = *snap.instances.last().expect("selected anchor");
+        assert_ne!(last.shape & CurveInstance::WORLD_BIT, 0);
+        assert_eq!(
+            last.x1,
+            (i64::from(selected_tick) - i64::from(window.tick_lo)) as f32,
+            "选中锚点必须保留精确 tick，不得被桶中心替代"
+        );
+        assert!((last.y1 - selected_value).abs() < 1e-6);
     }
 
     #[test]
@@ -1572,5 +1790,160 @@ mod tests {
                 old_px.len()
             );
         }
+    }
+
+    #[test]
+    fn world_snapshot_renders_beyond_q27_tick_limit_and_pans_with_same_snapshot() {
+        use super::super::prepare::{AutomationPrepStats, prepare_with_stats};
+        use crate::InstanceRenderer;
+        use yinhe_types::{AutomationPanelView, TimelineViewBase};
+
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (width, height) = (240u32, 100u32);
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        // 远超旧 Q27.5 上限 134,217,727；且为 256 的整数倍便于页内平移。
+        let base_tick = 3_000_000_000u32;
+        assert!(base_tick > (u32::MAX >> 5));
+        let ev = |delta: u32, value: f32| AutomationEvent {
+            id: delta + 1,
+            tick: base_tick + delta,
+            value,
+            shape: SegmentShape::Step,
+        };
+        let lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![ev(10, 0.8), ev(60, 0.2), ev(140, 0.8), ev(200, 0.2)],
+        };
+        let colors = [[0.8f32, 0.4, 0.2, 1.0]];
+        let visible = [true];
+        let selected_tracks = std::collections::HashSet::new();
+        let make_view = |scroll: f64| AutomationPanelView {
+            base: TimelineViewBase {
+                pixels_per_tick: 1.0,
+                scroll_x: scroll,
+                scroll_y: 0.0,
+                left_panel_width: 20.0,
+                dirty: false,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            panel_height: height as f32,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            show_velocity: false,
+            dirty: false,
+            value_zoom: 1.0,
+            value_scroll: 0.0,
+            y_offset: 0.0,
+            anchor_sel_rects: Vec::new(),
+            anchor_members: None,
+            materialized_anchor_rects: 0,
+        };
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("am_huge_tick_target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&Default::default());
+        let draw_and_read = |renderer: &mut InstanceRenderer| -> Vec<[u8; 4]> {
+            let mut enc = device.create_command_encoder(&Default::default());
+            renderer.draw(&mut enc, &target_view, width, height);
+            queue.submit([enc.finish()]);
+            read_rgba(&device, &queue, &target, width, height)
+        };
+        let alpha_at = |px: &[[u8; 4]], x: u32, y: u32| px[(y * width + x) as usize][3];
+
+        let mut view = make_view(f64::from(base_tick));
+        let mut stats = AutomationPrepStats::default();
+        let rebuilt = prepare_with_stats(
+            &mut renderer,
+            0,
+            width,
+            height,
+            &view,
+            &[&lane],
+            None,
+            &visible,
+            &selected_tracks,
+            &colors,
+            1.0,
+            3.0,
+            false,
+            0.5,
+            1.0,
+            None,
+            1,
+            AnchorSelection::None,
+            None,
+            &[],
+            0,
+            &mut stats,
+        );
+        assert!(rebuilt && stats.sync_build);
+        let origin = renderer.automation_curve_tick_origin();
+        assert!(
+            origin > (u32::MAX >> 5),
+            "快照窗口原点应在超大 tick 区域，实际 {origin}"
+        );
+        let px = draw_and_read(&mut renderer);
+        assert!(alpha_at(&px, 50, 20) > 0, "大 tick 下 0.8 水平段应可见");
+        assert!(alpha_at(&px, 120, 80) > 0, "大 tick 下 0.2 水平段应可见");
+        assert!(alpha_at(&px, 160, 50) > 0, "大 tick 下跳变竖线应可见");
+        assert!(alpha_at(&px, 180, 20) > 0, "大 tick 下后段 0.8 应可见");
+        assert_eq!(alpha_at(&px, 120, 20), 0, "两段之间不应出现错误水平线");
+
+        // 同一分页内平移 20 tick：复用快照，仅 uniforms 滚动变化。
+        view.base.scroll_x = f64::from(base_tick + 20);
+        let mut stats2 = AutomationPrepStats::default();
+        let rebuilt2 = prepare_with_stats(
+            &mut renderer,
+            0,
+            width,
+            height,
+            &view,
+            &[&lane],
+            None,
+            &visible,
+            &selected_tracks,
+            &colors,
+            1.0,
+            3.0,
+            false,
+            0.5,
+            1.0,
+            None,
+            1,
+            AnchorSelection::None,
+            None,
+            &[],
+            0,
+            &mut stats2,
+        );
+        assert!(!rebuilt2 && !stats2.sync_build && stats2.layers_rebuilt == 0);
+        assert_eq!(
+            renderer.automation_curve_tick_origin(),
+            origin,
+            "页内平移不应改变快照窗口原点"
+        );
+        let px2 = draw_and_read(&mut renderer);
+        assert!(alpha_at(&px2, 100, 80) > 0, "平移后 0.2 水平段应左移");
+        assert!(alpha_at(&px2, 160, 20) > 0, "平移后 0.8 水平段应可见");
+        assert_eq!(alpha_at(&px2, 160, 80), 0, "平移后原本 0.2 段位置应无残留");
+        assert_eq!(alpha_at(&px2, 160, 50), 0, "平移后原竖线位置应无残留");
     }
 }

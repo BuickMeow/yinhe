@@ -991,6 +991,14 @@ impl InstanceRenderer {
         self.automation_curves.generation()
     }
 
+    /// 当前世界坐标自动化快照的窗口起点 tick（世界曲线 shader 用其还原绝对位置）。
+    pub fn automation_curve_tick_origin(&self) -> u32 {
+        self.automation_curves
+            .current()
+            .map(|snap| snap.window.tick_lo)
+            .unwrap_or(0)
+    }
+
     /// 推进世界坐标自动化曲线快照：首次/身份变化同步构建，页内平移复用，
     /// 分页变化时单在途后台预取。
     pub fn update_automation_curves<F>(
@@ -1068,6 +1076,15 @@ impl InstanceRenderer {
             self.cull.is_ready(),
             self.layers.len()
         );
+        // 世界自动化曲线实例存相对快照窗口原点的 tick；绘制前把当前快照原点
+        // 同步进 uniforms（未变化时 upload_uniforms 会去重跳过）。
+        let automation_origin = self.automation_curve_tick_origin();
+        if let Some(mut u) = self.cached_uniforms
+            && u.automation_tick_origin != automation_origin
+        {
+            u.automation_tick_origin = automation_origin;
+            self.upload_uniforms(u);
+        }
         self.last_lod_block = None;
         self.last_draw_calls = 0;
         self.last_draw_entries = 0;

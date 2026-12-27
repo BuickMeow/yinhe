@@ -59,6 +59,12 @@ pub struct Uniforms {
     pub note_label_enabled: u32,
     /// 时间轴相对坐标的整数视口原点 tick（GPU 只接收相对 tick，避免 f32 丢精度）。
     pub tick_origin: u32,
+    /// 世界坐标自动化曲线的快照窗口起点 tick；实例 x 存相对该原点的 tick。
+    pub automation_tick_origin: u32,
+    /// 保持 Uniforms 16 字节对齐；预留给后续标量字段。
+    pub reserved_0: u32,
+    pub reserved_1: u32,
+    pub reserved_2: u32,
     /// PR 力度显示方式：0=底部向上填充，1=从左向右填充，2=深浅颜色。
     /// 编码见 `yinhe_editor_core::audio_settings::VelocityFillMode::shader_code`。
     pub velocity_fill_mode: u32,
@@ -336,8 +342,9 @@ impl VelocityBarInstance {
 /// 像素路径（旧/ghost/Flutter 折叠层）：x1/y1/x2/y2 已是目标像素坐标。
 ///
 /// 世界路径（自动曲线缓存层，`shape & WORLD_BIT != 0`）：
-/// - `x1`/`x2` 字段的位模式是 Q27.5 固定点 tick（`(tick << 5) | frac`），
-///   支持贝塞尔展开的亚 tick 顶点，同时最大值域仍覆盖 1.34 亿 tick；
+/// - `x1`/`x2` 是相对快照窗口原点（`Uniforms::automation_tick_origin`）的 f32 tick
+///   （可含亚 tick 小数），完整覆盖 u32 工程时间范围；窗口像素跨度有限，f32
+///   相对精度保持亚像素级；
 /// - `y1`/`y2` 是归一化值 `value / max_val`；
 /// - 顶点着色器按 uniforms 做 tick→x 与值→y 变换（含 `scroll_y`/`value_zoom`/`value_scroll`），
 ///   因此平移/缩放只需更新 uniforms，不用重建实例层。
@@ -440,23 +447,13 @@ impl CurveInstance {
         }
     }
 
-    /// 世界路径 Q27.5 tick 编码的最大整数 tick。
-    pub const WORLD_TICK_MAX: u32 = u32::MAX >> 5;
-
-    /// 把整数 tick + 小数部分编码成 Q27.5 固定点 u32（供 `world_line`/`world_anchor`）。
-    #[inline]
-    pub fn encode_world_tick(tick: u32, frac: f32) -> u32 {
-        let tick = tick.min(Self::WORLD_TICK_MAX);
-        let sub = (frac.clamp(0.0, 0.999_999) * 32.0).round() as u32;
-        (tick << 5).saturating_add(sub.min(31))
-    }
-
     /// Construct a world-coordinate straight-line segment.
+    /// `tick_rel1`/`tick_rel2` 为相对快照窗口原点 `automation_tick_origin` 的 tick。
     #[allow(clippy::too_many_arguments)]
     pub fn world_line(
-        tick_q1: u32,
+        tick_rel1: f32,
         value_norm1: f32,
-        tick_q2: u32,
+        tick_rel2: f32,
         value_norm2: f32,
         thickness: f32,
         color: [f32; 4],
@@ -464,9 +461,9 @@ impl CurveInstance {
         y_height: f32,
     ) -> Self {
         CurveInstance {
-            x1: f32::from_bits(tick_q1),
+            x1: tick_rel1,
             y1: value_norm1,
-            x2: f32::from_bits(tick_q2),
+            x2: tick_rel2,
             y2: value_norm2,
             thickness,
             rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
@@ -476,11 +473,11 @@ impl CurveInstance {
         }
     }
 
-    /// Construct a world-coordinate anchor shape (1/2/3/4) at `(tick, value_norm)`.
+    /// Construct a world-coordinate anchor shape (1/2/3/4) at `(tick_rel, value_norm)`.
     #[allow(clippy::too_many_arguments)]
     pub fn world_anchor(
         shape: u32,
-        tick_q: u32,
+        tick_rel: f32,
         value_norm: f32,
         thickness: f32,
         color: [f32; 4],
@@ -488,9 +485,9 @@ impl CurveInstance {
         y_height: f32,
     ) -> Self {
         CurveInstance {
-            x1: f32::from_bits(tick_q),
+            x1: tick_rel,
             y1: value_norm,
-            x2: f32::from_bits(tick_q),
+            x2: tick_rel,
             y2: value_norm,
             thickness,
             rgba_packed: pack_rgba(color[0], color[1], color[2], color[3]),
@@ -650,10 +647,10 @@ mod tests {
 mod uniform_layout_tests {
     use super::Uniforms;
 
-    /// WGSL `Uniforms` 基础字段 144 字节 + 256 键行表 `row_map`（64×vec4<u32> = 1024 字节）；
+    /// WGSL `Uniforms` 基础字段 176 字节 + 256 键行表 `row_map`（64×vec4<u32> = 1024 字节）；
     /// uniform struct 必须 16 字节对齐。改字段时如果忘记同步 shader，这里会先失败。
     #[test]
     fn uniform_size_matches_shader() {
-        assert_eq!(std::mem::size_of::<Uniforms>(), 160 + 1024);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 176 + 1024);
     }
 }

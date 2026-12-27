@@ -322,7 +322,6 @@ pub fn prepare_with_stats_and_wake(
         renderer.upload_selection(&bytemuck::Zeroable::zeroed());
     }
     renderer.upload_selection_exclude(exclude_table);
-    renderer.upload_uniforms(uniforms);
     renderer.upload_track_colors(&tc_colors);
     // Grid 已迁移到 egui（automation 面板不补 grid，共享 pianoroll 顶部 ruler），
     // wgpu 只剩 data + ghost 两层。
@@ -434,6 +433,7 @@ pub fn prepare_with_stats_and_wake(
 
     // Layer 0 是否真正重建（缓存命中时为 false）。上层据此跳过无变化的离屏重画。
     let mut velocity_retained_redraw = false;
+    let mut automation_tick_origin = 0u32;
     let layer0_rebuilt = if is_velocity {
         // Velocity bars via velocity pipeline (VelocityBarInstance, 16B)
         match velocity_source {
@@ -584,6 +584,7 @@ pub fn prepare_with_stats_and_wake(
         stats.prefetch_accepted = update.accepted_prefetch;
         match update.snapshot {
             Some(snapshot) => {
+                automation_tick_origin = snapshot.window.tick_lo;
                 if update.sync_built {
                     stats.build_ms = snapshot.stats.build_ms;
                 }
@@ -688,6 +689,12 @@ pub fn prepare_with_stats_and_wake(
         )
     };
 
+    uniforms.automation_tick_origin = if is_velocity {
+        renderer.automation_curve_tick_origin()
+    } else {
+        automation_tick_origin
+    };
+    renderer.upload_uniforms(uniforms);
     layer0_rebuilt || extra_rebuilt || selection_changed || velocity_retained_redraw
 }
 

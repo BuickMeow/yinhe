@@ -80,6 +80,10 @@ struct Uniforms {
     layout_hash: u32,
     note_label_enabled: u32,
     tick_origin: u32,
+    automation_tick_origin: u32, // 世界自动化曲线快照窗口起点 tick（实例 x 为相对 tick）
+    reserved_0: u32,
+    reserved_1: u32,
+    reserved_2: u32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
@@ -1033,21 +1037,21 @@ fn sd_line(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
-fn world_curve_x(tick_q: f32) -> f32 {
-    let q = bitcast<u32>(tick_q);
-    let tick = q >> 5u;
-    let frac = f32(q & 31u) / 32.0;
+fn world_curve_x(tick_rel: f32) -> f32 {
+    // 先做 u32 整数差求快照原点相对视口原点的距离，再加实例相对 tick（f32）。
+    // 这样高 PPQ / 大 tick 不丢精度，也不限制工程时间轴最大 tick。
+    let origin_diff = tick_delta_f32(u.automation_tick_origin, u.tick_origin);
     return (u.keyboard_width - u.scroll_x)
-        + (tick_delta_f32(tick, u.tick_origin) + frac) * u.pixels_per_tick;
+        + (origin_diff + tick_rel) * u.pixels_per_tick;
 }
 
 fn world_curve_point(
-    tick_q: f32,
+    tick_rel: f32,
     value_norm: f32,
     y_offset: f32,
     y_height: f32,
 ) -> vec2<f32> {
-    let x = world_curve_x(tick_q);
+    let x = world_curve_x(tick_rel);
     // value_norm = value/max_val；u.value_scroll 在曲线路径下也按 max_val 归一化。
     let y_norm = 1.0 - (value_norm - u.value_scroll) * u.value_zoom;
     let y = y_offset + y_height * y_norm - u.scroll_y;

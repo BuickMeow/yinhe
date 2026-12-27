@@ -817,7 +817,9 @@ impl ArrScheduler {
         // 绘制整帧：更新失败不存在半途回退路径，直接写入唯一目标纹理。
         #[cfg(feature = "tracy")]
         let _draw_span = tracy_client::span!("AR::Draw");
-        req.renderer.upload_uniforms(*req.uniforms);
+        let mut draw_uniforms = *req.uniforms;
+        draw_uniforms.automation_tick_origin = req.renderer.automation_curve_tick_origin();
+        req.renderer.upload_uniforms(draw_uniforms);
         let mut enc =
             req.render_ctx
                 .device()

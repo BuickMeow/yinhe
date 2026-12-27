@@ -62,6 +62,10 @@ struct Uniforms {
     layout_hash: u32,
     note_label_enabled: u32,
     tick_origin: u32,
+    automation_tick_origin: u32, // 世界自动化曲线快照窗口起点 tick（实例 x 为相对 tick）
+    reserved_0: u32,
+    reserved_1: u32,
+    reserved_2: u32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32,
     velocity_line_width: f32,

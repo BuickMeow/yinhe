@@ -166,6 +166,7 @@ pub fn show(
         lane_height: view.lane_height(),
         value_zoom: 1.0,
         value_scroll: 0.0,
+        automation_tick_origin: renderer.automation_curve_tick_origin(),
         orientation: 0,
         dark_theme: u32::from(yinhe_theme::current_gpu_theme().dark_mode),
         // AR lane 纵向音域：项目含扩展音域音符时 256，否则 128。
