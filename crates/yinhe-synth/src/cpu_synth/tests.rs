@@ -1523,3 +1523,103 @@ fn release_and_one_shot_layers_do_not_consume_next_note_off() {
     assert!(!synth.voices[1].released);
     assert!(synth.voices[2].released);
 }
+
+/// 多轨效果器（活跃轨并行 + 无声部后的尾音并行）与逐轨串行结果一致。
+#[test]
+fn parallel_track_fx_and_tails_match_single_track_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("fx_tone.wav");
+    let sfz = dir.path().join("fx_tone.sfz");
+    let sr = 48_000u32;
+    let mut w = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: sr,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..1200 {
+        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
+        w.write_sample((s * i16::MAX as f32) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+    std::fs::write(
+        &sfz,
+        "<region>\nsample=fx_tone.wav key=60 loop_mode=no_loop\n",
+    )
+    .unwrap();
+
+    let frames = 128usize;
+    let blocks = 10;
+    // 双轨并行运行：活跃段走并行 fx，声部结束后走并行尾音。
+    let mut both = CpuSynth::new(sr);
+    both.load_dense_soundfonts_many(&[0, 1], std::slice::from_ref(&sfz))
+        .unwrap();
+    both.set_track_output_dense(vec![0, 1]);
+    for track in [0u8, 1] {
+        let event = SynthEvent::NoteOn {
+            track: u16::from(track),
+            sample: 0,
+            channel: track,
+            key: 60,
+            velocity: 100,
+            end_sample: 300,
+        };
+        both.dispatch_event(&event, 0, 0);
+    }
+    for (i, v) in both.voices.iter_mut().enumerate() {
+        v.test_sends = if i == 0 { (0.4, 0.5) } else { (0.7, 0.25) };
+    }
+    // 逐轨单独跑：每块只有一条轨有 voice/fx（串行路径）。
+    let run_single = |track: u8| {
+        let mut synth = CpuSynth::new(sr);
+        synth
+            .load_dense_soundfonts_many(&[0, 1], std::slice::from_ref(&sfz))
+            .unwrap();
+        synth.set_track_output_dense(vec![0, 1]);
+        let event = SynthEvent::NoteOn {
+            track: u16::from(track),
+            sample: 0,
+            channel: track,
+            key: 60,
+            velocity: 100,
+            end_sample: 300,
+        };
+        synth.dispatch_event(&event, 0, 0);
+        synth.voices[0].test_sends = if track == 0 { (0.4, 0.5) } else { (0.7, 0.25) };
+        let mut out = vec![vec![0.0f32; frames]; blocks];
+        let mut bufs = buffers(frames);
+        for block in out.iter_mut() {
+            synth.render_to_mixer(&mut bufs);
+            block.copy_from_slice(&bufs[track as usize].left);
+        }
+        out
+    };
+    let single0 = run_single(0);
+    let single1 = run_single(1);
+    let mut both_bufs = buffers(frames);
+    let mut max_diff = 0.0f32;
+    for block in 0..blocks {
+        both.render_to_mixer(&mut both_bufs);
+        for i in 0..frames {
+            max_diff = max_diff.max((both_bufs[0].left[i] - single0[block][i]).abs());
+            max_diff = max_diff.max((both_bufs[1].left[i] - single1[block][i]).abs());
+        }
+    }
+    assert!(
+        max_diff <= 1e-6,
+        "多轨并行效果器与逐轨串行不一致: max_diff={max_diff}"
+    );
+    assert!(both.voices.is_empty(), "末尾应进入无声部的尾音阶段");
+    assert!(
+        both.fx_tail.iter().any(|&t| t > 0),
+        "尾音必须走 process_fx_tails 并行路径"
+    );
+    assert!(
+        both_bufs.iter().all(|b| b.left.iter().any(|&v| v != 0.0)),
+        "尾音阶段仍应输出湿声"
+    );
+}

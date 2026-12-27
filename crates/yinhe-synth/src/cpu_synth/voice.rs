@@ -207,6 +207,9 @@ pub(super) struct CpuVoice {
 
     // ── SF2 运行期 ──
     sf2: Option<Sf2VoiceState>,
+    /// 单元测试注入的效果发送量（生产不参与运行）。
+    #[cfg(test)]
+    pub(super) test_sends: (f32, f32),
     /// ModEnv 阶段：0 delay / 1 attack / 2 hold / 3 decay / 4 sustain / 5 release / 6 finished。
     mod_env_stage: u32,
     mod_env_progress: f32,
@@ -401,6 +404,8 @@ impl CpuVoice {
             lfo_filter_cents: 0.0,
             sample_rate,
             sf2,
+            #[cfg(test)]
+            test_sends: (0.0, 0.0),
             mod_env_stage: 0,
             mod_env_progress: 0.0,
             mod_env_value: 0.0,
@@ -641,6 +646,10 @@ impl CpuVoice {
     }
 
     pub(super) fn sf2_send_levels(&self) -> (f32, f32) {
+        #[cfg(test)]
+        if self.test_sends != (0.0, 0.0) {
+            return self.test_sends;
+        }
         self.sf2
             .as_ref()
             .map(|s| (s.chorus_send, s.reverb_send))

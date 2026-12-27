@@ -255,10 +255,12 @@ pub struct CpuSynth {
     par_pool: Option<Arc<rayon::ThreadPool>>,
     /// 每轨 SF2 效果器（合唱/混响）；发送为 0 时不创建。
     fx: Vec<Option<Box<TrackFx>>>,
+    /// 每块并行处理时的临时槽位（按活跃 track slot 存放借出的效果器，复用容量）。
+    fx_jobs: Vec<Option<Box<TrackFx>>>,
     /// 每轨效果尾音剩余帧数（发送停止后继续处理 4 秒）。
     fx_tail: Vec<u32>,
-    /// 无 voice 的轨道处理效果尾音时的零输入块（6 float/帧）。
-    fx_zero: Vec<f32>,
+    /// 无 voice 的轨道处理效果尾音时的临时块（每轨 6 float/帧，可并行）。
+    fx_tail_blocks: Vec<f32>,
     /// voice 存活时长直方图（诊断；每次 voice 结束一次增量，开销可忽略）。
     voice_lifetime: VoiceLifetimeStats,
     /// 声部/限声统计快照（块末随 retain 一并更新，不额外扫描）。
@@ -319,8 +321,9 @@ impl CpuSynth {
             sw_ranges: vec![Vec::new(); MAX_CHANNELS],
             par_pool: pool.or_else(build_render_pool),
             fx: Vec::new(),
+            fx_jobs: Vec::new(),
             fx_tail: Vec::new(),
-            fx_zero: Vec::new(),
+            fx_tail_blocks: Vec::new(),
             voice_lifetime: VoiceLifetimeStats::default(),
             voice_stats: VoiceStats::default(),
             defer_events: false,
@@ -956,10 +959,77 @@ impl CpuSynth {
         }
 
         // 每轨：运行效果器（有发送或尾音未结束时）→ 峰值 → 汇总进所属通道。
+        // 独立轨道的效果状态互不相交：先把需处理的效果器借到 fx_jobs，再按
+        // 槽位并行处理（只有 1 个效果任务时直接顺序跑，避免每块 Rayon 开销），
+        // 最后按原顺序写回状态、取峰值并汇总进所属通道。
         let n = channels;
         let sr = self.sample_rate;
+        if self.fx_jobs.len() < k {
+            self.fx_jobs.resize_with(k, || None);
+        }
+        let mut fx_count = 0usize;
+        let mut single_slot = None;
         for slot in 0..k {
             let track = self.slot_track[slot] as usize;
+            let base = slot * frames * 6;
+            let block = &self.track_mix[base..base + frames * 6];
+            let send_present = has_effect_send(block);
+            let tail = self.fx_tail.get(track).copied().unwrap_or(0);
+            if send_present || tail > 0 {
+                if self.fx.len() <= track {
+                    self.fx.resize_with(track + 1, || None);
+                    self.fx_tail.resize(track + 1, 0);
+                }
+                let state = self.fx[track]
+                    .take()
+                    .unwrap_or_else(|| Box::new(TrackFx::new(sr)));
+                self.fx_jobs[slot] = Some(state);
+                fx_count += 1;
+                single_slot = Some(slot);
+                self.fx_tail[track] = if send_present {
+                    sr.saturating_mul(4)
+                } else {
+                    tail.saturating_sub(frames as u32)
+                };
+            } else {
+                self.fx_jobs[slot] = None;
+            }
+        }
+        if fx_count > 1 {
+            let per_track = frames * 6;
+            let stride_jobs = &mut self.fx_jobs[..k];
+            let mix = &mut self.track_mix[..k * per_track];
+            if let Some(pool) = self.par_pool.as_ref() {
+                pool.install(|| {
+                    mix.par_chunks_mut(per_track)
+                        .zip(stride_jobs.par_iter_mut())
+                        .for_each(|(block, state)| {
+                            if let Some(fx) = state.as_mut() {
+                                fx.process(block, frames);
+                            }
+                        });
+                });
+            } else {
+                mix.par_chunks_mut(per_track)
+                    .zip(stride_jobs.par_iter_mut())
+                    .for_each(|(block, state)| {
+                        if let Some(fx) = state.as_mut() {
+                            fx.process(block, frames);
+                        }
+                    });
+            }
+        } else if let Some(slot) = single_slot {
+            let base = slot * frames * 6;
+            let block = &mut self.track_mix[base..base + frames * 6];
+            if let Some(fx) = self.fx_jobs[slot].as_mut() {
+                fx.process(block, frames);
+            }
+        }
+        for slot in 0..k {
+            let track = self.slot_track[slot] as usize;
+            if let Some(fx) = self.fx_jobs[slot].take() {
+                self.fx[track] = Some(fx);
+            }
             let ch = self.track_channel[track] as usize;
             let routed = self
                 .track_output_dense
@@ -973,21 +1043,6 @@ impl CpuSynth {
             };
             let base = slot * frames * 6;
             let block = &mut self.track_mix[base..base + frames * 6];
-            let send_present = has_effect_send(block);
-            let tail = self.fx_tail.get(track).copied().unwrap_or(0);
-            if send_present || tail > 0 {
-                if self.fx.len() <= track {
-                    self.fx.resize_with(track + 1, || None);
-                    self.fx_tail.resize(track + 1, 0);
-                }
-                let state = self.fx[track].get_or_insert_with(|| Box::new(TrackFx::new(sr)));
-                state.process(block, frames);
-                self.fx_tail[track] = if send_present {
-                    sr.saturating_mul(4)
-                } else {
-                    tail.saturating_sub(frames as u32)
-                };
-            }
             let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
             if dest < n {
                 let buf = buffers[dest].borrow_mut();
@@ -1017,30 +1072,85 @@ impl CpuSynth {
     }
 
     /// 没有 voice 的轨道：继续跑效果尾音（发送停止后 4 秒）。
+    ///
+    /// 各轨效果状态独立：多条尾音轨并行处理到各自临时块，再按轨道顺序
+    /// 汇总进通道，累加顺序与逐轨串行完全一致。
     fn process_fx_tails<B: BorrowMut<ChannelBuffers>>(
         &mut self,
         buffers: &mut [B],
         out_offset: usize,
         frames: usize,
     ) {
-        if self.fx.is_empty() {
+        if self.fx.is_empty() || frames == 0 {
             return;
         }
+        let tail_count = (0..self.fx.len())
+            .filter(|&t| {
+                self.fx[t].is_some()
+                    && self.fx_tail.get(t).copied().unwrap_or(0) > 0
+                    && self.track_slot.get(t).copied().unwrap_or(u16::MAX) == u16::MAX
+            })
+            .count();
+        if tail_count == 0 {
+            return;
+        }
+        let stride = frames * 6;
+        let need = self.fx.len() * stride;
+        if self.fx_tail_blocks.len() < need {
+            self.fx_tail_blocks.resize(need, 0.0);
+        }
+        let tail_blocks = &mut self.fx_tail_blocks[..need];
+        let process_job = |state: &mut Option<Box<TrackFx>>, block: &mut [f32]| {
+            block.fill(0.0);
+            if let Some(fx) = state.as_mut() {
+                fx.process(block, frames);
+            }
+        };
+        if tail_count == 1 {
+            for track in 0..self.fx.len() {
+                if self.fx[track].is_some()
+                    && self.fx_tail[track] > 0
+                    && self.track_slot.get(track).copied().unwrap_or(u16::MAX) == u16::MAX
+                {
+                    process_job(
+                        &mut self.fx[track],
+                        &mut tail_blocks[track * stride..(track + 1) * stride],
+                    );
+                    break;
+                }
+            }
+        } else {
+            let fx = &mut self.fx;
+            let tails = &self.fx_tail;
+            let track_slot = &self.track_slot;
+            let mut run = || {
+                fx.par_iter_mut()
+                    .zip(tail_blocks.par_chunks_mut(stride))
+                    .enumerate()
+                    .for_each(|(track, (state, block))| {
+                        let inactive =
+                            track_slot.get(track).copied().unwrap_or(u16::MAX) == u16::MAX;
+                        let has_tail = tails.get(track).copied().unwrap_or(0) > 0;
+                        if has_tail && inactive {
+                            process_job(state, block);
+                        }
+                    });
+            };
+            if let Some(pool) = self.par_pool.as_ref() {
+                pool.install(run);
+            } else {
+                run();
+            }
+        }
         let channels = buffers.len().min(MAX_CHANNELS);
-        self.fx_zero.clear();
-        self.fx_zero.resize(frames * 6, 0.0);
         for track in 0..self.fx.len() {
-            if self.fx[track].is_none() || self.fx_tail.get(track).copied().unwrap_or(0) == 0 {
+            if self.fx[track].is_none()
+                || self.fx_tail[track] == 0
+                || self.track_slot.get(track).copied().unwrap_or(u16::MAX) != u16::MAX
+            {
                 continue;
             }
-            // 本段有活跃 voice 的轨道已在主循环处理。
-            if self.track_slot.get(track).copied().unwrap_or(u16::MAX) != u16::MAX {
-                continue;
-            }
-            self.fx_zero.fill(0.0);
-            if let Some(state) = self.fx[track].as_mut() {
-                state.process(&mut self.fx_zero, frames);
-            }
+            let block = &tail_blocks[track * stride..(track + 1) * stride];
             let ch = self.track_channel.get(track).copied().unwrap_or(u8::MAX) as usize;
             let routed = self
                 .track_output_dense
@@ -1055,8 +1165,8 @@ impl CpuSynth {
             if dest < channels {
                 let buf = buffers[dest].borrow_mut();
                 for i in 0..frames {
-                    buf.left[out_offset + i] += self.fx_zero[i * 6];
-                    buf.right[out_offset + i] += self.fx_zero[i * 6 + 1];
+                    buf.left[out_offset + i] += block[i * 6];
+                    buf.right[out_offset + i] += block[i * 6 + 1];
                 }
             }
             self.fx_tail[track] = self.fx_tail[track].saturating_sub(frames as u32);
