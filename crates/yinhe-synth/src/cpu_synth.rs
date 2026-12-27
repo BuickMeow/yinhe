@@ -265,6 +265,10 @@ pub struct CpuSynth {
     voice_stats: VoiceStats,
     /// 整块快速路径派发期：kill/NoteOff 延迟到块内对应帧生效（见 CpuVoice 字段）。
     defer_events: bool,
+    /// 当前 render_range 的块帧数（提前淘汰统计 voice 存活时长用）。
+    current_frames: usize,
+    /// 单层同帧 NoteOn 在创建 CpuVoice 前预测每键上限淘汰（可关，供回归对照）。
+    early_key_reject: bool,
 }
 
 /// 创建一个标准渲染线程池（线程数 = 性能核数）。构建失败返回 None（回退全局池）。
@@ -320,6 +324,8 @@ impl CpuSynth {
             voice_lifetime: VoiceLifetimeStats::default(),
             voice_stats: VoiceStats::default(),
             defer_events: false,
+            current_frames: 0,
+            early_key_reject: true,
         }
     }
 
@@ -456,6 +462,12 @@ impl CpuSynth {
     /// 设置每 (channel, key) 活跃 voice 上限（None = 不限制）。
     pub fn set_key_voice_limit(&mut self, limit: Option<usize>) {
         self.key_voice_limit = limit;
+    }
+
+    /// 回归对照：关闭/开启单层 NoteOn 预淘汰（生产默认开启）。
+    #[cfg(test)]
+    pub(crate) fn set_early_key_reject(&mut self, enabled: bool) {
+        self.early_key_reject = enabled;
     }
 
     pub fn max_voices(&self) -> usize {
@@ -665,6 +677,7 @@ impl CpuSynth {
         if frames == 0 || buffers.is_empty() {
             return;
         }
+        self.current_frames = frames;
         let sample_start = self.sample_position;
 
         // 覆盖语义：清零本段区间（与 ChannelSet::render_segment 一致）

@@ -445,6 +445,114 @@ fn lfo_grid_output_is_independent_of_block_size() {
     assert_eq!(r64, r256);
 }
 
+/// 单层同帧 NoteOn 在创建前预测每键淘汰：与关闭预测的参考路径逐样本/状态一致。
+#[test]
+fn early_key_reject_matches_reference_state_and_audio() {
+    use std::path::Path;
+
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    let sfz = dir.path().join("tone.sfz");
+    let sr = 48_000u32;
+    let mut w = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: sr,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..4800 {
+        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
+        w.write_sample((s * i16::MAX as f32) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+    std::fs::write(&sfz, "<region>\nsample=tone.wav key=60\n").unwrap();
+    assert!(Path::new(&sfz).exists());
+
+    // 同帧大量同键事件：降序（后到更弱，触发提前拒绝）与升序（新音更强，淘汰旧音）
+    // 混合，覆盖 pending 同帧竞争与 dup/释放状态。
+    let mut events = Vec::new();
+    for i in 0..300u32 {
+        let vel = match i % 3 {
+            0 => 1 + (i % 127) as u8,
+            1 => 127 - (i % 127) as u8,
+            _ => 64 + (i % 32) as u8,
+        };
+        events.push(SynthEvent::NoteOn {
+            track: 0,
+            sample: 0,
+            channel: 0,
+            key: 60,
+            velocity: vel,
+            end_sample: u64::MAX,
+        });
+    }
+    let make = |early: bool| {
+        let mut synth = CpuSynth::new(sr);
+        synth
+            .load_dense_soundfonts(0, std::slice::from_ref(&sfz))
+            .unwrap();
+        synth.set_key_voice_limit(Some(4));
+        synth.set_early_key_reject(early);
+        synth
+    };
+    let mut reference = make(false);
+    let mut early = make(true);
+    reference.load_events(events.clone());
+    early.load_events(events);
+    let mut ref_bufs = buffers(512);
+    let mut early_bufs = buffers(512);
+    reference.render_range(&mut ref_bufs, 0, 512);
+    early.render_range(&mut early_bufs, 0, 512);
+    let mut max_diff = 0.0f32;
+    for (a, b) in ref_bufs.iter().zip(early_bufs.iter()) {
+        for (x, y) in a
+            .left
+            .iter()
+            .zip(b.left.iter())
+            .chain(a.right.iter().zip(b.right.iter()))
+        {
+            max_diff = max_diff.max((*x - *y).abs());
+        }
+    }
+    assert!(
+        max_diff <= 1e-6,
+        "提前拒绝不得改变音频输出（只允许并行分片归约的舍入差）: {max_diff}"
+    );
+    assert_eq!(
+        reference.voice_stats(),
+        early.voice_stats(),
+        "声部统计必须一致"
+    );
+    assert_eq!(early.voices.len(), reference.voices.len(), "存活声部数一致");
+    assert_eq!(
+        early.voices.iter().map(|v| v.velocity).collect::<Vec<_>>(),
+        reference
+            .voices
+            .iter()
+            .map(|v| v.velocity)
+            .collect::<Vec<_>>(),
+        "存活声部力度/顺序一致"
+    );
+    let slot = CpuSynth::key_slot(0, 60);
+    assert_eq!(
+        early.key_indices[slot].len(),
+        reference.key_indices[slot].len(),
+        "按键索引长度一致"
+    );
+    let (r, e) = (
+        reference.voice_lifetime_stats(),
+        early.voice_lifetime_stats(),
+    );
+    assert_eq!(e.total, r.total, "存活时长样本总数一致");
+    assert_eq!(e.killed_total, r.killed_total, "淘汰时长样本数一致");
+    assert_eq!(e.buckets, r.buckets, "存活时长分桶一致");
+    assert_eq!(e.killed, r.killed, "淘汰时长分桶一致");
+}
+
 /// 块内结束的 voice 仍要标记"本块出过声"：混音台空闲通道跳过否则会
 /// 把整颗短音符（或 release 尾音）当静音丢掉。
 #[test]

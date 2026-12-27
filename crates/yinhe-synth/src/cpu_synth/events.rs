@@ -112,6 +112,24 @@ impl CpuSynth {
                     self.cut_group(extra.off_by, group, frame);
                 }
             }
+            if batchable
+                && self.early_key_reject
+                && let Some(limit) = self.key_voice_limit
+                && self.key_indices[slot].len() + 1 > limit
+                && self.reject_single_layer_before_create(
+                    slot,
+                    limit,
+                    group,
+                    vel,
+                    frame,
+                    block_start_abs,
+                )
+            {
+                // 新组会在出生帧被每键上限淘汰：起始包络为 0、同帧淡出，无音频贡献。
+                // 先于合批扫描判定（若存在完全重复的可合批 voice，其力度>=最弱旧组，
+                // 新组不可能严格弱于最弱组，因此提前拒绝条件不会与合批命中冲突）。
+                continue;
+            }
             if batchable {
                 let speed = info.speed_mult * gate_speed_scale * ch.pitch_multiplier();
                 let scan = self.key_indices[slot].len().min(16);
@@ -179,6 +197,93 @@ impl CpuSynth {
         }
 
         prof_add(&PROF_NOTE_ON_NS, t_prof);
+    }
+
+    /// 预测单层新组是否在创建当帧就会被每键上限整组淘汰。
+    ///
+    /// 与 `enforce_key_voice_limit` 的首轮判定完全同口径：
+    /// 1. `idxs.retain` 去掉 finished/killed 后若不超过上限 → 不淘汰；
+    /// 2. 取最弱旧组的 rank `(是否未释放, 最低力度, 首 voice 下标, 组号)`；
+    /// 3. 旧最弱组必须在同帧 pending（未开始渲染）才可能和新组竞争；
+    /// 4. 新组 rank 更弱（被 `min` 选中）且淘汰它后旧组已不超限 → 新组必被淘汰。
+    ///
+    /// 不满足任一条件返回 false 走原路径。返回 true 时按原 retain 口径清理索引，
+    /// 并保留淘汰计数/存活时长统计，不构造 voice。
+    #[allow(clippy::too_many_arguments)] // 事件字段 + 渲染上下文透传
+    fn reject_single_layer_before_create(
+        &mut self,
+        slot: usize,
+        limit: usize,
+        keep_group: u32,
+        velocity: u8,
+        frame: u32,
+        block_start_abs: u64,
+    ) -> bool {
+        let abs = block_start_abs + u64::from(frame);
+        let mut active_existing = 0usize;
+        let mut best: Option<(u8, u8, usize, u32)> = None;
+        {
+            let idxs = &self.key_indices[slot];
+            let mut i = 0usize;
+            while i < idxs.len() {
+                let first = idxs[i] as usize;
+                let v0 = &self.voices[first];
+                if v0.finished() || v0.is_killed() {
+                    i += 1;
+                    continue;
+                }
+                let group = v0.group;
+                let (mut all_released, mut group_vel) = (true, u8::MAX);
+                let mut group_len = 0usize;
+                while i < idxs.len() {
+                    let v = &self.voices[idxs[i] as usize];
+                    if v.group != group {
+                        break;
+                    }
+                    if !v.finished() && !v.is_killed() {
+                        all_released &= v.is_release_pending_or_done(abs);
+                        group_vel = group_vel.min(v.velocity);
+                        group_len += 1;
+                    }
+                    i += 1;
+                }
+                if group_len == 0 {
+                    continue;
+                }
+                active_existing += group_len;
+                let rank = (u8::from(!all_released), group_vel, first, group);
+                if best.is_none_or(|b| rank < b) {
+                    best = Some(rank);
+                }
+            }
+        }
+        if active_existing < limit {
+            return false;
+        }
+        let Some(candidate) = best else {
+            return false;
+        };
+        if !self.voices[candidate.2].pending_at(frame) {
+            return false;
+        }
+        let incoming = (1u8, velocity, self.voices.len(), keep_group);
+        if incoming >= candidate {
+            return false;
+        }
+        // 淘汰新组后仍超限（例如历史多层组本身超过上限）时走原循环处理全部淘汰。
+        if active_existing > limit {
+            return false;
+        }
+        // 与 enforce_key_voice_limit 的 retain 清理结果一致：只留活跃旧索引。
+        let idxs = &mut self.key_indices[slot];
+        idxs.retain(|&i| {
+            let v = &self.voices[i as usize];
+            !v.finished() && !v.is_killed()
+        });
+        self.voice_stats.evicted_per_key = self.voice_stats.evicted_per_key.saturating_add(1);
+        let age = self.current_frames.saturating_sub(frame as usize) as u64;
+        self.voice_lifetime.record(age, self.sample_rate, true);
+        true
     }
 
     /// SFZ `off_by`：新音触发时掐掉同组的旧音（鼓组/断音互斥）。
