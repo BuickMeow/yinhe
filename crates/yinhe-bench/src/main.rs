@@ -67,12 +67,13 @@ impl Args {
 }
 
 fn usage() -> &'static str {
-    "用法: yinhe-bench <midi-load|midi-export|midi-merge|archive-export|flp-export|project-save|audio-render> [选项]\n\
+    "用法: yinhe-bench <midi-load|midi-export|midi-merge|archive-export|flp-export|project-save|audio-load|audio-render> [选项]\n\
      通用: --input <midi> --notes <N> --tracks <T>\n\
      midi-merge: --projects <P> --notes <总音符数>\n\
      archive-export: --format 7z|zip\n\
      flp-export: --format flp|zip\n\
      project-save: --notes <N>\n\
+     audio-load: --input <midi> 或 --notes N [--sf <path>]\n\
      audio-render: --notes <N> --seconds <S> [--sf <path>] [--bit-depth 16|24|32f]"
 }
 
@@ -674,6 +675,85 @@ fn cmd_project_save(args: &Args) -> Result<Value, String> {
     Ok(Value::Object(m))
 }
 
+fn resolve_default_sf(args: &Args) -> Option<String> {
+    args.value("sf").map(str::to_string).or_else(|| {
+        let p = PathBuf::from(
+            "/Users/jieneng/Music/Soundfonts/Starry Studio Grand v2.7~/Presets/A_Standard/Studio Grand - Standard (No Hammer).sfz",
+        );
+        p.exists().then(|| p.to_string_lossy().to_string())
+    })
+}
+
+fn start_audio_engine(
+    model: &Arc<YinModel>,
+    sf: Option<&str>,
+) -> Result<(yinhe_audio::CpalAudioHandle, String), String> {
+    let layout = yinhe_audio::channels_for_model(model);
+    let handle = yinhe_audio::spawn_cpal_audio(
+        48_000,
+        layout.clone(),
+        yinhe_audio::BufferSize::Default,
+        None,
+        yinhe_types::Interpolation::default(),
+    )
+    .map_err(|e| format!("启动音频系统失败: {e}"))?;
+    handle.handle.send(yinhe_audio::AudioCommand::LoadModel {
+        model: Arc::clone(model),
+    });
+    let sf_used = if let Some(sf_path) = sf {
+        let configs: Vec<(u8, Vec<String>)> = (0..layout.num_channels())
+            .filter(|&ch| layout.is_active(ch as usize))
+            .map(|ch| (ch as u8, vec![sf_path.to_string()]))
+            .collect();
+        handle
+            .handle
+            .send(yinhe_audio::AudioCommand::SetSoundFonts {
+                configs: Box::new(configs),
+            });
+        sf_path.to_string()
+    } else {
+        "none".into()
+    };
+    let ready_deadline = Instant::now() + Duration::from_secs(20);
+    while !handle.handle.audio_ready() {
+        if Instant::now() > ready_deadline {
+            return Err("等待音频就绪超时".into());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok((handle, sf_used))
+}
+
+fn cmd_audio_load(args: &Args) -> Result<Value, String> {
+    let (model, scenario, _) = load_or_synth_model(args, 1000)?;
+    let model = Arc::new(model);
+    let notes = model.view_note_count();
+    let sf = resolve_default_sf(args);
+    let dir = TempDir::new("audio-load")?;
+    let tmp_monitor = TempMonitor::start(dir.path().to_path_buf());
+    let (cpu0, _) = unix_cpu_and_peak_rss();
+    let rss_before = current_rss_mb();
+    let start = Instant::now();
+    let (_handle, sf_used) = start_audio_engine(&model, sf.as_deref())?;
+    let temp_peak_mb = tmp_monitor.finish();
+    let (cpu1, peak_rss) = unix_cpu_and_peak_rss();
+    let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+    Ok(json!({
+        "command": "audio-load",
+        "scenario": format!("{scenario} / {sf_used}"),
+        "commit": git_commit(),
+        "wall_ms": wall_ms,
+        "cpu_ms": (cpu1 - cpu0) * 1000.0,
+        "rss_before_mb": rss_before,
+        "peak_rss_mb": peak_rss,
+        "notes": notes,
+        "soundfont": sf_used,
+        "output_bytes": 0,
+        "temp_peak_mb": temp_peak_mb,
+        "correctness": {"audio_ready": true},
+    }))
+}
+
 fn cmd_audio_render(args: &Args) -> Result<Value, String> {
     use yinhe_audio::export::{ExportProgress, WavBitDepth};
     let notes_n = args.u64("notes", 50_000)?;
@@ -714,48 +794,8 @@ fn cmd_audio_render(args: &Args) -> Result<Value, String> {
     model.load_track_notes(vec![notes]);
     model.rebuild();
     let model = Arc::new(model);
-    let layout = yinhe_audio::channels_for_model(&model);
-    let handle = yinhe_audio::spawn_cpal_audio(
-        48_000,
-        layout.clone(),
-        yinhe_audio::BufferSize::Default,
-        None,
-        yinhe_types::Interpolation::default(),
-    )
-    .map_err(|e| format!("启动音频系统失败: {e}"))?;
-    handle.handle.send(yinhe_audio::AudioCommand::LoadModel {
-        model: Arc::clone(&model),
-    });
-    let sf = args
-        .value("sf")
-        .map(str::to_string)
-        .or_else(|| {
-            let p = PathBuf::from(
-                "/Users/jieneng/Music/Soundfonts/Starry Studio Grand v2.7~/Presets/A_Standard/Studio Grand - Standard (No Hammer).sfz",
-            );
-            p.exists().then(|| p.to_string_lossy().to_string())
-        });
-    let sf_used = if let Some(sf_path) = &sf {
-        let configs: Vec<(u8, Vec<String>)> = (0..layout.num_channels())
-            .filter(|&ch| layout.is_active(ch as usize))
-            .map(|ch| (ch as u8, vec![sf_path.clone()]))
-            .collect();
-        handle
-            .handle
-            .send(yinhe_audio::AudioCommand::SetSoundFonts {
-                configs: Box::new(configs),
-            });
-        sf_path.clone()
-    } else {
-        "none".into()
-    };
-    let ready_deadline = Instant::now() + Duration::from_secs(20);
-    while !handle.handle.audio_ready() {
-        if Instant::now() > ready_deadline {
-            return Err("等待音频就绪超时".into());
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    let sf = resolve_default_sf(args);
+    let (handle, sf_used) = start_audio_engine(&model, sf.as_deref())?;
     let dir = TempDir::new("audio-render")?;
     let out = dir.path().join("out.wav");
     let progress = ExportProgress::new();
@@ -888,6 +928,7 @@ fn main() {
         "archive-export" => cmd_archive_export(&args),
         "flp-export" => cmd_flp_export(&args),
         "project-save" => cmd_project_save(&args),
+        "audio-load" => cmd_audio_load(&args),
         "audio-render" => cmd_audio_render(&args),
         other => Err(format!("未知基准: {other}")),
     };

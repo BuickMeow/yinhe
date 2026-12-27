@@ -23,6 +23,10 @@ const NAMES: &[(&str, &str)] = &[
     ),
     ("project-save", "原生 .yin 保存（--notes N）"),
     (
+        "audio-load",
+        "音频引擎 + 模型/音色库就绪（--input/--notes / --sf path）",
+    ),
+    (
         "audio-render",
         "WAV 离线渲染（--notes N / --seconds S / --sf path）",
     ),
