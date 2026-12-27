@@ -307,6 +307,65 @@ impl CpuVoice {
             let (mut s1r, mut s2r) = (self.flt_s1r, self.flt_s2r);
             let end_when_over = !loop_cont;
             let mut finished = false;
+            // 常数包络 + 线性 + 立体声 + 无循环/发送（Starry/钢琴等多数音符）：
+            // 用 [L,R] 帧切片缩小样本视图，消除循环/声道/插值/发送分支，
+            // 让编译器对双声道做向量化。
+            let base = sample_offset as usize;
+            let valid_frames = base.saturating_add(sample_length as usize);
+            let stereo_ok = linear
+                && is_stereo
+                && !loop_active
+                && !sends_on
+                && sample.len().is_multiple_of(2)
+                && valid_frames <= sample.len() / 2;
+            if stereo_ok {
+                let stereo = &sample.as_chunks::<2>().0[..valid_frames];
+                let max_frame = max_idx as usize;
+                for i in 0..n {
+                    let t = time0 + (offset + i) as f64 * speed;
+                    let idx = t as u64 as usize;
+                    let frac = (t - idx as f64) as f32;
+                    if idx < sample_length as usize {
+                        let f = base + idx;
+                        let x = stereo[f];
+                        let mut l = x[0];
+                        let mut r = x[1];
+                        if idx < max_frame {
+                            let nxt = stereo[f + 1];
+                            l += (nxt[0] - l) * frac;
+                            r += (nxt[1] - r) * frac;
+                        }
+                        let mut s_l = l * gain * env;
+                        let mut s_r = r * gain * env;
+                        if cutoff_on {
+                            let out_l = b0 * s_l + s1;
+                            s1 = b1 * s_l - a1 * out_l + s2;
+                            s2 = b2 * s_l - a2 * out_l;
+                            s_l = out_l;
+                            let out_r = b0 * s_r + s1r;
+                            s1r = b1 * s_r - a1 * out_r + s2r;
+                            s2r = b2 * s_r - a2 * out_r;
+                            s_r = out_r;
+                        }
+                        let oi = (offset + i) * 6;
+                        out[oi] += s_l * pan_l;
+                        out[oi + 1] += s_r * pan_r;
+                    } else if end_when_over {
+                        finished = true;
+                        break;
+                    }
+                }
+                if cutoff_on {
+                    self.flt_s1 = s1;
+                    self.flt_s2 = s2;
+                    self.flt_s1r = s1r;
+                    self.flt_s2r = s2r;
+                }
+                if finished {
+                    self.env_stage = ENV_FINISHED;
+                }
+                return;
+            }
             for i in 0..n {
                 let fi = (fi0 + i) as u32;
                 // t 以段起点为基准（time0 对齐到 sample_start；fi 为块内坐标）
