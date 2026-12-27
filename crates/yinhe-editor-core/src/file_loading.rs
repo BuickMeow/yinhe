@@ -332,6 +332,8 @@ impl FileLoader {
     ) {
         progress::set_stage(&progress, 0, StageStatus::Active);
         let tx_inner = tx.clone();
+        #[cfg(feature = "tracy")]
+        let _parse_span = tracy_client::span!("Load::ParseMidi");
         let result = yinhe_midi::parse_file_with_encoding(path, encoding, |p| {
             while pause.load(Ordering::Relaxed) {
                 if cancel.load(Ordering::Relaxed) {
@@ -358,6 +360,8 @@ impl FileLoader {
     ) {
         progress::set_stage(&progress, 0, StageStatus::Active);
         let tx_inner = tx.clone();
+        #[cfg(feature = "tracy")]
+        let _parse_span = tracy_client::span!("Load::ParseMidi");
         let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
             yinhe_midi::parse_bytes_with_encoding(&data, encoding, |p| {
                 while pause.load(Ordering::Relaxed) {

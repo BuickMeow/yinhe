@@ -17,7 +17,11 @@ pub(super) fn build_key_maps_from_sf2(
     sample_rate: u32,
     interp: u32,
 ) -> Result<Vec<KeyMapEntry>, String> {
+    #[cfg(feature = "tracy")]
+    let _parse_span = tracy_client::span!("SF::Parse");
     let raw = Arc::new(RawSf2::load(sf2_path)?);
+    #[cfg(feature = "tracy")]
+    drop(_parse_span);
     if raw.presets.is_empty() {
         return Err("SF2: no presets found".to_string());
     }
@@ -189,6 +193,8 @@ fn expand_preset(
     sample_rate: u32,
     interp: u32,
 ) -> Vec<Vec<KeyInfo>> {
+    #[cfg(feature = "tracy")]
+    let _build_span = tracy_client::span!("SF::BuildKeyMap");
     struct Prepared<'a> {
         region: &'a RawRegion,
         data: Arc<[f32]>,

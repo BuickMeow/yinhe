@@ -22,7 +22,11 @@ pub(super) fn build_key_map_from_sfz_with_progress(
     interp: u32,
     on_progress: &mut dyn FnMut(f32),
 ) -> Result<SfzBuild, String> {
+    #[cfg(feature = "tracy")]
+    let _parse_span = tracy_client::span!("SF::Parse");
     let file = crate::sfz::parse(sfz_path).map_err(|e| format!("SFZ parse error: {e}"))?;
+    #[cfg(feature = "tracy")]
+    drop(_parse_span);
     let region_count = file.regions.len().max(1);
 
     let mut attack: Vec<Vec<KeyInfo>> = vec![Vec::new(); 128];
@@ -32,6 +36,8 @@ pub(super) fn build_key_map_from_sfz_with_progress(
     // wav 按路径去重加载并重采样到目标采样率（同一文件被多个 region 引用）
     let mut wav_cache: HashMap<PathBuf, (Arc<[f32]>, u32, bool)> = HashMap::new();
 
+    #[cfg(feature = "tracy")]
+    let _build_span = tracy_client::span!("SF::BuildKeyMap");
     for (region_idx, region) in file.regions.iter().enumerate() {
         on_progress((region_idx + 1) as f32 / region_count as f32);
         // 采样加载失败只跳过该 region（损坏/缺失的 wav 不应拖垮整个音色库）

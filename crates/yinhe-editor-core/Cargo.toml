@@ -4,6 +4,9 @@ version.workspace = true
 license.workspace = true
 edition = "2024"
 
+[features]
+tracy = ["dep:tracy-client"]
+
 [dependencies]
 yinhe-archive = { path = "../yinhe-archive" }
 yinhe-types = { path = "../yinhe-types" }
@@ -22,6 +25,7 @@ uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+tracy-client = { version = "0.19.1", optional = true, default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 #zstd = "0.13"
 #bincode = "1"
 

@@ -769,18 +769,22 @@ impl RawSf2 {
         {
             return Some(Arc::clone(cached));
         }
-        let data = if left_idx == right_idx {
-            self.decode(idx)?
-        } else {
-            let left = self.decode(left_idx)?;
-            let right = self.decode(right_idx)?;
-            let frames = left.len().min(right.len());
-            let mut out = Vec::with_capacity(frames * 2);
-            for i in 0..frames {
-                out.push(left[i]);
-                out.push(right[i]);
+        let data = {
+            #[cfg(feature = "tracy")]
+            let _read_samples_span = tracy_client::span!("SF::ReadSamples");
+            if left_idx == right_idx {
+                self.decode(idx)?
+            } else {
+                let left = self.decode(left_idx)?;
+                let right = self.decode(right_idx)?;
+                let frames = left.len().min(right.len());
+                let mut out = Vec::with_capacity(frames * 2);
+                for i in 0..frames {
+                    out.push(left[i]);
+                    out.push(right[i]);
+                }
+                Arc::from(out)
             }
-            Arc::from(out)
         };
         self.cache
             .lock()

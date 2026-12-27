@@ -4,10 +4,14 @@ version.workspace = true
 license.workspace = true
 edition = "2024"
 
+[features]
+tracy = ["dep:tracy-client"]
+
 [dependencies]
 rayon = "1"
 rubato = "0.15"
 hound = "3.5"
+tracy-client = { version = "0.19.1", optional = true, default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 yinhe-mixer = { path = "../yinhe-mixer" }
 yinhe-types = { path = "../yinhe-types" }
 

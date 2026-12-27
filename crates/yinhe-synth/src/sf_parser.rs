@@ -487,6 +487,8 @@ pub fn select_release_layers_multi(
 /// 惰性 preset 的展开/采样解码挪出首次 NoteOn 热路径，未命中的 preset 仍
 /// 保持不展开。候选 bank 列表与 `select_layers_inner` 的查找/兜底顺序一致。
 pub fn expand_layers_for_programs(entries: &[KeyMapEntry], programs: &[(u8, u8, u8)]) {
+    #[cfg(feature = "tracy")]
+    let _expand_span = tracy_client::span!("SF::ExpandPresets");
     for &(bank, bank_lsb, preset) in programs {
         let [b0, b1] = bank_candidates(bank, bank_lsb);
         let mut candidates: Vec<(u16, u8)> = vec![(b0, preset)];
@@ -784,6 +786,8 @@ fn resample_params() -> rubato::SincInterpolationParameters {
 
 /// 单声道重采样到目标采样率（整段一个 chunk，参数与既有实现一致）。
 fn resample_mono(samples: Vec<f32>, src_sr: u32, dst_sr: u32) -> Result<Arc<[f32]>, String> {
+    #[cfg(feature = "tracy")]
+    let _resample_span = tracy_client::span!("SF::Resample");
     use rubato::{Resampler, SincFixedIn};
     let len = samples.len();
     if len == 0 {
@@ -826,6 +830,8 @@ fn resample_interleaved(raw: Vec<f32>, src_sr: u32, dst_sr: u32) -> Result<Arc<[
 /// 立体声返回 LRLR 交错数据（不再平均成单声道），单声道返回原样。
 /// 返回 (samples, sample_rate, is_stereo)。
 pub fn load_wav_as_f32(path: &Path) -> Result<(Vec<f32>, u32, bool), String> {
+    #[cfg(feature = "tracy")]
+    let _read_samples_span = tracy_client::span!("SF::ReadSamples");
     let mut reader = hound::WavReader::open(path)
         .map_err(|e| format!("Failed to open WAV {:?}: {}", path, e))?;
 

@@ -22,6 +22,8 @@ impl App {
                 archive_path,
                 model,
             } => {
+                #[cfg(feature = "tracy")]
+                let _create_doc_span = tracy_client::span!("Load::CreateDocument");
                 let (quantize_arrange, quantize_pianoroll) = self
                     .docs
                     .workspace_mut()
@@ -108,6 +110,8 @@ impl App {
                 mixer,
                 cover,
             } => {
+                #[cfg(feature = "tracy")]
+                let _create_doc_span = tracy_client::span!("Load::CreateDocument");
                 let (quantize_arrange, quantize_pianoroll) = self
                     .docs
                     .workspace_mut()
@@ -573,6 +577,8 @@ impl App {
             return;
         }
 
+        #[cfg(feature = "tracy")]
+        let _activate_span = tracy_client::span!("Load::Activate");
         if pending.replace_untitled && pending.idx > 0 {
             // 替换初始 Untitled：删除 index 0，新文档前移一位。
             self.docs.workspace_mut().documents.remove(0);

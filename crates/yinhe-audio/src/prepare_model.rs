@@ -38,7 +38,13 @@ pub(crate) fn prepare_model(
     density: u32,
     midi_only: bool,
 ) -> PreparedModel {
-    let cc_events = flatten_automation_to_cc_events_filtered(model, density, midi_only);
+    #[cfg(feature = "tracy")]
+    let _prepare_span = tracy_client::span!("Audio::PrepareModel");
+    let cc_events = {
+        #[cfg(feature = "tracy")]
+        let _flatten_span = tracy_client::span!("Audio::FlattenCC");
+        flatten_automation_to_cc_events_filtered(model, density, midi_only)
+    };
 
     let duration_samples = (model_duration_seconds(model) * sample_rate as f64) as u64;
 

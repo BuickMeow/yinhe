@@ -9,6 +9,20 @@ use crate::widgets::toast::kind::ToastKind;
 use crate::widgets::toast::model::{ProgressOutcome, TitleBarLiveStatus, ToastActionKind};
 use rust_i18n::t;
 
+/// Tracy：记录每次引擎过户结果与拒绝原因（非 Tracy 构建为空操作）。
+fn tracy_adopt_result(adopted: bool, reason: &str) {
+    #[cfg(feature = "tracy")]
+    {
+        tracy_client::plot!("Audio adopt success", if adopted { 1.0 } else { 0.0 });
+        if let Some(client) = tracy_client::Client::running() {
+            let verdict = if adopted { "ok" } else { "rejected" };
+            client.message(&format!("Audio::AdoptEngine {verdict}: {reason}"), 0);
+        }
+    }
+    #[cfg(not(feature = "tracy"))]
+    let _ = (adopted, reason);
+}
+
 impl App {
     /// Notify the audio engine that the active document's model has changed (full
     /// rebuild: cc_events + chase). Use for automation edits,
@@ -247,6 +261,8 @@ impl App {
             .name("audio-spawn".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(feature = "tracy")]
+                    let _spawn_span = tracy_client::span!("Audio::Spawn");
                     yinhe_audio::spawn_cpal_audio(
                         sr,
                         layout,
@@ -432,23 +448,31 @@ impl App {
     ///
     /// 任一条件不满足返回 false，调用方继续走 teardown + spawn 老路。
     fn try_adopt_engine(&mut self, idx: usize) -> bool {
+        #[cfg(feature = "tracy")]
+        let _adopt_span = tracy_client::span!("Audio::AdoptEngine");
         if self.audio.state.handle.is_none() {
+            tracy_adopt_result(false, "no existing engine");
             return false;
         }
         let Some(engine_key) = self.audio.state.engine_key.as_ref() else {
+            tracy_adopt_result(false, "no engine key snapshot");
             return false;
         };
         if *engine_key != crate::app::audio_state::EngineSpawnKey::of(self.settings.audio_mut()) {
+            tracy_adopt_result(false, "engine spawn settings changed");
             return false;
         }
         let Some(layout) = self.audio.state.last_channel_layout.as_ref() else {
+            tracy_adopt_result(false, "no channel layout snapshot");
             return false;
         };
         let Some(old_idx) = self.audio.state.active_doc else {
+            tracy_adopt_result(false, "no active doc bound");
             return false;
         };
         let model = self.docs.workspace_mut().documents[idx].data.model.clone();
         if !layout.covers_model(&model) {
+            tracy_adopt_result(false, "layout does not cover model channels");
             return false;
         }
         let port_configs = self.resolve_sf_config(&self.docs.workspace().documents[idx]);
@@ -457,6 +481,7 @@ impl App {
         // 上传，不再为音色库差异 teardown + 重建整个引擎。
         let sf_covered = sf_configs_cover(&self.audio.state.engine_sf_configs, &port_configs);
         if !self.racks_plugin_free(old_idx) || !self.racks_plugin_free(idx) {
+            tracy_adopt_result(false, "plugin rack present");
             return false;
         }
 
@@ -465,6 +490,7 @@ impl App {
         self.reset_preview_sessions();
         let doc = &self.docs.workspace().documents[idx];
         let Some(audio) = self.audio.state.handle.as_ref() else {
+            tracy_adopt_result(false, "engine vanished during adopt");
             return false;
         };
         audio.handle.send(yinhe_audio::AudioCommand::Stop);
@@ -522,6 +548,11 @@ impl App {
                 0.0,
                 format!("0/{}", self.audio.state.sf_total),
             );
+        }
+        if sf_covered {
+            tracy_adopt_result(true, "reused engine and soundfonts covered");
+        } else {
+            tracy_adopt_result(true, "reused engine, soundfonts reload online");
         }
         true
     }
@@ -1433,6 +1464,8 @@ impl App {
             a.pause_stream();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
+                #[cfg(feature = "tracy")]
+                let _teardown_span = tracy_client::span!("Audio::Teardown");
                 let t = std::time::Instant::now();
                 drop(a);
                 let mut inserts: Vec<Box<dyn yinhe_mixer::InsertProcessor>> = Vec::new();

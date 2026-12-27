@@ -319,6 +319,8 @@ impl AudioRenderer {
 
     /// 标记音频就绪（幂等）：UI 的"加载完成"提示以此为准。
     fn mark_audio_ready(&self) {
+        #[cfg(feature = "tracy")]
+        let _ready_span = tracy_client::span!("Audio::Ready");
         // 音色库仍在加载（worker 解析 key map / 注册 CpuSynth）时不能提前
         // 放行：此时按 Play 会渲染成静音，用户听到的是"加载完成后还要再等
         // 几秒"。就绪条件只看 `loading`，见 `SoundfontShared::try_mark_audio_ready`。
