@@ -674,6 +674,24 @@ impl InstanceRenderer {
         }
     }
 
+    /// Curve/CurveOverlay 图层最近一次上传统计（AM 观测/基准）。
+    pub fn curve_layer_upload_stats(&self, index: usize) -> Option<crate::layer::LayerUploadStats> {
+        match self.layers.get(index)? {
+            AnyLayer::Curve(slot) | AnyLayer::CurveOverlay(slot) => Some(slot.upload_stats()),
+            _ => None,
+        }
+    }
+
+    /// Curve/CurveOverlay 图层当前实例数（缓存命中时仍可读取）。非曲线层返回 0。
+    pub fn curve_layer_instance_count(&self, index: usize) -> usize {
+        match self.layers.get(index) {
+            Some(AnyLayer::Curve(slot)) | Some(AnyLayer::CurveOverlay(slot)) => {
+                slot.instance_count()
+            }
+            _ => 0,
+        }
+    }
+
     impl_upload_layer!(upload_note_layer, Note, Note, NoteInstance);
     impl_upload_layer!(upload_decor_layer, Decor, Decor, DrawInstance);
     impl_upload_layer!(upload_curve_layer, Curve, Curve, CurveInstance);

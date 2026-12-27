@@ -53,9 +53,10 @@ pub use arrangement::{
 };
 pub use automation::{
     ANCHOR_SCALE_DESKTOP, ANCHOR_SCALE_TOUCH, ArrAutomationLane, AutomationGhost,
-    AutomationGhostPatch, VelocityBlock, VelocityLine, VelocityRequest, VelocitySnapshot,
-    VelocitySummary, VelocitySummaryManager, VelocityViewWindow, build_selected_velocity_bars,
-    prepare_arr_automation, prepare_automation, prepare_folded_automation,
+    AutomationGhostPatch, AutomationPrepStats, VelocityBlock, VelocityLine, VelocityRequest,
+    VelocitySnapshot, VelocitySummary, VelocitySummaryManager, VelocityViewWindow,
+    build_selected_velocity_bars, prepare_arr_automation, prepare_arr_automation_with_stats,
+    prepare_automation, prepare_automation_with_stats, prepare_folded_automation,
     prepare_folded_automation_ghost,
 };
 pub use pianoroll::{

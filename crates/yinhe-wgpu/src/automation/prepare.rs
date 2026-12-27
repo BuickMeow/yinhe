@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use yinhe_types::automation::ParamDevice;
 use yinhe_types::{
     AnchorSelection, AutomationLane, AutomationTarget, NoteSource, TimelineViewBase,
@@ -14,6 +16,33 @@ use yinhe_types::AutomationPanelView;
 /// ghost 层「无 ghost」时用的固定非零缓存键：首次清空后命中缓存不再上传。
 /// 0 保留给「有 ghost」的强制每帧重建语义。
 const EMPTY_GHOST_KEY: u64 = 0x9e37_0000_0000_0001;
+
+/// 一次自动化渲染准备的观测数据（AM-0 基线指标）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AutomationPrepStats {
+    /// 数据层输入的 lane 数（展开 lane / PR 面板 lane）。
+    pub lanes: usize,
+    /// 数据层本次扫描的可见事件数（缓存命中时为 0，沿用 `instances` 观察当前层）。
+    pub events: usize,
+    /// 数据层当前实例数（缓存命中也能读取）。
+    pub instances: usize,
+    /// 折叠预览叠加层 lane 数。
+    pub overlay_lanes: usize,
+    /// 折叠预览本次扫描的可见事件数。
+    pub overlay_events: usize,
+    /// 折叠预览当前实例数。
+    pub overlay_instances: usize,
+    /// 本次真正重建的曲线层数量（数据层 + 折叠预览层；不含 ghost）。
+    pub layers_rebuilt: usize,
+    /// 闭包内纯 CPU 构建耗时（毫秒）。
+    pub build_ms: f64,
+    /// 曲线层上传调用扣除 CPU 构建后的耗时（毫秒，包含 queue.write_buffer）。
+    pub upload_ms: f64,
+    /// 本次提交的实例字节数。
+    pub upload_bytes: u64,
+    /// 本次实际写入 GPU buffer 的字节数。
+    pub upload_write_bytes: u64,
+}
 
 /// Lane 渲染缓存键：各变体命名空间隔离（区间互不重叠），避免不同 target
 /// 撞 hash 后复用错误的 GPU 实例。name 不参与（仅显示用）。
@@ -92,6 +121,58 @@ fn ghost_skip_hash(ghost: Option<&AutomationGhost>) -> u64 {
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn prepare(
     renderer: &mut InstanceRenderer,
+    layer_base: usize,
+    width: u32,
+    height: u32,
+    view: &AutomationPanelView,
+    lanes: &[&AutomationLane],
+    midi: Option<&dyn NoteSource>,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    track_colors: &[[f32; 4]],
+    min_border_width: f32,
+    velocity_marker_radius: f32,
+    show_anchors: bool,
+    anchor_scale: f32,
+    max_val: f32,
+    ghost: Option<AutomationGhost>,
+    revision: u64,
+    anchor_selection: AnchorSelection<'_>,
+    selection: Option<&yinhe_core::Selection>,
+    exclude_table: &[[u32; 2]],
+    exclude_mask: u32,
+) -> bool {
+    let mut stats = AutomationPrepStats::default();
+    prepare_with_stats(
+        renderer,
+        layer_base,
+        width,
+        height,
+        view,
+        lanes,
+        midi,
+        track_visible,
+        track_selected,
+        track_colors,
+        min_border_width,
+        velocity_marker_radius,
+        show_anchors,
+        anchor_scale,
+        max_val,
+        ghost,
+        revision,
+        anchor_selection,
+        selection,
+        exclude_table,
+        exclude_mask,
+        &mut stats,
+    )
+}
+
+/// 与 [`prepare`] 相同，并输出本次准备的观测数据。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn prepare_with_stats(
+    renderer: &mut InstanceRenderer,
     // 数据层起始下标；桌面面板用 0，Flutter AM 叠加层用 1（0 留给背景）。
     layer_base: usize,
     width: u32,
@@ -114,7 +195,12 @@ pub fn prepare(
     selection: Option<&yinhe_core::Selection>,
     exclude_table: &[[u32; 2]],
     exclude_mask: u32,
+    stats: &mut AutomationPrepStats,
 ) -> bool {
+    *stats = AutomationPrepStats {
+        lanes: lanes.len(),
+        ..AutomationPrepStats::default()
+    };
     let w = width as f32;
     let h = height as f32;
     let (tick_origin, scroll_x) =
@@ -352,7 +438,10 @@ pub fn prepare(
     } else {
         // Data lines + anchors via curve pipeline (CurveInstance)
         // Tempo 与 CC/PB/RPN 共用此路径；max_val 由调用方传入。
-        renderer.upload_curve_layer(layer_base, bars_key, |out| {
+        let curve_start = Instant::now();
+        let mut curve_build_ms = 0.0f64;
+        let rebuilt = renderer.upload_curve_layer(layer_base, bars_key, |out| {
+            let build_start = Instant::now();
             // 选中轨道置顶：lane 绘制顺序 = (未选中在前, 选中在后, 组内轨道号大的在前)。
             let mut ordered: Vec<&AutomationLane> = lanes.to_vec();
             ordered.sort_unstable_by(|a, b| {
@@ -360,6 +449,17 @@ pub fn prepare(
                 let sb = track_selected.contains(&b.track);
                 sa.cmp(&sb).then(b.track.cmp(&a.track))
             });
+            let (vis_lo, vis_hi) = view.base.visible_tick_range(w);
+            let pad_start = vis_lo.max(0.0) as u32;
+            let pad_end = vis_hi.max(0.0) as u32;
+            stats.events = ordered
+                .iter()
+                .filter(|lane| {
+                    !ghost_base_lane
+                        .is_some_and(|g| g.track == lane.track && g.target == lane.target)
+                })
+                .map(|lane| lane.events_in_range(pad_start, pad_end).len())
+                .sum();
             data_lines::build_data_lines(
                 out,
                 w,
@@ -376,8 +476,26 @@ pub fn prepare(
                 data_lines::LINE_ALPHA,
                 &theme,
             );
-        })
+            curve_build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
+        });
+        if rebuilt {
+            stats.layers_rebuilt += 1;
+            stats.build_ms += curve_build_ms;
+            stats.upload_ms +=
+                (curve_start.elapsed().as_secs_f64() * 1000.0 - curve_build_ms).max(0.0);
+            if let Some(up) = renderer.curve_layer_upload_stats(layer_base) {
+                stats.upload_bytes += up.prepared_bytes;
+                stats.upload_write_bytes += up.write_bytes;
+            }
+        }
+        rebuilt
     };
+    if is_velocity {
+        stats.layers_rebuilt += usize::from(layer0_rebuilt);
+        stats.instances = renderer.velocity_markers().len();
+    } else {
+        stats.instances = renderer.curve_layer_instance_count(layer_base);
+    }
 
     // Velocity 模式 Layer 1 = 选中 marker 置顶层：基础层跳过选中项，由本层
     // 从原始音符重新构建选中集合（LOD 摘要遗漏的选中音符也能显示）。
@@ -707,6 +825,40 @@ pub fn prepare_arr_automation(
     ghost: Option<(AutomationGhost, f32, f32, f32)>,
     cache_key: u64,
 ) {
+    let mut stats = AutomationPrepStats::default();
+    prepare_arr_automation_with_stats(
+        renderer,
+        width,
+        height,
+        base,
+        lanes,
+        track_visible,
+        track_colors,
+        show_anchors,
+        anchor_scale,
+        ghost,
+        cache_key,
+        &mut stats,
+    );
+}
+
+/// 与 [`prepare_arr_automation`] 相同，并输出本次准备的观测数据。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn prepare_arr_automation_with_stats(
+    renderer: &mut InstanceRenderer,
+    width: f32,
+    height: f32,
+    base: &TimelineViewBase,
+    lanes: &[ArrAutomationLane],
+    track_visible: &[bool],
+    track_colors: &[[f32; 4]],
+    show_anchors: bool,
+    anchor_scale: f32,
+    ghost: Option<(AutomationGhost, f32, f32, f32)>,
+    cache_key: u64,
+    stats: &mut AutomationPrepStats,
+) {
+    *stats = AutomationPrepStats::default();
     // ghost_lane_hash：拖拽 ghost 不经 Document 编辑、revision 不 bump，
     // 需单独混入被覆盖 lane 的身份以触发数据层重建（逻辑同 prepare）。
     let ghost_lane_hash = ghost_skip_hash(ghost.as_ref().map(|(g, ..)| g));
@@ -757,11 +909,31 @@ pub fn prepare_arr_automation(
     });
 
     let theme = renderer.theme();
+    let (vis_lo, vis_hi) = base.visible_tick_range(width);
+    let pad_start = vis_lo.max(0.0) as u32;
+    let pad_end = vis_hi.max(0.0) as u32;
+    stats.lanes = expanded.len();
+    stats.overlay_lanes = folded.len();
 
     // Layer 2: 展开 lane 数据层——每条可见 lane 构造一个临时 panel view，
     // y_offset 把曲线平移到所属子行顶部（upload_curve_layer 内部已
     // ensure_layer(2, Curve)，无需显式调用）。
-    renderer.upload_curve_layer(2, expanded_key, |out| {
+    let data_start = Instant::now();
+    let mut data_build_ms = 0.0f64;
+    let data_rebuilt = renderer.upload_curve_layer(2, expanded_key, |out| {
+        let build_start = Instant::now();
+        stats.events = expanded
+            .iter()
+            .filter(|l| {
+                track_visible
+                    .get(l.lane.track as usize)
+                    .copied()
+                    .unwrap_or(true)
+                    && !skip_lane
+                        .is_some_and(|sl| sl.track == l.lane.track && sl.target == l.lane.target)
+            })
+            .map(|l| l.lane.events_in_range(pad_start, pad_end).len())
+            .sum();
         for l in &expanded {
             build_lane_data(
                 out,
@@ -777,12 +949,36 @@ pub fn prepare_arr_automation(
                 &theme,
             );
         }
+        data_build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
     });
+    if data_rebuilt {
+        stats.layers_rebuilt += 1;
+        stats.build_ms += data_build_ms;
+        stats.upload_ms += (data_start.elapsed().as_secs_f64() * 1000.0 - data_build_ms).max(0.0);
+        if let Some(up) = renderer.curve_layer_upload_stats(2) {
+            stats.upload_bytes += up.prepared_bytes;
+            stats.upload_write_bytes += up.write_bytes;
+        }
+    }
+    stats.instances = renderer.curve_layer_instance_count(2);
 
     // Layer 4: 折叠预览叠加层——收起音轨的全部 lane 以全行高、无锚点、整层
     // 固定不透明度叠加（预乘 alpha + Max 混合，重叠不加深）。画在本层之上、
     // 音符层之下。
-    renderer.upload_curve_overlay_layer(4, folded_key, |out| {
+    let overlay_start = Instant::now();
+    let mut overlay_build_ms = 0.0f64;
+    let overlay_rebuilt = renderer.upload_curve_overlay_layer(4, folded_key, |out| {
+        let build_start = Instant::now();
+        stats.overlay_events = folded
+            .iter()
+            .filter(|l| {
+                track_visible
+                    .get(l.lane.track as usize)
+                    .copied()
+                    .unwrap_or(true)
+            })
+            .map(|l| l.lane.events_in_range(pad_start, pad_end).len())
+            .sum();
         for l in &folded {
             build_lane_data(
                 out,
@@ -798,7 +994,19 @@ pub fn prepare_arr_automation(
                 &theme,
             );
         }
+        overlay_build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
     });
+    if overlay_rebuilt {
+        stats.layers_rebuilt += 1;
+        stats.build_ms += overlay_build_ms;
+        stats.upload_ms +=
+            (overlay_start.elapsed().as_secs_f64() * 1000.0 - overlay_build_ms).max(0.0);
+        if let Some(up) = renderer.curve_layer_upload_stats(4) {
+            stats.upload_bytes += up.prepared_bytes;
+            stats.upload_write_bytes += up.write_bytes;
+        }
+    }
+    stats.overlay_instances = renderer.curve_layer_instance_count(4);
 
     // Layer 3: ghost（拖拽预览无缓存；无 ghost 时用稳定键跳过空上传）。
     let ghost_key = if ghost.is_some() { 0 } else { EMPTY_GHOST_KEY };
@@ -831,6 +1039,7 @@ pub fn prepare_arr_automation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yinhe_types::{AutomationEvent, SegmentShape};
 
     /// 回归：切换主题后 Conductor 曲线颜色变化必须使 layer cache 失效
     /// （track_colors 烘焙在 CurveInstance 里，bars_key 必须包含 tc_hash）
@@ -990,5 +1199,178 @@ mod tests {
         );
         let moved = lane_set_hash(std::slice::from_ref(&make(0.0)));
         assert_ne!(expanded, moved, "lane 行位置（y_top）变化必须使 hash 变化");
+    }
+
+    fn dense_lane(track: u16, count: usize, step: u32) -> AutomationLane {
+        AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track,
+            events: (0..count)
+                .map(|i| AutomationEvent {
+                    id: i as u32 + 1,
+                    tick: i as u32 * step,
+                    value: ((i * 37) % 101) as f32 / 100.0,
+                    shape: SegmentShape::Step,
+                })
+                .collect(),
+        }
+    }
+
+    fn bench_line(name: &str, frames: usize, stats: &[AutomationPrepStats], total_ms: &[f64]) {
+        let mut total = total_ms.to_vec();
+        total.sort_by(|a, b| a.total_cmp(b));
+        let pct = |p: f64| total[((total.len() - 1) as f64 * p).round() as usize];
+        let rebuilt = stats.iter().filter(|s| s.layers_rebuilt > 0).count();
+        let last = stats.last().copied().unwrap_or_default();
+        let build_avg = stats.iter().map(|s| s.build_ms).sum::<f64>() / frames as f64;
+        let upload_avg = stats.iter().map(|s| s.upload_ms).sum::<f64>() / frames as f64;
+        let write_bytes: u64 = stats.iter().map(|s| s.upload_write_bytes).sum();
+        println!(
+            "[am_bench][{name}] frames={frames} rebuilds={rebuilt} total_ms[p50={:.2} p95={:.2} max={:.2}] build_avg={:.2} upload_avg={:.2} | lanes={} events={} instances={} overlay_lanes={} overlay_events={} overlay_instances={} write_bytes={}",
+            pct(0.5),
+            pct(0.95),
+            total.last().copied().unwrap_or(0.0),
+            build_avg,
+            upload_avg,
+            last.lanes,
+            last.events,
+            last.instances,
+            last.overlay_lanes,
+            last.overlay_events,
+            last.overlay_instances,
+            write_bytes,
+        );
+    }
+
+    /// AM-0 合成密集 CC 基线：每帧平移都会重建当前 PR/AR 曲线层。
+    /// 运行：`cargo test --release -p yinhe-wgpu automation_prepare_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "需要真实/headless GPU（release 运行）"]
+    fn automation_prepare_bench() {
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            eprintln!("[am_bench] no wgpu adapter; skipped");
+            return;
+        };
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let frames = 120usize;
+
+        // PR AM 面板：8 条 lane × 40k 事件，平移 120 帧。
+        let pr_lanes: Vec<AutomationLane> = (0..8).map(|t| dense_lane(t, 40_000, 40)).collect();
+        let pr_refs: Vec<&AutomationLane> = pr_lanes.iter().collect();
+        let colors: Vec<[f32; 4]> = (0..8)
+            .map(|i| [0.2 + i as f32 * 0.08, 0.4, 0.8, 1.0])
+            .collect();
+        let visible = vec![true; 8];
+        let selected = std::collections::HashSet::new();
+        let mut view = AutomationPanelView {
+            base: TimelineViewBase {
+                pixels_per_tick: 0.05,
+                scroll_x: 30_000.0,
+                scroll_y: 0.0,
+                left_panel_width: 60.0,
+                dirty: false,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            panel_height: 200.0,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            show_velocity: false,
+            dirty: false,
+            value_zoom: 1.0,
+            value_scroll: 0.0,
+            y_offset: 0.0,
+            anchor_sel_rects: Vec::new(),
+            anchor_members: None,
+            materialized_anchor_rects: 0,
+        };
+        let mut stats = Vec::with_capacity(frames);
+        let mut total_ms = Vec::with_capacity(frames);
+        for f in 0..frames {
+            view.base.scroll_x = 30_000.0 + f as f64 * 24.0;
+            let mut s = AutomationPrepStats::default();
+            let t = Instant::now();
+            prepare_with_stats(
+                &mut renderer,
+                0,
+                1280,
+                200,
+                &view,
+                &pr_refs,
+                None,
+                &visible,
+                &selected,
+                &colors,
+                1.0,
+                3.0,
+                true,
+                0.5,
+                1.0,
+                None,
+                1,
+                AnchorSelection::None,
+                None,
+                &[],
+                0,
+                &mut s,
+            );
+            total_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            stats.push(s);
+        }
+        bench_line("pr_am_pan", frames, &stats, &total_ms);
+
+        // AR 折叠预览：32 条 lane × 40k 事件（全部折叠竖线），平移 120 帧。
+        let ar_lanes: Vec<AutomationLane> = (0..32).map(|t| dense_lane(t, 40_000, 40)).collect();
+        let colors32: Vec<[f32; 4]> = (0..32)
+            .map(|i| [0.2 + (i % 8) as f32 * 0.08, 0.4, 0.8, 1.0])
+            .collect();
+        let visible32 = vec![true; 32];
+        let mut base = view.base.clone();
+        base.pixels_per_tick = 0.05;
+        base.left_panel_width = 200.0;
+        let mut stats = Vec::with_capacity(frames);
+        let mut total_ms = Vec::with_capacity(frames);
+        for f in 0..frames {
+            base.scroll_x = 30_000.0 + f as f64 * 24.0;
+            let lanes: Vec<ArrAutomationLane<'_>> = ar_lanes
+                .iter()
+                .enumerate()
+                .map(|(i, lane)| ArrAutomationLane {
+                    lane,
+                    y_top: i as f32 * 40.0,
+                    height: 40.0,
+                    max_val: 1.0,
+                    selection: AnchorSelection::None,
+                    skip_ticks: &[],
+                    show_anchors: false,
+                    translucent: true,
+                })
+                .collect();
+            let mut s = AutomationPrepStats::default();
+            let t = Instant::now();
+            prepare_arr_automation_with_stats(
+                &mut renderer,
+                1280.0,
+                400.0,
+                &base,
+                &lanes,
+                &visible32,
+                &colors32,
+                false,
+                0.5,
+                None,
+                f as u64 + 1,
+                &mut s,
+            );
+            total_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            stats.push(s);
+        }
+        bench_line("ar_am_folded_pan", frames, &stats, &total_ms);
     }
 }

@@ -3,7 +3,7 @@ use crate::render_context::RenderContext;
 use eframe::egui;
 use rust_i18n::t;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
-use yinhe_wgpu::{AutomationGhost, InstanceRenderer, prepare_automation};
+use yinhe_wgpu::{AutomationGhost, InstanceRenderer, prepare_automation_with_stats};
 
 use super::value::format_display_value;
 
@@ -51,7 +51,9 @@ pub(crate) fn render_panel_content(
             .copied()
             .collect()
     };
-    let gpu_dirty = prepare_automation(
+    let mut am_stats = yinhe_wgpu::AutomationPrepStats::default();
+    let am_prep_started = std::time::Instant::now();
+    let gpu_dirty = prepare_automation_with_stats(
         renderer,
         0,
         gw,
@@ -74,7 +76,24 @@ pub(crate) fn render_panel_content(
         selection,
         exclude_table,
         exclude_mask,
+        &mut am_stats,
     );
+    #[cfg(feature = "tracy")]
+    {
+        tracy_client::plot!(
+            "AM PR prep ms",
+            am_prep_started.elapsed().as_secs_f64() * 1000.0
+        );
+        tracy_client::plot!("AM PR build ms", am_stats.build_ms);
+        tracy_client::plot!("AM PR upload ms", am_stats.upload_ms);
+        tracy_client::plot!("AM PR lanes", am_stats.lanes as f64);
+        tracy_client::plot!("AM PR visible events", am_stats.events as f64);
+        tracy_client::plot!("AM PR instances", am_stats.instances as f64);
+        tracy_client::plot!("AM PR layers rebuilt", am_stats.layers_rebuilt as f64);
+        tracy_client::plot!("AM PR upload bytes", am_stats.upload_bytes as f64);
+    }
+    #[cfg(not(feature = "tracy"))]
+    let _ = (&am_stats, am_prep_started);
     let content_changed = panel.dirty || gpu_dirty;
     panel.dirty = false;
     let painter = ui.painter();

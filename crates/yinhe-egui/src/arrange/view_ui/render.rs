@@ -606,7 +606,7 @@ pub(crate) fn prepare_automation(
     offsets_hash: u64,
     revision: u64,
     active_tool: crate::widgets::tools_panel::Tool,
-) {
+) -> yinhe_wgpu::AutomationPrepStats {
     use crate::widgets::tools_panel::Tool;
     let show_anchors = matches!(
         active_tool,
@@ -646,7 +646,8 @@ pub(crate) fn prepare_automation(
     // 折叠预览（调用方收集：轨道 AR 按轨、通道 AR 按通道）。
     am_render.extend(folded.iter().copied());
     let am_key = layer_cache_key(&[vh, wh, tv_hash, offsets_hash, show_anchors as u64, revision]);
-    yinhe_wgpu::prepare_arr_automation(
+    let mut stats = yinhe_wgpu::AutomationPrepStats::default();
+    yinhe_wgpu::prepare_arr_automation_with_stats(
         renderer,
         w,
         h,
@@ -658,7 +659,9 @@ pub(crate) fn prepare_automation(
         yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
         am_ghost,
         am_key,
+        &mut stats,
     );
+    stats
 }
 
 #[cfg(test)]

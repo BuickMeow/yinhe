@@ -336,11 +336,11 @@ pub fn show(
     };
     let folded_ms = folded_start.elapsed().as_secs_f64() * 1000.0;
     let had_am_ghost = am_ghost.is_some();
-    let automation_ms = {
+    let (automation_ms, am_stats) = {
         #[cfg(feature = "tracy")]
         let _span = tracy_client::span!("AR::AutomationPrep");
         let automation_start = std::time::Instant::now();
-        render::prepare_automation(
+        let stats = render::prepare_automation(
             renderer,
             view,
             &data,
@@ -357,7 +357,7 @@ pub fn show(
             cfg.revision,
             *cfg.active_tool,
         );
-        automation_start.elapsed().as_secs_f64() * 1000.0
+        (automation_start.elapsed().as_secs_f64() * 1000.0, stats)
     };
     render::draw_track_lanes(
         &painter,
@@ -419,7 +419,20 @@ pub fn show(
         tracy_client::plot!("AR folded ms", folded_ms);
         tracy_client::plot!("AR automation ms", automation_ms);
         tracy_client::plot!("AR prep sum ms", note_sync_ms + folded_ms + automation_ms);
+        tracy_client::plot!("AM AR prep ms", automation_ms);
+        tracy_client::plot!("AM AR build ms", am_stats.build_ms);
+        tracy_client::plot!("AM AR upload ms", am_stats.upload_ms);
+        tracy_client::plot!("AM AR lanes", am_stats.lanes as f64);
+        tracy_client::plot!("AM AR visible events", am_stats.events as f64);
+        tracy_client::plot!("AM AR instances", am_stats.instances as f64);
+        tracy_client::plot!("AM AR overlay lanes", am_stats.overlay_lanes as f64);
+        tracy_client::plot!("AM AR overlay events", am_stats.overlay_events as f64);
+        tracy_client::plot!("AM AR overlay instances", am_stats.overlay_instances as f64);
+        tracy_client::plot!("AM AR layers rebuilt", am_stats.layers_rebuilt as f64);
+        tracy_client::plot!("AM AR upload bytes", am_stats.upload_bytes as f64);
     }
+    #[cfg(not(feature = "tracy"))]
+    let _ = &am_stats;
     let transient = !ghost_notes.is_empty() || !hidden_notes.is_empty() || had_am_ghost;
     let prep = super::scheduler::ArrPrepSample {
         note_total_ms: note_sync_ms,
