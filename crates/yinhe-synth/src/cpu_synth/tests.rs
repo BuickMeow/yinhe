@@ -445,6 +445,135 @@ fn lfo_grid_output_is_independent_of_block_size() {
     assert_eq!(r64, r256);
 }
 
+/// SF2 Mod/Vib LFO 接音高 + 块内起音 + 弯音换速：输出必须与块长无关。
+///
+/// 回归：SF2 分支曾在每个事件分段/块边界重复 `refresh_lfo` 并误用段首坐标，
+/// 导致同一事件序列按 64/128/256/1024 块长渲染与 512 参考波形分叉。
+#[test]
+fn sf2_lfo_output_is_independent_of_block_size() {
+    use crate::sf_parser::sf2_runtime::Sf2Runtime;
+    let sr = 48_000u32;
+    let sample: Vec<f32> = (0..2_048)
+        .map(|i| (2.0 * std::f32::consts::PI * 40.0 * i as f32 / 2_048.0).sin() * 0.35)
+        .collect();
+    let sf2 = Arc::new(Sf2Runtime {
+        mods: Box::new([]),
+        key_fixed: -1,
+        vel_fixed: -1,
+        mod_env: [0.0, 0.01, 0.0, 0.01, 1.0, 0.01],
+        mod_env_tc: [0.0; 6],
+        mod_env_key_hold: 0.0,
+        mod_env_key_decay: 0.0,
+        mod_env_has_mod: false,
+        lfo_has_mod: false,
+        mod_lfo_delay: 0.001,
+        mod_lfo_freq: 8.176,
+        mod_lfo_delay_tc: -12_000.0,
+        mod_lfo_freq_tc: 0.0,
+        vib_lfo_delay: 0.001,
+        vib_lfo_freq: 8.176,
+        vib_lfo_delay_tc: -12_000.0,
+        vib_lfo_freq_tc: 0.0,
+        mod_lfo_to_pitch: 600.0,
+        vib_lfo_to_pitch: 300.0,
+        mod_env_to_pitch: 0.0,
+        mod_lfo_to_filter: 0.0,
+        mod_env_to_filter: 0.0,
+        mod_lfo_to_volume: 0.0,
+        chorus_send: 0.0,
+        reverb_send: 0.0,
+        cc_mask: 0,
+        uses_key_pressure: false,
+        uses_channel_pressure: false,
+        uses_pitch_wheel: false,
+    });
+    let events = vec![
+        SynthEvent::NoteOn {
+            track: 0,
+            sample: 0,
+            channel: 0,
+            key: 60,
+            velocity: 100,
+            end_sample: 48_000,
+        },
+        SynthEvent::Control {
+            sample: 64,
+            channel: 0,
+            event: ControlEvent::PitchBend(0.6),
+        },
+        SynthEvent::NoteOn {
+            track: 0,
+            sample: 137,
+            channel: 0,
+            key: 67,
+            velocity: 90,
+            end_sample: 48_000,
+        },
+        SynthEvent::Control {
+            sample: 300,
+            channel: 0,
+            event: ControlEvent::PitchBend(-0.5),
+        },
+        SynthEvent::Control {
+            sample: 700,
+            channel: 0,
+            event: ControlEvent::PitchBend(0.0),
+        },
+    ];
+    let render = |block: usize| -> (Vec<f32>, Vec<f32>) {
+        let mut synth = CpuSynth::new(sr);
+        synth.set_interpolation(1);
+        let mut map = vec![Vec::new(); 128];
+        let key_info = || crate::sf_parser::KeyInfo {
+            sample_data: Arc::from(sample.clone()),
+            interp: 1,
+            loop_mode: crate::sf_parser::LoopMode::LoopContinuous,
+            loop_start: 0,
+            loop_end: 2_047,
+            ampeg_attack: 0.001,
+            ampeg_decay: 0.001,
+            ampeg_sustain: 1.0,
+            ampeg_release: 0.01,
+            lovel: 0,
+            hivel: 127,
+            sf2: Some(Arc::clone(&sf2)),
+            ..Default::default()
+        };
+        for key in [60u8, 67] {
+            map[key as usize] = vec![key_info()];
+        }
+        synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded(0, 0, map)]);
+        synth.load_events(events.clone());
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut done = 0usize;
+        while done < 8_192 {
+            let n = block.min(8_192 - done);
+            let mut bufs = buffers(n);
+            synth.render_range(&mut bufs, 0, n);
+            left.extend_from_slice(&bufs[0].left);
+            right.extend_from_slice(&bufs[0].right);
+            done += n;
+        }
+        (left, right)
+    };
+    let (ref_l, ref_r) = render(512);
+    assert!(ref_l.iter().chain(&ref_r).all(|v| v.is_finite()));
+    let peak = ref_l
+        .iter()
+        .chain(&ref_r)
+        .fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(
+        peak > 1e-3 && peak < 4.0,
+        "SF2 LFO/换速应输出有界音频，peak={peak}"
+    );
+    for block in [64usize, 128, 256, 1024] {
+        let (l, r) = render(block);
+        assert_eq!(l, ref_l, "SF2 LFO 输出不得随块长 {block} 改变");
+        assert_eq!(r, ref_r, "SF2 LFO 右声道不得随块长 {block} 改变");
+    }
+}
+
 /// 单层同帧 NoteOn 在创建前预测每键淘汰：与关闭预测的参考路径逐样本/状态一致。
 #[test]
 fn early_key_reject_matches_reference_state_and_audio() {

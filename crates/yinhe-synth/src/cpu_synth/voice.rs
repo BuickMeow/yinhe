@@ -190,10 +190,12 @@ pub(super) struct CpuVoice {
     /// **必须以"已渲染帧数"为唯一时间基准**：块长、分段边界、CPU/GPU 后端
     /// 都不影响结果，离线导出与实时回放逐样本一致。
     lfo_frames: u32,
-    /// 已应用到 `lfo_gain` 的 SFZ LFO 网格单元号（`lfo_frames / LFO_GRID`）。
+    /// 已应用到 `lfo_gain`/LFO 调制的网格单元号（`lfo_frames / LFO_GRID`）。
     /// `u32::MAX` = 尚未计算。同一网格单元跨事件分段/块边界复用缓存值，
     /// 既避免每小段重复 sin/powf，也保证网格值按单元起点求值。
     lfo_cell: u32,
+    /// 上次推进 SF2 ModEnv 时的 `lfo_frames`（网格/分段边界推进的增量基准）。
+    lfo_refreshed_frames: u32,
     /// 本网格的振幅 LFO 增益（线性；无 LFO 时 1.0）。
     lfo_gain: f32,
     /// 弯音/调音倍率（`set_speed` 写入；与 LFO 倍率相乘得到最终 speed）。
@@ -398,6 +400,7 @@ impl CpuVoice {
             lfo_phase0: 0.0,
             lfo_frames: 0,
             lfo_cell: u32::MAX,
+            lfo_refreshed_frames: 0,
             lfo_gain: 1.0,
             pitch_mult: ch.pitch_multiplier(),
             lfo_pitch_mult: 1.0,
@@ -572,6 +575,9 @@ impl CpuVoice {
             self.lfo_pitch_mult = 1.0;
             self.lfo_gain = 1.0;
             self.lfo_filter_cents = 0.0;
+            // 重新打开 LFO 时，下一个网格/事件边界必须重算一次。
+            self.lfo_cell = u32::MAX;
+            self.lfo_refreshed_frames = self.lfo_frames;
         }
         if filter_changed || (lfo_off && had_filter_lfo) {
             self.update_sf2_filter(sample_rate);

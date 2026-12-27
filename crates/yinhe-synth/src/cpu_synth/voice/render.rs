@@ -100,18 +100,26 @@ impl CpuVoice {
         }
         // LFO/ModEnv 在整段内是否启用（网格子段在下面切）。
         let lfo_on = self.has_lfo();
-        // SFZ 振幅 LFO 按网格单元缓存：同一单元的多个事件分段/块边界不再重复
-        // 计算 sin/powf（密集切段时每个 voice 每段重算会主导耗时）。
-        let sfz_lfo_cached = lfo_on && self.sf2.is_none();
+        let is_sf2 = self.sf2.is_some();
         while done < frames {
             // SFZ/SF2 LFO：网格（每 `LFO_GRID` 帧）锚定在 voice 起音，子段在
             // 网格边界处切开，因此增益/音高只与"已渲染帧数"有关，与块长无关。
+            // 同一网格单元只重算一次：事件分段/块边界落在单元中点时不重复
+            // refresh（否则 SF2 音高 LFO/ModEnv 会随块长改变相位）。
             let (mut sub, constant) = self.env_slice(frames - done);
             if lfo_on {
                 let cell = self.lfo_frames / LFO_GRID;
-                if sfz_lfo_cached && self.lfo_cell != cell {
-                    // 新网格单元：只在单元起点重算一次（跨块/跨分段复用缓存）。
-                    self.refresh_sfz_lfo_cell(cell);
+                if self.lfo_cell != cell {
+                    if is_sf2 {
+                        let delta = self.lfo_frames.saturating_sub(self.lfo_refreshed_frames);
+                        self.refresh_lfo(delta);
+                        self.lfo_refreshed_frames = self.lfo_frames;
+                        if self.sf2_filter_modulated() {
+                            self.update_sf2_filter(self.sample_rate);
+                        }
+                    } else {
+                        self.refresh_sfz_lfo_cell(cell);
+                    }
                     self.lfo_cell = cell;
                     self.set_speed(self.pitch_mult, (fi_start + done) as u32, block_start_abs);
                 }
@@ -137,14 +145,6 @@ impl CpuVoice {
             if kill_at != usize::MAX && kill_at <= done + sub {
                 sub = kill_at.saturating_sub(done).max(1);
                 do_kill = true;
-            }
-            if lfo_on && !sfz_lfo_cached {
-                // 网格起点重算 LFO/ModEnv：增益、音高（set_speed）与滤波偏移。
-                self.refresh_lfo(sub as u32);
-                self.set_speed(self.pitch_mult, (fi_start + done) as u32, sample_start);
-                if self.sf2_filter_modulated() {
-                    self.update_sf2_filter(self.sample_rate);
-                }
             }
             let time0 = self.sample_time_at_abs(sample_start);
             self.render_sub(out, done, sub, fi_start, time0, constant, profile_mode);
@@ -172,9 +172,10 @@ impl CpuVoice {
         }
         // SF2 的 LFO delay/ModEnv 以 note-on 为起点：即使当前没有可听效果，
         // 也要推进时间轴，之后 CC1 打开颤音时相位/包络才是正确的。
-        if !lfo_on && self.sf2.is_some() {
+        if !lfo_on && is_sf2 {
             self.lfo_frames += rendered_frames as u32;
             self.advance_mod_env(rendered_frames as u32);
+            self.lfo_refreshed_frames = self.lfo_frames;
         }
         // dup 步骤已按帧消费完毕；逻辑值恢复为事件派发后的最终 dup。
         dup_steps.clear();
