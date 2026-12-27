@@ -7,7 +7,7 @@
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use xsynth_soundfonts::FilterType;
+use crate::sf_parser::FilterType;
 
 /// 采样触发时机（SFZ `trigger`）。
 ///

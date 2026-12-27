@@ -1,8 +1,8 @@
 //! SoundFont 解析器 — 统一支持 SFZ 和 SF2 格式。
 //!
-//! SFZ 委托 xsynth-soundfonts；SF2 由 `sf2_raw`/`sf2` 完整解析。按
+//! SFZ 与 SF2 均由本 crate 自研解析器解析。按
 //! (key, velocity 区间) 展开为**最终合成参数快照**，
-//! 公式与 xsynth `SampleSoundfont` 的 spawner 构建逻辑完全对齐
+//! 公式与原参考语义保持对齐
 //! （音量曲线、声像、滤波器、包络、vel2release 修正全部在 build 时算好）。
 //! `note_on` 时零公式计算，直接消费快照字段。
 //!
@@ -13,9 +13,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use xsynth_soundfonts::FilterType;
+/// 滤波器类型（渲染器编码见 [`filter_type_code`]，默认二阶低通）。
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum FilterType {
+    /// 一阶低通。
+    LowPassPole,
+    /// 二阶低通（默认）。
+    #[default]
+    LowPass,
+    /// 二阶高通。
+    HighPass,
+    /// 二阶带通。
+    BandPass,
+}
 
-/// 与 xsynth 一致的 Butterworth Q（低通基准）。
+/// 与 Butterworth 一致的 Q（低通基准）。
 const Q_BUTTERWORTH: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 pub mod extra;
@@ -760,19 +772,54 @@ fn same_layer_params(a: &KeyInfo, b: &KeyInfo) -> bool {
 
 // ── 工具函数 ──
 
+fn resample_params() -> rubato::SincInterpolationParameters {
+    rubato::SincInterpolationParameters {
+        sinc_len: 32,
+        f_cutoff: 0.95,
+        interpolation: rubato::SincInterpolationType::Linear,
+        oversampling_factor: 128,
+        window: rubato::WindowFunction::BlackmanHarris2,
+    }
+}
+
+/// 单声道重采样到目标采样率（整段一个 chunk，参数与既有实现一致）。
+fn resample_mono(samples: Vec<f32>, src_sr: u32, dst_sr: u32) -> Result<Arc<[f32]>, String> {
+    use rubato::{Resampler, SincFixedIn};
+    let len = samples.len();
+    if len == 0 {
+        return Ok(Arc::from([]));
+    }
+    let mut resampler = SincFixedIn::<f32>::new(
+        dst_sr as f64 / src_sr as f64,
+        2.0,
+        resample_params(),
+        len,
+        1,
+    )
+    .map_err(|e| format!("resampler init failed: {e}"))?;
+    let processed = resampler
+        .process(&[samples], None)
+        .map_err(|e| format!("resample failed: {e}"))?;
+    let channel = processed
+        .into_iter()
+        .next()
+        .ok_or_else(|| "resampler returned no channels".to_string())?;
+    Ok(channel.into())
+}
+
 /// 对交错立体声数据重采样：先按声道解交错，逐声道重采样后再交错。
-fn resample_interleaved(raw: Vec<f32>, src_sr: u32, dst_sr: u32) -> Arc<[f32]> {
+fn resample_interleaved(raw: Vec<f32>, src_sr: u32, dst_sr: u32) -> Result<Arc<[f32]>, String> {
     let left: Vec<f32> = raw.iter().step_by(2).copied().collect();
     let right: Vec<f32> = raw.iter().skip(1).step_by(2).copied().collect();
-    let left = xsynth_soundfonts::resample::resample_vec(left, src_sr as f32, dst_sr as f32);
-    let right = xsynth_soundfonts::resample::resample_vec(right, src_sr as f32, dst_sr as f32);
+    let left = resample_mono(left, src_sr, dst_sr)?;
+    let right = resample_mono(right, src_sr, dst_sr)?;
     let len = left.len().min(right.len());
     let mut out = Vec::with_capacity(len * 2);
     for i in 0..len {
         out.push(left[i]);
         out.push(right[i]);
     }
-    Arc::from(out)
+    Ok(Arc::from(out))
 }
 
 /// Load a WAV file as f32 samples.
@@ -861,11 +908,20 @@ mod tests {
         // 与单声道重采样参考逐样本一致（交错路径的输出会明显不同）
         let (raw, _, is_stereo) = load_wav_as_f32(&wav_path).expect("load wav");
         assert!(!is_stereo);
-        let expected = xsynth_soundfonts::resample::resample_vec(raw, src_sr as f32, dst_sr as f32);
+        let expected = resample_mono(raw, src_sr, dst_sr).expect("reference resample");
         assert_eq!(info.sample_data.len(), expected.len());
         for (i, (a, b)) in info.sample_data.iter().zip(expected.iter()).enumerate() {
             assert!((a - b).abs() < 1e-6, "sample {i}: {a} vs {b}");
         }
+    }
+
+    #[test]
+    fn filter_type_default_and_codes_are_stable() {
+        assert_eq!(FilterType::default(), FilterType::LowPass);
+        assert_eq!(filter_type_code(FilterType::LowPass), 0);
+        assert_eq!(filter_type_code(FilterType::HighPass), 1);
+        assert_eq!(filter_type_code(FilterType::BandPass), 2);
+        assert_eq!(filter_type_code(FilterType::LowPassPole), 3);
     }
 
     fn entry(bank: u16, preset: u8, key: u8, vol: f32) -> KeyMapEntry {

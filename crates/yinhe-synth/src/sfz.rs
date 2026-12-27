@@ -1,4 +1,4 @@
-//! 自有 SFZ 解析器：替换 `xsynth-soundfonts::sfz`。
+//! 自有 SFZ 解析器。
 //!
 //! 动机：xsynth 的 SFZ 解析只认 39 个 opcode，其余静默丢弃。而真实音色库
 //! （如 Starry Studio Grand）大量使用 `xfin_*`（分层 CC 门控）、`trigger=release`

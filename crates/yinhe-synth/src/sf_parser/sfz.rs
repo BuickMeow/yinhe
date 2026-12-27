@@ -1,6 +1,6 @@
 //! SFZ 解析：region 展开为 (key, vel) 快照（含加载期烘焙）。
 //!
-//! 解析走自有 `crate::sfz`（不是 xsynth）：只有它认得 `xfin_*` / `trigger` /
+//! 解析走自有 `crate::sfz`：只有它认得 `xfin_*` / `trigger` /
 //! `seq_*` / `pitch_random` / `amplfo_*` 这些决定「像不像真乐器」的 opcode。
 //! 每个 region 另外产出一条 `LayerExtra`（门控/轮次/释放触发/LFO），
 //! `KeyInfo` 只保留 `extra` 索引，避免 670 万条快照膨胀。
@@ -46,19 +46,23 @@ pub(super) fn build_key_map_from_sfz_with_progress(
                     continue;
                 };
                 let out = if src_sr == sample_rate {
-                    Arc::<[f32]>::from(raw)
+                    Ok(Arc::<[f32]>::from(raw))
                 } else if raw_stereo {
-                    // 重采样前必须分声道解交错：resample_vec 是单声道序列插值，
-                    // 直接对 LRLR 交错数据重采样会把左右声道混在一起（波形错乱）
+                    // 重采样前必须分声道解交错：单声道序列插值不能直接作用于 LRLR 数据
                     resample_interleaved(raw, src_sr, sample_rate)
                 } else {
-                    // 单声道：按单声道序列重采样（走交错路径会把样本按奇偶
-                    // 拆成两个"半速声道"，波形/音调全错）
-                    xsynth_soundfonts::resample::resample_vec(
-                        raw,
-                        src_sr as f32,
-                        sample_rate as f32,
-                    )
+                    // 单声道：按单声道序列重采样
+                    resample_mono(raw, src_sr, sample_rate)
+                };
+                let out = match out {
+                    Ok(out) => out,
+                    Err(err) => {
+                        eprintln!(
+                            "[yinhe-synth] Warning: failed to resample {:?}: {err}",
+                            region.sample_path
+                        );
+                        continue;
+                    }
                 };
                 wav_cache.insert(
                     region.sample_path.clone(),
