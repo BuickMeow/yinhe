@@ -147,6 +147,25 @@ impl eframe::App for App {
         [0.0, 0.0, 0.0, 0.0]
     }
 
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 窗口不可见（最小化/被完全遮挡）时 eframe 只跑 logic 不跑 ui：
+        // 清空帧率窗口，避免恢复可见时把隐藏时长算成一帧。
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.frame_rate.pause();
+        }
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, _output: &mut egui::FullOutput) {
+        // eframe 只对 ROOT viewport 调 output_hook，子窗口/多窗口不重复计数；
+        // 探针在 UI pass 结束、提交绘制前，以单调时钟统计主窗口连续呈现节奏。
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.frame_rate.pause();
+            return;
+        }
+        self.frame_rate
+            .record_frame(std::time::Instant::now(), ctx.requested_repaint_last_pass());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(feature = "tracy")]
         let _ui_frame_span = tracy_client::span!("UI::Frame");
@@ -750,19 +769,6 @@ impl eframe::App for App {
             self.active_tool = tool;
         }
 
-        // ── Live FPS (real, EMA-smoothed from egui frame delta) ──
-        let dt = ui.input(|i| i.stable_dt);
-        let inst_fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
-        // Reset EMA when frames were paused (e.g. UI was idle), otherwise a
-        // stale high value (like 140 fps from quick mouse movement) would
-        // take tens of frames to decay back to the real rate (~60 fps).
-        let stale = dt > 0.1 || self.fps <= 0.0;
-        self.fps = if stale {
-            inst_fps
-        } else {
-            self.fps * 0.9 + inst_fps * 0.1
-        };
-
         // ── System resource monitoring ──
         self.refresh_system_stats();
 
@@ -926,7 +932,7 @@ impl eframe::App for App {
             ui,
             self.sys_monitor.cpu_usage,
             mem_mb,
-            self.fps,
+            self.frame_rate.fps(),
             self.gpu.pr_lod_block(),
             &mut self.show_mem_breakdown,
         );

@@ -17,6 +17,7 @@ pub(crate) mod exit;
 pub(crate) mod export_state;
 pub(crate) mod floating;
 pub(crate) mod flp_export;
+mod frame_rate;
 mod freeze;
 pub(crate) mod hosts;
 pub(crate) mod input_target;
@@ -185,8 +186,8 @@ pub struct App {
 
     // ── System resource monitoring ──
     pub(crate) sys_monitor: SystemMonitor,
-    /// Live FPS (real, EMA-smoothed from egui frame delta).
-    pub(crate) fps: f32,
+    /// 主窗口连续呈现帧率（单调时钟窗口统计，见 `app::frame_rate`）。
+    pub(crate) frame_rate: frame_rate::FrameRateMeter,
 
     // ── Memory breakdown popup state ──
     pub(crate) show_mem_breakdown: bool,
@@ -425,7 +426,7 @@ impl App {
             last_conductor_color: crate::theme::conductor_color_f32(),
 
             sys_monitor: SystemMonitor::new(),
-            fps: 0.0,
+            frame_rate: frame_rate::FrameRateMeter::default(),
 
             show_mem_breakdown: false,
             show_about: false,
