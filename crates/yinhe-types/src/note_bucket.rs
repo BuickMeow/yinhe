@@ -514,8 +514,10 @@ impl NoteBucket {
         Some(note)
     }
 
-    /// 批量插入：新音符排序后按块切分，逐块双路归并（O(N + K)）。
-    /// 归并结果按 65536 切块；块间有序性由切分保证。
+    /// 批量插入：新音符排序后按块切分，逐块双路归并（O(K + 命中块)）。
+    ///
+    /// 未归入新音符的旧块原样保留原 `Arc`（共享快照时不复制音符数据）；
+    /// 只有真正并入新音符的块才复制并重新切块。块间有序性由切分保证。
     pub fn insert_batch_sorted(&mut self, mut new: Vec<Note>) {
         if new.is_empty() {
             return;
@@ -531,34 +533,46 @@ impl NoteBucket {
             return;
         }
         let old_chunks = std::mem::take(&mut self.chunks);
-        let mut result: Vec<Arc<Vec<Note>>> = Vec::with_capacity(old_chunks.len() + 1);
-        let mut starts = Vec::with_capacity(result.capacity());
-        let mut max_ends = Vec::with_capacity(result.capacity());
+        let old_starts = std::mem::take(&mut self.starts);
+        let old_max_ends = std::mem::take(&mut self.max_ends);
+        let mut result_chunks: Vec<Arc<Vec<Note>>> = Vec::with_capacity(old_chunks.len() + 1);
+        let mut starts: Vec<u32> = Vec::with_capacity(old_chunks.len() + 1);
+        let mut max_ends: Vec<u32> = Vec::with_capacity(old_chunks.len() + 1);
         let mut cursor = 0usize;
-        for chunk in old_chunks {
-            // 首元素落在本块区间（<= 本块尾）的新音符归入本块一起归并。
-            let end = chunk
-                .last()
-                .map(|last| {
-                    new[cursor..].partition_point(|n| n.start_tick <= last.start_tick) + cursor
-                })
-                .unwrap_or(cursor);
+        for (i, chunk) in old_chunks.into_iter().enumerate() {
+            let last_start = chunk.last().map(|n| n.start_tick);
+            let end = match last_start {
+                Some(last) => cursor + new[cursor..].partition_point(|n| n.start_tick <= last),
+                None => cursor,
+            };
+            if end == cursor {
+                // 未受影响块保持共享，不复制音符。
+                result_chunks.push(chunk);
+                starts.push(old_starts[i]);
+                max_ends.push(old_max_ends[i]);
+                continue;
+            }
             let merged = merge_runs(&chunk, &new[cursor..end]);
             cursor = end;
-            // 旧块在本轮结束时 drop；若没有其他 Arc 持有，内存立即释放。
-            for part in merged.chunks(BUCKET_CHUNK_CAP) {
-                starts.push(part[0].start_tick);
-                max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
-                result.push(Arc::new(part.to_vec()));
+            if merged.len() <= BUCKET_CHUNK_CAP {
+                starts.push(merged[0].start_tick);
+                max_ends.push(merged.iter().map(|n| n.end_tick).max().unwrap_or(0));
+                result_chunks.push(Arc::new(merged));
+            } else {
+                for part in merged.chunks(BUCKET_CHUNK_CAP) {
+                    starts.push(part[0].start_tick);
+                    max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
+                    result_chunks.push(Arc::new(part.to_vec()));
+                }
             }
         }
         // 超出旧块范围的新音符，直接成块。
         for part in new[cursor..].chunks(BUCKET_CHUNK_CAP) {
             starts.push(part[0].start_tick);
             max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
-            result.push(Arc::new(part.to_vec()));
+            result_chunks.push(Arc::new(part.to_vec()));
         }
-        self.chunks = result;
+        self.chunks = result_chunks;
         self.starts = starts;
         self.max_ends = max_ends;
     }
@@ -715,18 +729,35 @@ impl NoteBucket {
             .chunks
             .iter()
             .position(|c| c.iter().any(|n| n.id == id))?;
-        let chunk = Arc::make_mut(&mut self.chunks[idx]);
-        let pos = chunk.iter().position(|n| n.id == id)?;
-        let note = chunk.remove(pos);
-        if chunk.is_empty() {
+        let (note, empty, first) = {
+            let chunk = Arc::make_mut(&mut self.chunks[idx]);
+            let pos = chunk.iter().position(|n| n.id == id)?;
+            let note = chunk.remove(pos);
+            (note, chunk.is_empty(), pos == 0)
+        };
+        if empty {
             self.chunks.remove(idx);
+            self.starts.remove(idx);
+            self.max_ends.remove(idx);
+        } else {
+            if first {
+                self.starts[idx] = self.chunks[idx][0].start_tick;
+            }
+            if note.end_tick >= self.max_ends[idx] {
+                self.max_ends[idx] = self.chunks[idx]
+                    .iter()
+                    .map(|n| n.end_tick)
+                    .max()
+                    .unwrap_or(0);
+            }
         }
-        self.rebuild_starts();
-        self.rebuild_max_ends();
         Some(note)
     }
 
     /// 按 id 集合批量删除（undo/redo 恢复路径）。返回删除数量。
+    ///
+    /// 先只读确认块内确实命中再写时复制，避免未命中块因共享快照被整块克隆。
+    /// 没有起点信息时仍需要读取各块查找 id；已知起点请用 [`Self::remove_by_positions`]。
     pub fn remove_by_ids(&mut self, ids: &std::collections::HashSet<u32>) -> usize {
         if ids.is_empty() {
             return 0;
@@ -734,20 +765,129 @@ impl NoteBucket {
         let mut removed = 0usize;
         let mut i = 0;
         while i < self.chunks.len() {
-            let chunk = Arc::make_mut(&mut self.chunks[i]);
-            let before = chunk.len();
-            chunk.retain(|n| !ids.contains(&n.id));
-            removed += before - chunk.len();
-            if chunk.is_empty() {
+            if !self.chunks[i].iter().any(|n| ids.contains(&n.id)) {
+                i += 1;
+                continue;
+            }
+            let before;
+            {
+                let chunk = Arc::make_mut(&mut self.chunks[i]);
+                before = chunk.len();
+                chunk.retain(|n| !ids.contains(&n.id));
+                removed += before - chunk.len();
+            }
+            if self.chunks[i].is_empty() {
                 self.chunks.remove(i);
+                self.starts.remove(i);
+                self.max_ends.remove(i);
             } else {
+                self.refresh_chunk_meta(i);
                 i += 1;
             }
         }
-        if removed > 0 {
-            self.rebuild_starts();
-            self.rebuild_max_ends();
+        removed
+    }
+
+    /// 按 `(start_tick, id)` 精确批量删除（Undo/Redo 音符差量路径）。
+    ///
+    /// `targets` 可重复、无序；同一 `start_tick` 可能因块切分跨多个块，
+    /// 会只检查包含该起点的候选块。未命中块保持原 `Arc` 不复制，命中块
+    /// 单趟压缩并只刷新本块元数据。返回实际删除的音符。
+    pub fn remove_by_positions(&mut self, targets: &[(u32, u32)]) -> Vec<Note> {
+        if targets.is_empty() || self.chunks.is_empty() {
+            return Vec::new();
         }
+        let mut by_tick: std::collections::BTreeMap<u32, std::collections::HashSet<u32>> =
+            std::collections::BTreeMap::new();
+        for &(tick, id) in targets {
+            by_tick.entry(tick).or_default().insert(id);
+        }
+        let tick_entries: Vec<(u32, std::collections::HashSet<u32>)> =
+            by_tick.into_iter().collect();
+        // 块下标 → 该块需要检查的 tick 分组下标。
+        let mut chunk_targets: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        let mut from = 0usize;
+        for (ti, (tick, _)) in tick_entries.iter().enumerate() {
+            let first = self.first_chunk_with_last_start_at_least_from(from, *tick);
+            if first >= self.chunks.len() {
+                continue;
+            }
+            let mut ci = first;
+            while ci < self.chunks.len() {
+                let chunk = &self.chunks[ci];
+                let first_start = chunk[0].start_tick;
+                if first_start > *tick {
+                    break;
+                }
+                let last_start = chunk[chunk.len() - 1].start_tick;
+                if last_start >= *tick {
+                    chunk_targets.entry(ci).or_default().push(ti);
+                }
+                ci += 1;
+            }
+            from = first;
+        }
+        let mut removed = Vec::new();
+        let mut empty_chunks = Vec::new();
+        for (ci, tick_groups) in chunk_targets {
+            let mut hit_positions: Vec<usize> = Vec::new();
+            let mut max_removed_end = 0u32;
+            {
+                let chunk = &self.chunks[ci];
+                for ti in tick_groups {
+                    let (tick, ids) = &tick_entries[ti];
+                    let a = chunk.partition_point(|n| n.start_tick < *tick);
+                    let b = chunk.partition_point(|n| n.start_tick <= *tick);
+                    for (offset, note) in chunk[a..b].iter().enumerate() {
+                        if ids.contains(&note.id) {
+                            hit_positions.push(a + offset);
+                            max_removed_end = max_removed_end.max(note.end_tick);
+                        }
+                    }
+                }
+            }
+            if hit_positions.is_empty() {
+                continue;
+            }
+            hit_positions.sort_unstable();
+            hit_positions.dedup();
+            {
+                let chunk = Arc::make_mut(&mut self.chunks[ci]);
+                let mut write = 0usize;
+                let mut hit_iter = hit_positions.iter().copied().peekable();
+                for read in 0..chunk.len() {
+                    if hit_iter.peek().copied() == Some(read) {
+                        removed.push(chunk[read]);
+                        hit_iter.next();
+                        continue;
+                    }
+                    if write != read {
+                        chunk[write] = chunk[read];
+                    }
+                    write += 1;
+                }
+                chunk.truncate(write);
+            }
+            if self.chunks[ci].is_empty() {
+                empty_chunks.push(ci);
+            } else {
+                self.starts[ci] = self.chunks[ci][0].start_tick;
+                if max_removed_end >= self.max_ends[ci] {
+                    self.max_ends[ci] = self.chunks[ci]
+                        .iter()
+                        .map(|n| n.end_tick)
+                        .max()
+                        .unwrap_or(0);
+                }
+            }
+        }
+        for ci in empty_chunks.into_iter().rev() {
+            self.chunks.remove(ci);
+            self.starts.remove(ci);
+            self.max_ends.remove(ci);
+        }
+        removed.sort_by_key(|n| (n.start_tick, n.id));
         removed
     }
 
@@ -1930,5 +2070,137 @@ mod tests {
             assert_eq!(b.max_end_tick(), 9_000_000);
             assert!(b.is_sorted());
         }
+    }
+
+    /// 按位置删除只复制命中块；未命中块保持共享，块元数据精确更新。
+    #[test]
+    fn remove_by_positions_reuses_untouched_chunks_and_updates_meta() {
+        let cap = BUCKET_CHUNK_CAP;
+        let mut notes: Vec<Note> = (0..cap * 2 + 17)
+            .map(|i| note(i as u32 + 1, i as u32))
+            .collect();
+        notes[cap + 5].end_tick = 9_000_000;
+        let mut b = NoteBucket::from_sorted(notes);
+        let snapshot = b.clone();
+        assert_eq!(b.chunks.len(), 3);
+        let target = b.chunks[1][10];
+        let removed = b.remove_by_positions(&[(target.start_tick, target.id)]);
+        assert_eq!(removed, vec![target]);
+        assert_eq!(b.len(), cap * 2 + 16);
+        assert!(Arc::ptr_eq(&b.chunks[0], &snapshot.chunks[0]));
+        assert!(!Arc::ptr_eq(&b.chunks[1], &snapshot.chunks[1]));
+        assert!(Arc::ptr_eq(&b.chunks[2], &snapshot.chunks[2]));
+        assert_eq!(
+            b.starts,
+            b.chunks.iter().map(|c| c[0].start_tick).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            b.max_ends,
+            b.chunks
+                .iter()
+                .map(|c| c.iter().map(|n| n.end_tick).max().unwrap())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(b.max_end_tick(), 9_000_000);
+        assert!(b.is_sorted());
+    }
+
+    /// 同起点音符跨块时，按 `(start_tick, id)` 删除与批量恢复都正确处理两块。
+    #[test]
+    fn remove_by_positions_and_insert_batch_handle_same_tick_across_chunks() {
+        let total = 100_000usize;
+        let notes: Vec<Note> = (0..total)
+            .map(|i| Note {
+                id: i as u32 + 1,
+                start_tick: 1_000,
+                end_tick: 1_120,
+                velocity: 100,
+                track: 0,
+            })
+            .collect();
+        let mut b = NoteBucket::from_sorted(notes);
+        assert_eq!(b.chunks.len(), 2);
+        let mut targets = Vec::new();
+        for i in (0..50).chain(65_536..65_586) {
+            targets.push((1_000, i as u32 + 1));
+        }
+        let snapshot = b.clone();
+        let removed = b.remove_by_positions(&targets);
+        assert_eq!(removed.len(), 100);
+        for (_, id) in &targets {
+            assert!(removed.iter().any(|n| n.id == *id));
+        }
+        assert!(!Arc::ptr_eq(&b.chunks[0], &snapshot.chunks[0]));
+        assert!(!Arc::ptr_eq(&b.chunks[1], &snapshot.chunks[1]));
+        assert_sorted(&b);
+        assert_eq!(b.len(), total - 100);
+
+        b.insert_batch_sorted(removed);
+        assert_sorted(&b);
+        assert_eq!(b.len(), total);
+        let ids: std::collections::HashSet<u32> = b.iter().map(|n| n.id).collect();
+        assert_eq!(ids.len(), total);
+        assert!(targets.iter().all(|(_, id)| ids.contains(id)));
+        assert!(
+            b.chunks
+                .iter()
+                .all(|c| !c.is_empty() && c.len() <= BUCKET_CHUNK_CAP)
+        );
+        assert_eq!(
+            b.starts,
+            b.chunks.iter().map(|c| c[0].start_tick).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            b.max_ends,
+            b.chunks
+                .iter()
+                .map(|c| c.iter().map(|n| n.end_tick).max().unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// 批量插入只重写并入新音符的块；其余块复用原 Arc，尾部新增不改旧块。
+    #[test]
+    fn insert_batch_sorted_only_rewrites_hit_chunk() {
+        let cap = BUCKET_CHUNK_CAP;
+        let mut b = NoteBucket::from_sorted(
+            (0..cap * 2 + 5)
+                .map(|i| note(i as u32 + 1, i as u32 * 10))
+                .collect(),
+        );
+        let snapshot = b.clone();
+        let new_tick = (cap as u32 + 100) * 10 + 1;
+        b.insert_batch_sorted(vec![note(999_999, new_tick)]);
+        assert_eq!(b.len(), cap * 2 + 6);
+        assert_eq!(b.chunks.len(), 4);
+        assert!(Arc::ptr_eq(&b.chunks[0], &snapshot.chunks[0]));
+        assert!(!Arc::ptr_eq(&b.chunks[1], &snapshot.chunks[1]));
+        assert!(!Arc::ptr_eq(&b.chunks[2], &snapshot.chunks[2]));
+        assert!(
+            Arc::ptr_eq(&b.chunks[3], &snapshot.chunks[2]),
+            "溢出分裂后，后续未命中块仍应复用原 Arc"
+        );
+        assert_sorted(&b);
+        assert_eq!(
+            b.max_ends,
+            b.chunks
+                .iter()
+                .map(|c| c.iter().map(|n| n.end_tick).max().unwrap())
+                .collect::<Vec<_>>()
+        );
+        assert!(b.iter().any(|n| n.id == 999_999));
+
+        let mut tail = NoteBucket::from_sorted(
+            (0..cap + 3)
+                .map(|i| note(i as u32 + 1, i as u32 * 10))
+                .collect(),
+        );
+        let tail_snapshot = tail.clone();
+        tail.insert_batch_sorted(vec![note(777_777, (cap as u32 + 3) * 10)]);
+        assert_eq!(tail.chunks.len(), 3);
+        assert!(Arc::ptr_eq(&tail.chunks[0], &tail_snapshot.chunks[0]));
+        assert!(Arc::ptr_eq(&tail.chunks[1], &tail_snapshot.chunks[1]));
+        assert_eq!(tail.last().unwrap().id, 777_777);
+        assert_sorted(&tail);
     }
 }

@@ -340,15 +340,23 @@ pub(crate) fn apply_note_delta(doc: &mut Document, remove: &[(Note, u8)], insert
     }
     let model = Arc::make_mut(&mut doc.data.model);
 
-    // Remove notes matching `remove`, grouped by key for a single retain per bucket.
-    let mut remove_by_key: HashMap<u8, HashSet<u32>> = HashMap::new();
+    // Remove notes by (start_tick, id), grouped by key for a single pass per bucket.
+    // 历史 delta 已带原起点：按位置只触碰候选 chunk，并增量维护轨道统计，
+    // 不再遍历整桶或让 rebuild_dirty 重扫整个音高桶。
+    let mut remove_by_key: HashMap<u8, Vec<(u32, u32)>> = HashMap::new();
     for (note, key) in remove {
-        remove_by_key.entry(*key).or_default().insert(note.id);
+        remove_by_key
+            .entry(*key)
+            .or_default()
+            .push((note.start_tick, note.id));
     }
-    for (key, to_remove) in &remove_by_key {
+    for (key, targets) in &remove_by_key {
         let k = *key as usize;
-        Arc::make_mut(&mut model.notes[k]).remove_by_ids(to_remove);
-        model.mark_dirty(*key);
+        let removed = Arc::make_mut(&mut model.notes[k]).remove_by_positions(targets);
+        if !removed.is_empty() {
+            model.apply_removed_notes_stats(*key, &removed);
+            model.mark_dirty_track_stats_current(*key);
+        }
     }
 
     // Insert `insert` notes, grouped by key (keeps buckets sorted).

@@ -1131,3 +1131,89 @@ fn track_mute_undo_redo_restores_overrides() {
     again.redo(&mut doc);
     assert_eq!(doc.edit.track_overrides, after, "redo 恢复手势后状态");
 }
+
+#[test]
+fn undo_redo_note_delta_touches_only_hit_chunk_and_no_stats_rescan() {
+    let total = 150_000u32;
+    let mut model = YinModel {
+        tracks: vec![Arc::new(TrackData::new(0, 0))],
+        ..Default::default()
+    };
+    let notes: Vec<NoteEvent> = (0..total)
+        .map(|i| NoteEvent {
+            id: 0,
+            start_tick: i * 2,
+            end_tick: i * 2 + 10,
+            key: 60,
+            velocity: 100,
+        })
+        .collect();
+    model.load_track_notes(vec![notes]);
+    model.rebuild();
+    let mut doc = make_doc("large");
+    doc.data = crate::project_data::ProjectData::new(
+        Arc::new(model),
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(doc.data.model.notes[60].chunk_data_ptrs().len(), 3);
+
+    let picks: Vec<(u32, u32)> = {
+        let bucket = &doc.data.model.notes[60];
+        (70_000..70_003)
+            .map(|idx| {
+                let note = bucket.get(idx).expect("测试桶应有目标音符");
+                (note.id, note.start_tick)
+            })
+            .collect()
+    };
+    let mut selection = Selection::default();
+    for &(_, tick) in &picks {
+        selection.add_rect_track(tick, tick + 1, 60, 60, 0, u16::MAX);
+    }
+    selection.set_members(picks.iter().map(|&(id, _)| id));
+    doc.edit.selected = selection;
+    let snapshot = doc.capture_snapshot();
+    let action = doc.delete_selected().expect("应删掉 3 个音符");
+    doc.push_undo(action, "delete", snapshot);
+    doc.data.bump_revision();
+    assert_eq!(doc.data.model.note_count, total - 3);
+
+    let shared_before_undo = doc.data.model.clone();
+    let ptrs_before_undo = shared_before_undo.notes[60].chunk_data_ptrs();
+    assert!(doc.undo());
+    assert_eq!(doc.data.model.note_count, total);
+    assert_eq!(
+        doc.data.model.stats_rescan_notes, 0,
+        "Undo 不应重扫整桶轨道统计"
+    );
+    let ptrs_after_undo = doc.data.model.notes[60].chunk_data_ptrs();
+    assert_eq!(ptrs_after_undo[0], ptrs_before_undo[0], "未命中块应复用");
+    assert_ne!(ptrs_after_undo[1], ptrs_before_undo[1], "命中块应复制");
+    assert_eq!(ptrs_after_undo[2], ptrs_before_undo[2], "未命中块应复用");
+    let restored_ids: Vec<u32> = doc.data.model.notes[60]
+        .range(140_000, 140_006)
+        .map(|n| n.id)
+        .collect();
+    for &(id, _) in &picks {
+        assert!(restored_ids.contains(&id));
+    }
+
+    let shared_before_redo = doc.data.model.clone();
+    let ptrs_before_redo = shared_before_redo.notes[60].chunk_data_ptrs();
+    assert!(doc.redo());
+    assert_eq!(doc.data.model.note_count, total - 3);
+    assert_eq!(
+        doc.data.model.stats_rescan_notes, 0,
+        "Redo 不应重扫整桶轨道统计"
+    );
+    let ptrs_after_redo = doc.data.model.notes[60].chunk_data_ptrs();
+    assert_eq!(ptrs_after_redo[0], ptrs_before_redo[0], "未命中块应复用");
+    assert_ne!(ptrs_after_redo[1], ptrs_before_redo[1], "命中块应复制");
+    assert_eq!(ptrs_after_redo[2], ptrs_before_redo[2], "未命中块应复用");
+    assert!(
+        doc.data.model.notes[60]
+            .iter()
+            .all(|n| !picks.iter().any(|&(id, _)| id == n.id))
+    );
+}

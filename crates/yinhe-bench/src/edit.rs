@@ -226,6 +226,24 @@ fn changed_revision_keys(
         .count() as u64
 }
 
+fn workload_invariants(case: &str, workload: &BTreeMap<String, u64>) -> bool {
+    let cow = workload.get("cow_chunks").copied().unwrap_or(0);
+    let added = workload.get("added_chunks").copied().unwrap_or(0);
+    let affected = workload.get("affected_keys").copied().unwrap_or(0);
+    let rescan = workload.get("stats_rescan_notes").copied().unwrap_or(0);
+    match case {
+        "undo_single" | "redo_single" => rescan == 0 && cow <= 1 && added <= 1,
+        "undo_100" | "redo_100" | "undo_3000" | "redo_3000" => {
+            rescan == 0 && cow <= affected && added <= affected
+        }
+        "undo_single_hotkey" => rescan == 0 && cow <= 2 && added <= 3,
+        "redo_single_hotkey" => rescan == 0 && cow <= 2 && added <= 2,
+        "undo_same_tick_chord" | "redo_same_tick_chord" => rescan == 0 && cow <= 3 && added <= 4,
+        "move_single_commit" | "undo_move_single" | "redo_move_single" => rescan == 0 && cow <= 1,
+        _ => true,
+    }
+}
+
 fn push_case(
     out: &mut Vec<Value>,
     case: &str,
@@ -264,7 +282,7 @@ fn push_case(
         "max_ms": sorted.last().copied().unwrap_or(0.0),
         "p95_ms": sorted.get(p95_idx).copied().unwrap_or(0.0),
         "correctness": correctness,
-        "workload_ok": true,
+        "workload_ok": workload_invariants(case, workload),
         "workload": workload_value,
     }));
 }
@@ -666,7 +684,11 @@ fn print_cases(cases: &[Value]) {
         let ok = case
             .get("correctness")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && case
+                .get("workload_ok")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         eprintln!(
             "{name:<26} {median:>10.3} {max:>10.3} {p95:>9.3} {cow:>8} {added:>8} {rescan:>8} {ok:>6}"
         );
