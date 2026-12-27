@@ -1899,3 +1899,169 @@ fn export_includes_region_generated_notes() {
     assert!(note_ons.iter().any(|&(key, vel)| key == 64 && vel == 90));
     assert_eq!(note_offs, 4, "Off 以 NoteOn vel=0 编码");
 }
+
+/// 同 tick 重叠同键音符（不同力度/结束）、零长度音符、嵌套音符、
+/// Program Change 与端口/通道前缀在并行导出后往返语义保持一致。
+#[test]
+fn parallel_export_preserves_same_tick_nested_notes_and_controls() {
+    let mut t0 = TrackData::new(0, 3);
+    t0.name = "Nested".to_string();
+    t0.channel_prefix = Some(3);
+    t0.program_change = vec![
+        PcEvent {
+            tick: 0,
+            program: 5,
+            bank_msb: 1,
+            bank_lsb: 2,
+        },
+        PcEvent {
+            tick: 240,
+            program: 7,
+            bank_msb: 0xFF,
+            bank_lsb: 0xFF,
+        },
+    ];
+    let mut t1 = TrackData::new(2, 5);
+    t1.name = "Port2".to_string();
+    t1.program_change = vec![PcEvent {
+        tick: 0,
+        program: 9,
+        bank_msb: 0xFF,
+        bank_lsb: 0xFF,
+    }];
+
+    let notes0 = vec![
+        // 故意按短音在前、长音在后输入；导出必须按 end 降序写同 start 的
+        // NoteOn，LIFO 配对才能恢复原来的结束 tick 与力度。
+        NoteEvent {
+            id: 3,
+            start_tick: 0,
+            end_tick: 0,
+            key: 60,
+            velocity: 70,
+        },
+        NoteEvent {
+            id: 2,
+            start_tick: 0,
+            end_tick: 240,
+            key: 60,
+            velocity: 80,
+        },
+        NoteEvent {
+            id: 1,
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 60,
+        },
+        NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 960,
+            key: 60,
+            velocity: 100,
+        },
+        NoteEvent {
+            id: 4,
+            start_tick: 120,
+            end_tick: 200,
+            key: 60,
+            velocity: 50,
+        },
+        NoteEvent {
+            id: 5,
+            start_tick: 240,
+            end_tick: 240,
+            key: 64,
+            velocity: 40,
+        },
+    ];
+    let notes1 = vec![
+        NoteEvent {
+            id: 6,
+            start_tick: 0,
+            end_tick: 960,
+            key: 60,
+            velocity: 111,
+        },
+        NoteEvent {
+            id: 7,
+            start_tick: 0,
+            end_tick: 360,
+            key: 60,
+            velocity: 55,
+        },
+        NoteEvent {
+            id: 8,
+            start_tick: 0,
+            end_tick: 360,
+            key: 60,
+            velocity: 66,
+        },
+    ];
+
+    let mut model = YinModel {
+        conductor: Arc::new(empty_conductor()),
+        tracks: vec![Arc::new(t0), Arc::new(t1)],
+        meta: ProjectMeta {
+            ppq: 480,
+            ..ProjectMeta::default()
+        },
+        ..Default::default()
+    };
+    model.load_track_notes(vec![notes0.clone(), notes1.clone()]);
+    model.rebuild();
+
+    let bytes = write_to_bytes(&model).unwrap();
+    let parsed = parse_bytes(&bytes).unwrap();
+    assert_eq!(parsed.tracks.len(), model.tracks.len() + 1);
+
+    let mut before0: Vec<_> = notes0
+        .iter()
+        .map(|n| (n.start_tick, n.end_tick, n.key, n.velocity))
+        .collect();
+    let mut after0: Vec<_> = Vec::new();
+    for (key, bucket) in parsed.notes.iter().enumerate() {
+        for n in bucket.iter().filter(|n| n.track == 1) {
+            after0.push((n.start_tick, n.end_tick, key as u8, n.velocity));
+        }
+    }
+    before0.sort();
+    after0.sort();
+    assert_eq!(before0, after0, "同 tick 重叠/零长度音符配对语义改变");
+
+    let mut before1: Vec<_> = notes1
+        .iter()
+        .map(|n| (n.start_tick, n.end_tick, n.key, n.velocity))
+        .collect();
+    let mut after1: Vec<_> = Vec::new();
+    for (key, bucket) in parsed.notes.iter().enumerate() {
+        for n in bucket.iter().filter(|n| n.track == 2) {
+            after1.push((n.start_tick, n.end_tick, key as u8, n.velocity));
+        }
+    }
+    before1.sort();
+    after1.sort();
+    assert_eq!(before1, after1, "多轨并行编码后第二轨音符语义改变");
+
+    let p0 = &parsed.tracks[1];
+    assert_eq!(p0.name, "Nested");
+    assert_eq!(p0.port, 0);
+    assert_eq!(p0.channel, 3);
+    assert_eq!(p0.channel_prefix, Some(3));
+    assert_eq!(p0.program_change.len(), 2);
+    assert_eq!(
+        (p0.program_change[0].tick, p0.program_change[0].program),
+        (0, 5)
+    );
+    assert_eq!(
+        (p0.program_change[1].tick, p0.program_change[1].program),
+        (240, 7)
+    );
+
+    let p1 = &parsed.tracks[2];
+    assert_eq!(p1.port, 2);
+    assert_eq!(p1.channel, 5);
+    assert_eq!(p1.program_change.len(), 1);
+    assert_eq!(p1.program_change[0].program, 9);
+}

@@ -853,9 +853,9 @@ fn encode_note_track(
     let ch = u4::new(channel & 0x0F);
     let aux = build_aux_events(track, color_payload, opts, port, channel);
 
-    // NoteOn 直接按 start_tick 排序（原地，省一份 4B/音符的索引表）；
-    // NoteOff 另建 4B 下标表。同 tick 的音符相对顺序不影响音乐内容。
-    notes.par_sort_unstable_by_key(|n| n.start_tick);
+    // NoteOn 按 start_tick 排序；同 start 时结束晚的在前，保证导出再导入时
+    // LIFO 音符配对仍能恢复原音长/力度（同 tick 嵌套音符语义）。
+    notes.par_sort_unstable_by_key(|n| (n.start_tick, std::cmp::Reverse(n.end_tick)));
     check_control(control)?;
     let mut off_order: Vec<u32> = (0..notes.len() as u32).collect();
     off_order.par_sort_unstable_by_key(|&i| (notes[i as usize].end_tick, i));
