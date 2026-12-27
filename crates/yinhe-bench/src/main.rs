@@ -31,7 +31,10 @@ impl Args {
             if let Some(rest) = arg.strip_prefix("--") {
                 if let Some((k, v)) = rest.split_once('=') {
                     values.insert(k.to_string(), v.to_string());
-                } else if matches!(rest, "help" | "verify" | "dedup" | "keep-temp") {
+                } else if matches!(
+                    rest,
+                    "help" | "verify" | "dedup" | "keep-temp" | "breakdown"
+                ) {
                     flags.push(rest.to_string());
                 } else {
                     let v = it.next().ok_or_else(|| format!("参数 --{rest} 缺少值"))?;
@@ -74,7 +77,9 @@ fn usage() -> &'static str {
      flp-export: --format flp|zip\n\
      project-save: --notes <N>\n\
      audio-load: --input <midi> 或 --notes N [--sf <path>]\n\
-     audio-render: --notes <N> --seconds <S> [--sf <path>] [--bit-depth 16|24|32f]"
+     audio-render: [--scenario piano|rate|short|burst|pedal|layers|sf2] [--notes N] [--seconds S]\n\
+                   [--rate N] [--gate-ms MS] [--keys N] [--per-key N] [--max-voices N]\n\
+                   [--sf <path>] [--bit-depth 16|24|32f] [--breakdown]"
 }
 
 fn git_commit() -> String {
@@ -861,54 +866,301 @@ fn cmd_audio_load(args: &Args) -> Result<Value, String> {
     }))
 }
 
-fn cmd_audio_render(args: &Args) -> Result<Value, String> {
-    use yinhe_audio::export::{ExportProgress, WavBitDepth};
-    let notes_n = args.u64("notes", 50_000)?;
-    let seconds = args.u64("seconds", 10)? as f64;
-    let bit_depth = match args.value("bit-depth").unwrap_or("16") {
-        "16" => WavBitDepth::Bit16,
-        "24" => WavBitDepth::Bit24,
-        "32f" => WavBitDepth::Bit32Float,
-        other => return Err(format!("不支持的位深: {other}")),
-    };
+fn audio_scenario_seconds(args: &Args, scenario: &str) -> Result<f64, String> {
+    if let Some(v) = args.value("seconds") {
+        let seconds: f64 = v
+            .parse()
+            .map_err(|_| format!("参数 --seconds 非数字: {v}"))?;
+        if seconds <= 0.0 {
+            return Err("参数 --seconds 必须为正".into());
+        }
+        return Ok(seconds);
+    }
+    Ok(match scenario {
+        "piano" | "short" | "pedal" => 10.0,
+        "rate" | "burst" | "layers" => 1.0,
+        "sf2" => 3.0,
+        _ => 10.0,
+    })
+}
+
+fn parse_ms_ticks(value: &str, ticks_per_sec: f64) -> Result<u32, String> {
+    let ms: f64 = value
+        .parse()
+        .map_err(|_| format!("参数 --gate-ms 非数字: {value}"))?;
+    if ms <= 0.0 {
+        return Err("参数 --gate-ms 必须为正".into());
+    }
+    Ok(((ms / 1000.0) * ticks_per_sec).round().max(1.0) as u32)
+}
+
+fn apply_pedal_lane(track: &mut TrackData, end_tick: u32) {
+    track.automation_lanes.push(yinhe_types::AutomationLane {
+        target: yinhe_types::AutomationTarget::CC { controller: 64 },
+        track: 0,
+        events: vec![
+            yinhe_types::AutomationEvent {
+                id: 0,
+                tick: 0,
+                value: 1.0,
+                shape: yinhe_types::SegmentShape::Step,
+            },
+            yinhe_types::AutomationEvent {
+                id: 0,
+                tick: end_tick,
+                value: 0.0,
+                shape: yinhe_types::SegmentShape::Step,
+            },
+        ],
+    });
+}
+
+/// 构造 audio-render 的场景模型，返回 `(model, 场景描述, 音符数)`。
+fn build_audio_render_model(args: &Args) -> Result<(YinModel, String, u64), String> {
+    let scenario = args.value("scenario").unwrap_or("piano");
     let ppq = 480u32;
     let ticks_per_sec = ppq as f64 * 2.0;
-    let end_tick = (seconds * ticks_per_sec).max(1.0) as u32;
+    let seconds = audio_scenario_seconds(args, scenario)?;
+    let end_tick = ((seconds * ticks_per_sec).round() as u64).clamp(1, u64::from(u32::MAX)) as u32;
+
+    if scenario == "piano" {
+        let notes_n = args.u64("notes", 50_000)?;
+        let mut model = YinModel {
+            tracks: vec![Arc::new({
+                let mut t = TrackData::new(0, 0);
+                t.name = "Audio Bench".into();
+                t
+            })],
+            meta: ProjectMeta {
+                ppq,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        let notes: Vec<NoteEvent> = (0..notes_n)
+            .map(|i| {
+                let start = (i * end_tick as u64 / notes_n.max(1)) as u32;
+                NoteEvent {
+                    id: 0,
+                    start_tick: start,
+                    end_tick: start.saturating_add(ppq / 2),
+                    key: 48 + (i % 25) as u8,
+                    velocity: 80 + (i % 40) as u8,
+                }
+            })
+            .collect();
+        model.load_track_notes(vec![notes]);
+        model.rebuild();
+        let desc = format!("piano {notes_n} notes / {seconds}s");
+        return Ok((model, desc, notes_n));
+    }
+
+    if scenario == "sf2" {
+        let notes_n = args.u64("notes", 50_000)?;
+        let gate_ticks = match args.value("gate-ms") {
+            Some(v) => parse_ms_ticks(v, ticks_per_sec)?,
+            None => 1,
+        };
+        let programs = [
+            0u8, 4, 6, 11, 19, 24, 32, 33, 40, 42, 46, 48, 56, 60, 68, 73,
+        ];
+        let mut tracks = Vec::with_capacity(programs.len());
+        for (ch, program) in programs.iter().enumerate() {
+            let mut t = TrackData::new(0, ch as u8);
+            t.name = format!("Bench Ch{ch} P{program}");
+            t.program_change = vec![yinhe_types::PcEvent {
+                tick: 0,
+                program: *program,
+                bank_msb: 0,
+                bank_lsb: 0,
+            }];
+            tracks.push(Arc::new(t));
+        }
+        let mut per_track: Vec<Vec<NoteEvent>> = vec![Vec::new(); tracks.len()];
+        for i in 0..notes_n {
+            let track = (i as usize) % tracks.len();
+            let start = (i as u128 * end_tick as u128 / (notes_n.max(1) as u128)) as u32;
+            per_track[track].push(NoteEvent {
+                id: 0,
+                start_tick: start,
+                end_tick: start.saturating_add(gate_ticks),
+                key: 36 + (i % 61) as u8,
+                velocity: 64 + (i % 64) as u8,
+            });
+        }
+        let mut model = YinModel {
+            tracks,
+            meta: ProjectMeta {
+                ppq,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        model.load_track_notes(per_track);
+        model.rebuild();
+        let desc = format!("sf2 16-ch {notes_n} notes / {seconds}s");
+        return Ok((model, desc, notes_n));
+    }
+
+    let rate_arg = match args.value("rate") {
+        Some(v) => {
+            let rate: f64 = v.parse().map_err(|_| format!("参数 --rate 非数字: {v}"))?;
+            if rate <= 0.0 {
+                return Err("参数 --rate 必须为正".into());
+            }
+            Some(rate)
+        }
+        None => None,
+    };
+    let notes_n = match scenario {
+        "rate" => {
+            let rate = rate_arg.unwrap_or(args.u64("notes", 10_000)? as f64 / seconds);
+            (rate * seconds).round().max(1.0) as u64
+        }
+        "short" | "pedal" | "layers" => match rate_arg {
+            Some(rate) => (rate * seconds).round().max(1.0) as u64,
+            None => args.u64("notes", 50_000)?,
+        },
+        "burst" => args.u64("notes", 100_000)?,
+        other => return Err(format!("不支持的 audio-render 场景: {other}")),
+    };
+
+    let keys = match args.value("keys") {
+        Some(v) => v
+            .parse::<u64>()
+            .map_err(|_| format!("参数 --keys 非整数: {v}"))?
+            .clamp(1, if scenario == "burst" { 128 } else { 92 }) as usize,
+        None => match scenario {
+            "burst" => 128,
+            _ => 61,
+        },
+    };
+    let gate_ticks = match args.value("gate-ms") {
+        Some(v) => parse_ms_ticks(v, ticks_per_sec)?,
+        None => match scenario {
+            "burst" => 1,
+            _ => ((ticks_per_sec / 1000.0).round()).max(1.0) as u32,
+        },
+    };
+    let rate_for_starts = rate_arg.unwrap_or_else(|| notes_n as f64 / seconds);
+    let notes: Vec<NoteEvent> = (0..notes_n)
+        .map(|i| {
+            let start = if scenario == "burst" {
+                0
+            } else if scenario == "rate" {
+                ((i as f64 / rate_for_starts) * ticks_per_sec).floor() as u32
+            } else {
+                (i as u128 * end_tick as u128 / notes_n.max(1) as u128) as u32
+            }
+            .min(end_tick.saturating_sub(1));
+            let key = if scenario == "burst" {
+                (i as usize % keys) as u8
+            } else {
+                36 + (i as usize % keys) as u8
+            };
+            let velocity = if scenario == "burst" {
+                (1 + (i.wrapping_mul(37).wrapping_add(i / 128) % 126)) as u8
+            } else {
+                80 + (i % 40) as u8
+            };
+            NoteEvent {
+                id: 0,
+                start_tick: start,
+                end_tick: start.saturating_add(gate_ticks),
+                key,
+                velocity,
+            }
+        })
+        .collect();
+    let mut track = TrackData::new(0, 0);
+    track.name = "Audio Bench".into();
+    if scenario == "pedal" {
+        apply_pedal_lane(&mut track, end_tick);
+    }
     let mut model = YinModel {
-        tracks: vec![Arc::new({
-            let mut t = TrackData::new(0, 0);
-            t.name = "Audio Bench".into();
-            t
-        })],
+        tracks: vec![Arc::new(track)],
         meta: ProjectMeta {
             ppq,
             ..ProjectMeta::default()
         },
         ..Default::default()
     };
-    let notes: Vec<NoteEvent> = (0..notes_n)
-        .map(|i| {
-            let start = (i * end_tick as u64 / notes_n.max(1)) as u32;
-            NoteEvent {
-                id: 0,
-                start_tick: start,
-                end_tick: start.saturating_add(ppq / 2),
-                key: 48 + (i % 25) as u8,
-                velocity: 80 + (i % 40) as u8,
-            }
-        })
-        .collect();
     model.load_track_notes(vec![notes]);
     model.rebuild();
+    let desc = format!("{scenario} {notes_n} notes / {seconds}s / keys={keys}");
+    Ok((model, desc, notes_n))
+}
+
+fn resolve_audio_sf(args: &Args, scenario: &str) -> Option<String> {
+    if let Some(sf) = args.value("sf") {
+        return Some(sf.to_string());
+    }
+    let default = match scenario {
+        "sf2" => "/Users/jieneng/Music/Soundfonts/GeneralUser-GS.sf2",
+        "layers" => {
+            "/Users/jieneng/Music/Soundfonts/Starry Studio Grand v2.7~/Presets/A_Standard/Studio Grand - Standard.sfz"
+        }
+        _ => {
+            "/Users/jieneng/Music/Soundfonts/Starry Studio Grand v2.7~/Presets/A_Standard/Studio Grand - Standard (No Hammer).sfz"
+        }
+    };
+    Path::new(default).exists().then(|| default.to_string())
+}
+
+fn audio_polyphony(args: &Args) -> Result<Option<yinhe_types::PolyphonyLimits>, String> {
+    if args.value("per-key").is_none() && args.value("max-voices").is_none() {
+        return Ok(None);
+    }
+    let per_key = match args.value("per-key") {
+        Some(v) => {
+            let n: usize = v
+                .parse()
+                .map_err(|_| format!("参数 --per-key 非整数: {v}"))?;
+            (n > 0).then_some(n)
+        }
+        None => Some(yinhe_types::DEFAULT_KEY_VOICE_LIMIT),
+    };
+    let global = match args.value("max-voices") {
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|_| format!("参数 --max-voices 非整数: {v}"))?
+            .max(1),
+        None => yinhe_types::DEFAULT_MAX_VOICES,
+    };
+    Ok(Some(yinhe_types::PolyphonyLimits::new(per_key, global)))
+}
+
+fn cmd_audio_render(args: &Args) -> Result<Value, String> {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    use yinhe_audio::export::{ExportProgress, WavBitDepth};
+    let scenario_name = args.value("scenario").unwrap_or("piano").to_string();
+    let (model, scenario_desc, notes_n) = build_audio_render_model(args)?;
+    let seconds = audio_scenario_seconds(args, &scenario_name)?;
+    let bit_depth = match args.value("bit-depth").unwrap_or("16") {
+        "16" => WavBitDepth::Bit16,
+        "24" => WavBitDepth::Bit24,
+        "32f" => WavBitDepth::Bit32Float,
+        other => return Err(format!("不支持的位深: {other}")),
+    };
     let model = Arc::new(model);
-    let sf = resolve_default_sf(args);
+    let sf = resolve_audio_sf(args, &scenario_name);
     let (handle, sf_used) = start_audio_engine(&model, sf.as_deref())?;
+    if let Some(limits) = audio_polyphony(args)? {
+        handle
+            .handle
+            .send(yinhe_audio::AudioCommand::SetPolyphony { limits });
+    }
     let dir = TempDir::new("audio-render")?;
     let out = dir.path().join("out.wav");
     let progress = ExportProgress::new();
     let cancel = Arc::new(AtomicBool::new(false));
     let pause = Arc::new(AtomicBool::new(false));
     let tmp_monitor = TempMonitor::start(dir.path().to_path_buf());
+    let breakdown = args.flag("breakdown");
+    if breakdown {
+        yinhe_audio::synth::cpu_synth::reset_prof_counters();
+        yinhe_audio::synth::cpu_synth::set_prof_timing(true);
+    }
     let (cpu0, _) = unix_cpu_and_peak_rss();
     let rss_before = current_rss_mb();
     let start = Instant::now();
@@ -944,12 +1196,18 @@ fn cmd_audio_render(args: &Args) -> Result<Value, String> {
             break;
         }
         if Instant::now() > deadline {
+            if breakdown {
+                yinhe_audio::synth::cpu_synth::set_prof_timing(false);
+            }
             return Err("音频导出超时".into());
         }
         std::thread::sleep(Duration::from_millis(2));
     }
     stop_poll.store(true, Ordering::Relaxed);
     let _ = poller.join();
+    if breakdown {
+        yinhe_audio::synth::cpu_synth::set_prof_timing(false);
+    }
     let (error, error_storage_full, peak_voices, render_ns, limiter_ns, write_ns) = {
         let p = progress.lock().unwrap();
         (
@@ -979,18 +1237,54 @@ fn cmd_audio_render(args: &Args) -> Result<Value, String> {
     }
     let wav_ok = &header[0..4] == b"RIFF" && &header[8..12] == b"WAVE";
     let realtime = seconds / (wall_ms / 1000.0).max(1e-9);
+    let breakdown_json = if breakdown {
+        use yinhe_audio::synth::cpu_synth::{
+            PROF_ADVANCE_NS, PROF_BLOCK_END_NS, PROF_DUE_RELEASE_NS, PROF_NOTE_OFF_NS,
+            PROF_NOTE_ON_NS, PROF_ON_NEW_NS, PROF_ON_SELECT_NS, PROF_PAR_NS, PROF_REBUILD_NS,
+            PROF_REDUCE_NS, PROF_RENDER_NS, PROF_RETAIN_NS, PROF_SEGMENTS, PROF_VOICE_CALLS,
+            PROF_VOICE_FRAMES,
+        };
+        let load = |c: &AtomicU64| c.load(AtomicOrdering::Relaxed);
+        let ms = |c: &AtomicU64| load(c) as f64 / 1e6;
+        let par = load(&PROF_PAR_NS) as f64;
+        let calls = load(&PROF_VOICE_CALLS).max(1);
+        let frames = load(&PROF_VOICE_FRAMES).max(1);
+        Some(json!({
+            "render_ms": ms(&PROF_RENDER_NS),
+            "par_ms": ms(&PROF_PAR_NS),
+            "reduce_ms": ms(&PROF_REDUCE_NS),
+            "block_end_ms": ms(&PROF_BLOCK_END_NS),
+            "advance_ms": ms(&PROF_ADVANCE_NS),
+            "retain_ms": ms(&PROF_RETAIN_NS),
+            "rebuild_ms": ms(&PROF_REBUILD_NS),
+            "note_on_ms": ms(&PROF_NOTE_ON_NS),
+            "on_select_ms": ms(&PROF_ON_SELECT_NS),
+            "on_new_ms": ms(&PROF_ON_NEW_NS),
+            "note_off_ms": ms(&PROF_NOTE_OFF_NS),
+            "due_release_ms": ms(&PROF_DUE_RELEASE_NS),
+            "segments": load(&PROF_SEGMENTS),
+            "voice_calls": load(&PROF_VOICE_CALLS),
+            "voice_frames": load(&PROF_VOICE_FRAMES),
+            "ns_per_call": par / calls as f64,
+            "ns_per_frame": par / frames as f64,
+        }))
+    } else {
+        None
+    };
     let mut m = Map::new();
     m.insert("command".into(), json!("audio-render"));
     m.insert(
         "scenario".into(),
-        json!(format!("{notes_n} notes / {seconds:.0}s / {sf_used}")),
+        json!(format!("{scenario_desc} / {sf_used}")),
     );
+    m.insert("audio_scenario".into(), json!(scenario_name));
     m.insert("commit".into(), json!(git_commit()));
     m.insert("wall_ms".into(), json!(wall_ms));
     m.insert("cpu_ms".into(), json!((cpu1 - cpu0) * 1000.0));
     m.insert("rss_before_mb".into(), json!(rss_before));
     m.insert("peak_rss_mb".into(), json!(peak_rss));
     m.insert("notes".into(), json!(notes_n));
+    m.insert("tracks".into(), json!(model.tracks.len()));
     m.insert("audio_seconds".into(), json!(seconds));
     m.insert("x_realtime".into(), json!(realtime));
     m.insert(
@@ -1003,6 +1297,9 @@ fn cmd_audio_render(args: &Args) -> Result<Value, String> {
     m.insert("output_bytes".into(), json!(output_bytes));
     m.insert("temp_peak_mb".into(), json!(temp_peak_mb));
     m.insert("soundfont".into(), json!(sf_used));
+    if let Some(b) = breakdown_json {
+        m.insert("breakdown".into(), b);
+    }
     m.insert("correctness".into(), json!({"wav_header_ok": wav_ok}));
     Ok(Value::Object(m))
 }
