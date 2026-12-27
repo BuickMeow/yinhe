@@ -1,0 +1,77 @@
+name: 性能回归不变量
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'xtask/**'
+      - 'Cargo.*'
+      - '.cargo/**'
+      - '.github/workflows/perf-check.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'crates/**'
+      - 'xtask/**'
+      - 'Cargo.*'
+      - '.cargo/**'
+      - '.github/workflows/perf-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: 安装桌面构建依赖
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config
+      - name: 检查性能相关代码格式
+        run: cargo fmt --check -p yinhe-types -p yinhe-core -p yinhe-editor-core -p yinhe-bench -p xtask
+      - name: 编译编辑核心与性能工作负载单测
+        run: |
+          cargo test --locked -p yinhe-types --lib --no-run
+          cargo test --locked -p yinhe-editor-core --lib --no-run
+      - name: 验证音符桶 COW 与 Undo/Redo 局部工作量
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 120s cargo test --locked -p yinhe-types --lib note_bucket::tests
+          timeout 120s cargo test --locked -p yinhe-editor-core --lib history::tests
+      - name: 编译 release 快速基准
+        run: cargo build --locked --release -p yinhe-bench
+      - name: 运行确定性快速基准与工作量不变量
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/yinhe-quick.json"
+          timeout 120s target/release/yinhe-bench quick --no-history --rounds 3 > "$out"
+          python3 - "$out" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert data["ok"] is True, "quick 基准正确性或工作量不变量失败"
+          assert data["workload_ok"] is True
+          cases = {c["case"]: c for c in data["cases"]}
+          for name in ("undo_single_hotkey", "redo_single_hotkey", "redo_3000"):
+              case = cases[name]
+              assert case["workload_ok"] is True, f"{name} 工作量不变量失败"
+              assert case["workload"]["stats_rescan_notes"] == 0, f"{name} 不应重扫整桶统计"
+          print(f"quick ok: {len(cases)} cases")
+          PY
+      - name: 上传快速基准结果
+        uses: actions/upload-artifact@v4
+        with:
+          name: yinhe-quick-bench
+          path: ${{ runner.temp }}/yinhe-quick.json
+          if-no-files-found: error
