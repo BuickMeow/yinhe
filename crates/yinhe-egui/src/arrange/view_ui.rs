@@ -432,6 +432,12 @@ pub fn show(
         tracy_client::plot!("AM AR overlay instances", am_stats.overlay_instances as f64);
         tracy_client::plot!("AM AR layers rebuilt", am_stats.layers_rebuilt as f64);
         tracy_client::plot!("AM AR upload bytes", am_stats.upload_bytes as f64);
+        tracy_client::plot!("AM AR worker build ms", am_stats.worker_build_ms);
+        tracy_client::plot!("AM AR sync build", f64::from(am_stats.sync_build));
+        tracy_client::plot!(
+            "AM AR prefetch accepted",
+            f64::from(am_stats.prefetch_accepted)
+        );
     }
     #[cfg(not(feature = "tracy"))]
     let _ = &am_stats;

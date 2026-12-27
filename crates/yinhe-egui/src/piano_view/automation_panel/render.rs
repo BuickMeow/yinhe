@@ -96,6 +96,12 @@ pub(crate) fn render_panel_content(
         tracy_client::plot!("AM PR instances", am_stats.instances as f64);
         tracy_client::plot!("AM PR layers rebuilt", am_stats.layers_rebuilt as f64);
         tracy_client::plot!("AM PR upload bytes", am_stats.upload_bytes as f64);
+        tracy_client::plot!("AM PR worker build ms", am_stats.worker_build_ms);
+        tracy_client::plot!("AM PR sync build", f64::from(am_stats.sync_build));
+        tracy_client::plot!(
+            "AM PR prefetch accepted",
+            f64::from(am_stats.prefetch_accepted)
+        );
     }
     #[cfg(not(feature = "tracy"))]
     let _ = (&am_stats, am_prep_started);

@@ -1050,6 +1050,7 @@ impl InstanceRenderer {
         self.cull.clear_cull();
         self.velocity_summary.clear();
         self.velocity_layer_geometry = None;
+        self.automation_curves.reset();
     }
 
     /// Draw all layers into the given render target.

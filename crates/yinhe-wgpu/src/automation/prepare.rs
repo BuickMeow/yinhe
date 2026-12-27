@@ -1395,7 +1395,8 @@ mod tests {
         );
     }
 
-    /// AM-0 合成密集 CC 基线：每帧平移都会重建当前 PR/AR 曲线层。
+    /// 合成密集 CC 基准（AM-0 基线 e00b29f8 每帧重建；AM-1 后复用世界快照，
+    /// 仅跨分页时后台预取并上传）。
     /// 运行：`cargo test --release -p yinhe-wgpu automation_prepare_bench -- --ignored --nocapture`
     #[test]
     #[ignore = "需要真实/headless GPU（release 运行）"]
