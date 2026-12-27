@@ -11,6 +11,7 @@
 //! 逻辑简单、又无法在 macOS 本地验证，故保留在 CI 的 YAML 里，不进 xtask。
 
 mod android;
+mod bench;
 mod bundle_macos;
 mod cmd;
 mod emulator;
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
 
     match cmd {
         Some("android") => android::run(&args[1..]),
+        Some("bench") => bench::run(&args[1..]),
         Some("app") => bundle_macos::run_app(),
         Some("bundle-macos") => bundle_macos::run(),
         Some("emulator") => emulator::run(&args[1..]),
@@ -54,6 +56,7 @@ fn print_help() {
          cargo xtask app               构建本地测试用 macOS .app（不签名/不打 dmg）\n  \
          cargo xtask bundle-macos       打包 macOS .app 并生成 .dmg\n  \
          cargo xtask verify [crate..]   fmt --check + clippy + test + release\n  \
+         cargo xtask bench <name>       release 导出/加载性能基准（--help 看列表）\n  \
          cargo xtask android [选项]      构建 Android APK（--debug/--install）\n  \
          cargo xtask emulator [选项]     启动/连接 Android 模拟器（--help 看选项）\n  \
          cargo xtask ios [选项]          构建 iOS App（--release/--device/--install）\n  \

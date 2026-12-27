@@ -1,0 +1,62 @@
+//! 统一导出/加载性能基准入口：`cargo xtask bench <name> [args..]`。
+//!
+//! 直接以 release 运行 `yinhe-bench`，每个场景独立进程，输出单行 JSON 指标。
+
+use std::process::ExitCode;
+
+use crate::cmd::{cargo, status};
+
+const NAMES: &[(&str, &str)] = &[
+    ("midi-load", "解析 MIDI 模型（--input <path>）"),
+    (
+        "midi-export",
+        "MIDI 导出（--notes N / --tracks T / --dedup / --input）",
+    ),
+    ("midi-merge", "多工程合并导出（--projects P / --notes N）"),
+    (
+        "archive-export",
+        "MIDI 压缩包导出（--format 7z|zip / --notes N）",
+    ),
+    (
+        "flp-export",
+        "FLP / FLP ZIP 导出（--format flp|zip / --notes N）",
+    ),
+    ("project-save", "原生 .yin 保存（--notes N）"),
+    (
+        "audio-render",
+        "WAV 离线渲染（--notes N / --seconds S / --sf path）",
+    ),
+];
+
+pub fn run(args: &[String]) -> ExitCode {
+    let Some(name) = args.first() else {
+        print_usage();
+        return ExitCode::from(2);
+    };
+    if matches!(name.as_str(), "help" | "-h" | "--help") {
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
+    if !NAMES.iter().any(|(n, _)| n == name) {
+        eprintln!("未知基准: {name}\n");
+        print_usage();
+        return ExitCode::from(2);
+    }
+    let mut cmd = cargo();
+    cmd.args(["run", "--release", "-p", "yinhe-bench", "--"]);
+    cmd.args(args);
+    match status(&mut cmd) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => code,
+    }
+}
+
+fn print_usage() {
+    println!("cargo xtask bench <name> [args..]\n\n可用基准:");
+    for (name, desc) in NAMES {
+        println!("  {name:<15} {desc}");
+    }
+    println!(
+        "\n通用参数: --notes N --tracks T --input <midi>；各命令省略 --notes 时有独立默认值。"
+    );
+}

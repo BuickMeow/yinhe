@@ -24,6 +24,7 @@ members = [
     "crates/yinhe-memtrace",
     "crates/yinhe-tests",
     "crates/yinhe-test-helpers",
+    "crates/yinhe-bench",
     "crates/yinhe-theme",
     "xtask",
 ]

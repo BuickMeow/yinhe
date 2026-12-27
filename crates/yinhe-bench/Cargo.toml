@@ -1,0 +1,17 @@
+[package]
+name = "yinhe-bench"
+version.workspace = true
+license.workspace = true
+edition = "2024"
+
+[dependencies]
+yinhe-core = { path = "../yinhe-core" }
+yinhe-types = { path = "../yinhe-types" }
+yinhe-midi = { path = "../yinhe-midi" }
+yinhe-editor-core = { path = "../yinhe-editor-core" }
+yinhe-flp = { path = "../yinhe-flp" }
+yinhe-yin = { path = "../yinhe-yin" }
+yinhe-audio = { path = "../yinhe-audio" }
+serde_json = { workspace = true }
+sysinfo = { workspace = true }
+libc = "0.2"

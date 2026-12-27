@@ -7554,6 +7554,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "yinhe-bench"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sysinfo",
+ "yinhe-audio",
+ "yinhe-core",
+ "yinhe-editor-core",
+ "yinhe-flp",
+ "yinhe-midi",
+ "yinhe-types",
+ "yinhe-yin",
+]
+
+[[package]]
 name = "yinhe-clap"
 version = "0.1.0"
 dependencies = [
