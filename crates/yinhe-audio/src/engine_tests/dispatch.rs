@@ -812,6 +812,90 @@ fn span_dispatch_matches_tick_dispatch_state() {
     }
 }
 
+/// 快速 span 派发与逐 tick 回退路径的端到端输出一致（合成器含真实发声）。
+#[test]
+fn span_dispatch_matches_tick_dispatch_audio() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wav_path = dir.path().join("tone.wav");
+    let sfz_path = dir.path().join("tone.sfz");
+    let frames = 4_800usize;
+    let left: Vec<f32> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 48_000.0).sin() * 0.2)
+        .collect();
+    let right: Vec<f32> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 330.0 * i as f32 / 48_000.0).sin() * 0.15)
+        .collect();
+    let bytes = crate::audio_source::encode_wav_bytes(&left, &right, 48_000).expect("wav");
+    std::fs::write(&wav_path, bytes).expect("write wav");
+    std::fs::write(
+        &sfz_path,
+        "<region>\nsample=tone.wav\ncutoff=8000\nampeg_release=0.05\n",
+    )
+    .expect("write sfz");
+
+    let make_engine = |with_cc: bool| {
+        let model = make_model_with_notes(vec![
+            (60, 0, 10, 100, 0),
+            (64, 0, 10, 90, 0),
+            (60, 5, 15, 100, 0),
+            (67, 11, 20, 80, 0),
+            (62, 20, 30, 100, 0),
+        ]);
+        let model = if with_cc {
+            let mut m = model;
+            Arc::make_mut(&mut m.tracks[0])
+                .automation_lanes
+                .push(AutomationLane {
+                    target: cc_target(20),
+                    track: 0,
+                    events: vec![AutomationEvent {
+                        id: 0,
+                        tick: 0,
+                        value: 0.0,
+                        shape: SegmentShape::Step,
+                    }],
+                });
+            m.rebuild();
+            m
+        } else {
+            model
+        };
+        let layout = crate::spawn::channels_for_model(&model);
+        let mut engine = AudioEngine::new(48_000, layout);
+        engine.load_model(&Arc::new(model));
+        let mut synth = yinhe_synth::CpuSynth::new(48_000);
+        synth.set_interpolation(1);
+        synth
+            .load_dense_soundfonts(0, std::slice::from_ref(&sfz_path))
+            .expect("load sfz");
+        engine.synth.cpu_synth = synth;
+        engine.sync_track_lc_routing();
+        engine.mix.mixer_params.ensure_ap(0);
+        let params = engine.mix.mixer_params.clone();
+        engine.set_mixer_params(params);
+        engine.handle_command(AudioCommand::Play { from_sample: 0 });
+        engine
+    };
+
+    let mut fast = make_engine(false);
+    let mut slow = make_engine(true);
+    let mut fast_out = vec![0.0f32; 512 * 2];
+    let mut slow_out = vec![0.0f32; 512 * 2];
+    let mut peak = 0.0f32;
+    for _ in 0..4 {
+        fast.render(&mut fast_out);
+        slow.render(&mut slow_out);
+        for (a, b) in fast_out.iter().zip(&slow_out) {
+            peak = peak.max(a.abs());
+            assert!(
+                (a - b).abs() <= 1e-6,
+                "快速 span 派发与逐 tick 路径输出不一致: max diff 超过 1e-6"
+            );
+        }
+    }
+    assert!(peak > 1e-4, "测试样本应有实际音频输出");
+}
+
 /// 极快 tempo（1 tick < 1 sample）：多个 tick 映射同一 sample，零长渲染段
 /// 不死循环、事件不丢（tick 域化后零长段路径的正确性防护）。
 #[test]
