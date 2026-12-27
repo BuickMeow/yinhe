@@ -9,6 +9,7 @@
 //! - `YINHE_BENCH_FIXTURES`：逗号分隔，默认 `synth,tau,cyber`；可选 `bw`
 //! - `YINHE_BENCH_SECS`：每个变体渲染秒数（默认 1）
 //! - `YINHE_BENCH_ROUNDS`：重复轮数（默认 3，取最快一轮）
+//! - `YINHE_BENCH_FRAMES`：每块帧数（默认 512）
 //! - `YINHE_BENCH_DEADLINES=1`：只跑 render，逐轮报告块时限，关闭详细诊断计时
 //! - `YINHE_BENCH_DEADLINES=adaptive`：同上，模拟满缓冲开始的实时预算反馈
 //! - `YINHE_BENCH_SFZ`：音色库路径
@@ -41,7 +42,14 @@ use yinhe_synth::cpu_synth::{
 use yinhe_types::KEY_COUNT;
 
 const SR: u32 = 48_000;
-const FRAMES: usize = 512;
+
+fn bench_frames() -> usize {
+    std::env::var("YINHE_BENCH_FRAMES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(512)
+}
 
 const TAU: &str = "/Users/jieneng/Music/MIDIs/tau2.5.9.mid";
 const CYBER: &str = "/Users/jieneng/Music/MIDIs/cyber-night.mid";
@@ -319,13 +327,13 @@ fn build_engine(fixture: &Fixture, layout: &crate::channel_layout::ChannelLayout
     engine
 }
 
-fn make_export_job(path: &Path, main_duration: u64) -> ExportJob {
+fn make_export_job(path: &Path, main_duration: u64, frames: usize) -> ExportJob {
     ExportJob::new(
         path,
         WavBitDepth::Bit32Float,
         SR,
         main_duration,
-        FRAMES,
+        frames,
         ExportProgress::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -340,15 +348,16 @@ fn run_round(
     wav_path: &Path,
     adaptive: bool,
 ) -> Result<Stats, ExportError> {
+    let frames = bench_frames();
     let layout = crate::spawn::channels_for_model(&fixture.model);
     let mut engine = build_engine(fixture, &layout);
     let mut job = match variant {
         Variant::Render => None,
         Variant::Export | Variant::ExportSleep => {
-            Some(make_export_job(wav_path, (blocks * FRAMES) as u64))
+            Some(make_export_job(wav_path, (blocks * frames) as u64, frames))
         }
     };
-    let mut buf = vec![0.0f32; FRAMES * 2];
+    let mut buf = vec![0.0f32; frames * 2];
     let capacity = crate::audio_renderer::TARGET_BUFFER_FRAMES as f64;
     let mut buffered = capacity;
     let mut durs = Vec::with_capacity(blocks);
@@ -365,7 +374,7 @@ fn run_round(
     for _ in 0..blocks {
         let voices = engine.voice_count();
         peak_voices = peak_voices.max(voices);
-        voice_samples += voices * FRAMES as u64;
+        voice_samples += voices * frames as u64;
         let t = Instant::now();
         match variant {
             Variant::Render => {
@@ -389,11 +398,11 @@ fn run_round(
             // 仅模拟引擎耗时与连续消费，不模拟回调抖动、限幅器或系统调度。
             engine.adapt_voice_budget(
                 elapsed,
-                Duration::from_secs_f64(FRAMES as f64 / SR as f64),
+                Duration::from_secs_f64(frames as f64 / SR as f64),
                 (buffered / capacity) as f32,
                 engine.voice_stats().active,
             );
-            buffered = ((buffered - elapsed.as_secs_f64() * SR as f64).max(0.) + FRAMES as f64)
+            buffered = ((buffered - elapsed.as_secs_f64() * SR as f64).max(0.) + frames as f64)
                 .min(capacity);
         }
         if variant == Variant::Render {
@@ -418,7 +427,7 @@ fn run_round(
         checksum = ck;
         peak = pk;
     }
-    let (misses, streak) = deadline_counts(&durs, 1000.0 * FRAMES as f64 / SR as f64);
+    let (misses, streak) = deadline_counts(&durs, 1000.0 * frames as f64 / SR as f64);
     durs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p50 = durs[durs.len() / 2];
     let p95 = durs[(durs.len() as f64 * 0.95) as usize % durs.len()];
@@ -432,7 +441,7 @@ fn run_round(
         misses,
         streak,
         max_ms: max,
-        x_realtime: (blocks * FRAMES) as f64 / SR as f64 / elapsed.max(1e-9),
+        x_realtime: (blocks * frames) as f64 / SR as f64 / elapsed.max(1e-9),
         ns_per_voice_sample: elapsed * 1e9 / voice_samples.max(1) as f64,
         checksum,
         peak,
@@ -464,7 +473,8 @@ fn deadline_streak_uses_playback_order() {
 }
 
 fn run_variant(fixture: &Fixture, variant: Variant, secs: f64, rounds: usize) {
-    let blocks = (secs * SR as f64 / FRAMES as f64).ceil() as usize;
+    let frames = bench_frames();
+    let blocks = (secs * SR as f64 / frames as f64).ceil() as usize;
     let dump = std::env::var_os("YINHE_BENCH_DUMP").map(PathBuf::from);
     let dir = tempfile::tempdir().expect("临时目录");
     let wav_path = dir.path().join("round.wav");
@@ -585,7 +595,8 @@ fn bench_export_matrix() {
             fixture.parse_ms,
         );
         if deadlines {
-            let blocks = (secs * SR as f64 / FRAMES as f64).ceil() as usize;
+            let frames = bench_frames();
+            let blocks = (secs * SR as f64 / frames as f64).ceil() as usize;
             assert!(blocks > 0);
             for round in 1..=rounds.max(1) {
                 let s = run_round(&fixture, Variant::Render, blocks, Path::new(""), adaptive)
