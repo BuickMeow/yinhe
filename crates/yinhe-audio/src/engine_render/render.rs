@@ -236,17 +236,17 @@ impl AudioEngine {
                 }
                 _ => block_end_sample,
             };
-            // 多个 tick 可映射到同一采样点。只推进事件游标，不渲染空段。
+            // 多个 tick 可映射到同一采样点；只推进事件游标，不渲染空段。
+            // 事件先按 tick 顺序排入 CpuSynth，整段（整个 span）统一渲染一次：
+            // CpuSynth 自己按事件 sample 处理块内起点/延迟释放/控制事件，
+            // 避免每个 tick 都 O(V) 重扫并派发一次 Rayon 任务。
             if next_sample > sample {
-                self.render_cpu_segment(
-                    offset + (sample - block_start_sample) as usize,
-                    (next_sample - sample) as usize,
-                );
                 sample = next_sample;
             }
             let Some(next_tick) = next else { break };
             tick = next_tick;
         }
+        self.render_cpu_segment(offset, frames);
 
         // 乐器插件：把本 span 累积的事件喂给各自实例，输出写进对应乐器 dense 通道。
         // 插件试听使用统一预览时钟调度，与内置预览共享时间原点。
