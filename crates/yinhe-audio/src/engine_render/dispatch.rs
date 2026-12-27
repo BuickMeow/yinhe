@@ -251,12 +251,35 @@ impl AudioEngine {
             .peek()
             .is_some_and(|Reverse(an)| an.end_tick < ended_before)
         {
-            // 批量过期：一次 O(V) 过滤 + 堆化，替代大量同刻/集中结束音符的
-            // 逐项 O(log V) pop（同 tick 百万 NoteOn 的第一块结束后会一次过期）。
-            let heap = std::mem::take(&mut self.playback.active_notes);
-            let mut kept = heap.into_vec();
-            kept.retain(|Reverse(an)| an.end_tick >= ended_before);
-            self.playback.active_notes = BinaryHeap::from(kept);
+            // 清理成本随本 span 实际结束数 k 而变：逐项 pop 为 O(k·log V)，
+            // 一次过滤+堆化为 O(V)。先逐项 pop，当累计 pop 成本
+            // （约 2·log2(V)/次）接近一次 O(V) 扫描仍未清理完时切换批量过滤；
+            // 只结束少数音符时不付全堆扫描，同刻海量结束时仍走批量路径。
+            // 两种路径结果相同（只保留 end_tick ≥ ended_before）。
+            let heap_len = self.playback.active_notes.len();
+            let log2 = (usize::BITS - heap_len.leading_zeros()) as usize;
+            let mut popped = 0usize;
+            while popped.saturating_mul(log2).saturating_mul(2) < heap_len
+                && self
+                    .playback
+                    .active_notes
+                    .peek()
+                    .is_some_and(|Reverse(an)| an.end_tick < ended_before)
+            {
+                self.playback.active_notes.pop();
+                popped += 1;
+            }
+            if self
+                .playback
+                .active_notes
+                .peek()
+                .is_some_and(|Reverse(an)| an.end_tick < ended_before)
+            {
+                let heap = std::mem::take(&mut self.playback.active_notes);
+                let mut kept = heap.into_vec();
+                kept.retain(|Reverse(an)| an.end_tick >= ended_before);
+                self.playback.active_notes = BinaryHeap::from(kept);
+            }
         }
         true
     }
