@@ -17,6 +17,12 @@ pub struct ExportProgress {
     pub rendered_secs: f64,
     pub started_at: Option<Instant>,
     pub voice_count: u64,
+    /// 导出期间出现过的最大活跃声部数。
+    pub peak_voice_count: u64,
+    /// 分阶段累计耗时：合成/混音渲染、限幅、WAV 写出。
+    pub render_ns: u64,
+    pub limiter_ns: u64,
+    pub write_ns: u64,
     /// Real-time speed of the most recent render chunk.
     pub render_speed: f64,
     /// Overall average speed since rendering started.
@@ -39,6 +45,10 @@ impl ExportProgress {
             rendered_secs: 0.0,
             started_at: None,
             voice_count: 0,
+            peak_voice_count: 0,
+            render_ns: 0,
+            limiter_ns: 0,
+            write_ns: 0,
             render_speed: 0.0,
             overall_speed: 0.0,
             finished: false,
@@ -55,6 +65,10 @@ impl ExportProgress {
         self.rendered_secs = 0.0;
         self.started_at = Some(Instant::now());
         self.voice_count = 0;
+        self.peak_voice_count = 0;
+        self.render_ns = 0;
+        self.limiter_ns = 0;
+        self.write_ns = 0;
         self.render_speed = 0.0;
         self.overall_speed = 0.0;
         self.finished = false;
@@ -146,6 +160,9 @@ pub(crate) struct ExportJob {
     pause: Arc<AtomicBool>,
     prev_instant: Instant,
     prev_rendered_secs: f64,
+    render_ns: u64,
+    limiter_ns: u64,
+    write_ns: u64,
 }
 
 impl ExportJob {
@@ -194,6 +211,9 @@ impl ExportJob {
             pause,
             prev_instant: Instant::now(),
             prev_rendered_secs: 0.0,
+            render_ns: 0,
+            limiter_ns: 0,
+            write_ns: 0,
         })
     }
 
@@ -242,11 +262,23 @@ impl ExportJob {
 
     fn render_block(&mut self, engine: &mut AudioEngine, n: usize) -> Result<(), ExportError> {
         let buf = &mut self.buf[..n * STEREO_CHANNELS];
+        let t_render = Instant::now();
         engine.render(buf);
+        self.render_ns = self
+            .render_ns
+            .saturating_add(t_render.elapsed().as_nanos() as u64);
         // 与实时输出一致：无条件前瞻限幅（32-bit float 同样限幅，避免"同一工程
         // 不同导出格式听感不同"；32f 的原始幅度可由用户自行关限幅后导出）。
+        let t_limit = Instant::now();
         self.limiter.limit(buf);
+        self.limiter_ns = self
+            .limiter_ns
+            .saturating_add(t_limit.elapsed().as_nanos() as u64);
+        let t_write = Instant::now();
         write_samples(&mut self.writer, buf, self.bit_depth)?;
+        self.write_ns = self
+            .write_ns
+            .saturating_add(t_write.elapsed().as_nanos() as u64);
         Ok(())
     }
 
@@ -257,6 +289,10 @@ impl ExportJob {
         };
         p.rendered_secs = (self.rendered + self.tail_rendered) as f64 / self.sample_rate as f64;
         p.voice_count = engine.voice_count();
+        p.peak_voice_count = p.peak_voice_count.max(p.voice_count);
+        p.render_ns = self.render_ns;
+        p.limiter_ns = self.limiter_ns;
+        p.write_ns = self.write_ns;
         let now = Instant::now();
         let dt_wall = self.prev_instant.elapsed().as_secs_f64();
         let dt_rendered = p.rendered_secs - self.prev_rendered_secs;

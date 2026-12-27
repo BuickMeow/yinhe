@@ -650,14 +650,18 @@ impl AudioRenderer {
             .loop_wrap_offset
             .store(self.engine.playback.loop_wrap_offset, Ordering::Release);
         self.state.playback.publish_diagnostics(&self.engine);
+        // 导出/冻结离线模式不推 ring，也不发布播放状态（UI 保持停止外观），
+        // 否则 cpal 回调会把空 ring 误计为实时欠载。
+        let offline = self.export.is_some() || self.freeze.is_some();
         self.state
             .playback
             .playing
-            .store(self.engine.playing(), Ordering::Release);
-        let render_active = self.engine.playing()
-            || self.engine.previewing()
-            || self.engine.has_instruments()
-            || self.tailing;
+            .store(!offline && self.engine.playing(), Ordering::Release);
+        let render_active = !offline
+            && (self.engine.playing()
+                || self.engine.previewing()
+                || self.engine.has_instruments()
+                || self.tailing);
         self.state
             .playback
             .render_active
