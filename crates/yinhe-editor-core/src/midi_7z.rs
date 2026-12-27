@@ -192,6 +192,13 @@ fn write_7z(
     Ok(())
 }
 
+fn map_midi_export_error(e: yinhe_midi::MidiError) -> String {
+    match e {
+        yinhe_midi::MidiError::Cancelled => "已取消".to_string(),
+        other => format!("生成 MIDI 失败: {other}"),
+    }
+}
+
 fn write_zip_streaming(
     model: &YinModel,
     out_path: &Path,
@@ -208,16 +215,11 @@ fn write_zip_streaming(
     zip.start_file(entry_name, options)
         .map_err(|e| format!("写入 zip 失败: {e}"))?;
     let mut last_reported = 0.0f32;
-    yinhe_midi::write_to_writer_with_progress(model, opts, &mut zip, |p| {
-        while pause.load(Ordering::Relaxed) {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
+    let control = yinhe_midi::MidiExportControl {
+        cancel: Some(cancel),
+        pause: Some(pause),
+    };
+    yinhe_midi::write_to_writer_with_progress_and_control(model, opts, &mut zip, control, |p| {
         // 生成与 Deflate 压缩在写入过程中同步发生，进度合并到 0.02..0.98。
         let f = 0.02 + p.fraction().clamp(0.0, 1.0) * 0.96;
         if f > last_reported {
@@ -225,7 +227,13 @@ fn write_zip_streaming(
             progress(f);
         }
     })
-    .map_err(|e| format!("生成 MIDI 失败: {e}"))?;
+    .map_err(|e| {
+        if cancel.load(Ordering::Relaxed) {
+            "已取消".to_string()
+        } else {
+            map_midi_export_error(e)
+        }
+    })?;
     wait_if_paused(pause, cancel)?;
     zip.finish().map_err(|e| format!("完成 zip 失败: {e}"))?;
     Ok(())
@@ -271,16 +279,14 @@ pub fn export_midi_archive(
                 .unwrap_or(0);
             let tmp = parent.join(format!(".yinhe-{nonce}.mid.part"));
             let tmp_guard = TempGuard(tmp.clone());
-            yinhe_midi::write_to_file_with_progress(model, &tmp, opts, |p| {
-                while pause.load(Ordering::Relaxed) {
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                progress(p.fraction() * 0.5);
+            let control = yinhe_midi::MidiExportControl {
+                cancel: Some(cancel),
+                pause: Some(pause),
+            };
+            yinhe_midi::write_to_file_with_progress_and_control(model, &tmp, opts, control, |p| {
+                progress(p.fraction() * 0.5)
             })
-            .map_err(|e| format!("生成 MIDI 失败: {e}"))?;
+            .map_err(map_midi_export_error)?;
             wait_if_paused(pause, cancel)?;
             progress(0.5);
 
@@ -546,6 +552,58 @@ mod safety_tests {
         .expect("export");
         let bytes = fs::read(&archive).unwrap();
         assert!(bytes.starts_with(b"PK"), "目标应被新的 zip 原子替换");
+        assert_no_temp_files(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_mid_zip_streaming_stops_early_and_preserves_target() {
+        let mut m = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        let notes: Vec<NoteEvent> = (0..300_000u32)
+            .map(|i| NoteEvent {
+                id: i,
+                start_tick: i * 10,
+                end_tick: i * 10 + 5,
+                key: 48 + (i % 24) as u8,
+                velocity: 100,
+            })
+            .collect();
+        m.load_track_notes(vec![notes]);
+        m.rebuild();
+        let dir = temp_dir("cancel-zip-stream");
+        let archive = dir.join("song.zip");
+        fs::write(&archive, b"old-zip").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut last = 0.0f32;
+        let start = std::time::Instant::now();
+        let result = export_midi_archive(
+            &m,
+            &archive,
+            MidiArchiveFormat::Zip,
+            &MidiExportOptions::default(),
+            &AtomicBool::new(false),
+            &cancel,
+            |p| {
+                last = p;
+                if p > 0.3 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(result.is_err(), "中途取消必须返回错误");
+        assert!(
+            last < 0.9,
+            "取消应中断后续编码而不是跑完整个任务: last={last}"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "取消响应过慢: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(fs::read(&archive).unwrap(), b"old-zip");
         assert_no_temp_files(&dir);
         let _ = fs::remove_dir_all(&dir);
     }

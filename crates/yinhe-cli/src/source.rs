@@ -150,6 +150,7 @@ pub fn map_midi_load_error(e: yinhe_midi::MidiError) -> CliError {
         MidiError::TooManyTracks { total, max } => {
             CliError::unsupported_format(format!("MIDI 轨数超限: 共 {total} 条，超过上限 {max}"))
         }
+        MidiError::Cancelled => CliError::unsupported_format("MIDI 操作已取消".to_string()),
     }
 }
 

@@ -8,6 +8,8 @@ pub enum MidiError {
     Parse(String),
     #[error("MIDI 轨数超限：共 {total} 条 MTrk，超过文件头上限 {max}")]
     TooManyTracks { total: usize, max: usize },
+    #[error("MIDI 导出已取消")]
+    Cancelled,
 }
 
 impl From<crate::smf::SmfError> for MidiError {

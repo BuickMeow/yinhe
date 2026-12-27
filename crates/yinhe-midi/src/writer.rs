@@ -7,7 +7,7 @@
 
 use std::io::{BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use midly::num::{u4, u7, u24};
 use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
@@ -46,6 +46,34 @@ impl Default for MidiExportOptions {
             midi_only_automation: false,
         }
     }
+}
+
+/// 导出控制信号：取消与暂停。未设置时行为与旧接口完全一致。
+#[derive(Clone, Copy, Default)]
+pub struct MidiExportControl<'a> {
+    pub cancel: Option<&'a AtomicBool>,
+    pub pause: Option<&'a AtomicBool>,
+}
+
+fn check_control(control: MidiExportControl<'_>) -> Result<(), MidiError> {
+    if let Some(pause) = control.pause {
+        while pause.load(Ordering::Relaxed) {
+            if control
+                .cancel
+                .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+            {
+                return Err(MidiError::Cancelled);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    if control
+        .cancel
+        .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    {
+        return Err(MidiError::Cancelled);
+    }
+    Ok(())
 }
 
 /// 导出进度阶段。
@@ -151,17 +179,34 @@ pub fn write_to_file_with_progress(
     model: &YinModel,
     path: impl AsRef<std::path::Path>,
     opts: &MidiExportOptions,
+    progress: impl FnMut(MidiExportProgress),
+) -> Result<(), MidiError> {
+    write_to_file_with_progress_and_control(
+        model,
+        path,
+        opts,
+        MidiExportControl::default(),
+        progress,
+    )
+}
+
+/// 带取消/暂停控制信号的流式导出到文件。
+pub fn write_to_file_with_progress_and_control(
+    model: &YinModel,
+    path: impl AsRef<std::path::Path>,
+    opts: &MidiExportOptions,
+    control: MidiExportControl<'_>,
     mut progress: impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
     let path = path.as_ref();
     // 先完成索引、过滤和轨数校验，再创建临时文件：超限或预检失败时不得
     // 覆盖已有成品，也不得留下空文件。
-    let prepared = prepare_export(model, opts, &mut progress)?;
+    let prepared = prepare_export(model, opts, control, &mut progress)?;
     let tmp_path = temp_output_path(path)?;
     let result = (|| -> Result<(), MidiError> {
         let file = std::fs::File::create(&tmp_path)?;
         let mut out = BufWriter::new(file);
-        write_prepared(model, prepared, opts, &mut out, &mut progress)?;
+        write_prepared(model, prepared, opts, &mut out, control, &mut progress)?;
         out.flush()?;
         drop(out);
         // 写完整后再替换目标；导出中途失败由下方清理临时文件。
@@ -209,10 +254,27 @@ pub fn write_to_writer_with_progress<W: Write>(
     model: &YinModel,
     opts: &MidiExportOptions,
     out: &mut W,
+    progress: impl FnMut(MidiExportProgress),
+) -> Result<(), MidiError> {
+    write_to_writer_with_progress_and_control(
+        model,
+        opts,
+        out,
+        MidiExportControl::default(),
+        progress,
+    )
+}
+
+/// 带取消/暂停控制信号的流式导出到任意 writer。
+pub fn write_to_writer_with_progress_and_control<W: Write>(
+    model: &YinModel,
+    opts: &MidiExportOptions,
+    out: &mut W,
+    control: MidiExportControl<'_>,
     mut progress: impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
-    let prepared = prepare_export(model, opts, &mut progress)?;
-    write_prepared(model, prepared, opts, out, &mut progress)
+    let prepared = prepare_export(model, opts, control, &mut progress)?;
+    write_prepared(model, prepared, opts, out, control, &mut progress)
 }
 
 /// Type 1 导出固定写出的独立指挥轨数。
@@ -285,10 +347,12 @@ struct PreparedExport {
 fn prepare_export(
     model: &YinModel,
     opts: &MidiExportOptions,
+    control: MidiExportControl<'_>,
     progress: &mut impl FnMut(MidiExportProgress),
 ) -> Result<PreparedExport, MidiError> {
+    check_control(control)?;
     let total_tracks = model.tracks.len();
-    let mut per_track_notes = build_note_index(model, total_tracks, &mut *progress);
+    let mut per_track_notes = build_note_index(model, total_tracks, control, &mut *progress)?;
     // 索引阶段用 `model.note_count` 作总数为上界；收集完再以实际入轨数校正
     // （极少见：音符的 track 越界会被丢弃）。取两者较大值，保证进度不回退。
     let actual_notes: u64 = per_track_notes.iter().map(|v| v.len() as u64).sum();
@@ -305,6 +369,7 @@ fn prepare_export(
         let dedup_total = actual_notes;
         let mut dedup_done = 0u64;
         for notes in &mut per_track_notes {
+            check_control(control)?;
             let scanned = notes.len() as u64;
             dedup_note_index(notes, |done| {
                 progress(MidiExportProgress {
@@ -342,6 +407,7 @@ fn write_prepared<W: Write>(
     prepared: PreparedExport,
     opts: &MidiExportOptions,
     out: &mut W,
+    control: MidiExportControl<'_>,
     progress: &mut impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
     let PreparedExport {
@@ -387,7 +453,7 @@ fn write_prepared<W: Write>(
     for (tick, event) in build_conductor_events(model) {
         event.push_to(&mut conductor, tick, opts.encoding);
     }
-    write_chunk(out, conductor.finish())?;
+    write_chunk(out, conductor.finish(), control)?;
 
     let export_channels = export_channel_map(model);
     let mut written = 0u64;
@@ -425,6 +491,7 @@ fn write_prepared<W: Write>(
     });
 
     for batch in batches {
+        check_control(control)?;
         if batch.len() == 1 || rayon::current_num_threads() <= 1 {
             for i in batch {
                 let mut notes = std::mem::take(&mut per_track_notes[i]);
@@ -440,6 +507,7 @@ fn write_prepared<W: Write>(
                     total_tracks,
                     export_channels[i].0,
                     export_channels[i].1,
+                    control,
                     &mut *progress,
                 )?;
             }
@@ -465,9 +533,9 @@ fn write_prepared<W: Write>(
                 channel: export_channels[i].1,
             })
             .collect();
-        let encoded: Vec<(usize, u64, Vec<u8>)> = jobs
+        let encoded: Result<Vec<(usize, u64, Vec<u8>)>, MidiError> = jobs
             .into_par_iter()
-            .map(|job| {
+            .map(|job| -> Result<_, MidiError> {
                 let notes_len = job.notes.len() as u64;
                 let mut notes = job.notes;
                 let bytes = encode_note_track(
@@ -477,13 +545,15 @@ fn write_prepared<W: Write>(
                     opts,
                     job.port,
                     job.channel,
+                    control,
                     &mut |_| {},
-                );
-                (job.track_index, notes_len, bytes)
+                )?;
+                Ok((job.track_index, notes_len, bytes))
             })
             .collect();
-        for (i, notes_len, bytes) in encoded {
-            write_chunk(out, bytes)?;
+        for (i, notes_len, bytes) in encoded? {
+            check_control(control)?;
+            write_chunk(out, bytes, control)?;
             written = written.saturating_add(notes_len);
             progress(MidiExportProgress {
                 stage: MidiExportStage::Writing,
@@ -527,8 +597,10 @@ struct NoteRef {
 fn build_note_index(
     model: &YinModel,
     total_tracks: usize,
+    control: MidiExportControl<'_>,
     progress: &mut impl FnMut(MidiExportProgress),
-) -> Vec<Vec<NoteRef>> {
+) -> Result<Vec<Vec<NoteRef>>, MidiError> {
+    check_control(control)?;
     let notes_total = model.view_note_count();
     let mut per_track: Vec<Vec<NoteRef>> = (0..total_tracks)
         .map(|i| {
@@ -564,6 +636,7 @@ fn build_note_index(
             }
             if scanned >= next_report {
                 next_report = scanned + PROGRESS_NOTE_INTERVAL;
+                check_control(control)?;
                 progress(MidiExportProgress {
                     stage: MidiExportStage::Indexing,
                     notes_done: scanned,
@@ -581,7 +654,7 @@ fn build_note_index(
         track_index: 0,
         total_tracks,
     });
-    per_track
+    Ok(per_track)
 }
 
 /// `dedup_overlaps`：使用共享 OR 算法（同轨同键、移除被完全覆盖的音符）
@@ -723,6 +796,7 @@ fn write_note_track<W: Write>(
     total_tracks: usize,
     port: u8,
     channel: u8,
+    control: MidiExportControl<'_>,
     progress: &mut impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
     let base = *written;
@@ -740,6 +814,7 @@ fn write_note_track<W: Write>(
         opts,
         port,
         channel,
+        control,
         &mut |local_written| {
             progress(MidiExportProgress {
                 stage: MidiExportStage::Writing,
@@ -749,9 +824,9 @@ fn write_note_track<W: Write>(
                 total_tracks,
             });
         },
-    );
+    )?;
     *written = base + notes.len() as u64;
-    write_chunk(out, bytes)?;
+    write_chunk(out, bytes, control)?;
     progress(MidiExportProgress {
         stage: MidiExportStage::Writing,
         notes_done: *written,
@@ -771,16 +846,20 @@ fn encode_note_track(
     opts: &MidiExportOptions,
     port: u8,
     channel: u8,
+    control: MidiExportControl<'_>,
     on_progress: &mut impl FnMut(u64),
-) -> Vec<u8> {
+) -> Result<Vec<u8>, MidiError> {
+    check_control(control)?;
     let ch = u4::new(channel & 0x0F);
     let aux = build_aux_events(track, color_payload, opts, port, channel);
 
     // NoteOn 直接按 start_tick 排序（原地，省一份 4B/音符的索引表）；
     // NoteOff 另建 4B 下标表。同 tick 的音符相对顺序不影响音乐内容。
     notes.par_sort_unstable_by_key(|n| n.start_tick);
+    check_control(control)?;
     let mut off_order: Vec<u32> = (0..notes.len() as u32).collect();
     off_order.par_sort_unstable_by_key(|&i| (notes[i as usize].end_tick, i));
+    check_control(control)?;
 
     // 预留输出缓冲：running status 下每音符约 6 字节（On + Off），
     // 自动化/音色等 aux 事件按 8 字节/条估算。避免 Vec 翻倍扩容在峰值时
@@ -802,6 +881,7 @@ fn encode_note_track(
     let mut last_report = 0u64;
 
     loop {
+        check_control(control)?;
         let mut tick = u32::MAX;
         if let Some(n) = notes.get(on_pos) {
             tick = tick.min(n.start_tick);
@@ -854,6 +934,9 @@ fn encode_note_track(
                 local_written += 1;
                 buf.push_note_on(tick, ch, n.key, n.velocity);
                 // 同 tick 叠几百万音符的黑乐谱：不能等整批写完才更新进度。
+                if local_written & 0xFFF == 0 {
+                    check_control(control)?;
+                }
                 if local_written - last_report >= PROGRESS_NOTE_INTERVAL {
                     last_report = local_written;
                     on_progress(local_written);
@@ -867,7 +950,8 @@ fn encode_note_track(
         }
     }
 
-    buf.finish()
+    check_control(control)?;
+    Ok(buf.finish())
 }
 
 fn build_conductor_events(model: &YinModel) -> Vec<(u32, ExportEvent<'_>)> {
@@ -1299,12 +1383,23 @@ impl EventBuf {
 }
 
 /// 把一条轨的字节缓冲包成 `MTrk` chunk 写出去。
-fn write_chunk<W: Write>(out: &mut W, bytes: Vec<u8>) -> Result<(), MidiError> {
+///
+/// 大轨按固定块写出并在块间检查暂停/取消，避免压缩或写盘阶段无法中止。
+fn write_chunk<W: Write>(
+    out: &mut W,
+    bytes: Vec<u8>,
+    control: MidiExportControl<'_>,
+) -> Result<(), MidiError> {
+    const WRITE_CHUNK_BYTES: usize = 256 * 1024;
     let len = u32::try_from(bytes.len())
         .map_err(|_| MidiError::Io(std::io::Error::other("MIDI 轨道超过 4GB")))?;
+    check_control(control)?;
     out.write_all(b"MTrk")?;
     out.write_all(&len.to_be_bytes())?;
-    out.write_all(&bytes)?;
+    for chunk in bytes.chunks(WRITE_CHUNK_BYTES) {
+        check_control(control)?;
+        out.write_all(chunk)?;
+    }
     Ok(())
 }
 
@@ -1722,5 +1817,106 @@ mod tests {
         assert_eq!(seen.get(&0x02), Some(&1), "版权/艺术家");
         assert_eq!(seen.get(&0x05), Some(&2), "工程歌词与轨歌词");
         assert_eq!(seen.get(&0x06), Some(&1), "标记");
+    }
+
+    fn cancel_model(tracks: usize, per_track: usize) -> YinModel {
+        let tracks_data: Vec<Arc<TrackData>> = (0..tracks)
+            .map(|i| {
+                let mut t = track(TrackKind::Midi);
+                t.name = format!("T{i}");
+                Arc::new(t)
+            })
+            .collect();
+        let mut model = YinModel {
+            tracks: tracks_data,
+            meta: ProjectMeta {
+                ppq: 480,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        let mut per = Vec::with_capacity(tracks);
+        let mut next = 0u32;
+        for _ in 0..tracks {
+            let mut notes = Vec::with_capacity(per_track);
+            for i in 0..per_track {
+                next += 1;
+                notes.push(NoteEvent {
+                    id: next,
+                    start_tick: i as u32 * 10,
+                    end_tick: i as u32 * 10 + 5 + (i as u32 % 17),
+                    key: 48 + (next % 24) as u8,
+                    velocity: 80,
+                });
+            }
+            per.push(notes);
+        }
+        model.load_track_notes(per);
+        model.rebuild();
+        model
+    }
+
+    #[test]
+    fn cancel_during_writing_returns_cancelled_and_keeps_existing_target() {
+        let model = cancel_model(1, 120_000);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("out.mid");
+        std::fs::write(&target, b"old").unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut callbacks = 0;
+        let err = write_to_file_with_progress_and_control(
+            &model,
+            &target,
+            &MidiExportOptions::default(),
+            MidiExportControl {
+                cancel: Some(&cancel),
+                pause: None,
+            },
+            |p| {
+                callbacks += 1;
+                if p.stage == MidiExportStage::Writing && p.notes_done > 0 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, MidiError::Cancelled),
+            "应返回取消而不是其他错误"
+        );
+        assert!(callbacks > 0);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "取消后不残留临时文件"
+        );
+    }
+
+    #[test]
+    fn cancel_before_parallel_batch_returns_cancelled() {
+        let model = cancel_model(4, 10_000);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("out.mid");
+        std::fs::write(&target, b"old").unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let err = write_to_file_with_progress_and_control(
+            &model,
+            &target,
+            &MidiExportOptions::default(),
+            MidiExportControl {
+                cancel: Some(&cancel),
+                pause: None,
+            },
+            |p| {
+                if p.stage == MidiExportStage::Writing && p.notes_done == 0 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, MidiError::Cancelled));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

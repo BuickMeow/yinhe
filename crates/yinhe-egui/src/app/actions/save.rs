@@ -322,14 +322,21 @@ impl App {
             .name("midi-export".into())
             .spawn(move || {
                 let result = yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Midi, || {
-                    yinhe_midi::write_to_file_with_progress(&model, &path_buf, &opts, |p| {
-                        while pause.load(std::sync::atomic::Ordering::Relaxed) {
-                            std::thread::sleep(std::time::Duration::from_millis(20));
-                        }
-                        if let Ok(mut l) = live.lock() {
-                            l.progress = Some(p);
-                        }
-                    })
+                    let control = yinhe_midi::MidiExportControl {
+                        cancel: None,
+                        pause: Some(pause.as_ref()),
+                    };
+                    yinhe_midi::write_to_file_with_progress_and_control(
+                        &model,
+                        &path_buf,
+                        &opts,
+                        control,
+                        |p| {
+                            if let Ok(mut l) = live.lock() {
+                                l.progress = Some(p);
+                            }
+                        },
+                    )
                 })
                 .map_err(|e| (e.to_string(), e.is_storage_full()));
                 let _ = tx.send(result);
@@ -436,12 +443,16 @@ impl App {
                         )
                         .map_err(|error| (error.to_string(), false))?;
                     wait_pause();
-                    let result = yinhe_midi::write_to_file_with_progress(
+                    let write_control = yinhe_midi::MidiExportControl {
+                        cancel: None,
+                        pause: Some(pause.as_ref()),
+                    };
+                    let result = yinhe_midi::write_to_file_with_progress_and_control(
                         &merged,
                         &path_buf,
                         &opts,
+                        write_control,
                         |progress| {
-                            wait_pause();
                             if let Ok(mut live) = live.lock() {
                                 live.progress = Some(progress);
                                 live.fraction =
