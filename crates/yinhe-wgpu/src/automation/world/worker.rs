@@ -74,17 +74,23 @@ impl CurveWorker {
     }
 
     fn submit(&self, cancel: Arc<AtomicBool>, run: CurveJobRun) -> bool {
+        // 先占位再发送：worker 可能在 try_send 返回前就出队并减计数，
+        // 后加会导致 queued 下溢成 u64::MAX。
+        self.counters.queued.fetch_add(1, Ordering::Relaxed);
         match self.tx.try_send(CurveJob { cancel, run }) {
             Ok(()) => {
-                self.counters.queued.fetch_add(1, Ordering::Relaxed);
                 self.counters.submitted.fetch_add(1, Ordering::Relaxed);
                 true
             }
             Err(TrySendError::Full(_)) => {
+                self.counters.queued.fetch_sub(1, Ordering::Relaxed);
                 self.counters.rejected_full.fetch_add(1, Ordering::Relaxed);
                 false
             }
-            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Disconnected(_)) => {
+                self.counters.queued.fetch_sub(1, Ordering::Relaxed);
+                false
+            }
         }
     }
 
