@@ -812,9 +812,106 @@ impl TrackStatsDelta {
     }
 }
 
+/// LSD 基数排序（按 `start_tick` 的 u32 键，每轮 11 位稳定分发）。
+///
+/// 先一次扫描建好三档桶计数并按实际最大位宽决定需要几轮，
+/// 2048 个桶的计数表常驻 L1；线程本地 scratch 复用临时缓冲并在奇数轮
+/// 后交换 Vec 所有权，最终有序结果始终留在 `notes`。
+struct RadixScratch {
+    counts: Box<[[u32; 1 << 11]; 3]>,
+    buf: Vec<Note>,
+}
+
+impl RadixScratch {
+    fn new() -> Self {
+        Self {
+            counts: Box::new([[0u32; 1 << 11]; 3]),
+            buf: Vec::new(),
+        }
+    }
+}
+
+fn radix_sort_by_start(notes: &mut Vec<Note>, scratch: &mut RadixScratch) {
+    let len = notes.len();
+    if len < 2 {
+        return;
+    }
+    let mask = (1u32 << 11) - 1;
+    let first = notes[0].start_tick;
+    let mut all_same = true;
+    let mut mid_or = 0u32;
+    let mut high_or = 0u32;
+    for c in scratch.counts.iter_mut() {
+        c.fill(0);
+    }
+    for note in notes.iter() {
+        let s = note.start_tick;
+        all_same &= s == first;
+        mid_or |= (s >> 11) & mask;
+        high_or |= s >> 22;
+        scratch.counts[0][(s & mask) as usize] += 1;
+        scratch.counts[1][((s >> 11) & mask) as usize] += 1;
+        scratch.counts[2][(s >> 22) as usize] += 1;
+    }
+    if all_same {
+        return;
+    }
+    let passes = if high_or != 0 {
+        3
+    } else if mid_or != 0 {
+        2
+    } else {
+        1
+    };
+    for pass in 0..passes {
+        let mut sum = 0u32;
+        for c in scratch.counts[pass].iter_mut() {
+            let count = *c;
+            *c = sum;
+            sum += count;
+        }
+    }
+    scratch.buf.resize(len, Note::default());
+    for pass in 0..passes {
+        let shift = pass * 11;
+        let counts = &mut scratch.counts[pass];
+        if pass % 2 == 0 {
+            for &note in notes.iter() {
+                let bucket = ((note.start_tick >> shift) & mask) as usize;
+                let pos = counts[bucket] as usize;
+                counts[bucket] += 1;
+                scratch.buf[pos] = note;
+            }
+        } else {
+            for &note in scratch.buf.iter() {
+                let bucket = ((note.start_tick >> shift) & mask) as usize;
+                let pos = counts[bucket] as usize;
+                counts[bucket] += 1;
+                notes[pos] = note;
+            }
+        }
+    }
+    if passes % 2 == 1 {
+        std::mem::swap(notes, &mut scratch.buf);
+    }
+}
+
 fn apply_count_delta(value: u32, delta: i64) -> u32 {
     (i64::from(value) + delta).clamp(0, i64::from(u32::MAX)) as u32
 }
+
+/// 解析期音符输入：id 由 `NoteLoader` 统一发号，不在临时结构里占 4 字节。
+/// `start/end` 各 4B，`key/velocity` 各 1B，对齐后共 12B。
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct NoteInput {
+    pub start_tick: u32,
+    pub end_tick: u32,
+    pub key: u8,
+    pub velocity: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<NoteInput>() == 12);
 
 pub struct NoteLoader {
     key_notes: [Vec<Note>; KEY_COUNT],
@@ -899,18 +996,163 @@ impl NoteLoader {
         }
     }
 
+    /// 并行写入一批已按原轨顺序排列的轨道音符（自动发号）。
+    ///
+    /// 各 key 桶在进入本方法前预留容量；按轨聚合桶统计与轨道边界，
+    /// 再把互不重叠的 key 区段分发给各轨并行写入，最后统一设置长度。
+    /// 输出顺序与按 `batch` 轨序逐音符调用 [`Self::feed`]（id=0）完全一致。
+    pub fn feed_auto_tracks(&mut self, batch: &[(u16, &[NoteInput])]) {
+        if batch.is_empty() {
+            return;
+        }
+        struct TrackMeta {
+            notes_len: usize,
+            min_start: u32,
+            max_end: u64,
+            key_total: [u32; KEY_COUNT],
+            key_audible: [u32; KEY_COUNT],
+        }
+        let metas: Vec<TrackMeta> = {
+            use rayon::prelude::*;
+            batch
+                .par_iter()
+                .map(|&(_, notes)| {
+                    let mut key_total = [0u32; KEY_COUNT];
+                    let mut key_audible = [0u32; KEY_COUNT];
+                    let mut min_start = u32::MAX;
+                    let mut max_end = 0u64;
+                    for n in notes {
+                        let k = usize::from(n.key);
+                        key_total[k] = key_total[k].saturating_add(1);
+                        if n.velocity > 1 {
+                            key_audible[k] = key_audible[k].saturating_add(1);
+                        }
+                        min_start = min_start.min(n.start_tick);
+                        max_end = max_end.max(u64::from(n.end_tick));
+                    }
+                    TrackMeta {
+                        notes_len: notes.len(),
+                        min_start,
+                        max_end,
+                        key_total,
+                        key_audible,
+                    }
+                })
+                .collect()
+        };
+
+        let mut next_len = [0usize; KEY_COUNT];
+        for (k, v) in self.key_notes.iter().enumerate() {
+            next_len[k] = v.len();
+        }
+        let mut starts: Vec<[usize; KEY_COUNT]> = Vec::with_capacity(batch.len());
+        let mut base_ids: Vec<u32> = Vec::with_capacity(batch.len());
+        let mut next_id = self.next_note_id;
+        for meta in &metas {
+            base_ids.push(next_id);
+            next_id = next_id.saturating_add(meta.notes_len.min(u32::MAX as usize) as u32);
+            let mut start = [0usize; KEY_COUNT];
+            for key in 0..KEY_COUNT {
+                start[key] = next_len[key];
+                next_len[key] = next_len[key].saturating_add(meta.key_total[key] as usize);
+            }
+            starts.push(start);
+        }
+
+        // 预留最终容量后再取键桶基址，避免并行写入期间重分配。
+        for key in 0..KEY_COUNT {
+            let len = self.key_notes[key].len();
+            self.key_notes[key].reserve(next_len[key].saturating_sub(len));
+        }
+        let key_ptrs: Vec<usize> = self
+            .key_notes
+            .iter_mut()
+            .map(|v| v.as_mut_ptr() as usize)
+            .collect();
+
+        {
+            use rayon::prelude::*;
+            batch
+                .par_iter()
+                .zip(starts.into_par_iter())
+                .zip(base_ids.into_par_iter())
+                .for_each(|(((track, notes), mut cursor), base_id)| {
+                    let track = *track;
+                    for (i, n) in notes.iter().enumerate() {
+                        let key = usize::from(n.key);
+                        let offset = cursor[key];
+                        cursor[key] = offset + 1;
+                        let note = Note {
+                            id: base_id.saturating_add(i as u32),
+                            start_tick: n.start_tick,
+                            end_tick: n.end_tick,
+                            velocity: n.velocity,
+                            track,
+                        };
+                        // SAFETY: 每个 (轨, key) 的写入区间由前缀偏移分配互不重叠，
+                        // 且均落在已预留容量内。
+                        unsafe {
+                            (key_ptrs[key] as *mut Note).add(offset).write(note);
+                        }
+                    }
+                });
+        }
+
+        // 写入完成后统一设置各 key 桶长度。
+        for (key, len) in next_len.into_iter().enumerate() {
+            // SAFETY: 上面已初始化每个 key 桶 [旧长度, len) 的全部元素。
+            unsafe {
+                self.key_notes[key].set_len(len);
+            }
+        }
+
+        let mut total_notes = 0u32;
+        let mut max_tick = self.max_tick;
+        for (meta, &(track, _)) in metas.iter().zip(batch.iter()) {
+            total_notes = total_notes.saturating_add(meta.notes_len.min(u32::MAX as usize) as u32);
+            max_tick = max_tick.max(meta.max_end);
+            let track_idx = usize::from(track);
+            if track_idx < self.track_counts.len() {
+                self.track_counts[track_idx] = self.track_counts[track_idx]
+                    .saturating_add(meta.notes_len.min(u32::MAX as usize) as u32);
+                let audible = meta
+                    .key_audible
+                    .iter()
+                    .fold(0u32, |acc, &count| acc.saturating_add(count));
+                self.track_audible[track_idx] =
+                    self.track_audible[track_idx].saturating_add(audible);
+                self.track_min_start[track_idx] =
+                    self.track_min_start[track_idx].min(meta.min_start);
+                self.track_max_end[track_idx] = self.track_max_end[track_idx].max(meta.max_end);
+            }
+            for key in 0..KEY_COUNT {
+                let total = meta.key_total[key];
+                let audible = meta.key_audible[key];
+                if total == 0 && audible == 0 {
+                    continue;
+                }
+                let entry = self.bucket_stats[key].entry(track).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(total);
+                entry.1 = entry.1.saturating_add(audible);
+            }
+        }
+        self.note_count = self.note_count.saturating_add(total_notes);
+        self.max_tick = max_tick;
+        self.next_note_id = next_id;
+    }
+
     /// 写回模型：统计字段 + 发号器（保留 id 时推进到 max+1）。
     ///
-    /// 逐桶 take → 排序 → 分块 → 立即写入模型：已处理桶的源 Vec 随即释放，
-    /// 峰值内存 ≈ 单桶两份，而不是全部桶两份（1.64 亿音符省 ~2.6GB）。
+    /// 逐桶按 `start_tick` 排序/分块，各 key 相互独立可并行写回。
+    /// 已处理桶的源 Vec 随即释放，峰值内存 ≈ 剩余桶源数据 + 已写回分块。
     pub fn finish(self, model: &mut YinModel) {
         self.finish_with_progress(model, |_| {});
     }
 
     /// 同 [`finish`](Self::finish)，按**已写回音符数**回报进度。
     ///
-    /// 排序本身是单次库调用，无法在桶内分片；因此以桶为采样点，
-    /// 但 done/total 始终是真实音符数，不是 key 下标。
+    /// 各 key 桶并行排序与分块，完成后再按 key 顺序写回模型并采样回报；
+    /// done/total 始终是真实音符数，不是 key 下标。
     pub fn finish_with_progress(mut self, model: &mut YinModel, mut on_notes: impl FnMut(u64)) {
         if self.max_id_seen.saturating_add(1) > self.next_note_id {
             self.next_note_id = self.max_id_seen.saturating_add(1);
@@ -918,15 +1160,27 @@ impl NoteLoader {
         model.next_note_id = self.next_note_id;
 
         let total = self.note_count;
+        // 各 key 桶相互独立：并行完成排序 → 分块，再按原 key 顺序写回模型与回报进度。
+        let buckets: Vec<(usize, Arc<NoteBucket>)> = {
+            use rayon::prelude::*;
+            self.key_notes
+                .par_iter_mut()
+                .for_each_init(RadixScratch::new, |scratch, v| {
+                    radix_sort_by_start(v, scratch);
+                });
+            self.key_notes
+                .par_iter_mut()
+                .map(|v| {
+                    let len = v.len();
+                    let taken = std::mem::take(v);
+                    (len, Arc::new(NoteBucket::from_sorted(taken)))
+                })
+                .collect()
+        };
         let mut done = 0u64;
-        for key in 0..KEY_COUNT {
-            let mut v = std::mem::take(&mut self.key_notes[key]);
-            // 加载路径统一在此排序（乱序输入），随后按 65536 切块。
-            // 同 start_tick 的音符顺序不影响音乐/渲染；不稳定排序避免为
-            // 数千万音符再申请一份 O(N) 的稳定排序临时缓冲。
-            done += v.len() as u64;
-            v.sort_unstable_by_key(|n| n.start_tick);
-            model.notes[key] = Arc::new(NoteBucket::from_sorted(v));
+        for (key, (len, bucket)) in buckets.into_iter().enumerate() {
+            done += len as u64;
+            model.notes[key] = bucket;
             on_notes(done.min(u64::from(total)));
         }
         model.note_count = self.note_count;
@@ -951,5 +1205,134 @@ impl NoteLoader {
             .collect();
         model.init_clips_from_bounds(&bounds);
         model.sync_next_clip_id();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(id: u32, start: u32, end: u32, _key: u8, velocity: u8, track: u16) -> Note {
+        Note {
+            id,
+            start_tick: start,
+            end_tick: end,
+            velocity,
+            track,
+        }
+    }
+
+    #[test]
+    fn radix_sort_handles_all_digit_widths_and_preserves_ties() {
+        let mut notes = vec![
+            n(1, 1 << 22, 1 << 22, 60, 1, 0),
+            n(2, 7, 7, 60, 1, 0),
+            n(3, 0, 0, 60, 1, 0),
+            n(4, (1 << 22) + 5, (1 << 22) + 5, 60, 1, 0),
+            n(5, 7, 7, 61, 1, 0),
+            n(6, u32::MAX, u32::MAX, 60, 1, 0),
+            n(7, 12, 12, 60, 1, 0),
+        ];
+        let mut scratch = RadixScratch::new();
+        radix_sort_by_start(&mut notes, &mut scratch);
+        let starts: Vec<u32> = notes.iter().map(|x| x.start_tick).collect();
+        assert_eq!(starts, vec![0, 7, 7, 12, 1 << 22, (1 << 22) + 5, u32::MAX]);
+        // 等 key 稳定：同为 start=7 的 id=2 仍在 id=5 前。
+        assert_eq!(notes[1].id, 2);
+        assert_eq!(notes[2].id, 5);
+
+        // 统计上界之外的高位也覆盖 1/2/3 轮路径。
+        for max in [10u32, (1 << 12) + 3, (1 << 24) + 9] {
+            let mut v: Vec<Note> = (0..(max as usize).min(2000))
+                .map(|i| {
+                    let start = (i as u32).wrapping_mul(2_654_435_761) % (max + 1);
+                    n(i as u32, start, 0, 60, 1, 0)
+                })
+                .collect();
+            let mut s = RadixScratch::new();
+            radix_sort_by_start(&mut v, &mut s);
+            assert!(v.windows(2).all(|w| w[0].start_tick <= w[1].start_tick));
+        }
+    }
+
+    #[test]
+    fn feed_auto_tracks_matches_sequential_feed() {
+        let tracks: Vec<Vec<NoteInput>> = vec![
+            vec![
+                NoteInput {
+                    start_tick: 0,
+                    end_tick: 10,
+                    key: 60,
+                    velocity: 100,
+                },
+                NoteInput {
+                    start_tick: 0,
+                    end_tick: 20,
+                    key: 62,
+                    velocity: 1,
+                },
+                NoteInput {
+                    start_tick: 5,
+                    end_tick: 9,
+                    key: 60,
+                    velocity: 80,
+                },
+            ],
+            vec![NoteInput {
+                start_tick: 3,
+                end_tick: 30,
+                key: 62,
+                velocity: 70,
+            }],
+            vec![
+                NoteInput {
+                    start_tick: 100,
+                    end_tick: 150,
+                    key: 60,
+                    velocity: 90,
+                },
+                NoteInput {
+                    start_tick: 120,
+                    end_tick: 130,
+                    key: 64,
+                    velocity: 60,
+                },
+            ],
+        ];
+        let mut counts = [0u32; KEY_COUNT];
+        for notes in &tracks {
+            for note in notes {
+                counts[usize::from(note.key)] += 1;
+            }
+        }
+        let mut sequential = NoteLoader::new(4, 1, counts);
+        for (track_idx, notes) in tracks.iter().enumerate() {
+            for note in notes {
+                sequential.feed(
+                    note.key,
+                    track_idx as u16,
+                    note.start_tick,
+                    note.end_tick,
+                    note.velocity,
+                    0,
+                );
+            }
+        }
+        let mut parallel = NoteLoader::new(4, 1, counts);
+        // 按原轨序分多批追加，覆盖批间偏移与容量复用。
+        parallel.feed_auto_tracks(&[(0, tracks[0].as_slice())]);
+        parallel.feed_auto_tracks(&[(1, tracks[1].as_slice()), (2, tracks[2].as_slice())]);
+
+        assert_eq!(parallel.note_count, sequential.note_count);
+        assert_eq!(parallel.next_note_id, sequential.next_note_id);
+        assert_eq!(parallel.max_tick, sequential.max_tick);
+        assert_eq!(parallel.track_counts, sequential.track_counts);
+        assert_eq!(parallel.track_audible, sequential.track_audible);
+        assert_eq!(parallel.track_min_start, sequential.track_min_start);
+        assert_eq!(parallel.track_max_end, sequential.track_max_end);
+        assert_eq!(parallel.bucket_stats, sequential.bucket_stats);
+        for key in 0..KEY_COUNT {
+            assert_eq!(parallel.key_notes[key], sequential.key_notes[key]);
+        }
     }
 }

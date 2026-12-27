@@ -1,12 +1,13 @@
 //! Standard MIDI File (.mid) ↔ `yinhe_core::YinModel`.
 //!
-//! 不经过任何 MidiFile 中间结构。parser 直接从 midly 的 SMF 输出
-//! 聚合成 YinModel。writer 反向，从 YinModel 直接产出 SMF。
+//! 读取路径使用自研 SMF 字节解析器，不经过任何 MidiFile / 事件数组中间结构，
+//! 直接聚合成 YinModel。写出路径继续复用 midly 的事件编码类型。
 
 mod encoding;
 mod error;
 mod kar;
 mod parser;
+mod smf;
 mod writer;
 
 pub use encoding::MidiImportEncoding;

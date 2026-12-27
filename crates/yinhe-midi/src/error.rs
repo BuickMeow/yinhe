@@ -4,10 +4,16 @@ use thiserror::Error;
 pub enum MidiError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("midly parse error: {0}")]
-    Parse(#[from] midly::Error),
+    #[error("SMF parse error: {0}")]
+    Parse(String),
     #[error("MIDI 轨数超限：共 {total} 条 MTrk，超过文件头上限 {max}")]
     TooManyTracks { total: usize, max: usize },
+}
+
+impl From<crate::smf::SmfError> for MidiError {
+    fn from(err: crate::smf::SmfError) -> Self {
+        Self::Parse(err.to_string())
+    }
 }
 
 impl MidiError {

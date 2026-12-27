@@ -1,9 +1,9 @@
 //! Parse Standard MIDI File bytes directly into a `yinhe_core::YinModel`.
 //!
-//! Single-pass per track: NoteOn/NoteOff pairing, port/channel prefix
-//! tracking, CC/PB/PC collection, and RPN/NRPN state-machine decoding all
-//! happen in one walk. Conductor events (tempo, time signature) are
-//! collected across all tracks first.
+//! 读取路径使用自研 [`crate::smf`] 字节解析器，不构建全量事件对象：
+//! 第一遍为轻量结构扫描（指挥事件、RPN 选择器原文、按轨/按音高计数），
+//! 第二遍各轨并行单次解码并完成 NoteOn/NoteOff 配对、控制器与 RPN 决策、
+//! 轨道内音符排序，再批量写入 `NoteLoader`。
 //!
 //! Control events are unified into `AutomationLane` — one lane per
 //! parameter per track. Pitch Bend / standard RPN / NRPN / CC all stay
@@ -15,7 +15,8 @@ use std::path::Path;
 use rayon::prelude::*;
 
 use yinhe_core::{
-    ArtistRef, ConductorData, NoteLoader, PcEvent, ProjectMeta, TrackData, TrackKind, YinModel,
+    ArtistRef, ConductorData, NoteInput, NoteLoader, PcEvent, ProjectMeta, TrackData, TrackKind,
+    YinModel,
 };
 use yinhe_types::automation::{MidiBinding, binding_max};
 use yinhe_types::{
@@ -24,6 +25,7 @@ use yinhe_types::{
 
 use crate::encoding::MidiImportEncoding;
 use crate::error::MidiError;
+use crate::smf::{SmfTiming, TrackSink, parse_smf, walk_track};
 
 /// Progress reporter type for long-running parses.
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +55,7 @@ pub fn parse_path(path: impl AsRef<Path>) -> Result<YinModel, MidiError> {
 
 /// Parse a .mid file from disk with a chosen track-name encoding and progress callback.
 ///
-/// 用只读 mmap 把文件页直接交给 midly：大 MIDI 不再额外复制一份匿名堆内存，
+/// 用只读 mmap 把文件页直接交给自研 SMF 解析器：大 MIDI 不额外复制一份匿名堆内存，
 /// 文件页在系统内存压力下也可回收。mmap 失败（空文件/特殊文件）回退到
 /// `fs::read`，行为与旧实现一致。
 pub fn parse_file_with_encoding(
@@ -73,7 +75,7 @@ pub fn parse_file_with_encoding(
         match map {
             Ok(map) => parse_bytes_with_encoding(&map, encoding, progress),
             Err(_) => {
-                // 打开失败时交给 fs::read 报真实错误；空文件则由 midly 统一报格式错误。
+                // 打开失败时交给 fs::read 报真实错误；空文件则由 SMF 解析统一报格式错误。
                 let data = std::fs::read(path)?;
                 parse_bytes_with_encoding(&data, encoding, progress)
             }
@@ -100,19 +102,23 @@ pub fn parse_bytes_with_encoding(
             notes_total: 0,
             fraction: 0.0,
         });
-        // 惰性解析：只切出 header + track 块迭代器，不构建全量事件树喵～
-        let (header, track_iter) = midly::parse(data)?;
-
-        let ticks_per_beat = match header.timing {
-            midly::Timing::Metrical(t) => t.as_int() as u32,
-            midly::Timing::Timecode(_, _) => TIMECODE_FALLBACK_TPB,
+        // 只切出 header + MTrk 字节切片，不构建事件树，也不依赖 midly。
+        let smf = parse_smf(data)?;
+        let ticks_per_beat = match smf.header.timing {
+            SmfTiming::Metrical(t) => u32::from(t),
+            SmfTiming::Timecode { .. } => TIMECODE_FALLBACK_TPB,
         };
+        let total_tracks = smf.tracks.len();
 
-        // Pass 1: collect conductor events (tempo + time-sig + key-sig + markers + song title + artist) across ALL tracks.
-        // 克隆一个惰性迭代器逐事件扫描，扫完即丢，常驻 O(1)。
-        // 同时统计每个 key 的 NoteOn 数，给 NoteLoader 精确预分配（上界：
-        // 未配对的 NoteOn 也计入，容量略大不会影响正确性）。
-        let collected = collect_conductor(track_iter.clone(), encoding)?;
+        // Pass 1：按轨并行做轻量结构扫描，只统计计数/收集指挥元信息与 RPN 原文，
+        // 不配对音符、不构建自动化 lane。结果按原轨序归并，保持全局语义。
+        let scans: Vec<TrackScan> = smf
+            .tracks
+            .par_iter()
+            .enumerate()
+            .map(|(track_idx, track)| scan_track(track, track_idx, encoding))
+            .collect();
+        let collected = merge_conductor(scans, total_tracks);
         let conductor = collected.conductor;
         let cond_meta = collected.meta;
         let per_key_count = collected.per_key_count;
@@ -130,29 +136,19 @@ pub fn parse_bytes_with_encoding(
 
         // Pass 2: per-track parse → TrackData, run in parallel across tracks.
         // Each track parses independently (all state in parse_track is local),
-        // so we collect the per-track EventIters first, then fan them out with
-        // rayon. Results are gathered in original track order.
+        // so we fan the track slices out with rayon and gather in original order.
         // Skip "conductor-only" tracks: those with no MIDI messages at all
-        // (only meta events). These are typical of SMF format-1 files where
-        // track 0 is a conductor track.
-        let track_events: Vec<midly::EventIter> =
-            track_iter.clone().collect::<Result<Vec<_>, _>>()?;
-        let total_tracks = track_events.len();
-
-        // 并行解析进度：按**已解析 NoteOn 数**回调，每 65536 个音符锁一次；
-        // 单轨黑乐谱也能持续前进，不再只看“完成了几条轨”。
-        // FnMut 不能直接跨并行闭包共享，用 Mutex 包一层。
+        // (only meta events). Typical of SMF format-1 files where track 0 is a
+        // conductor track.
         let done = std::sync::atomic::AtomicUsize::new(0);
         let notes_done = std::sync::atomic::AtomicU64::new(0);
         let progress = std::sync::Mutex::new(progress);
 
-        // 音符边解析边写入最终存储：一批 = 一个并行波次（核数条轨道），
-        // 解析完立刻喂 NoteLoader 并释放该轨的解析期音符。旧实现等全部
-        // 轨道解析完再一次性喂，导致"全部轨道暂存 + 最终存储"两份同时常驻。
-        //
-        // 不按音符数切批：parse_track 的产出单位是整条轨道（为保证 id 顺序，
-        // 每轨要先整体排序再发号），轨内无法拆批。批次大小取设备并行度，
-        // 既是内存下界，也避免引入与硬件无关的魔法数。
+        // 音符按批并行解析后立刻写入最终存储并释放该批解析期音符，
+        // 避免全部轨道暂存与最终存储两份同时常驻。
+        // 批大小取并行度的固定倍数：批次内按轨并行，批间按原轨序汇入
+        // NoteLoader（全局 id 顺序与轨序一致）；每轨笔记内部保持 NoteOn
+        // 顺序（起点天然非降序），不再做整轨排序。
         // 轨道统计槽位含预置的 0 号 Master；finish 会按最终轨数截断。
         let mut loader = NoteLoader::new(total_tracks + 1, 1, per_key_count);
         let mut tracks: Vec<TrackData> = Vec::with_capacity(total_tracks + 1);
@@ -163,27 +159,26 @@ pub fn parse_bytes_with_encoding(
         master.name = "Master".to_string();
         master.kind = TrackKind::Master;
         tracks.push(master);
-        let batch_tracks = rayon::current_num_threads().max(1);
-        for (batch_idx, batch) in track_events.chunks(batch_tracks).enumerate() {
+        let batch_tracks = rayon::current_num_threads().max(1) * 4;
+        for (batch_idx, batch) in smf.tracks.chunks(batch_tracks).enumerate() {
             let base_track = batch_idx * batch_tracks;
             let parsed: Vec<Option<ParsedTrack>> = batch
-                .to_vec()
-                .into_par_iter()
+                .par_iter()
                 .enumerate()
-                .map(|(i, events)| {
-                    let expected =
-                        per_track_count.get(base_track + i).copied().unwrap_or(0) as usize;
+                .map(|(i, track_bytes)| {
+                    let track_idx = base_track + i;
+                    let expected = per_track_count.get(track_idx).copied().unwrap_or(0) as usize;
                     let decisions = rpn_decisions
-                        .get(base_track + i)
+                        .get(track_idx)
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
                     let kar_lyrics = kar_lyrics_by_track
-                        .get(&(base_track + i))
+                        .get(&track_idx)
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
                     let r = parse_track(
-                        events,
-                        base_track + i,
+                        track_bytes,
+                        track_idx,
                         encoding,
                         expected,
                         decisions,
@@ -221,9 +216,10 @@ pub fn parse_bytes_with_encoding(
                     }
                     r
                 })
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect();
 
             // 保持原轨顺序：最终轨号 = 保留下来的轨道在 tracks 中的位置。
+            let mut kept_notes: Vec<(u16, Vec<NoteInput>)> = Vec::with_capacity(parsed.len());
             for parsed_track in parsed.into_iter().flatten() {
                 let ParsedTrack {
                     data: mut td,
@@ -239,17 +235,13 @@ pub fn parse_bytes_with_encoding(
                     lane.track = track_idx;
                 }
                 tracks.push(td);
-                for note in notes {
-                    loader.feed(
-                        note.key,
-                        track_idx,
-                        note.start_tick,
-                        note.end_tick,
-                        note.velocity,
-                        0,
-                    );
-                }
+                kept_notes.push((track_idx, notes));
             }
+            let batch_feeds: Vec<(u16, &[NoteInput])> = kept_notes
+                .iter()
+                .map(|(track_idx, notes)| (*track_idx, notes.as_slice()))
+                .collect();
+            loader.feed_auto_tracks(&batch_feeds);
         }
 
         if let Ok(mut p) = progress.lock() {
@@ -330,7 +322,177 @@ pub fn parse_bytes_with_encoding(
 }
 
 // =========================================================
-//  Conductor pass (across all tracks)
+//  Pass 1: lightweight structural scan (parallel per track)
+// =========================================================
+
+/// 一轨的轻量扫描结果：只收集指挥元信息、计数和 RPN 原始事件。
+struct TrackScan {
+    tempo: Vec<AutomationEvent>,
+    time_sig: Vec<TimeSigEvent>,
+    key_sig: Vec<yinhe_types::KeySigEvent>,
+    markers: Vec<yinhe_types::MarkerEvent>,
+    /// 仅 0 号轨的 FF 05 歌词进入 conductor。
+    lyrics: Vec<yinhe_types::LyricsEvent>,
+    /// 0 号轨首个 FF 03 文本（空也算）作为 song title。
+    first_track_name: Option<String>,
+    /// KAR 扫描：首个非空 FF 03 文本与全部 FF 01 文本。
+    kar_name: String,
+    texts: Vec<(u32, String)>,
+    has_lyric: bool,
+    /// 仅 0 号轨的非空不重复 Copyright。
+    artists: Vec<String>,
+    per_key_count: [u32; KEY_COUNT],
+    note_count: u32,
+    rpn_raw: Vec<RpnRawEvent>,
+}
+
+struct ScanSink<'a> {
+    track_idx: usize,
+    encoding: MidiImportEncoding,
+    scan: &'a mut TrackScan,
+    current_port: u8,
+    rpn_seq: u32,
+}
+
+fn scan_track(track: &[u8], track_idx: usize, encoding: MidiImportEncoding) -> TrackScan {
+    let mut scan = TrackScan {
+        tempo: Vec::new(),
+        time_sig: Vec::new(),
+        key_sig: Vec::new(),
+        markers: Vec::new(),
+        lyrics: Vec::new(),
+        first_track_name: None,
+        kar_name: String::new(),
+        texts: Vec::new(),
+        has_lyric: false,
+        artists: Vec::new(),
+        per_key_count: [0; KEY_COUNT],
+        note_count: 0,
+        rpn_raw: Vec::new(),
+    };
+    let mut sink = ScanSink {
+        track_idx,
+        encoding,
+        scan: &mut scan,
+        current_port: 0,
+        rpn_seq: 0,
+    };
+    walk_track(track, &mut sink);
+    scan
+}
+
+impl TrackSink for ScanSink<'_> {
+    #[inline]
+    fn channel(&mut self, tick: u32, status: u8, data: [u8; 2]) {
+        let kind = status & 0xF0;
+        if kind == 0xB0 {
+            let cc = data[0];
+            if matches!(cc, 6 | 38 | 98 | 99 | 100 | 101) {
+                let channel = status & 0x0F;
+                let global_ch = ((self.current_port & 0x0F) << 4) | channel;
+                self.scan.rpn_raw.push(RpnRawEvent {
+                    tick,
+                    track_idx: self.track_idx,
+                    seq: self.rpn_seq,
+                    global_ch,
+                    cc,
+                    value: data[1],
+                });
+            }
+            self.rpn_seq = self.rpn_seq.wrapping_add(1);
+        } else if kind == 0x90 && data[1] > 0 {
+            let key = usize::from(data[0]);
+            if key < KEY_COUNT {
+                self.scan.per_key_count[key] += 1;
+                self.scan.note_count += 1;
+            }
+        }
+    }
+
+    #[inline]
+    fn meta(&mut self, tick: u32, kind: u8, payload: &[u8]) {
+        match kind {
+            0x01 => {
+                let text = self.encoding.decode(payload);
+                self.scan.texts.push((tick, text));
+            }
+            0x02 if self.track_idx == 0 => {
+                let decoded = self.encoding.decode(payload);
+                let decoded = decoded.trim();
+                if !decoded.is_empty() && !self.scan.artists.iter().any(|a| a == decoded) {
+                    self.scan.artists.push(decoded.to_string());
+                }
+            }
+            0x03 => {
+                let decoded = self.encoding.decode(payload);
+                if self.scan.first_track_name.is_none() {
+                    self.scan.first_track_name = Some(decoded.clone());
+                }
+                if self.scan.kar_name.is_empty() {
+                    self.scan.kar_name = decoded;
+                }
+            }
+            0x05 => {
+                self.scan.has_lyric = true;
+                if self.track_idx == 0 {
+                    self.scan.lyrics.push(yinhe_types::LyricsEvent {
+                        tick,
+                        text: self.encoding.decode(payload),
+                    });
+                }
+            }
+            0x06 | 0x07 => {
+                self.scan.markers.push(yinhe_types::MarkerEvent {
+                    tick,
+                    text: self.encoding.decode(payload),
+                });
+            }
+            0x21 if !payload.is_empty() => {
+                self.current_port = payload[0] & 0x7F;
+            }
+            0x51 if payload.len() >= 3 => {
+                let mpq = (u32::from(payload[0]) << 16
+                    | u32::from(payload[1]) << 8
+                    | u32::from(payload[2])) as u64;
+                // 24-bit 最大 MPQ = MIDI 的最低可行 BPM：约定为 0 BPM
+                //“跳转”标记，模型内部用 0 表示。
+                let bpm = if mpq == 0 {
+                    120.0
+                } else if mpq == 0x00FF_FFFF {
+                    0.0
+                } else {
+                    60_000_000.0 / mpq as f64
+                };
+                // MIDI 导入一律使用 Step（保留 MIDI 原生语义）。
+                self.scan.tempo.push(AutomationEvent {
+                    id: 0,
+                    tick,
+                    value: bpm as f32,
+                    shape: SegmentShape::Step,
+                });
+            }
+            0x58 if payload.len() >= 4 => {
+                self.scan.time_sig.push(TimeSigEvent {
+                    tick,
+                    numerator: payload[0],
+                    denominator: payload[1],
+                });
+            }
+            0x59 if payload.len() >= 2 => {
+                let sf = payload[0] as i8;
+                let mi = if payload[1] != 0 { 1 } else { 0 };
+                let (root, scale) = yinhe_types::from_midi_sf_mi(sf, mi);
+                self.scan
+                    .key_sig
+                    .push(yinhe_types::KeySigEvent { tick, root, scale });
+            }
+            _ => {}
+        }
+    }
+}
+
+// =========================================================
+//  Conductor merge (across tracks)
 // =========================================================
 
 /// 按 tick 稳定排序并去重。同一 tick 出现多个 conductor 事件时，
@@ -346,7 +508,7 @@ fn dedup_conductor_keep_last<T>(events: &mut Vec<T>, mut tick_of: impl FnMut(&T)
 
 /// 工程级元数据：均来自 SMF track 0。
 struct ConductorMeta {
-    /// track 0 的 TrackName（FF 03）。
+    /// track 0 的首个 TrackName（FF 03）。
     song_title: Option<String>,
     /// track 0 的全部 Copyright（FF 02）；每个非空事件对应一位艺术家。
     artists: Vec<String>,
@@ -364,164 +526,39 @@ struct ConductorPass {
     kar_lyrics_by_track: std::collections::HashMap<usize, Vec<yinhe_types::LyricsEvent>>,
 }
 
-fn collect_conductor(
-    track_iter: midly::TrackIter,
-    encoding: MidiImportEncoding,
-) -> Result<ConductorPass, MidiError> {
+fn merge_conductor(scans: Vec<TrackScan>, track_count: usize) -> ConductorPass {
     let mut tempo_events: Vec<AutomationEvent> = Vec::new();
     let mut time_sig: Vec<TimeSigEvent> = Vec::new();
     let mut key_sig: Vec<yinhe_types::KeySigEvent> = Vec::new();
     let mut markers: Vec<yinhe_types::MarkerEvent> = Vec::new();
     let mut lyrics: Vec<yinhe_types::LyricsEvent> = Vec::new();
+    let mut per_key_count = [0u32; KEY_COUNT];
+    let mut per_track_count: Vec<u32> = Vec::with_capacity(track_count);
+    let mut rpn_events: Vec<RpnRawEvent> = Vec::new();
+    let mut kar_scans: Vec<crate::kar::KarTrackScan> = Vec::with_capacity(track_count);
     let mut song_title: Option<String> = None;
     let mut artists: Vec<String> = Vec::new();
-    // 每轨文本事件扫描：用于识别 KAR（FF 01 歌词）与元信息。
-    let mut kar_scans: Vec<crate::kar::KarTrackScan> = Vec::new();
-    // 每个 key 的 NoteOn 数（含未配对）：NoteLoader 精确预分配容量的上界。
-    let mut per_key_count = [0u32; KEY_COUNT];
-    // 每条轨的 NoteOn 数：parse_track 的 `td.notes` 上界，避免 Vec 翻倍扩容。
-    let mut per_track_count: Vec<u32> = Vec::new();
-    // RPN/NRPN 选择与 Data Entry 事件：收集后按全局 (tick, 轨序) 重放状态机，
-    // 让跨轨共享通道的 RPN 选择序列也能正确解析（每轨独立解析会拆错）。
-    let mut rpn_events: Vec<RpnRawEvent> = Vec::new();
 
-    for (track_idx, track_result) in track_iter.enumerate() {
-        if per_track_count.len() <= track_idx {
-            per_track_count.resize(track_idx + 1, 0);
+    for (track_idx, mut scan) in scans.into_iter().enumerate() {
+        tempo_events.append(&mut scan.tempo);
+        time_sig.append(&mut scan.time_sig);
+        key_sig.append(&mut scan.key_sig);
+        markers.append(&mut scan.markers);
+        lyrics.append(&mut scan.lyrics);
+        for (total, count) in per_key_count.iter_mut().zip(scan.per_key_count) {
+            *total = total.saturating_add(count);
         }
-        if kar_scans.len() <= track_idx {
-            kar_scans.resize_with(track_idx + 1, crate::kar::KarTrackScan::default);
+        per_track_count.push(scan.note_count);
+        rpn_events.append(&mut scan.rpn_raw);
+        if track_idx == 0 {
+            song_title = scan.first_track_name.take();
+            artists = std::mem::take(&mut scan.artists);
         }
-        let events = track_result?;
-        let mut tick: u32 = 0;
-        let mut current_port: u8 = 0;
-        let mut rpn_seq: u32 = 0;
-        for ev in events {
-            let ev = ev?;
-            tick += ev.delta.as_int();
-            match ev.kind {
-                midly::TrackEventKind::Meta(midly::MetaMessage::Tempo(us)) => {
-                    let mpq = us.as_int() as u64;
-                    // 24-bit 最大 MPQ = MIDI 的最低可行 BPM：约定为 0 BPM
-                    //“跳转”标记，模型内部用 0 表示。
-                    let bpm = if mpq == 0 {
-                        120.0
-                    } else if mpq == 0x00FF_FFFF {
-                        0.0
-                    } else {
-                        60_000_000.0 / mpq as f64
-                    };
-                    // MIDI 导入一律使用 Step（保留 MIDI 原生语义）。
-                    tempo_events.push(AutomationEvent {
-                        id: 0,
-                        tick,
-                        value: bpm as f32,
-                        shape: SegmentShape::Step,
-                    });
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(num, den, _, _)) => {
-                    time_sig.push(TimeSigEvent {
-                        tick,
-                        numerator: num,
-                        denominator: den,
-                    });
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::KeySignature(sf, minor)) => {
-                    let mi = if minor { 1 } else { 0 };
-                    let (root, scale) = yinhe_types::from_midi_sf_mi(sf, mi);
-                    key_sig.push(yinhe_types::KeySigEvent { tick, root, scale });
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::Marker(text)) => {
-                    markers.push(yinhe_types::MarkerEvent {
-                        tick,
-                        text: encoding.decode(text),
-                    });
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::CuePoint(text)) => {
-                    markers.push(yinhe_types::MarkerEvent {
-                        tick,
-                        text: encoding.decode(text),
-                    });
-                }
-                // SMF 标准：track 0 的 TrackName（FF 03）= song title。
-                // 读为 meta.name，避免被 parse_track 当作普通 track name
-                // 然后被 conductor 覆盖为 "Conductor" 而丢失。
-                midly::TrackEventKind::Meta(midly::MetaMessage::TrackName(name))
-                    if track_idx == 0 && song_title.is_none() =>
-                {
-                    let decoded = encoding.decode(name);
-                    song_title = Some(decoded.clone());
-                    if kar_scans[track_idx].name.is_empty() {
-                        kar_scans[track_idx].name = decoded;
-                    }
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::TrackName(name)) => {
-                    if kar_scans[track_idx].name.is_empty() {
-                        kar_scans[track_idx].name = encoding.decode(name);
-                    }
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::Text(text)) => {
-                    kar_scans[track_idx]
-                        .texts
-                        .push((tick, encoding.decode(text)));
-                }
-                // SMF 标准：track 0 的 Copyright（FF 02）= artist。
-                // 允许一个文件写多条 Copyright，每条对应一位艺术家；
-                // 空文本和重复文本忽略。
-                midly::TrackEventKind::Meta(midly::MetaMessage::Copyright(text))
-                    if track_idx == 0 =>
-                {
-                    let decoded = encoding.decode(text);
-                    let decoded = decoded.trim();
-                    if !decoded.is_empty() && !artists.iter().any(|a| a == decoded) {
-                        artists.push(decoded.to_string());
-                    }
-                }
-                // SMF 允许歌词放在 track 0（conductor-only track）。
-                // 这些歌词在 parse_track 里会因为 track 0 无 MIDI 消息被丢弃，
-                // 因此这里在 collect_conductor 抢先收集到 ConductorData.lyrics。
-                midly::TrackEventKind::Meta(midly::MetaMessage::Lyric(text)) if track_idx == 0 => {
-                    kar_scans[track_idx].has_lyric = true;
-                    lyrics.push(yinhe_types::LyricsEvent {
-                        tick,
-                        text: encoding.decode(text),
-                    });
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::Lyric(_)) => {
-                    kar_scans[track_idx].has_lyric = true;
-                }
-                midly::TrackEventKind::Meta(midly::MetaMessage::MidiPort(port)) => {
-                    current_port = port.as_int();
-                }
-                midly::TrackEventKind::Midi { channel, message } => {
-                    let ch = channel.as_int();
-                    let global_ch = (current_port & 0x0F) << 4 | (ch & 0x0F);
-                    match message {
-                        midly::MidiMessage::Controller { controller, value } => {
-                            let cc = controller.as_int();
-                            if matches!(cc, 6 | 38 | 98 | 99 | 100 | 101) {
-                                rpn_events.push(RpnRawEvent {
-                                    tick,
-                                    track_idx,
-                                    seq: rpn_seq,
-                                    global_ch,
-                                    cc,
-                                    value: value.as_int(),
-                                });
-                            }
-                            rpn_seq = rpn_seq.wrapping_add(1);
-                        }
-                        // 顺带统计音符数，避免加载时为精确预分配再扫一遍全部事件。
-                        midly::MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
-                            per_key_count[key.as_int() as usize] += 1;
-                            per_track_count[track_idx] += 1;
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
-        }
+        kar_scans.push(crate::kar::KarTrackScan {
+            name: std::mem::take(&mut scan.kar_name),
+            texts: std::mem::take(&mut scan.texts),
+            has_lyric: scan.has_lyric,
+        });
     }
 
     let mut language = String::new();
@@ -549,7 +586,7 @@ fn collect_conductor(
     // 全局重放 RPN/NRPN 选择与 Data Entry：先按绝对 tick、再按轨序（同 tick
     // 跨轨时以轨顺序作为确定性先后）处理，跨轨同通道共享选择器状态。
     rpn_events.sort_by_key(|e| (e.tick, e.track_idx, e.seq));
-    let mut rpn_decisions: Vec<Vec<Option<RpnDecision>>> = vec![Vec::new(); per_track_count.len()];
+    let mut rpn_decisions: Vec<Vec<Option<RpnDecision>>> = vec![Vec::new(); track_count];
     let mut channel_rpn = [ChannelRpnState::default(); 256];
     for ev in rpn_events {
         let state = &mut channel_rpn[usize::from(ev.global_ch)];
@@ -564,7 +601,7 @@ fn collect_conductor(
         }
     }
 
-    Ok(ConductorPass {
+    ConductorPass {
         conductor: ConductorData {
             tempo: AutomationLane {
                 target: AutomationTarget::Tempo,
@@ -586,7 +623,7 @@ fn collect_conductor(
         per_track_count,
         rpn_decisions,
         kar_lyrics_by_track,
-    })
+    }
 }
 
 // =========================================================
@@ -622,32 +659,15 @@ fn parse_color_event(data: &[u8]) -> Option<(u8, [f32; 4])> {
     ))
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ActiveNote {
-    velocity: u8,
-    start_tick: u32,
-}
-
-/// 每个全局通道（端口 4 位 + 通道 4 位，共 0..=255）的 128 个音高配对栈。
-/// 懒创建并保留空栈至轨解析结束，避免密集短音符反复分配/删除栈。
-type PitchStacks = Box<[Vec<ActiveNote>; 128]>;
-
-/// 解析期音符：id 由 `NoteLoader::feed` 统一发号，不在临时结构里占 4 字节。
-/// `start/end` 各 4B，`key/velocity` 各 1B，对齐后共 12B。
-#[derive(Clone, Copy, Debug)]
-struct ParsedNote {
-    start_tick: u32,
-    end_tick: u32,
-    key: u8,
-    velocity: u8,
-}
-
-const _: () = assert!(std::mem::size_of::<ParsedNote>() == 12);
+/// 每个全局通道（端口 4 位 + 通道 4 位，共 0..=255）的 128 个音高配对栈，
+/// 存 `notes` 中的音符下标。懒创建并保留空栈至轨解析结束，避免密集短音符
+/// 反复分配/删除栈。
+type PitchStacks = Box<[Vec<u32>; 128]>;
 
 /// 单条轨道的解析产物：轨道元数据与解析期音符列表。
 struct ParsedTrack {
     data: TrackData,
-    notes: Vec<ParsedNote>,
+    notes: Vec<NoteInput>,
 }
 
 /// RPN/NRPN 选择器模式（MIDI 共用同一组 Data Entry 寄存器，后选者生效）。
@@ -775,224 +795,272 @@ struct PendingBank {
     lsb: Option<(u8, u32)>, // (value, tick)
 }
 
-fn parse_track(
-    events: midly::EventIter,
-    track_idx: usize,
+struct TrackParserSink<'a, F: FnMut(u64)> {
+    td: TrackData,
+    notes: Vec<NoteInput>,
     encoding: MidiImportEncoding,
-    expected_notes: usize,
-    rpn_decisions: &[Option<RpnDecision>],
-    kar_lyrics: &[yinhe_types::LyricsEvent],
-    on_notes: &mut dyn FnMut(u64),
-) -> Result<Option<ParsedTrack>, MidiError> {
-    let mut pending_report = 0u64;
-    let mut td = TrackData::new(0, 0);
-    td.uuid = uuid::Uuid::new_v4().to_string();
-    // NoteOn 数作上界（未配对 NoteOn 不会被计入音符），避免大轨 Vec 翻倍扩容。
-    let mut notes: Vec<ParsedNote> = Vec::with_capacity(expected_notes);
+    rpn_decisions: &'a [Option<RpnDecision>],
+    on_notes: &'a mut F,
+    pending_report: u64,
+    current_port: u8,
+    first_global_channel: Option<u8>,
+    has_midi_message: bool,
+    rpn_cursor: usize,
+    pending_bank: [PendingBank; 16],
+    color_events: Vec<(u8, [f32; 4])>,
+    auto_events: Vec<(AutomationTarget, AutomationEvent)>,
+    active_notes: [Option<PitchStacks>; 256],
+    active_count: usize,
+}
 
-    let mut current_tick: u32 = 0;
-    let mut current_port: u8 = 0;
-    // 全局通道 -> 该通道 128 个音高各自的 NoteOn 栈（LIFO 配对）。
-    // 不能用 Vec + swap_remove：删除其他 key 会把末尾元素搬到空洞，
-    // 破坏同音高重叠的音符相对顺序，导致 NoteOff 配错。
-    // 每通道按需分配在堆上；不能用 16 通道代替 global_ch（port 也参与寻址）。
-    let mut active_notes: [Option<PitchStacks>; 256] = std::array::from_fn(|_| None);
-    let mut first_global_channel: Option<u8> = None;
-    // Track whether this track carries any MIDI message. Conductor-only tracks
-    // (meta events only, typical of SMF format-1 track 0) are skipped — their
-    // tempo/time-sig were already collected by `collect_conductor`.
-    let mut has_midi_message = false;
-
-    // 预扫描阶段按全局状态机预先算好的 CC6/CC38 决策游标。
-    let mut rpn_cursor = 0usize;
-
-    // Pending Bank Select per channel (CC 0 / CC 32).
-    let mut pending_bank: [PendingBank; 16] = [PendingBank::default(); 16];
-
-    // ImageToMidi 颜色事件（伪装成 FF 0A Copyright meta）列表：
-    // (channel, rgba)。channel = 0..15 指定通道，0x7F = 全部通道。
-    let mut color_events: Vec<(u8, [f32; 4])> = Vec::new();
-
-    // Accumulate automation events per target during parsing.
-    // Key = (target_variant, controller_or_parameter).
-    // We use a Vec<(AutomationTarget, AutomationEvent)> and sort at the end.
-    let mut auto_events: Vec<(AutomationTarget, AutomationEvent)> = Vec::new();
-
-    for ev in events {
-        let ev = ev?;
-        current_tick += ev.delta.as_int();
-        match ev.kind {
-            midly::TrackEventKind::Meta(midly::MetaMessage::TrackName(name_bytes)) => {
-                if td.name.is_empty() {
-                    td.name = encoding.decode(name_bytes);
+impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
+    #[inline]
+    fn channel(&mut self, current_tick: u32, status: u8, data: [u8; 2]) {
+        self.has_midi_message = true;
+        let ch_raw = status & 0x0F;
+        let global_ch = ((self.current_port & 0x0F) << 4) | (ch_raw & 0x0F);
+        if self.first_global_channel.is_none() {
+            self.first_global_channel = Some(global_ch);
+        }
+        match status & 0xF0 {
+            0x90 => {
+                let key = data[0];
+                let vel = data[1];
+                if vel > 0 {
+                    self.pending_report += 1;
+                    if self.pending_report >= PARSE_PROGRESS_NOTE_BATCH {
+                        let batch = self.pending_report;
+                        self.pending_report = 0;
+                        (self.on_notes)(batch);
+                    }
+                    let note_idx = self.notes.len() as u32;
+                    self.notes.push(NoteInput {
+                        start_tick: current_tick,
+                        end_tick: 0,
+                        key,
+                        velocity: vel,
+                    });
+                    let channels = self.active_notes[usize::from(global_ch)]
+                        .get_or_insert_with(|| Box::new(std::array::from_fn(|_| Vec::new())));
+                    channels[usize::from(key)].push(note_idx);
+                    self.active_count += 1;
+                } else {
+                    // NoteOn with vel=0 == NoteOff
+                    if resolve_note_off(
+                        key,
+                        global_ch,
+                        current_tick,
+                        &mut self.active_notes,
+                        &mut self.notes,
+                    ) {
+                        self.active_count -= 1;
+                    }
                 }
             }
-            midly::TrackEventKind::Meta(midly::MetaMessage::Lyric(text)) => {
-                td.lyrics.push(yinhe_types::LyricsEvent {
-                    tick: current_tick,
-                    text: encoding.decode(text),
-                });
-            }
-            midly::TrackEventKind::Meta(midly::MetaMessage::MidiPort(port)) => {
-                current_port = port.as_int();
-            }
-            midly::TrackEventKind::Meta(midly::MetaMessage::MidiChannel(ch)) => {
-                td.channel_prefix = Some(ch.as_int());
-            }
-            // ImageToMidi 私有颜色事件：FF 0A meta + 魔数 00 0F。
-            // 0x0A 在 SMF 规范中未定义，midly 解析为 Unknown；
-            // 非颜色事件的同类 meta 保持忽略。
-            midly::TrackEventKind::Meta(midly::MetaMessage::Unknown(0x0A, text)) => {
-                if let Some(ev) = parse_color_event(text) {
-                    color_events.push(ev);
+            0x80 => {
+                if resolve_note_off(
+                    data[0],
+                    global_ch,
+                    current_tick,
+                    &mut self.active_notes,
+                    &mut self.notes,
+                ) {
+                    self.active_count -= 1;
                 }
             }
-            midly::TrackEventKind::Midi { channel, message } => {
-                has_midi_message = true;
-                let ch_raw = channel.as_int();
-                let global_ch = (current_port & 0x0F) << 4 | (ch_raw & 0x0F);
-                if first_global_channel.is_none() {
-                    first_global_channel = Some(global_ch);
-                }
-
-                match message {
-                    midly::MidiMessage::NoteOn { key, vel } => {
-                        let k = key.as_int();
-                        let v = vel.as_int();
-                        if v > 0 {
-                            pending_report += 1;
-                            if pending_report >= PARSE_PROGRESS_NOTE_BATCH {
-                                on_notes(pending_report);
-                                pending_report = 0;
-                            }
-                            let channels =
-                                active_notes[usize::from(global_ch)].get_or_insert_with(|| {
-                                    Box::new(std::array::from_fn(|_| Vec::new()))
-                                });
-                            channels[usize::from(k)].push(ActiveNote {
-                                velocity: v,
-                                start_tick: current_tick,
-                            });
-                        } else {
-                            // NoteOn with vel=0 == NoteOff
-                            resolve_note_off(
-                                k,
-                                global_ch,
+            0xB0 => {
+                let cc = data[0];
+                let val = data[1];
+                let ch_idx = ch_raw as usize;
+                match cc {
+                    // RPN/NRPN 选择器由预扫描状态机消费，不落普通 CC lane。
+                    98..=101 => {}
+                    0 => {
+                        // Bank MSB: buffer for potential PC folding
+                        self.pending_bank[ch_idx].msb = Some((val, current_tick));
+                    }
+                    32 => {
+                        // Bank LSB: buffer for potential PC folding
+                        self.pending_bank[ch_idx].lsb = Some((val, current_tick));
+                    }
+                    6 | 38 => {
+                        let decision = self
+                            .rpn_decisions
+                            .get(self.rpn_cursor)
+                            .and_then(|d| d.clone());
+                        self.rpn_cursor += 1;
+                        if let Some(decision) = decision {
+                            upsert_automation_event(
+                                &mut self.auto_events,
+                                decision.target,
                                 current_tick,
-                                &mut active_notes,
-                                &mut notes,
+                                decision.value,
                             );
+                        } else {
+                            self.auto_events.push((
+                                AutomationTarget::CC { controller: cc },
+                                AutomationEvent {
+                                    tick: current_tick,
+                                    value: val as f32 / 127.0,
+                                    ..Default::default()
+                                },
+                            ));
                         }
                     }
-                    midly::MidiMessage::NoteOff { key, .. } => {
-                        let k = key.as_int();
-                        resolve_note_off(k, global_ch, current_tick, &mut active_notes, &mut notes);
-                    }
-                    midly::MidiMessage::Controller { controller, value } => {
-                        let cc = controller.as_int();
-                        let val = value.as_int();
-                        let ch_idx = ch_raw as usize;
-                        match cc {
-                            // RPN/NRPN 选择器由预扫描状态机消费，不落普通 CC lane。
-                            98..=101 => {}
-                            0 => {
-                                // Bank MSB: buffer for potential PC folding
-                                pending_bank[ch_idx].msb = Some((val, current_tick));
-                            }
-                            32 => {
-                                // Bank LSB: buffer for potential PC folding
-                                pending_bank[ch_idx].lsb = Some((val, current_tick));
-                            }
-                            6 | 38 => {
-                                let decision =
-                                    rpn_decisions.get(rpn_cursor).and_then(|d| d.clone());
-                                rpn_cursor += 1;
-                                if let Some(decision) = decision {
-                                    upsert_automation_event(
-                                        &mut auto_events,
-                                        decision.target,
-                                        current_tick,
-                                        decision.value,
-                                    );
-                                } else {
-                                    auto_events.push((
-                                        AutomationTarget::CC { controller: cc },
-                                        AutomationEvent {
-                                            tick: current_tick,
-                                            value: val as f32 / 127.0,
-                                            ..Default::default()
-                                        },
-                                    ));
-                                }
-                            }
-                            _ => {
-                                // 所有 CC 保持低层事件（值归一化）：回放时广播给
-                                // insert 链上订阅的效果器（内置 DSP 模块经
-                                // handled_ccs 接管），同时走常规路径透传乐器插件。
-                                // "谁消费 CC"由运行时订阅决定，不按 CC 号转换身份。
-                                auto_events.push((
-                                    AutomationTarget::CC { controller: cc },
-                                    AutomationEvent {
-                                        tick: current_tick,
-                                        value: val as f32 / 127.0,
-                                        ..Default::default()
-                                    },
-                                ));
-                            }
-                        }
-                    }
-                    midly::MidiMessage::ProgramChange { program } => {
-                        let ch_idx = ch_raw as usize;
-                        let bank_msb_val = pending_bank[ch_idx].msb;
-                        let bank_lsb_val = pending_bank[ch_idx].lsb;
-                        let bank_msb = bank_msb_val
-                            .filter(|&(_, t)| t == current_tick)
-                            .map(|(v, _)| v)
-                            .unwrap_or(0xFF);
-                        let bank_lsb = bank_lsb_val
-                            .filter(|&(_, t)| t == current_tick)
-                            .map(|(v, _)| v)
-                            .unwrap_or(0xFF);
-                        td.program_change.push(PcEvent {
-                            tick: current_tick,
-                            program: program.as_int(),
-                            bank_msb,
-                            bank_lsb,
-                        });
-                        // Clear pending bank values that were consumed (same tick)
-                        if bank_msb_val.is_some_and(|(_, t)| t == current_tick) {
-                            pending_bank[ch_idx].msb = None;
-                        }
-                        if bank_lsb_val.is_some_and(|(_, t)| t == current_tick) {
-                            pending_bank[ch_idx].lsb = None;
-                        }
-                    }
-                    midly::MidiMessage::PitchBend { bend } => {
-                        auto_events.push((
-                            AutomationTarget::PitchBend,
+                    _ => {
+                        // 所有 CC 保持低层事件（值归一化）：回放时广播给
+                        // insert 链上订阅的效果器（内置 DSP 模块经
+                        // handled_ccs 接管），同时走常规路径透传乐器插件。
+                        // "谁消费 CC"由运行时订阅决定，不按 CC 号转换身份。
+                        self.auto_events.push((
+                            AutomationTarget::CC { controller: cc },
                             AutomationEvent {
                                 tick: current_tick,
-                                value: bend.0.as_int() as f32 / 16383.0,
+                                value: val as f32 / 127.0,
                                 ..Default::default()
                             },
                         ));
                     }
-                    _ => {}
                 }
+            }
+            0xC0 => {
+                let ch_idx = ch_raw as usize;
+                let bank_msb_val = self.pending_bank[ch_idx].msb;
+                let bank_lsb_val = self.pending_bank[ch_idx].lsb;
+                let bank_msb = bank_msb_val
+                    .filter(|&(_, t)| t == current_tick)
+                    .map(|(v, _)| v)
+                    .unwrap_or(0xFF);
+                let bank_lsb = bank_lsb_val
+                    .filter(|&(_, t)| t == current_tick)
+                    .map(|(v, _)| v)
+                    .unwrap_or(0xFF);
+                self.td.program_change.push(PcEvent {
+                    tick: current_tick,
+                    program: data[0],
+                    bank_msb,
+                    bank_lsb,
+                });
+                // Clear pending bank values that were consumed (same tick)
+                if bank_msb_val.is_some_and(|(_, t)| t == current_tick) {
+                    self.pending_bank[ch_idx].msb = None;
+                }
+                if bank_lsb_val.is_some_and(|(_, t)| t == current_tick) {
+                    self.pending_bank[ch_idx].lsb = None;
+                }
+            }
+            0xE0 => {
+                let raw = (u16::from(data[1]) << 7) | u16::from(data[0]);
+                self.auto_events.push((
+                    AutomationTarget::PitchBend,
+                    AutomationEvent {
+                        tick: current_tick,
+                        value: raw as f32 / 16383.0,
+                        ..Default::default()
+                    },
+                ));
             }
             _ => {}
         }
     }
 
-    if pending_report > 0 {
-        on_notes(pending_report);
+    #[inline]
+    fn meta(&mut self, current_tick: u32, kind: u8, payload: &[u8]) {
+        match kind {
+            0x03 => {
+                if self.td.name.is_empty() {
+                    self.td.name = self.encoding.decode(payload);
+                }
+            }
+            0x05 => {
+                self.td.lyrics.push(yinhe_types::LyricsEvent {
+                    tick: current_tick,
+                    text: self.encoding.decode(payload),
+                });
+            }
+            0x21 if !payload.is_empty() => {
+                self.current_port = payload[0] & 0x7F;
+            }
+            0x20 if !payload.is_empty() => {
+                self.td.channel_prefix = Some(payload[0] & 0x0F);
+            }
+            // ImageToMidi 私有颜色事件：FF 0A meta + 魔数 00 0F。
+            0x0A => {
+                if let Some(ev) = parse_color_event(payload) {
+                    self.color_events.push(ev);
+                }
+            }
+            _ => {}
+        }
     }
+}
+
+fn parse_track<F: FnMut(u64)>(
+    track: &[u8],
+    track_idx: usize,
+    encoding: MidiImportEncoding,
+    expected_notes: usize,
+    rpn_decisions: &[Option<RpnDecision>],
+    kar_lyrics: &[yinhe_types::LyricsEvent],
+    on_notes: &mut F,
+) -> Option<ParsedTrack> {
+    let mut td = TrackData::new(0, 0);
+    td.uuid = uuid::Uuid::new_v4().to_string();
+    let mut sink = TrackParserSink {
+        td,
+        // NoteOn 数作上界（未配对 NoteOn 不会被计入音符），避免大轨 Vec 翻倍扩容。
+        notes: Vec::with_capacity(expected_notes),
+        encoding,
+        rpn_decisions,
+        on_notes,
+        pending_report: 0,
+        current_port: 0,
+        first_global_channel: None,
+        has_midi_message: false,
+        rpn_cursor: 0,
+        pending_bank: [PendingBank::default(); 16],
+        color_events: Vec::new(),
+        auto_events: Vec::new(),
+        active_notes: std::array::from_fn(|_| None),
+        active_count: 0,
+    };
+    walk_track(track, &mut sink);
+
+    if sink.pending_report > 0 {
+        let batch = sink.pending_report;
+        sink.pending_report = 0;
+        (sink.on_notes)(batch);
+    }
+
+    // 未配对的 NoteOn 不作为音符保留；提前用 key 最高位标记后一次 retain 剔除。
+    if sink.active_count > 0 {
+        for stacks in sink.active_notes.iter_mut().flatten() {
+            for stack in stacks.iter_mut() {
+                for idx in stack.drain(..) {
+                    sink.notes[idx as usize].key |= 0x80;
+                }
+            }
+        }
+        sink.notes.retain(|n| n.key < 0x80);
+    }
+
+    let TrackParserSink {
+        mut td,
+        notes,
+        current_port,
+        first_global_channel,
+        has_midi_message,
+        pending_bank,
+        color_events,
+        mut auto_events,
+        ..
+    } = sink;
 
     // Skip conductor-only tracks (no MIDI messages at all).
     // KAR 歌词轨或非 0 号纯歌词轨可能只有文本/Lyric 事件：保留以维持轨道归属。
     // 0 号纯歌词轨按既有语义归入 conductor，不额外保留内容轨避免重复。
     if !has_midi_message && kar_lyrics.is_empty() && (track_idx == 0 || td.lyrics.is_empty()) {
-        return Ok(None);
+        return None;
     }
 
     if !kar_lyrics.is_empty() {
@@ -1041,22 +1109,9 @@ fn parse_track(
         }
     }
 
-    // 音符 id 由 NoteLoader::feed 按喂入顺序统一分配，这里不需要预分配。
-    // 在喂入前按确定性顺序排序，使 ID 顺序不依赖 MIDI 字节流细节：
-    //   1. start_tick 升序（位置）
-    //   2. key 升序
-    //   3. end_tick 降序（长度从大到小）
-    //   4. velocity 降序
-    // 平级音符的相对顺序不影响音乐内容；用不稳定排序避免几千万音符时
-    // 稳定排序申请 O(N) 的临时缓冲（黑乐谱单轨可达数百 MB）。
-    notes.sort_unstable_by(|a, b| {
-        a.start_tick
-            .cmp(&b.start_tick)
-            .then_with(|| a.key.cmp(&b.key))
-            .then_with(|| b.end_tick.cmp(&a.end_tick))
-            .then_with(|| b.velocity.cmp(&a.velocity))
-    });
-
+    // 音符在 NoteOn 时按事件顺序写入、NoteOff 回填结束 tick：轨内起点天然
+    // 非降序，配对保持同音高 LIFO 语义；`NoteLoader` 最终按 key 统一按起
+    // 点排序，因此这里无需再做一次整轨排序。
     td.program_change.sort_by_key(|e| e.tick);
 
     // Build automation_lanes from accumulated events.
@@ -1065,10 +1120,7 @@ fn parse_track(
 
     td.automation_lanes = group_automation_events(auto_events, td.port, td.channel, track_idx);
 
-    if pending_report > 0 {
-        on_notes(pending_report);
-    }
-    Ok(Some(ParsedTrack { data: td, notes }))
+    Some(ParsedTrack { data: td, notes })
 }
 
 /// Group sorted (target, event) pairs into AutomationLane vecs.
@@ -1125,24 +1177,21 @@ fn upsert_automation_event(
     }
 }
 
-/// Match a NoteOff (or NoteOn vel=0) to the most recent matching NoteOn.
+/// Match a NoteOff (or NoteOn vel=0) to the most recent matching NoteOn and
+/// patch its end tick in place.
 fn resolve_note_off(
     key: u8,
     global_ch: u8,
     end_tick: u32,
     active: &mut [Option<PitchStacks>; 256],
-    notes: &mut Vec<ParsedNote>,
-) {
+    notes: &mut [NoteInput],
+) -> bool {
     let Some(channels) = active[usize::from(global_ch)].as_mut() else {
-        return;
+        return false;
     };
-    let Some(n) = channels[usize::from(key)].pop() else {
-        return;
+    let Some(idx) = channels[usize::from(key)].pop() else {
+        return false;
     };
-    notes.push(ParsedNote {
-        start_tick: n.start_tick,
-        end_tick,
-        key,
-        velocity: n.velocity,
-    });
+    notes[idx as usize].end_tick = end_tick;
+    true
 }
