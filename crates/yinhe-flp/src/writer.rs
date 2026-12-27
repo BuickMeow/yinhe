@@ -2,6 +2,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rayon::prelude::*;
 use yinhe_core::{TrackKind, YinModel};
 use yinhe_types::NoteSource;
 
@@ -290,7 +291,7 @@ fn build_note_index(
     let sort_total = total_tracks.max(1) as u64;
     for track_notes in &mut per_track {
         if track_notes.len() > 1 {
-            track_notes.sort_unstable_by_key(|note| note.start);
+            track_notes.par_sort_unstable_by_key(|note| note.start);
         }
         sort_done += 1;
         progress(FlpExportProgress {

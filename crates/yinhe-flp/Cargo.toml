@@ -7,6 +7,7 @@ edition = "2024"
 [dependencies]
 yinhe-core = { path = "../yinhe-core" }
 yinhe-types = { path = "../yinhe-types" }
+rayon = { workspace = true }
 thiserror = { workspace = true }
 zip = { workspace = true }
 flate2 = { workspace = true }
