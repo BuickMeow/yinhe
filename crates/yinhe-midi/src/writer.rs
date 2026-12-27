@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use midly::num::{u4, u7, u24};
 use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
+use rayon::prelude::*;
 
 use yinhe_core::{TrackData, YinModel};
 use yinhe_types::NoteSource;
@@ -398,26 +399,100 @@ fn write_prepared<W: Write>(
 
     let export_channels = export_channel_map(model);
     let mut written = 0u64;
-    for (i, t) in model.tracks.iter().enumerate() {
+    // 多轨编码可以并行，但必须限制同时持有的编码结果，避免大工程导出峰值失控。
+    // 预算按编码后字节估算，单轨超预算时独自成批并走串行路径（保留逐音符进度）。
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    let mut batch = Vec::new();
+    let mut batch_est = 0usize;
+    for (i, notes) in per_track_notes.iter().enumerate() {
         if !included[i] {
             continue;
         }
-        // 取走本轨索引，写完立即释放；不让已导出的轨继续占内存。
-        let mut notes = std::mem::take(&mut per_track_notes[i]);
-        write_note_track(
-            out,
-            t,
-            &mut notes,
-            color_payloads[i].as_deref(),
-            opts,
-            &mut written,
-            notes_total,
-            i,
-            total_tracks,
-            export_channels[i].0,
-            export_channels[i].1,
-            &mut *progress,
-        )?;
+        let est = notes.len().saturating_mul(6).saturating_add(4096);
+        if !batch.is_empty() && batch_est.saturating_add(est) > PARALLEL_ENCODE_BUDGET_BYTES {
+            batches.push(std::mem::take(&mut batch));
+            batch_est = 0;
+        }
+        batch.push(i);
+        batch_est = batch_est.saturating_add(est);
+        if batch_est > PARALLEL_ENCODE_BUDGET_BYTES {
+            batches.push(std::mem::take(&mut batch));
+            batch_est = 0;
+        }
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+
+    for batch in batches {
+        if batch.len() == 1 || rayon::current_num_threads() <= 1 {
+            for i in batch {
+                let mut notes = std::mem::take(&mut per_track_notes[i]);
+                write_note_track(
+                    out,
+                    &model.tracks[i],
+                    &mut notes,
+                    color_payloads[i].as_deref(),
+                    opts,
+                    &mut written,
+                    notes_total,
+                    i,
+                    total_tracks,
+                    export_channels[i].0,
+                    export_channels[i].1,
+                    &mut *progress,
+                )?;
+            }
+            continue;
+        }
+
+        struct EncodeJob<'a> {
+            track_index: usize,
+            track: &'a TrackData,
+            notes: Vec<NoteRef>,
+            color_payload: Option<&'a [u8]>,
+            port: u8,
+            channel: u8,
+        }
+        let jobs: Vec<EncodeJob<'_>> = batch
+            .into_iter()
+            .map(|i| EncodeJob {
+                track_index: i,
+                track: &model.tracks[i],
+                notes: std::mem::take(&mut per_track_notes[i]),
+                color_payload: color_payloads[i].as_deref(),
+                port: export_channels[i].0,
+                channel: export_channels[i].1,
+            })
+            .collect();
+        let encoded: Vec<(usize, u64, Vec<u8>)> = jobs
+            .into_par_iter()
+            .map(|job| {
+                let notes_len = job.notes.len() as u64;
+                let mut notes = job.notes;
+                let bytes = encode_note_track(
+                    job.track,
+                    &mut notes,
+                    job.color_payload,
+                    opts,
+                    job.port,
+                    job.channel,
+                    &mut |_| {},
+                );
+                (job.track_index, notes_len, bytes)
+            })
+            .collect();
+        for (i, notes_len, bytes) in encoded {
+            write_chunk(out, bytes)?;
+            written = written.saturating_add(notes_len);
+            progress(MidiExportProgress {
+                stage: MidiExportStage::Writing,
+                notes_done: written,
+                notes_total,
+                track_index: i,
+                total_tracks,
+            });
+        }
     }
     // 空轨被 strip 掉时 notes_total 已是实际总数；这里保证进度能到 100%。
     progress(MidiExportProgress {
@@ -633,6 +708,8 @@ fn export_channel_map(model: &YinModel) -> Vec<(u8, u8)> {
     out
 }
 
+const PARALLEL_ENCODE_BUDGET_BYTES: usize = 32 << 20;
+
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 fn write_note_track<W: Write>(
     out: &mut W,
@@ -648,8 +725,33 @@ fn write_note_track<W: Write>(
     channel: u8,
     progress: &mut impl FnMut(MidiExportProgress),
 ) -> Result<(), MidiError> {
-    let ch = u4::new(channel & 0x0F);
-    let aux = build_aux_events(track, color_payload, opts, port, channel);
+    let base = *written;
+    progress(MidiExportProgress {
+        stage: MidiExportStage::Writing,
+        notes_done: base,
+        notes_total,
+        track_index,
+        total_tracks,
+    });
+    let bytes = encode_note_track(
+        track,
+        notes,
+        color_payload,
+        opts,
+        port,
+        channel,
+        &mut |local_written| {
+            progress(MidiExportProgress {
+                stage: MidiExportStage::Writing,
+                notes_done: base + local_written,
+                notes_total,
+                track_index,
+                total_tracks,
+            });
+        },
+    );
+    *written = base + notes.len() as u64;
+    write_chunk(out, bytes)?;
     progress(MidiExportProgress {
         stage: MidiExportStage::Writing,
         notes_done: *written,
@@ -657,12 +759,28 @@ fn write_note_track<W: Write>(
         track_index,
         total_tracks,
     });
+    Ok(())
+}
+
+/// 把一条轨编码为 MTrk 负载字节。调用方负责写出 `MTrk` 块头与进度收尾。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+fn encode_note_track(
+    track: &TrackData,
+    notes: &mut [NoteRef],
+    color_payload: Option<&[u8]>,
+    opts: &MidiExportOptions,
+    port: u8,
+    channel: u8,
+    on_progress: &mut impl FnMut(u64),
+) -> Vec<u8> {
+    let ch = u4::new(channel & 0x0F);
+    let aux = build_aux_events(track, color_payload, opts, port, channel);
 
     // NoteOn 直接按 start_tick 排序（原地，省一份 4B/音符的索引表）；
     // NoteOff 另建 4B 下标表。同 tick 的音符相对顺序不影响音乐内容。
-    notes.sort_unstable_by_key(|n| n.start_tick);
+    notes.par_sort_unstable_by_key(|n| n.start_tick);
     let mut off_order: Vec<u32> = (0..notes.len() as u32).collect();
-    off_order.sort_unstable_by_key(|&i| (notes[i as usize].end_tick, i));
+    off_order.par_sort_unstable_by_key(|&i| (notes[i as usize].end_tick, i));
 
     // 预留输出缓冲：running status 下每音符约 6 字节（On + Off），
     // 自动化/音色等 aux 事件按 8 字节/条估算。避免 Vec 翻倍扩容在峰值时
@@ -680,7 +798,8 @@ fn write_note_track<W: Write>(
     let mut on_pos = 0usize;
     let mut off_pos = 0usize;
     let mut aux_pos = 0usize;
-    let mut last_report = *written;
+    let mut local_written = 0u64;
+    let mut last_report = 0u64;
 
     loop {
         let mut tick = u32::MAX;
@@ -729,64 +848,26 @@ fn write_note_track<W: Write>(
                 // 但状态字节与 NoteOn 相同，running status 才能跨 NoteOn/NoteOff
                 // 连续省略。用 0x8n 时状态字节在 On/Off 之间交替，几乎无法压缩
                 // （实测 555 万音符的黑乐谱导出小 17%）。
-                buf.push(
-                    tick,
-                    &TrackEventKind::Midi {
-                        channel: ch,
-                        message: MidiMessage::NoteOn {
-                            key: u7::new(n.key & 0x7F),
-                            vel: u7::new(0),
-                        },
-                    },
-                );
+                buf.push_note_on(tick, ch, n.key, 0);
             } else {
                 on_pos += 1;
-                *written += 1;
-                buf.push(
-                    tick,
-                    &TrackEventKind::Midi {
-                        channel: ch,
-                        message: MidiMessage::NoteOn {
-                            key: u7::new(n.key & 0x7F),
-                            vel: u7::new(n.velocity & 0x7F),
-                        },
-                    },
-                );
+                local_written += 1;
+                buf.push_note_on(tick, ch, n.key, n.velocity);
                 // 同 tick 叠几百万音符的黑乐谱：不能等整批写完才更新进度。
-                if *written - last_report >= PROGRESS_NOTE_INTERVAL {
-                    last_report = *written;
-                    progress(MidiExportProgress {
-                        stage: MidiExportStage::Writing,
-                        notes_done: *written,
-                        notes_total,
-                        track_index,
-                        total_tracks,
-                    });
+                if local_written - last_report >= PROGRESS_NOTE_INTERVAL {
+                    last_report = local_written;
+                    on_progress(local_written);
                 }
             }
         }
 
-        if *written - last_report >= PROGRESS_NOTE_INTERVAL {
-            last_report = *written;
-            progress(MidiExportProgress {
-                stage: MidiExportStage::Writing,
-                notes_done: *written,
-                notes_total,
-                track_index,
-                total_tracks,
-            });
+        if local_written - last_report >= PROGRESS_NOTE_INTERVAL {
+            last_report = local_written;
+            on_progress(local_written);
         }
     }
 
-    write_chunk(out, buf.finish())?;
-    progress(MidiExportProgress {
-        stage: MidiExportStage::Writing,
-        notes_done: *written,
-        notes_total,
-        track_index,
-        total_tracks,
-    });
-    Ok(())
+    buf.finish()
 }
 
 fn build_conductor_events(model: &YinModel) -> Vec<(u32, ExportEvent<'_>)> {
@@ -1138,6 +1219,21 @@ impl EventBuf {
         }
     }
 
+    /// 单音符 NoteOn（velocity=0 即 NoteOff）快速路径：
+    /// 跳过 midly 事件类型构造与 match，直接写 delta/running status/key/vel。
+    #[inline]
+    fn push_note_on(&mut self, tick: u32, channel: u4, key: u8, velocity: u8) {
+        write_varlen(&mut self.buf, tick.saturating_sub(self.last_tick));
+        self.last_tick = tick;
+        let status = 0x90 | channel.as_int();
+        if self.running_status != Some(status) {
+            self.buf.push(status);
+            self.running_status = Some(status);
+        }
+        self.buf.push(key & 0x7F);
+        self.buf.push(velocity & 0x7F);
+    }
+
     /// 追加一个绝对 tick 的事件；delta 由内部计算。
     fn push(&mut self, tick: u32, kind: &TrackEventKind<'_>) {
         write_varlen(&mut self.buf, tick.saturating_sub(self.last_tick));
@@ -1214,6 +1310,10 @@ fn write_chunk<W: Write>(out: &mut W, bytes: Vec<u8>) -> Result<(), MidiError> {
 
 /// 7-bit 变长整数（SMF delta time / 元事件长度）。
 fn write_varlen(out: &mut Vec<u8>, value: u32) {
+    if value < 0x80 {
+        out.push(value as u8);
+        return;
+    }
     let mut skipping = true;
     for i in (0..4).rev() {
         let byte = ((value >> (i * 7)) & 0x7F) as u8;
