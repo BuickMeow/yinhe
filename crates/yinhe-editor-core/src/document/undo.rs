@@ -1,4 +1,5 @@
 use super::*;
+use crate::history::{HistoryChange, action_is_notes_only};
 
 impl Document {
     /// 当前撤销栈的状态标记（发起异步保存时取，完成后原样传回）。
@@ -175,13 +176,22 @@ impl Document {
         self.history.can_redo()
     }
 
-    /// Undo the most recent operation. Returns true if something was undone.
+    /// Undo the most recent operation, returning whether anything changed.
     pub fn undo(&mut self) -> bool {
+        self.undo_with_sync().changed
+    }
+
+    /// Undo the most recent operation and report the applied sync scope.
+    pub fn undo_with_sync(&mut self) -> HistoryChange {
         if self.edit.region_draft.is_some() {
-            return self.undo_region_draft();
+            let changed = self.undo_region_draft();
+            return HistoryChange {
+                changed,
+                notes_only: false,
+            };
         }
         let Some((id, entry)) = self.history.take_past() else {
-            return false;
+            return HistoryChange::default();
         };
 
         // Save current selection so redo can restore it.
@@ -192,6 +202,7 @@ impl Document {
 
         // 反转 action（消耗 entry.action，零克隆），apply 一次后再 move 进 redo 栈。
         let reversed = entry.action.reversed();
+        let notes_only = action_is_notes_only(&reversed);
         Self::collect_gpu_note_deltas(&reversed, &mut self.data.pending_gpu_note_deltas);
         reversed.redo(self);
 
@@ -212,22 +223,35 @@ impl Document {
             self.history.clear_future();
         }
 
-        true
+        HistoryChange {
+            changed: true,
+            notes_only,
+        }
     }
 
-    /// Redo the most recently undone operation. Returns true if something was redone.
+    /// Re-apply the most recently undone state on the active document.
     pub fn redo(&mut self) -> bool {
+        self.redo_with_sync().changed
+    }
+
+    /// Redo the most recently undone operation and report the applied sync scope.
+    pub fn redo_with_sync(&mut self) -> HistoryChange {
         if self.edit.region_draft.is_some() {
-            return self.redo_region_draft();
+            let changed = self.redo_region_draft();
+            return HistoryChange {
+                changed,
+                notes_only: false,
+            };
         }
         let Some((id, entry)) = self.history.take_future() else {
-            return false;
+            return HistoryChange::default();
         };
 
         let current = self.capture_snapshot();
 
         // future 栈里存的是 reversed action，再反转一次回到原始方向并 apply。
         let reversed = entry.action.reversed();
+        let notes_only = action_is_notes_only(&reversed);
         Self::collect_gpu_note_deltas(&reversed, &mut self.data.pending_gpu_note_deltas);
         reversed.redo(self);
 
@@ -244,7 +268,10 @@ impl Document {
             },
         );
 
-        true
+        HistoryChange {
+            changed: true,
+            notes_only,
+        }
     }
 
     /// 跳到撤销栈的指定长度（0 = 最初状态）：
@@ -254,20 +281,34 @@ impl Document {
     /// 返回是否有状态变化。不可逆操作（导入 MIDI）undo 时会清空 future，
     /// 此时循环自然停在能到达的位置。
     pub fn jump_history_to(&mut self, target_past_len: usize) -> bool {
+        self.jump_history_to_with_sync(target_past_len).changed
+    }
+
+    /// 同 [`Self::jump_history_to`]，并汇总全部经过步骤的同步分类：
+    /// 只有每一步都是纯音符操作时 `notes_only` 才为 true。
+    pub fn jump_history_to_with_sync(&mut self, target_past_len: usize) -> HistoryChange {
         let mut changed = false;
+        let mut notes_only = true;
         while self.history.past_len() > target_past_len {
-            if !self.undo() {
+            let effect = self.undo_with_sync();
+            if !effect.changed {
                 break;
             }
             changed = true;
+            notes_only &= effect.notes_only;
         }
         while self.history.past_len() < target_past_len {
-            if !self.redo() {
+            let effect = self.redo_with_sync();
+            if !effect.changed {
                 break;
             }
             changed = true;
+            notes_only &= effect.notes_only;
         }
-        changed
+        HistoryChange {
+            changed,
+            notes_only: changed && notes_only,
+        }
     }
 }
 

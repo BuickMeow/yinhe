@@ -1217,3 +1217,68 @@ fn undo_redo_note_delta_touches_only_hit_chunk_and_no_stats_rescan() {
             .all(|n| !picks.iter().any(|&(id, _)| id == n.id))
     );
 }
+
+#[test]
+fn history_sync_classification_matches_applied_actions() {
+    use crate::history::{NoteDelta, action_is_notes_only};
+
+    assert!(action_is_notes_only(&UndoAction::MoveNotesRows {
+        selection: Selection::default(),
+        delta_ticks: 1,
+        layout: yinhe_types::PitchLayout::new(
+            128,
+            yinhe_types::WorkingScale::C_MAJOR,
+            yinhe_types::ScaleViewMode::Scale,
+        ),
+        delta_rows: 1,
+    }));
+
+    let mut doc = make_doc("a");
+    doc.history.push(UndoEntry {
+        action: UndoAction::Notes(NoteDelta {
+            before: Vec::new(),
+            after: Vec::new(),
+        }),
+        label: "notes".into(),
+        snapshot: EditSnapshot::default(),
+    });
+    let effect = doc.undo_with_sync();
+    assert!(
+        effect.changed && effect.notes_only,
+        "纯音符 undo 应走轻量同步"
+    );
+    let effect = doc.redo_with_sync();
+    assert!(
+        effect.changed && effect.notes_only,
+        "纯音符 redo 应走轻量同步"
+    );
+    let effect = doc.jump_history_to_with_sync(0);
+    assert!(
+        effect.changed && effect.notes_only,
+        "纯音符历史跳转应走轻量同步"
+    );
+    let effect = doc.jump_history_to_with_sync(1);
+    assert!(effect.changed && effect.notes_only);
+
+    doc.history.push(UndoEntry {
+        action: UndoAction::TrackName {
+            track_idx: 0,
+            old: "a".into(),
+            new: "b".into(),
+        },
+        label: "rename".into(),
+        snapshot: EditSnapshot::default(),
+    });
+    let effect = doc.undo_with_sync();
+    assert!(
+        effect.changed && !effect.notes_only,
+        "轨道名等非音符操作必须保留完整同步"
+    );
+    let effect = doc.redo_with_sync();
+    assert!(effect.changed && !effect.notes_only);
+    let effect = doc.jump_history_to_with_sync(0);
+    assert!(
+        effect.changed && !effect.notes_only,
+        "历史跳转经过非音符操作时不得降级为 notes-only"
+    );
+}

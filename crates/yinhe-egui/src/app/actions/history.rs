@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::widgets::toast::ToastKind;
 use crate::widgets::toast::model::toast_text;
 use yinhe_editor_core::document::Document;
-use yinhe_editor_core::history::UndoAction;
+use yinhe_editor_core::history::{HistoryChange, UndoAction, action_is_notes_only};
 
 impl App {
     /// Run an edit closure, recording an undo entry from the returned action
@@ -28,7 +28,7 @@ impl App {
         let idx = self.docs.workspace_mut().active_doc?;
         let before = self.docs.workspace_mut().documents[idx].capture_snapshot();
         let (action, extra) = f(&mut self.docs.workspace_mut().documents[idx])?;
-        let notes_only = is_notes_only_action(&action);
+        let notes_only = action_is_notes_only(&action);
         let doc = &mut self.docs.workspace_mut().documents[idx];
         doc.push_undo(action, label, before);
         doc.data.bump_revision();
@@ -62,7 +62,7 @@ impl App {
         let before = doc.capture_snapshot();
         let result = doc.with_selection_override(target_selection, target_sel_rect, |doc| f(doc));
         let (action, extra) = result?;
-        let notes_only = is_notes_only_action(&action);
+        let notes_only = action_is_notes_only(&action);
         let doc = &mut self.docs.workspace_mut().documents[idx];
         doc.push_undo(action, label, before);
         doc.data.bump_revision();
@@ -79,32 +79,41 @@ impl App {
     /// 在活跃文档的历史栈上执行一次状态变更，并统一处理模型/混音/音频同步。
     ///
     /// undo / redo / 点击历史行跳转共用，避免三份重复的收尾逻辑漂移。
-    fn apply_history_change(&mut self, change: impl FnOnce(&mut Document) -> bool) -> bool {
+    /// 纯音符历史操作走与普通编辑相同的轻量 notes 通知，不重建自动化；
+    /// 其余操作保持完整模型同步、skip mask 与混音台推送。
+    fn apply_history_change(
+        &mut self,
+        change: impl FnOnce(&mut Document) -> HistoryChange,
+    ) -> bool {
         let Some(idx) = self.docs.workspace_mut().active_doc else {
             return false;
         };
         // 混音台参数被替换时需整体推回引擎（其余 undo 不受影响）。
         let before_mixer = self.docs.workspace_mut().documents[idx].mixer.clone();
-        let changed = {
+        let effect = {
             let doc: &mut Document = &mut self.docs.workspace_mut().documents[idx];
             change(doc)
         };
-        if changed {
+        if effect.changed {
             let doc = &mut self.docs.workspace_mut().documents[idx];
             doc.data.bump_revision();
             doc.edit.pianoroll_view.base.dirty = true;
-            self.notify_audio_model_changed();
-            // M/S undo/redo 只改了 track_overrides，不会触发音符重载；
-            // 这里统一重发 skip mask，保证静音/独奏立即回到音频引擎。
-            let skip = self.docs.workspace_mut().documents[idx].compute_skip_mask();
-            if let Some(audio) = &self.audio.state.handle {
-                audio.handle.set_skip_tracks(skip);
-            }
-            if self.docs.workspace_mut().documents[idx].mixer != before_mixer {
-                self.push_mixer_state_to_engine(idx);
+            if effect.notes_only {
+                self.notify_notes_changed();
+            } else {
+                self.notify_audio_model_changed();
+                // M/S undo/redo 只改了 track_overrides，不会触发音符重载；
+                // 这里统一重发 skip mask，保证静音/独奏立即回到音频引擎。
+                let skip = self.docs.workspace_mut().documents[idx].compute_skip_mask();
+                if let Some(audio) = &self.audio.state.handle {
+                    audio.handle.set_skip_tracks(skip);
+                }
+                if self.docs.workspace_mut().documents[idx].mixer != before_mixer {
+                    self.push_mixer_state_to_engine(idx);
+                }
             }
         }
-        changed
+        effect.changed
     }
 
     /// Restore the previous state on the active document's history stack.
@@ -129,7 +138,7 @@ impl App {
             .active_doc
             .and_then(|idx| self.docs.workspace().documents.get(idx))
             .and_then(|doc| doc.undo_labels().last().map(|s| (*s).to_owned()));
-        if self.apply_history_change(|doc| doc.undo())
+        if self.apply_history_change(|doc| doc.undo_with_sync())
             && let Some(action) = label
         {
             self.platform.notifications.push(
@@ -161,7 +170,7 @@ impl App {
             .active_doc
             .and_then(|idx| self.docs.workspace().documents.get(idx))
             .and_then(|doc| doc.redo_labels().last().map(|s| (*s).to_owned()));
-        if self.apply_history_change(|doc| doc.redo())
+        if self.apply_history_change(|doc| doc.redo_with_sync())
             && let Some(action) = label
         {
             self.platform.notifications.push(
@@ -174,7 +183,7 @@ impl App {
 
     /// 点击历史行：跳到指定撤销栈长度，future 保留（新编辑才会覆盖）。
     pub(crate) fn jump_history_to(&mut self, target_past_len: usize) {
-        self.apply_history_change(|doc| doc.jump_history_to(target_past_len));
+        self.apply_history_change(|doc| doc.jump_history_to_with_sync(target_past_len));
     }
 }
 
@@ -196,29 +205,14 @@ pub(crate) fn undo_action_region_count(action: &UndoAction) -> usize {
     }
 }
 
-/// 仅当 action 树中的每个叶子都只改音符时，才可跳过 automation 重建和 chase。
-fn is_notes_only_action(action: &UndoAction) -> bool {
-    match action {
-        UndoAction::Notes(_)
-        | UndoAction::MoveNotes { .. }
-        | UndoAction::ArrangeMoveNotes { .. }
-        | UndoAction::ResizeNotes { .. }
-        | UndoAction::FlipNotes { .. } => true,
-        UndoAction::Composite(actions) => {
-            !actions.is_empty() && actions.iter().all(is_notes_only_action)
-        }
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::is_notes_only_action;
+    use super::action_is_notes_only;
     use yinhe_editor_core::history::{AutomationDelta, UndoAction};
 
     #[test]
     fn notes_only_sync_accepts_note_actions_and_note_composites() {
-        assert!(is_notes_only_action(&UndoAction::Composite(vec![
+        assert!(action_is_notes_only(&UndoAction::Composite(vec![
             UndoAction::MoveNotes {
                 selection: Default::default(),
                 delta_ticks: 1,
@@ -241,15 +235,15 @@ mod tests {
             before: Vec::new(),
             after: Vec::new(),
         });
-        assert!(!is_notes_only_action(&automation));
-        assert!(!is_notes_only_action(&UndoAction::Composite(vec![
+        assert!(!action_is_notes_only(&automation));
+        assert!(!action_is_notes_only(&UndoAction::Composite(vec![
             UndoAction::Notes(yinhe_editor_core::history::NoteDelta {
                 before: Vec::new(),
                 after: Vec::new(),
             }),
             automation,
         ])));
-        assert!(!is_notes_only_action(&UndoAction::Composite(Vec::new())));
+        assert!(!action_is_notes_only(&UndoAction::Composite(Vec::new())));
     }
 
     #[test]
@@ -274,6 +268,6 @@ mod tests {
             action,
             UndoAction::Automation(_) | UndoAction::AutomationLane { .. }
         )));
-        assert!(!is_notes_only_action(&action));
+        assert!(!action_is_notes_only(&action));
     }
 }

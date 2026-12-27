@@ -320,6 +320,32 @@ pub enum UndoAction {
     Composite(Vec<UndoAction>),
 }
 
+/// 一次撤销/重做实际应用的同步分类。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryChange {
+    pub changed: bool,
+    /// 本次应用的所有 action 都只改音符（可用轻量 notes 更新）。
+    pub notes_only: bool,
+}
+
+/// 仅当 action 树中的每个叶子都只改音符时为 true。
+///
+/// 普通编辑提交与 Undo/Redo 共用这一条判定，避免两条路径的通知范围漂移。
+pub fn action_is_notes_only(action: &UndoAction) -> bool {
+    match action {
+        UndoAction::Notes(_)
+        | UndoAction::MoveNotes { .. }
+        | UndoAction::MoveNotesRows { .. }
+        | UndoAction::ArrangeMoveNotes { .. }
+        | UndoAction::ResizeNotes { .. }
+        | UndoAction::FlipNotes { .. } => true,
+        UndoAction::Composite(actions) => {
+            !actions.is_empty() && actions.iter().all(action_is_notes_only)
+        }
+        _ => false,
+    }
+}
+
 impl UndoAction {
     /// Return the inverse action (swap before/after, old/new).
     ///
