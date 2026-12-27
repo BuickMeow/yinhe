@@ -68,7 +68,7 @@ impl Args {
 
 fn usage() -> &'static str {
     "用法: yinhe-bench <midi-load|midi-export|midi-merge|archive-export|flp-export|project-save|audio-load|audio-render> [选项]\n\
-     通用: --input <midi> --notes <N> --tracks <T>\n\
+     通用: --input <midi> --notes <N> --tracks <T> --cc <每轨CC数> --lyrics <每轨歌词数>\n\
      midi-merge: --projects <P> --notes <总音符数>\n\
      archive-export: --format 7z|zip\n\
      flp-export: --format flp|zip\n\
@@ -232,11 +232,43 @@ impl StageTimer {
 }
 
 fn synth_model(notes: u64, tracks: usize) -> YinModel {
+    synth_model_with_aux(notes, tracks, 0, 0)
+}
+
+fn synth_model_with_aux(
+    notes: u64,
+    tracks: usize,
+    cc_per_track: u64,
+    lyrics_per_track: u64,
+) -> YinModel {
     let tracks = tracks.max(1);
     let mut track_objs = Vec::with_capacity(tracks);
     for i in 0..tracks {
         let mut t = TrackData::new((i & 0x0F) as u8, 0);
         t.name = format!("Bench {i}");
+        if cc_per_track > 0 {
+            let events = (0..cc_per_track)
+                .map(|j| yinhe_types::AutomationEvent {
+                    id: 0,
+                    tick: (j as u32).saturating_mul(10),
+                    value: ((j % 128) as f32) / 127.0,
+                    shape: yinhe_types::SegmentShape::Step,
+                })
+                .collect();
+            t.automation_lanes.push(yinhe_types::AutomationLane {
+                target: yinhe_types::AutomationTarget::CC { controller: 7 },
+                track: i as u16,
+                events,
+            });
+        }
+        if lyrics_per_track > 0 {
+            t.lyrics = (0..lyrics_per_track)
+                .map(|j| yinhe_types::LyricsEvent {
+                    tick: (j as u32).saturating_mul(10),
+                    text: format!("lyric {j}"),
+                })
+                .collect();
+        }
         track_objs.push(Arc::new(t));
     }
     let mut model = YinModel {
@@ -280,15 +312,24 @@ fn load_or_synth_model(
     }
     let notes = args.u64("notes", default_notes)?;
     let tracks = args.u64("tracks", 1)? as usize;
+    let cc = args.u64("cc", 0)?;
+    let lyrics = args.u64("lyrics", 0)?;
     let t = Instant::now();
-    let model = synth_model(notes, tracks);
+    let model = synth_model_with_aux(notes, tracks, cc, lyrics);
     eprintln!(
-        "[setup] synth model notes={} tracks={} in {:.1}ms",
+        "[setup] synth model notes={} tracks={} cc={} lyrics={} in {:.1}ms",
         notes,
         tracks,
+        cc,
+        lyrics,
         t.elapsed().as_secs_f64() * 1000.0
     );
-    Ok((model, format!("synth:{notes}x{tracks}"), false))
+    let scenario = if cc > 0 || lyrics > 0 {
+        format!("synth:{notes}x{tracks}+cc{cc}+lyrics{lyrics}")
+    } else {
+        format!("synth:{notes}x{tracks}")
+    };
+    Ok((model, scenario, false))
 }
 
 fn insert_stages(m: &mut Map<String, Value>, stages: BTreeMap<String, f64>) {
@@ -491,18 +532,34 @@ fn cmd_archive_export(args: &Args) -> Result<Value, String> {
         "7z" => yinhe_editor_core::midi_7z::MidiArchiveFormat::SevenZ,
         other => return Err(format!("不支持的格式: {other}")),
     };
+    let cancel_ms = args.u64("cancel-ms", 0)?;
     let (model, scenario, _) = load_or_synth_model(args, 300_000)?;
     let notes = model.view_note_count();
     let dir = TempDir::new("archive-export")?;
     let out = dir.path().join(format!("out.{}", format.extension()));
+    if cancel_ms > 0 {
+        std::fs::write(&out, b"old-target").map_err(|e| format!("准备旧目标失败: {e}"))?;
+    }
     let tmp_monitor = TempMonitor::start(dir.path().to_path_buf());
-    let cancel = AtomicBool::new(false);
+    let cancel = Arc::new(AtomicBool::new(false));
     let pause = AtomicBool::new(false);
+    let requested_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let canceller = if cancel_ms > 0 {
+        let cancel = Arc::clone(&cancel);
+        let requested_at = Arc::clone(&requested_at);
+        Some(std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(cancel_ms));
+            *requested_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            cancel.store(true, Ordering::Relaxed);
+        }))
+    } else {
+        None
+    };
     let (cpu0, _) = unix_cpu_and_peak_rss();
     let rss_before = current_rss_mb();
     let start = Instant::now();
     let mut timer = StageTimer::new();
-    yinhe_editor_core::midi_7z::export_midi_archive(
+    let result = yinhe_editor_core::midi_7z::export_midi_archive(
         &model,
         &out,
         format,
@@ -518,25 +575,58 @@ fn cmd_archive_export(args: &Args) -> Result<Value, String> {
                 timer.enter("compress");
             }
         },
-    )
-    .map_err(|e| format!("归档导出失败: {e}"))?;
+    );
+    if let Some(handle) = canceller {
+        let _ = handle.join();
+    }
     let (stages, measured_ms) = timer.finish();
     let temp_peak_mb = tmp_monitor.finish();
     let (cpu1, peak_rss) = unix_cpu_and_peak_rss();
     let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let output_bytes = std::fs::metadata(&out)
-        .map(|m| m.len())
-        .map_err(|e| format!("读取输出失败: {e}"))?;
-    let mut magic = [0u8; 6];
-    use std::io::Read;
-    if let Ok(mut f) = std::fs::File::open(&out) {
-        let _ = f.read(&mut magic);
+    let finish_at = Instant::now();
+    let cancel_latency_ms = requested_at
+        .lock()
+        .ok()
+        .and_then(|v| *v)
+        .map(|t| finish_at.saturating_duration_since(t).as_secs_f64() * 1000.0);
+    if result.is_err() && cancel_ms == 0 {
+        return Err(format!(
+            "归档导出失败: {}",
+            result.err().unwrap_or_default()
+        ));
     }
-    let magic_ok = match format {
-        yinhe_editor_core::midi_7z::MidiArchiveFormat::SevenZ => {
-            magic == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]
+    let output_bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    let hidden_temp_files = std::fs::read_dir(dir.path())
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+                .count()
+        })
+        .unwrap_or(0);
+    let magic_ok = if result.is_ok() {
+        let mut magic = [0u8; 6];
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open(&out) {
+            let _ = f.read(&mut magic);
         }
-        yinhe_editor_core::midi_7z::MidiArchiveFormat::Zip => &magic[..2] == b"PK",
+        match format {
+            yinhe_editor_core::midi_7z::MidiArchiveFormat::SevenZ => {
+                magic == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]
+            }
+            yinhe_editor_core::midi_7z::MidiArchiveFormat::Zip => &magic[..2] == b"PK",
+        }
+    } else {
+        false
+    };
+    let target_preserved = if cancel_ms > 0 {
+        Some(
+            std::fs::read(&out)
+                .map(|b| b == b"old-target")
+                .unwrap_or(false),
+        )
+    } else {
+        None
     };
     let mut m = Map::new();
     m.insert("command".into(), json!("archive-export"));
@@ -553,7 +643,22 @@ fn cmd_archive_export(args: &Args) -> Result<Value, String> {
     m.insert("notes".into(), json!(notes));
     m.insert("output_bytes".into(), json!(output_bytes));
     m.insert("temp_peak_mb".into(), json!(temp_peak_mb));
-    m.insert("correctness".into(), json!({"magic_ok": magic_ok}));
+    m.insert("hidden_temp_files_left".into(), json!(hidden_temp_files));
+    m.insert("cancel_requested".into(), json!(cancel_ms > 0));
+    m.insert(
+        "cancel_result".into(),
+        json!(result.as_ref().err().cloned()),
+    );
+    m.insert("cancel_latency_ms".into(), json!(cancel_latency_ms));
+    m.insert("target_preserved".into(), json!(target_preserved));
+    m.insert(
+        "correctness".into(),
+        json!({
+            "magic_ok": magic_ok,
+            "target_preserved": target_preserved,
+            "no_temp_left": hidden_temp_files == 0,
+        }),
+    );
     insert_stages(&mut m, stages);
     Ok(Value::Object(m))
 }
