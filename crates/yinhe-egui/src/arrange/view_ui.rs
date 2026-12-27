@@ -240,14 +240,12 @@ pub fn show(
     });
     #[cfg(feature = "tracy")]
     let _sig_data_span = tracy_client::span!("AR::Signatures");
-    let model_id = data
-        .model
-        .map(|m| m as *const yinhe_core::YinModel as usize as u64)
-        .unwrap_or(0);
     let hidden_hash = yinhe_types::HiddenFilter::hidden_hash(&hidden_notes);
     let mut data_sig = crate::piano_view::progressive::ContentSignature::new();
-    data_sig.u64(model_id);
-    data_sig.u64(cfg.revision);
+    // 文档身份用会话内稳定 doc_id，音符内容用 note_sig；不再使用模型 Arc
+    // 指针与全局 revision，避免写时复制或样式/混音编辑让 AR 音符层失效。
+    data_sig.u64(cfg.doc_id);
+    data_sig.u64(cfg.note_sig);
     data_sig.u64(tv_hash);
     data_sig.u64(offsets_hash);
     data_sig.u64(row_layout.total_rows() as u64);
@@ -283,7 +281,8 @@ pub fn show(
             data.track_visible,
             &hidden_notes,
             tv_hash,
-            cfg.revision,
+            cfg.doc_id,
+            cfg.note_sig,
         )
     });
     let note_sync_ms = note_sync_started.elapsed().as_secs_f64() * 1000.0;

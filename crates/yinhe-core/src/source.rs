@@ -23,6 +23,34 @@ fn sort_region_notes(out: &mut [Note]) {
     out.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.id));
 }
 
+/// 音符几何内容指纹：只汇总普通音符与区域派生音符的按 key 修订。
+///
+/// 文档全局 `revision` 还会随轨道名称/颜色、混音参数、保存元数据等变化；
+/// 渲染层若直接依赖它会因无关编辑整层失效。这里只编码真正影响音符实例
+/// 几何的内容版本，供 PR/AR 缓存与渐进纹理判断失效。
+pub fn note_geometry_signature(
+    note_revisions: &[u64; yinhe_types::KEY_COUNT],
+    region_revisions: Option<&[u64; yinhe_types::KEY_COUNT]>,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |value: u64| {
+        hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
+    };
+    for &revision in note_revisions {
+        mix(revision);
+    }
+    match region_revisions {
+        Some(revisions) => {
+            mix(1);
+            for &revision in revisions {
+                mix(revision);
+            }
+        }
+        None => mix(0),
+    }
+    hash
+}
+
 impl NoteSource for YinModel {
     fn key_notes(&self, key: u8) -> &NoteBucket {
         self.notes[key as usize].as_ref()
@@ -192,6 +220,51 @@ mod tests {
             velocity: 100,
             track: 0,
         }
+    }
+
+    #[test]
+    fn note_geometry_signature_ignores_non_note_metadata_and_tracks_note_changes() {
+        let mut model = YinModel {
+            tracks: vec![Arc::new(crate::TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![crate::NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 100,
+        }]]);
+        model.rebuild();
+        let signature = |model: &YinModel| {
+            note_geometry_signature(&model.note_revisions, Some(&model.region_revisions))
+        };
+        let base = signature(&model);
+
+        Arc::make_mut(&mut model.tracks[0]).name = "renamed".into();
+        Arc::make_mut(&mut model.tracks[0]).color = [1.0, 0.2, 0.3, 1.0];
+        model.meta.name = "song".into();
+        assert_eq!(
+            signature(&model),
+            base,
+            "轨道/工程元数据变化不应改变音符几何指纹"
+        );
+
+        let target = *model.notes[60].range(0, 1).next().expect("应有音符");
+        model
+            .update_note_at(60, target.start_tick, target.track, target.id, |n| {
+                n.velocity = 90;
+            })
+            .expect("更新音符");
+        let after_note_edit = signature(&model);
+        assert_ne!(after_note_edit, base, "音符内容变化必须改变几何指纹");
+
+        model.region_revisions[60] = model.region_revisions[60].wrapping_add(1);
+        assert_ne!(
+            signature(&model),
+            after_note_edit,
+            "区域派生音符版本变化必须改变几何指纹"
+        );
     }
 
     /// AR lane 音域：常规 128；出现 key ≥ 128 的音符后切到 256，

@@ -214,8 +214,8 @@ enum NoteRejectReason {
 /// 已提交的后台构建是否应协作取消：只对硬失效或已完全离开当前视口的
 /// 旧请求取消，同窗口/部分重叠移动保留正在执行的工作。
 fn note_request_should_cancel(old: ArrNoteBuildMeta, current: ArrNoteBuildMeta) -> bool {
-    let hard_changed = old.model_id != current.model_id
-        || old.revision != current.revision
+    let hard_changed = old.doc_id != current.doc_id
+        || old.note_sig != current.note_sig
         || old.tv_hash != current.tv_hash
         || old.hidden_hash != current.hidden_hash;
     let disjoint = old.win_hi < current.visible_lo
@@ -1290,6 +1290,26 @@ mod tests {
         revision: u64,
         tv_hash: u64,
     ) -> ArrNoteBuildInputs {
+        async_request_for_doc(
+            model,
+            view,
+            track_visible,
+            hidden_notes,
+            1,
+            revision,
+            tv_hash,
+        )
+    }
+
+    fn async_request_for_doc(
+        model: &Arc<yinhe_core::YinModel>,
+        view: &yinhe_types::ArrangementView,
+        track_visible: &[bool],
+        hidden_notes: &yinhe_types::HiddenNotes,
+        doc_id: u64,
+        revision: u64,
+        tv_hash: u64,
+    ) -> ArrNoteBuildInputs {
         super::super::note_build::plan_arr_note_build_request(
             Arc::clone(model),
             view,
@@ -1299,6 +1319,7 @@ mod tests {
             track_visible,
             hidden_notes,
             tv_hash,
+            doc_id,
             revision,
         )
     }
@@ -1607,7 +1628,7 @@ mod tests {
         // 切换文档：重置丢弃旧前缓冲与后台代次，旧层像素不得继续显示。
         scheduler.reset();
         let model2 = Arc::new(yinhe_test_helpers::make_test_model());
-        let new_doc = async_request_for(&model2, &view, &[true], &hidden, 1, 12);
+        let new_doc = async_request_for_doc(&model2, &view, &[true], &hidden, 2, 1, 12);
         let new_doc_key = new_doc.meta.key;
         let (first, _) = step_async_frame(
             &mut scheduler,
@@ -1625,7 +1646,7 @@ mod tests {
         );
         let mut settled_doc = false;
         for _ in 0..500 {
-            let req = async_request_for(&model2, &view, &[true], &hidden, 1, 12);
+            let req = async_request_for_doc(&model2, &view, &[true], &hidden, 2, 1, 12);
             let _ = step_async_frame(
                 &mut scheduler,
                 &mut renderer,
@@ -1823,8 +1844,8 @@ mod tests {
             win_hi,
             req.meta.track_range,
             tv_hash,
+            req.meta.doc_id,
             revision,
-            req.meta.model_id,
         );
         req
     }
@@ -2262,8 +2283,8 @@ mod tests {
     fn cancellation_only_for_hard_invalidation_or_disjoint_view() {
         let base = ArrNoteBuildMeta {
             key: 1,
-            model_id: 7,
-            revision: 3,
+            doc_id: 7,
+            note_sig: 3,
             tv_hash: 11,
             hidden_hash: 13,
             summary_block: 0,
@@ -2306,14 +2327,11 @@ mod tests {
             ..base
         };
         assert!(note_request_should_cancel(base, far_tracks));
-        // 硬失效：文档/数据 revision、轨道显隐、隐藏音符身份。
+        // 硬失效：文档身份/音符几何版本、轨道显隐、隐藏音符身份。
         for changed in [
+            ArrNoteBuildMeta { doc_id: 8, ..base },
             ArrNoteBuildMeta {
-                model_id: 8,
-                ..base
-            },
-            ArrNoteBuildMeta {
-                revision: 4,
+                note_sig: 4,
                 ..base
             },
             ArrNoteBuildMeta {

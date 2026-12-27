@@ -14,11 +14,15 @@ use yinhe_wgpu::{
 };
 
 /// AR 音符层请求/结果的轻量校验元数据（不持有模型/大数组）。
+///
+/// 身份使用会话内稳定的 `doc_id` + 音符几何指纹 `note_sig`，不再使用
+/// `Arc<YinModel>` 指针或文档全局 `revision`：写时复制/样式编辑/混音参数
+/// 变化不会让无关编辑推翻正在进行的音符层构建。
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ArrNoteBuildMeta {
     pub key: u64,
-    pub model_id: u64,
-    pub revision: u64,
+    pub doc_id: u64,
+    pub note_sig: u64,
     pub tv_hash: u64,
     pub hidden_hash: u64,
     pub summary_block: u64,
@@ -32,10 +36,10 @@ pub(crate) struct ArrNoteBuildMeta {
 }
 
 impl ArrNoteBuildMeta {
-    /// 文档数据身份与硬失效条件（模型/版本/显隐/隐藏音符身份）。
+    /// 文档数据身份与硬失效条件（文档/音符几何版本/显隐/隐藏音符身份）。
     pub(crate) fn same_document_data(&self, other: &Self) -> bool {
-        self.model_id == other.model_id
-            && self.revision == other.revision
+        self.doc_id == other.doc_id
+            && self.note_sig == other.note_sig
             && self.tv_hash == other.tv_hash
             && self.hidden_hash == other.hidden_hash
     }
@@ -104,8 +108,8 @@ pub(crate) fn arr_note_layer_key(
     win_hi: f64,
     track_range: (usize, usize),
     tv_hash: u64,
-    revision: u64,
-    model_id: u64,
+    doc_id: u64,
+    note_sig: u64,
 ) -> u64 {
     let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes);
     let merge_gap_ticks = u64::from(merge_gap_ticks);
@@ -117,8 +121,8 @@ pub(crate) fn arr_note_layer_key(
         track_range.0 as u64,
         track_range.1 as u64,
         tv_hash,
-        revision,
-        model_id,
+        doc_id,
+        note_sig,
         hidden_notes.hidden_count(),
         hidden_notes.hidden_hash(),
     ])
@@ -135,11 +139,11 @@ pub(crate) fn plan_arr_note_build_request(
     track_visible: &[bool],
     hidden_notes: &HiddenNotes,
     tv_hash: u64,
-    revision: u64,
+    doc_id: u64,
+    note_sig: u64,
 ) -> ArrNoteBuildInputs {
     let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(view, w);
     let (visible_lo, visible_hi) = view.visible_tick_range(w);
-    let model_id = Arc::as_ptr(&model) as usize as u64;
     let hidden_hash = hidden_notes.hidden_hash();
     let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes);
     let key = arr_note_layer_key(
@@ -149,14 +153,14 @@ pub(crate) fn plan_arr_note_build_request(
         win_hi,
         track_range,
         tv_hash,
-        revision,
-        model_id,
+        doc_id,
+        note_sig,
     );
     ArrNoteBuildInputs {
         meta: ArrNoteBuildMeta {
             key,
-            model_id,
-            revision,
+            doc_id,
+            note_sig,
             tv_hash,
             hidden_hash,
             summary_block,
@@ -220,14 +224,18 @@ mod tests {
     fn arr_note_layer_key_uses_builder_params_not_raw_ppu_bits() {
         let view = ArrangementView::default();
         let hidden = HiddenNotes::default();
-        let key = |v: &ArrangementView| {
-            arr_note_layer_key(v, &hidden, 0.0, 100_000.0, (2, 30), 17, 9, 77)
-        };
+        let key =
+            |v: &ArrangementView| arr_note_layer_key(v, &hidden, 0.0, 100_000.0, (2, 30), 17, 1, 9);
         let base_key = key(&view);
         assert_ne!(
-            arr_note_layer_key(&view, &hidden, 0.0, 100_000.0, (2, 30), 17, 9, 78),
+            arr_note_layer_key(&view, &hidden, 0.0, 100_000.0, (2, 30), 17, 1, 10),
             base_key,
-            "不同模型身份不得复用音符层"
+            "不同音符几何版本不得复用音符层"
+        );
+        assert_ne!(
+            arr_note_layer_key(&view, &hidden, 0.0, 100_000.0, (2, 30), 17, 2, 9),
+            base_key,
+            "不同文档身份不得复用音符层"
         );
         let mut jitter = view.clone();
         jitter.base.pixels_per_tick *= 1.000_001;
@@ -245,16 +253,7 @@ mod tests {
         let mut hidden_notes = HiddenNotes::default();
         hidden_notes.insert(1, 60);
         assert_ne!(
-            arr_note_layer_key(
-                &no_hidden,
-                &hidden_notes,
-                0.0,
-                100_000.0,
-                (2, 30),
-                17,
-                9,
-                77
-            ),
+            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 1, 9),
             base_key
         );
         let mut no_hidden = no_hidden;
@@ -269,19 +268,10 @@ mod tests {
                 100_000.0,
                 (2, 30),
                 17,
-                9,
-                77
+                1,
+                9
             ),
-            arr_note_layer_key(
-                &no_hidden,
-                &hidden_notes,
-                0.0,
-                100_000.0,
-                (2, 30),
-                17,
-                9,
-                77
-            )
+            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 1, 9)
         );
     }
 }

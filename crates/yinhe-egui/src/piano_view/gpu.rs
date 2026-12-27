@@ -145,6 +145,12 @@ pub(crate) fn upload_and_prepare(
     // track_visible hash 每帧只算一次，AM 摘要与下方 GPU 上传共用。
     let tv_hash = yinhe_wgpu::hash_bools(track_visible);
     let hidden_hash = yinhe_wgpu::hash_hidden(hidden_notes);
+    // 音符几何内容指纹：不随轨道名/颜色/混音等非音符编辑变化，供 PR/AM/AR
+    // 数据层缓存失效判断。
+    let note_sig = yinhe_core::note_geometry_signature(
+        note_revisions,
+        midi.and_then(|src| src.region_revisions()),
+    );
     if need_velocity_summary && midi_arc.is_some() {
         let ppu = view.base.pixels_per_tick;
         let (tick_lo, tick_hi) = view.visible_tick_range(w as f32);
@@ -153,7 +159,7 @@ pub(crate) fn upload_and_prepare(
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
         if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu as f32, tick_lo, tick_hi)
         {
-            let data_key = revision ^ tv_hash.rotate_left(32);
+            let data_key = note_sig ^ tv_hash.rotate_left(32);
             pianoroll.poll_velocity_summary(midi_arc, track_visible, data_key, window);
         }
         // 高倍率原始层期间保留上一份摘要：放大后再缩小时可立即作为兜底，
@@ -252,13 +258,12 @@ pub(crate) fn upload_and_prepare(
         });
 
         // 数据层指纹：只包含会改变音符几何/显隐的数据；幽灵预览、选区高亮、
-        // 轨道配色等样式变化只进完整指纹，不使旧几何立即失效。
+        // 轨道配色等样式变化只进完整指纹，不使旧几何立即失效。文档全局
+        // revision 还随轨道名/混音等变化，不应让音符几何失效；音符与区域
+        // 内容变化已经由 note_revisions/region_revisions 完整覆盖。
         let mut data = ContentSignature::new();
         data.u64(doc_id);
-        data.u64(revision);
-        for &r in note_revisions {
-            data.u64(r);
-        }
+        data.u64(note_sig);
         data.u64(tv_hash);
         data.u64(hidden_hash);
         data.bool(lod_enabled);
@@ -268,10 +273,7 @@ pub(crate) fn upload_and_prepare(
         // 确保内容变化时不会把旧画面当预览贴在当前视口上。
         let mut sig = ContentSignature::new();
         sig.u64(doc_id);
-        sig.u64(revision);
-        for &r in note_revisions {
-            sig.u64(r);
-        }
+        sig.u64(note_sig);
         sig.u64(tv_hash);
         sig.u64(hidden_hash);
         sig.u64(selected.state_hash());
