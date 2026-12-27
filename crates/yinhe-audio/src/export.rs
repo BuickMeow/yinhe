@@ -33,6 +33,12 @@ pub struct ExportProgress {
     pub error: Option<String>,
     /// 失败是否由真实的磁盘空间不足写盘错误导致。
     pub error_storage_full: bool,
+    /// 最终输出安全防线静音的块数（引擎限幅前 + 导出限幅后）。
+    pub output_muted_blocks: u64,
+    /// 触发静音的非有限样本数。
+    pub output_non_finite_samples: u64,
+    /// 触发静音的溢出级异常幅值样本数。
+    pub output_abnormal_samples: u64,
 }
 
 impl ExportProgress {
@@ -54,6 +60,9 @@ impl ExportProgress {
             finished: false,
             error: None,
             error_storage_full: false,
+            output_muted_blocks: 0,
+            output_non_finite_samples: 0,
+            output_abnormal_samples: 0,
         }))
     }
 
@@ -74,6 +83,9 @@ impl ExportProgress {
         self.finished = false;
         self.error = None;
         self.error_storage_full = false;
+        self.output_muted_blocks = 0;
+        self.output_non_finite_samples = 0;
+        self.output_abnormal_samples = 0;
     }
 }
 
@@ -163,6 +175,10 @@ pub(crate) struct ExportJob {
     render_ns: u64,
     limiter_ns: u64,
     write_ns: u64,
+    /// 限幅后最终出口防线累计（引擎限幅前的累计从 engine 读取后合并）。
+    output_safety: crate::output_guard::OutputSafetyStats,
+    /// 本次导出开始时引擎累计的基线（进度只报本次导出增量）。
+    engine_output_base: Option<crate::output_guard::OutputSafetyStats>,
 }
 
 impl ExportJob {
@@ -214,6 +230,8 @@ impl ExportJob {
             render_ns: 0,
             limiter_ns: 0,
             write_ns: 0,
+            output_safety: crate::output_guard::OutputSafetyStats::default(),
+            engine_output_base: None,
         })
     }
 
@@ -229,6 +247,9 @@ impl ExportJob {
 
     /// 渲染下一块并写盘；返回 false = 导出内容已全部完成。
     pub(crate) fn step(&mut self, engine: &mut AudioEngine) -> Result<bool, ExportError> {
+        // 首次进入导出前锁定引擎累计基线，本次导出只上报自身增量。
+        self.engine_output_base
+            .get_or_insert_with(|| engine.output_safety());
         let chunk = self.buf.len() / STEREO_CHANNELS;
         if !self.in_tail {
             if self.rendered >= self.main_duration {
@@ -284,6 +305,14 @@ impl ExportJob {
         drop(_limit_span);
         #[cfg(feature = "tracy")]
         let _write_span = tracy_client::span!("Export::WriteBlock");
+        // 最终出口防线（限幅之后）：正常路径引擎写 master 时已挡住坏块并
+        // 整块静音，这里再兜底限幅器自身可能产生的非有限/溢出样本，确保
+        // 32f 原始 WAV 也不会写出 NaN/Inf。坏块整块清零并重置限幅器状态。
+        let fault = crate::output_guard::guard_output_block(buf);
+        if !fault.is_clean() {
+            self.output_safety.record(fault);
+            self.limiter.reset();
+        }
         let t_write = Instant::now();
         write_samples(&mut self.writer, buf, self.bit_depth)?;
         self.write_ns = self
@@ -303,6 +332,13 @@ impl ExportJob {
         p.render_ns = self.render_ns;
         p.limiter_ns = self.limiter_ns;
         p.write_ns = self.write_ns;
+        let engine_now = engine.output_safety();
+        let base = *self.engine_output_base.get_or_insert(engine_now);
+        let mut safety = engine_now.since(base);
+        safety.merge(self.output_safety);
+        p.output_muted_blocks = safety.muted_blocks;
+        p.output_non_finite_samples = safety.non_finite_samples;
+        p.output_abnormal_samples = safety.abnormal_samples;
         let now = Instant::now();
         let dt_wall = self.prev_instant.elapsed().as_secs_f64();
         let dt_rendered = p.rendered_secs - self.prev_rendered_secs;
@@ -339,11 +375,12 @@ impl ExportJob {
             let mut buf = vec![0.0f32; latency * STEREO_CHANNELS];
             let frames = self.limiter.flush(&mut buf);
             if frames > 0 {
-                write_samples(
-                    &mut self.writer,
-                    &buf[..frames * STEREO_CHANNELS],
-                    self.bit_depth,
-                )?;
+                let slice = &mut buf[..frames * STEREO_CHANNELS];
+                let fault = crate::output_guard::guard_output_block(slice);
+                if !fault.is_clean() {
+                    self.output_safety.record(fault);
+                }
+                write_samples(&mut self.writer, slice, self.bit_depth)?;
             }
         }
         self.writer.finalize().map_err(ExportError::from)
@@ -489,6 +526,76 @@ mod job_tests {
             let expect = main_duration as f64 / 48000.0;
             assert!((p.total_duration_secs - expect).abs() < 1e-9);
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 最终输出安全防线端到端：Master insert 每块注入 NaN，导出的 32f WAV
+    /// 必须全部有限且为静音，进度上报触发静音次数与非有限样本数。
+    #[test]
+    fn export_mutes_non_finite_output_and_reports_diagnostics() {
+        struct NanInsert;
+        impl yinhe_mixer::InsertProcessor for NanInsert {
+            fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+                if let Some(v) = left.first_mut() {
+                    *v = f32::NAN;
+                }
+                if let Some(v) = right.first_mut() {
+                    *v = f32::NAN;
+                }
+            }
+            fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+                self
+            }
+        }
+
+        let layout = ChannelLayout::from_mask(vec![true]);
+        let mut engine = AudioEngine::new(48_000, layout);
+        engine.insert_add(yinhe_types::ChannelId::Master, 0, Box::new(NanInsert));
+        engine.playback.playing = true;
+
+        let dir = std::env::temp_dir().join("yinhe_export_guard_test");
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        let path = dir.join("export_guard_test.wav");
+        let progress = ExportProgress::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
+        let mut job = ExportJob::new(
+            &path,
+            WavBitDepth::Bit32Float,
+            48_000,
+            1_024,
+            512,
+            Arc::clone(&progress),
+            cancel,
+            pause,
+        )
+        .expect("创建导出任务");
+        job.max_tail_samples = 0;
+        let mut steps = 0u32;
+        while job.step(&mut engine).expect("导出渲染") {
+            steps += 1;
+            assert!(steps < 100, "主内容仅 2 块，不得死循环");
+        }
+        job.finalize().expect("写盘收尾");
+
+        let mut reader = hound::WavReader::open(&path).expect("读回 WAV");
+        let samples: Vec<f32> = reader
+            .samples::<f32>()
+            .map(|s| s.expect("读取样本"))
+            .collect();
+        assert!(!samples.is_empty());
+        assert!(
+            samples.iter().all(|s| s.is_finite()),
+            "导出 WAV 不得包含 NaN/Inf"
+        );
+        assert!(
+            samples.iter().all(|&s| s == 0.0),
+            "注入 NaN 的块必须整块静音，不能 clamp 成非零样本"
+        );
+        let p = progress.lock().expect("progress");
+        assert_eq!(p.output_muted_blocks, 2, "两个主内容块都应被静音并计数");
+        assert_eq!(p.output_non_finite_samples, 4);
+        assert_eq!(p.output_abnormal_samples, 0);
         let _ = std::fs::remove_file(&path);
     }
 

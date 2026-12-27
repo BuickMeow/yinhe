@@ -595,6 +595,56 @@ impl yinhe_mixer::InsertProcessor for TailInsert {
     }
 }
 
+/// 测试用 insert：按 mode 在 Master 输出注入正常/NaN/溢出级/Inf 样本。
+const FAULT_MODE_NORMAL: u8 = 0;
+const FAULT_MODE_NAN: u8 = 1;
+const FAULT_MODE_HUGE: u8 = 2;
+const FAULT_MODE_INF: u8 = 3;
+
+struct OutputFaultInsert {
+    mode: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl yinhe_mixer::InsertProcessor for OutputFaultInsert {
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        use std::sync::atomic::Ordering;
+        match self.mode.load(Ordering::Relaxed) {
+            FAULT_MODE_NORMAL => {
+                for i in 0..left.len().min(right.len()) {
+                    left[i] += 0.25;
+                    right[i] += 0.25;
+                }
+            }
+            FAULT_MODE_NAN => {
+                if let Some(v) = left.first_mut() {
+                    *v = f32::NAN;
+                }
+                if let Some(v) = right.first_mut() {
+                    *v = f32::NAN;
+                }
+            }
+            FAULT_MODE_HUGE => {
+                if let Some(v) = left.first_mut() {
+                    *v = 8.5e15;
+                }
+                if let Some(v) = right.first_mut() {
+                    *v = -8.5e15;
+                }
+            }
+            FAULT_MODE_INF => {
+                if let Some(v) = left.first_mut() {
+                    *v = f32::INFINITY;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 fn tail_peak(engine: &mut AudioEngine) -> f32 {
     let mut buf = vec![0.0f32; 512 * 2];
     engine.render_tail(&mut buf);

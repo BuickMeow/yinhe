@@ -22,12 +22,18 @@ fn apply_fade_range(buf: &mut [f32], start: usize, end: usize, fade_in: bool) {
     }
 }
 
-/// 把 mixer 的 master 立体声输出交错写入输出缓冲。
-fn write_master(output: &mut [f32], master_l: &[f32], master_r: &[f32]) {
+/// 把 mixer 的 master 立体声输出交错写入输出缓冲，并在最终出口（限幅器
+/// 之前）执行安全防线：发现非有限值/溢出级异常采样即整块静音。
+fn write_master(
+    output: &mut [f32],
+    master_l: &[f32],
+    master_r: &[f32],
+) -> crate::output_guard::OutputFault {
     for i in 0..output.len() / STEREO_CHANNELS {
         output[i * STEREO_CHANNELS] = master_l[i];
         output[i * STEREO_CHANNELS + 1] = master_r[i];
     }
+    crate::output_guard::guard_output_block(output)
 }
 
 impl AudioEngine {
@@ -139,7 +145,8 @@ impl AudioEngine {
         #[cfg(feature = "tracy")]
         drop(_mixer_span);
         self.meter.channel_active = active;
-        write_master(output, master_l, master_r);
+        let fault = write_master(output, master_l, master_r);
+        self.record_output_fault(fault);
     }
 
     fn ensure_block_buffers(&mut self, frames: usize) {
@@ -379,7 +386,8 @@ impl AudioEngine {
         // 通道 DSP 的滤波历史在空输入下继续衰减；insert/bus/master 尾音同理。
         self.render_channel_dsp(frames, &[]);
         let (master_l, master_r) = self.mix.mixer.process();
-        write_master(output, master_l, master_r);
+        let fault = write_master(output, master_l, master_r);
+        self.record_output_fault(fault);
         self.publish_track_levels();
     }
 
@@ -407,7 +415,8 @@ impl AudioEngine {
         self.render_channel_dsp(frames, &[]);
         self.inject_live_midi(frames);
         let (master_l, master_r) = self.mix.mixer.process();
-        write_master(output, master_l, master_r);
+        let fault = write_master(output, master_l, master_r);
+        self.record_output_fault(fault);
     }
 
     /// 未播放时的纯预览渲染：清空 mixer 通道缓冲后写入预览音频，再走与播放
@@ -431,7 +440,8 @@ impl AudioEngine {
         self.render_channel_dsp(frames, &[]);
         self.inject_live_midi(frames);
         let (master_l, master_r) = self.mix.mixer.process();
-        write_master(output, master_l, master_r);
+        let fault = write_master(output, master_l, master_r);
+        self.record_output_fault(fault);
     }
 
     /// 内置音源通道处理段：合成器输出之后、`mixer.process()` 之前，

@@ -24,6 +24,7 @@ pub mod live_synth;
 mod live_timeline;
 mod midi_live;
 mod onsets;
+mod output_guard;
 mod playback_cursor;
 mod prepare_model;
 mod preview_engine;
@@ -50,6 +51,7 @@ pub use live_queue::{
 };
 pub use live_synth::{LiveSynth, MidiInputMessage};
 pub use live_timeline::{LiveBlockClock, LiveScheduleStats, OutputClockAnchor};
+pub use output_guard::OutputSafetyDiagnostics;
 pub use spawn::{
     AudioCommand, AudioHandle, CpalAudioHandle, InsertTarget, PreviewNoteParams, PreviewSession,
     channels_for_model, discover_sample_rates, list_input_devices, list_output_devices,

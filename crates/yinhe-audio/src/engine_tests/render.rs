@@ -871,6 +871,66 @@ fn zero_sample_loop_does_not_spin() {
     );
 }
 
+/// 最终输出安全防线：限幅之前的引擎出口遇到 NaN/Inf/溢出级有限尖峰时整块
+/// 静音并累计诊断；切回正常后下一块照常输出（不 clamp、不降低正常响度）。
+#[test]
+fn final_output_guard_silences_bad_blocks_and_recovers() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    let mode = Arc::new(AtomicU8::new(FAULT_MODE_NAN));
+    let mut engine = AudioEngine::new(48000, ChannelLayout::from_mask(vec![true]));
+    engine.insert_add(
+        yinhe_types::ChannelId::Master,
+        0,
+        Box::new(OutputFaultInsert {
+            mode: Arc::clone(&mode),
+        }),
+    );
+    engine.playback.playing = true;
+    let mut buf = vec![0.0f32; 512 * 2];
+    let peak = |buf: &[f32]| buf.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+
+    // 1) NaN 块：整块静音，诊断记非有限样本。
+    engine.render(&mut buf);
+    assert!(peak(&buf) == 0.0, "NaN 块必须整块静音");
+    let d = engine.output_safety();
+    assert_eq!(d.muted_blocks, 1);
+    assert_eq!(d.non_finite_samples, 2);
+    assert_eq!(d.abnormal_samples, 0);
+
+    // 2) 正常块：逐样本有限且非零，累计不增加（无 clamp/降增益）。
+    mode.store(FAULT_MODE_NORMAL, Ordering::Relaxed);
+    engine.render(&mut buf);
+    assert!(buf.iter().all(|v| v.is_finite()), "正常块必须全有限");
+    assert!(
+        peak(&buf) > 0.2,
+        "正常块应保留 0.25 幅度，peak={}",
+        peak(&buf)
+    );
+    assert_eq!(engine.output_safety().muted_blocks, 1);
+
+    // 3) 旧版爆音级有限尖峰：同样整块静音并记异常样本，而非被 clamp。
+    mode.store(FAULT_MODE_HUGE, Ordering::Relaxed);
+    engine.render(&mut buf);
+    assert!(peak(&buf) == 0.0, "溢出级尖峰块必须整块静音");
+    let d = engine.output_safety();
+    assert_eq!(d.muted_blocks, 2);
+    assert_eq!(d.abnormal_samples, 2);
+
+    // 4) Inf 块同样拦截。
+    mode.store(FAULT_MODE_INF, Ordering::Relaxed);
+    engine.render(&mut buf);
+    assert!(peak(&buf) == 0.0, "Inf 块必须整块静音");
+    let d = engine.output_safety();
+    assert_eq!(d.muted_blocks, 3);
+    assert_eq!(d.non_finite_samples, 3);
+
+    // 5) 恢复正常输出。
+    mode.store(FAULT_MODE_NORMAL, Ordering::Relaxed);
+    engine.render(&mut buf);
+    assert!(buf.iter().all(|v| v.is_finite()) && peak(&buf) > 0.2);
+    assert_eq!(engine.output_safety().muted_blocks, 3);
+}
+
 /// 暂停后 insert 尾音仍由 render_tail 输出，且不推进走带。
 #[test]
 fn pause_keeps_insert_tail_and_transport_frozen() {

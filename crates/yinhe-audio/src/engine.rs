@@ -171,6 +171,8 @@ pub(crate) struct AudioEngine {
     /// 试听调度统一时钟：只随输出渲染块推进，与走带位置无关；
     /// 内置预览与插件预览共享同一时间原点与触发/到期判定。
     pub(crate) preview_clock: u64,
+    /// 最终输出异常数值安全防线累计（整块静音次数与非有限/异常样本数）。
+    pub(crate) output_safety: crate::output_guard::OutputSafetyStats,
     /// 不可变通道布局：active_mask + channel_map + num_channels。
     /// 创建后定型，若 model 结构变化必须 teardown + 重建引擎。
     pub(crate) channel_layout: ChannelLayout,
@@ -341,6 +343,7 @@ impl AudioEngine {
                 },
                 block_start_sample: 0,
                 preview_clock: 0,
+                output_safety: crate::output_guard::OutputSafetyStats::default(),
                 channel_layout: layout,
                 sample_rate,
                 midi_live: Default::default(),
@@ -350,6 +353,29 @@ impl AudioEngine {
 
     pub(crate) fn sample_position(&self) -> u64 {
         self.playback.sample_position
+    }
+
+    /// 最终输出安全防线累计诊断。
+    pub(crate) fn output_safety(&self) -> crate::output_guard::OutputSafetyStats {
+        self.output_safety
+    }
+
+    /// 记录一次最终输出坏块（已整块静音）。首次触发打一条 warning，
+    /// 后续累计计数由诊断快照持续暴露，避免音频线程/实时渲染被日志刷屏。
+    pub(crate) fn record_output_fault(&mut self, fault: crate::output_guard::OutputFault) {
+        if fault.is_clean() {
+            return;
+        }
+        let first = self.output_safety.muted_blocks == 0;
+        self.output_safety.record(fault);
+        if first {
+            tracing::warn!(
+                non_finite = fault.non_finite,
+                abnormal = fault.abnormal,
+                sample_position = self.playback.sample_position,
+                "final audio output guard muted a corrupted block"
+            );
+        }
     }
 
     /// 当前 dispatch 基准 tick（renderer 发 PrepareChase / 预览时使用）。

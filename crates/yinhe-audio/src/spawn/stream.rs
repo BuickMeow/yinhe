@@ -74,6 +74,8 @@ pub(crate) struct StreamCallback {
     monitor: Arc<Mutex<std::collections::VecDeque<f32>>>,
     /// 输出回调发布的实时时钟（主机时刻 ↔ 输出时间轴帧）。
     live_clock: Arc<crate::live_timeline::LiveOutputClockShared>,
+    /// 最终输出安全诊断（设备回调捕获坏块时原子累加 device_* 字段）。
+    output_safety: Arc<crate::output_guard::OutputSafetyShared>,
 }
 
 pub(crate) struct RendererStarted {
@@ -86,6 +88,8 @@ pub(crate) struct RendererStarted {
     reset_generation: Arc<AtomicU64>,
     /// 复音诊断快照（活跃/淡出/限声原因/实时预算）。
     diagnostics: Arc<crate::diagnostics::VoiceDiagnosticsShared>,
+    /// 最终输出安全诊断共享（渲染线程发布 + 设备回调累加）。
+    output_safety: Arc<crate::output_guard::OutputSafetyShared>,
     /// 欠载累计样本数（cpal 回调补零）。
     underrun_samples: Arc<AtomicU64>,
     /// 已完成加载的音色库 port 数。
@@ -140,6 +144,7 @@ pub(crate) fn init_renderer(
     let sf_progress = Arc::clone(&renderer_state.sf.progress);
     let audio_ready = Arc::clone(&renderer_state.sf.audio_ready);
     let diagnostics = Arc::clone(&renderer_state.playback.diagnostics);
+    let output_safety = Arc::clone(&renderer_state.playback.output_safety);
     // 监听缓冲：容量上限由输入侧（yinhe-egui 的录音回调）控制，
     // 保证监听延迟不随录音时长增长。
     let monitor: Arc<Mutex<std::collections::VecDeque<f32>>> =
@@ -161,6 +166,7 @@ pub(crate) fn init_renderer(
         renderer_duration: Arc::clone(&renderer_state.playback.duration_samples),
         monitor: Arc::clone(&monitor),
         live_clock: Arc::clone(&renderer_state.live_clock),
+        output_safety: Arc::clone(&output_safety),
     };
 
     let handle = spawn_renderer(
@@ -189,6 +195,7 @@ pub(crate) fn init_renderer(
         loop_wrap_offset,
         reset_generation,
         diagnostics,
+        output_safety,
         sf_loaded,
         sf_loading,
         sf_total,
@@ -223,6 +230,7 @@ pub(crate) fn build_output_stream(
         renderer_duration,
         monitor,
         live_clock,
+        output_safety,
     } = callback;
     let mut consumer_sample_position = 0u64;
     let mut acknowledged_generation = 0u64;
@@ -274,6 +282,13 @@ pub(crate) fn build_output_stream(
                     for (dst, src) in data.iter_mut().zip(mon.drain(..n)) {
                         *dst += src;
                     }
+                }
+
+                // 最终设备出口防线：ring 或监听混入若带入非有限/异常样本，
+                // 整块静音后交给设备，绝不让 NaN/Inf/溢出尖峰进入硬件。
+                let fault = crate::output_guard::guard_output_block(data);
+                if !fault.is_clean() {
+                    output_safety.record_device(fault);
                 }
 
                 // 把“已消费绝对样本”换算成引擎逻辑位置（循环回绕后回退）。
@@ -422,6 +437,7 @@ pub fn spawn_cpal_audio_with_wake(
         loop_wrap_offset,
         reset_generation,
         diagnostics,
+        output_safety,
         sf_loaded,
         sf_loading,
         sf_total,
@@ -486,6 +502,7 @@ pub fn spawn_cpal_audio_with_wake(
             reset_generation,
             playing,
             diagnostics,
+            output_safety,
             duration_samples,
             stream_error,
             underrun_samples: Arc::clone(&underrun_samples),

@@ -72,6 +72,8 @@ pub struct AudioHandle {
     pub(crate) playing: Arc<AtomicBool>,
     /// 复音诊断快照（活跃/淡出/限声原因/实时预算）。
     pub(crate) diagnostics: Arc<crate::diagnostics::VoiceDiagnosticsShared>,
+    /// 最终输出安全防线诊断（坏块静音累计；设备回调阶段单独计数）。
+    pub(crate) output_safety: Arc<crate::output_guard::OutputSafetyShared>,
     pub(crate) duration_samples: Arc<AtomicU64>,
     /// 由 cpal 流错误回调置位。UI 每帧查询，若为 true 应弹窗提示用户重启。
     pub(crate) stream_error: Arc<AtomicBool>,
@@ -185,6 +187,12 @@ impl AudioHandle {
     /// 复音诊断快照：活跃/淡出/峰值、按原因拆分的淘汰、起音过滤与实时预算。
     pub fn voice_diagnostics(&self) -> crate::diagnostics::VoiceDiagnostics {
         self.diagnostics.load()
+    }
+
+    /// 最终输出安全防线诊断快照：非有限值/溢出级异常样本触发的整块静音
+    /// 累计次数与样本数（引擎/实时生产链 + 设备回调）。
+    pub fn output_safety_diagnostics(&self) -> crate::OutputSafetyDiagnostics {
+        self.output_safety.load()
     }
 
     pub fn duration_samples(&self) -> u64 {

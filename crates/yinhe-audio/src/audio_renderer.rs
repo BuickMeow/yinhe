@@ -125,6 +125,8 @@ pub(crate) struct PlaybackShared {
     pub(crate) clear_ring_write: Arc<AtomicUsize>,
     /// 复音诊断快照（渲染线程每块更新，UI 无锁读取）。
     pub(crate) diagnostics: Arc<VoiceDiagnosticsShared>,
+    /// 最终输出安全诊断（渲染线程发布引擎累计；设备回调累加 device_*）。
+    pub(crate) output_safety: Arc<crate::output_guard::OutputSafetyShared>,
 }
 
 impl PlaybackShared {
@@ -135,6 +137,7 @@ impl PlaybackShared {
             engine.configured_max_voices(),
             engine.effective_voice_budget(),
         );
+        self.output_safety.store_render(engine.output_safety());
     }
 }
 
@@ -205,6 +208,7 @@ impl RendererSharedState {
                 clear_base_sample: Arc::new(AtomicU64::new(0)),
                 clear_ring_write: Arc::new(AtomicUsize::new(0)),
                 diagnostics: Arc::new(VoiceDiagnosticsShared::default()),
+                output_safety: Arc::new(crate::output_guard::OutputSafetyShared::default()),
             },
             sf: SoundfontShared::new(),
             underrun_samples: Arc::new(AtomicU64::new(0)),
@@ -422,6 +426,11 @@ impl AudioRenderer {
         self.engine.set_pause_fade_out(frames);
         self.engine.render(&mut buf);
         self.limiter.limit(&mut buf);
+        let fault = crate::output_guard::guard_output_block(&mut buf);
+        if !fault.is_clean() {
+            self.limiter.reset();
+            self.engine.record_output_fault(fault);
+        }
         let deadline = Instant::now() + Duration::from_millis(250);
         let mut offset = 0;
         while offset < buf.len() && Instant::now() < deadline {
@@ -532,6 +541,14 @@ impl AudioRenderer {
                 self.scratch[o + 1] *= g;
             }
             self.fade_in_frames -= n;
+        }
+
+        // 最终输出防线（限幅/淡入之后、入 ring 之前）：异常块整块静音并重置
+        // 限幅器，避免坏样本进入 ring 或污染后续块。
+        let fault = crate::output_guard::guard_output_block(&mut self.scratch);
+        if !fault.is_clean() {
+            self.limiter.reset();
+            self.engine.record_output_fault(fault);
         }
 
         // 实时负载反馈：块耗时相对块时长 + ring 预缓冲余量 → 复音预算。
