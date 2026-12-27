@@ -30,6 +30,17 @@ const NAMES: &[(&str, &str)] = &[
         "audio-render",
         "WAV 离线渲染（--notes N / --seconds S / --sf path）",
     ),
+    (
+        "edit",
+        "基础编辑 / Undo / Redo 核心基准（--notes N --rounds N）",
+    ),
+    ("quick", "快速核心性能回归（合成工程，写入历史 JSON）"),
+    ("baseline", "运行 quick 并显式写入 perf/baseline.json"),
+    (
+        "compare",
+        "与基线或历史版本对比（--base <commit|json|baseline>）",
+    ),
+    ("report", "生成本地性能趋势 HTML 报告"),
 ];
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -61,6 +72,8 @@ fn print_usage() {
         println!("  {name:<15} {desc}");
     }
     println!(
-        "\n通用参数: --notes N --tracks T --input <midi>；各命令省略 --notes 时有独立默认值。"
+        "\n通用参数: --notes N --tracks T --input <midi>；各命令省略 --notes 时有独立默认值。\n\
+         quick/baseline/compare 使用固定合成工程与阶段级计时，结果默认记录到 target/perf/history.jsonl；\n\
+         基线文件为 perf/baseline.json，仅通过 `cargo xtask bench baseline` 显式更新。"
     );
 }

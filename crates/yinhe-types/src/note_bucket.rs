@@ -211,6 +211,18 @@ impl NoteBucket {
         }
     }
 
+    /// 诊断/基准用：返回各块底层音符缓冲的地址。
+    ///
+    /// 性能回归断言用它判断写时复制是否只触及真正修改到的块：
+    /// 未被命中的块应保持同一 `Arc` 地址，而不是整桶深拷贝。
+    #[doc(hidden)]
+    pub fn chunk_data_ptrs(&self) -> Vec<usize> {
+        self.chunks
+            .iter()
+            .map(|chunk| std::sync::Arc::as_ptr(chunk) as usize)
+            .collect()
+    }
+
     /// 游标处的音符（自动跨块、跳过空块），返回**规范化后**的游标。
     ///
     /// 音频 dispatch 用它顺序消费整曲音符：光标单调前进，每个音符只碰一次，

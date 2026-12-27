@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 use yinhe_core::{NoteEvent, ProjectMeta, TrackData, YinModel};
 
+mod edit;
+mod perf_io;
+
 const DEFAULT_NOTES: u64 = 500_000;
 
 struct Args {
@@ -33,7 +36,7 @@ impl Args {
                     values.insert(k.to_string(), v.to_string());
                 } else if matches!(
                     rest,
-                    "help" | "verify" | "dedup" | "keep-temp" | "breakdown"
+                    "help" | "verify" | "dedup" | "keep-temp" | "breakdown" | "no-history"
                 ) {
                     flags.push(rest.to_string());
                 } else {
@@ -70,7 +73,7 @@ impl Args {
 }
 
 fn usage() -> &'static str {
-    "用法: yinhe-bench <midi-load|midi-export|midi-merge|archive-export|flp-export|project-save|audio-load|audio-render> [选项]\n\
+    "用法: yinhe-bench <midi-load|midi-export|midi-merge|archive-export|flp-export|project-save|audio-load|audio-render|edit|quick|baseline|compare|report> [选项]\n\
      通用: --input <midi> --notes <N> --tracks <T> --cc <每轨CC数> --lyrics <每轨歌词数>\n\
      midi-merge: --projects <P> --notes <总音符数>\n\
      archive-export: --format 7z|zip\n\
@@ -79,7 +82,12 @@ fn usage() -> &'static str {
      audio-load: --input <midi> 或 --notes N [--sf <path>]\n\
      audio-render: [--scenario piano|rate|short|burst|pedal|layers|sf2] [--notes N] [--seconds S]\n\
                    [--rate N] [--gate-ms MS] [--keys N] [--per-key N] [--max-voices N]\n\
-                   [--sf <path>] [--bit-depth 16|24|32f] [--breakdown] [--prof-mode 0..3]"
+                   [--sf <path>] [--bit-depth 16|24|32f] [--breakdown] [--prof-mode 0..3]\n\
+     edit: --notes N --tracks T --rounds N（基础编辑 / Undo / Redo 核心基准）\n\
+     quick: --notes N --tracks T --rounds N [--no-history]（编辑 + MIDI 快速回归）\n\
+     baseline: --notes N --rounds N [--baseline <path>]（显式写入基线）\n\
+     compare: [--base <commit|json|baseline>] [--current <json>] [--notes N] [--rounds N]\n\
+     report: [--history <path>] [--output <html>]"
 }
 
 fn git_commit() -> String {
@@ -1351,10 +1359,20 @@ fn main() {
         "project-save" => cmd_project_save(&args),
         "audio-load" => cmd_audio_load(&args),
         "audio-render" => cmd_audio_render(&args),
+        "edit" => edit::cmd_edit(&args),
+        "quick" => edit::cmd_quick(&args),
+        "baseline" => perf_io::cmd_baseline(&args),
+        "compare" => perf_io::cmd_compare(&args),
+        "report" => perf_io::cmd_report(&args),
         other => Err(format!("未知基准: {other}")),
     };
     match result {
-        Ok(value) => println!("{}", value),
+        Ok(value) => {
+            println!("{}", value);
+            if value.get("ok").and_then(Value::as_bool) == Some(false) {
+                std::process::exit(1);
+            }
+        }
         Err(e) => {
             eprintln!("bench 失败: {e}");
             std::process::exit(1);

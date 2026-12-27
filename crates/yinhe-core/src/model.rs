@@ -960,6 +960,10 @@ pub struct YinModel {
     pub region_note_count: u32,
     /// 加载时区域段存在但无法解析的原因；非空时禁止保存覆盖原工程。
     pub mirinae_load_error: Option<String>,
+    /// 诊断/基准用：最近一次 `rebuild_dirty` 重扫轨道统计的音符数。
+    /// 增量维护统计的局部编辑应为 0，用它做算法工作量回归断言。
+    #[doc(hidden)]
+    pub stats_rescan_notes: u64,
 }
 
 impl Default for YinModel {
@@ -999,6 +1003,7 @@ impl Default for YinModel {
             region_max_end_tick: 0,
             region_note_count: 0,
             mirinae_load_error: None,
+            stats_rescan_notes: 0,
         }
     }
 }

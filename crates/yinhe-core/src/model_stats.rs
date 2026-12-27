@@ -281,6 +281,7 @@ impl YinModel {
     /// track 不是排序键，`retain_mut` 保持有序）。比 [`YinModel::rebuild`]
     /// 省掉 1.64 亿音符级别的全桶排序。
     pub fn rebuild_stats_only(&mut self) {
+        self.stats_rescan_notes = 0;
         // Bump all note_revisions (full rebuild = all keys changed).
         for r in &mut self.note_revisions {
             *r = r.wrapping_add(1);
@@ -424,6 +425,7 @@ impl YinModel {
     /// 回报 `(done, total)`。批量导入一次弄脏所有 key 时，UI 不再在
     /// 100% 后继续静默重扫。
     pub fn rebuild_dirty_with_progress(&mut self, mut on_notes: impl FnMut(u64, u64)) {
+        self.stats_rescan_notes = 0;
         let dirty_indices: Vec<usize> = (0..KEY_COUNT).filter(|&k| self.dirty_keys[k]).collect();
         let stats_dirty = self.dirty_stats_keys;
         if dirty_indices.is_empty() {
@@ -476,13 +478,16 @@ impl YinModel {
 
                 // Recompute this bucket's per-track stats from current notes.
                 let mut new_stats: HashMap<u16, (u32, u32)> = HashMap::new();
+                let mut scanned = 0u64;
                 for n in self.notes[k].iter() {
+                    scanned += 1;
                     let e = new_stats.entry(n.track).or_insert((0, 0));
                     e.0 += 1;
                     if n.velocity > 1 {
                         e.1 += 1;
                     }
                 }
+                self.stats_rescan_notes += scanned;
 
                 // Add new contributions back to per-track totals.
                 for (&track, &(total, audible)) in &new_stats {
