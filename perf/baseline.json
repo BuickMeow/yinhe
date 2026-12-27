@@ -3,14 +3,16 @@
     {
       "case": "undo_single",
       "correctness": true,
-      "max_ms": 0.021875,
-      "median_ms": 0.019625,
-      "min_ms": 0.018125,
-      "p95_ms": 0.021875,
+      "max_ms": 0.014833,
+      "median_ms": 0.013834,
+      "min_ms": 0.012959,
+      "p95_ms": 0.014833,
       "samples_ms": [
-        0.019625,
-        0.018125,
-        0.021875
+        0.014833,
+        0.0145,
+        0.013834,
+        0.013667,
+        0.012959
       ],
       "scenario": "1000000 notes / K=1 / 88 keys",
       "workload": {
@@ -27,14 +29,16 @@
     {
       "case": "redo_single",
       "correctness": true,
-      "max_ms": 0.10325000000000001,
-      "median_ms": 0.10291700000000001,
-      "min_ms": 0.10216599999999999,
-      "p95_ms": 0.10325000000000001,
+      "max_ms": 0.019166,
+      "median_ms": 0.013375,
+      "min_ms": 0.012916,
+      "p95_ms": 0.019166,
       "samples_ms": [
-        0.10291700000000001,
-        0.10216599999999999,
-        0.10325000000000001
+        0.019166,
+        0.018084000000000003,
+        0.013375,
+        0.013167,
+        0.012916
       ],
       "scenario": "1000000 notes / K=1 / 88 keys",
       "workload": {
@@ -44,21 +48,23 @@
         "cow_chunks": 1,
         "k": 1,
         "notes_total": 1000000,
-        "stats_rescan_notes": 11364
+        "stats_rescan_notes": 0
       },
       "workload_ok": true
     },
     {
       "case": "undo_100",
       "correctness": true,
-      "max_ms": 2.057459,
-      "median_ms": 1.316291,
-      "min_ms": 1.291291,
-      "p95_ms": 2.057459,
+      "max_ms": 1.7054170000000002,
+      "median_ms": 1.095041,
+      "min_ms": 1.05325,
+      "p95_ms": 1.7054170000000002,
       "samples_ms": [
-        2.057459,
-        1.316291,
-        1.291291
+        1.7054170000000002,
+        1.05325,
+        1.391583,
+        1.063333,
+        1.095041
       ],
       "scenario": "1000000 notes / K=100 / 88 keys",
       "workload": {
@@ -75,14 +81,16 @@
     {
       "case": "redo_100",
       "correctness": true,
-      "max_ms": 17.111125,
-      "median_ms": 17.059542,
-      "min_ms": 11.43425,
-      "p95_ms": 17.111125,
+      "max_ms": 1.048792,
+      "median_ms": 0.9843339999999999,
+      "min_ms": 0.9640420000000001,
+      "p95_ms": 1.048792,
       "samples_ms": [
-        17.111125,
-        11.43425,
-        17.059542
+        1.048792,
+        0.9843339999999999,
+        0.98525,
+        0.9640420000000001,
+        0.9772080000000001
       ],
       "scenario": "1000000 notes / K=100 / 88 keys",
       "workload": {
@@ -92,25 +100,53 @@
         "cow_chunks": 88,
         "k": 100,
         "notes_total": 1000000,
-        "stats_rescan_notes": 999900
+        "stats_rescan_notes": 0
       },
       "workload_ok": true
     },
     {
       "case": "undo_3000",
       "correctness": true,
-      "max_ms": 1.2932919999999999,
-      "median_ms": 0.822833,
-      "min_ms": 0.67325,
-      "p95_ms": 1.2932919999999999,
+      "max_ms": 0.093583,
+      "median_ms": 0.089875,
+      "min_ms": 0.08,
+      "p95_ms": 0.093583,
       "samples_ms": [
-        1.2932919999999999,
-        0.822833,
-        0.67325
+        0.089875,
+        0.093583,
+        0.08,
+        0.092791,
+        0.081458
       ],
       "scenario": "1000000 notes / K=3000 / 88 keys",
       "workload": {
-        "added_chunks": 176,
+        "added_chunks": 88,
+        "affected_keys": 88,
+        "changed_keys": 88,
+        "cow_chunks": 0,
+        "k": 3000,
+        "notes_total": 1000000,
+        "stats_rescan_notes": 0
+      },
+      "workload_ok": true
+    },
+    {
+      "case": "redo_3000",
+      "correctness": true,
+      "max_ms": 0.36820800000000004,
+      "median_ms": 0.299083,
+      "min_ms": 0.273584,
+      "p95_ms": 0.36820800000000004,
+      "samples_ms": [
+        0.36820800000000004,
+        0.299083,
+        0.31637499999999996,
+        0.291875,
+        0.273584
+      ],
+      "scenario": "1000000 notes / K=3000 / 88 keys",
+      "workload": {
+        "added_chunks": 0,
         "affected_keys": 88,
         "changed_keys": 88,
         "cow_chunks": 88,
@@ -121,47 +157,25 @@
       "workload_ok": true
     },
     {
-      "case": "redo_3000",
-      "correctness": true,
-      "max_ms": 13.187792,
-      "median_ms": 12.505458,
-      "min_ms": 11.989833,
-      "p95_ms": 13.187792,
-      "samples_ms": [
-        12.505458,
-        13.187792,
-        11.989833
-      ],
-      "scenario": "1000000 notes / K=3000 / 88 keys",
-      "workload": {
-        "added_chunks": 88,
-        "affected_keys": 88,
-        "changed_keys": 88,
-        "cow_chunks": 176,
-        "k": 3000,
-        "notes_total": 1000000,
-        "stats_rescan_notes": 997000
-      },
-      "workload_ok": true
-    },
-    {
       "case": "undo_single_hotkey",
       "correctness": true,
-      "max_ms": 1.40525,
-      "median_ms": 0.68225,
-      "min_ms": 0.590375,
-      "p95_ms": 1.40525,
+      "max_ms": 0.045584,
+      "median_ms": 0.044125000000000004,
+      "min_ms": 0.042291,
+      "p95_ms": 0.045584,
       "samples_ms": [
-        1.40525,
-        0.68225,
-        0.590375
+        0.042291,
+        0.042334,
+        0.044666000000000004,
+        0.045584,
+        0.044125000000000004
       ],
       "scenario": "1000000 notes / K=1 / 1 hot key / multi-chunk",
       "workload": {
-        "added_chunks": 16,
+        "added_chunks": 1,
         "affected_keys": 1,
         "changed_keys": 1,
-        "cow_chunks": 16,
+        "cow_chunks": 1,
         "k": 1,
         "notes_total": 1000000,
         "stats_rescan_notes": 0
@@ -171,42 +185,72 @@
     {
       "case": "redo_single_hotkey",
       "correctness": true,
-      "max_ms": 12.93775,
-      "median_ms": 10.553333,
-      "min_ms": 9.050458,
-      "p95_ms": 12.93775,
+      "max_ms": 0.063792,
+      "median_ms": 0.06145799999999999,
+      "min_ms": 0.059959,
+      "p95_ms": 0.063792,
       "samples_ms": [
-        12.93775,
-        9.050458,
-        10.553333
+        0.060917,
+        0.059959,
+        0.06145799999999999,
+        0.063041,
+        0.063792
       ],
       "scenario": "1000000 notes / K=1 / 1 hot key / multi-chunk",
       "workload": {
-        "added_chunks": 16,
+        "added_chunks": 1,
         "affected_keys": 1,
         "changed_keys": 1,
-        "cow_chunks": 16,
+        "cow_chunks": 1,
         "k": 1,
         "notes_total": 1000000,
-        "stats_rescan_notes": 999999
+        "stats_rescan_notes": 0
       },
       "workload_ok": true
     },
     {
       "case": "undo_same_tick_chord",
       "correctness": true,
-      "max_ms": 0.108417,
-      "median_ms": 0.107584,
-      "min_ms": 0.10270800000000001,
-      "p95_ms": 0.108417,
+      "max_ms": 0.111125,
+      "median_ms": 0.080042,
+      "min_ms": 0.074834,
+      "p95_ms": 0.111125,
       "samples_ms": [
-        0.10270800000000001,
-        0.108417,
-        0.107584
+        0.07725,
+        0.080042,
+        0.082042,
+        0.074834,
+        0.111125
       ],
       "scenario": "100000 same-tick notes / K=100 / same key",
       "workload": {
-        "added_chunks": 3,
+        "added_chunks": 2,
+        "affected_keys": 1,
+        "changed_keys": 1,
+        "cow_chunks": 1,
+        "k": 100,
+        "notes_total": 100000,
+        "stats_rescan_notes": 0
+      },
+      "workload_ok": true
+    },
+    {
+      "case": "redo_same_tick_chord",
+      "correctness": true,
+      "max_ms": 1.33,
+      "median_ms": 1.073583,
+      "min_ms": 0.853875,
+      "p95_ms": 1.33,
+      "samples_ms": [
+        0.893542,
+        1.138625,
+        1.073583,
+        1.33,
+        0.853875
+      ],
+      "scenario": "100000 same-tick notes / K=100 / same key",
+      "workload": {
+        "added_chunks": 1,
         "affected_keys": 1,
         "changed_keys": 1,
         "cow_chunks": 2,
@@ -217,40 +261,18 @@
       "workload_ok": true
     },
     {
-      "case": "redo_same_tick_chord",
-      "correctness": true,
-      "max_ms": 2.4658330000000004,
-      "median_ms": 2.230459,
-      "min_ms": 2.144333,
-      "p95_ms": 2.4658330000000004,
-      "samples_ms": [
-        2.230459,
-        2.4658330000000004,
-        2.144333
-      ],
-      "scenario": "100000 same-tick notes / K=100 / same key",
-      "workload": {
-        "added_chunks": 2,
-        "affected_keys": 1,
-        "changed_keys": 1,
-        "cow_chunks": 3,
-        "k": 100,
-        "notes_total": 100000,
-        "stats_rescan_notes": 99900
-      },
-      "workload_ok": true
-    },
-    {
       "case": "move_single_commit",
       "correctness": true,
-      "max_ms": 0.013042,
-      "median_ms": 0.008666,
-      "min_ms": 0.007666999999999999,
-      "p95_ms": 0.013042,
+      "max_ms": 0.011333,
+      "median_ms": 0.0085,
+      "min_ms": 0.007584,
+      "p95_ms": 0.011333,
       "samples_ms": [
-        0.013042,
-        0.008666,
-        0.007666999999999999
+        0.011333,
+        0.008957999999999999,
+        0.0085,
+        0.008124999999999999,
+        0.007584
       ],
       "scenario": "1000000 notes / K=1 / 88 keys",
       "workload": {
@@ -267,14 +289,16 @@
     {
       "case": "undo_move_single",
       "correctness": true,
-      "max_ms": 0.016125,
-      "median_ms": 0.009542,
-      "min_ms": 0.009458,
-      "p95_ms": 0.016125,
+      "max_ms": 0.016249999999999997,
+      "median_ms": 0.009458,
+      "min_ms": 0.009292,
+      "p95_ms": 0.016249999999999997,
       "samples_ms": [
-        0.016125,
-        0.009542,
-        0.009458
+        0.016249999999999997,
+        0.009458,
+        0.0095,
+        0.009292,
+        0.009417
       ],
       "scenario": "1000000 notes / K=1 / 88 keys",
       "workload": {
@@ -291,14 +315,16 @@
     {
       "case": "redo_move_single",
       "correctness": true,
-      "max_ms": 0.009916,
-      "median_ms": 0.009415999999999999,
-      "min_ms": 0.009415999999999999,
-      "p95_ms": 0.009916,
+      "max_ms": 0.011165999999999999,
+      "median_ms": 0.009417,
+      "min_ms": 0.009166,
+      "p95_ms": 0.011165999999999999,
       "samples_ms": [
-        0.009916,
-        0.009415999999999999,
-        0.009415999999999999
+        0.011165999999999999,
+        0.009625,
+        0.009292,
+        0.009417,
+        0.009166
       ],
       "scenario": "1000000 notes / K=1 / 88 keys",
       "workload": {
@@ -315,14 +341,16 @@
     {
       "case": "selection_materialize",
       "correctness": true,
-      "max_ms": 1.987375,
-      "median_ms": 1.762709,
-      "min_ms": 1.7424160000000002,
-      "p95_ms": 1.987375,
+      "max_ms": 2.3205,
+      "median_ms": 2.2862910000000003,
+      "min_ms": 2.185333,
+      "p95_ms": 2.3205,
       "samples_ms": [
-        1.987375,
-        1.762709,
-        1.7424160000000002
+        2.289042,
+        2.185333,
+        2.239917,
+        2.3205,
+        2.2862910000000003
       ],
       "scenario": "1000000 notes / full selection materialize",
       "workload": {
@@ -336,14 +364,16 @@
     {
       "case": "midi_export_1m",
       "correctness": true,
-      "max_ms": 7.999625,
-      "median_ms": 7.9941249999999995,
-      "min_ms": 7.545375,
-      "p95_ms": 7.999625,
+      "max_ms": 11.52875,
+      "median_ms": 9.642042,
+      "min_ms": 8.041583,
+      "p95_ms": 11.52875,
       "samples_ms": [
-        7.9941249999999995,
-        7.999625,
-        7.545375
+        8.373541999999999,
+        8.041583,
+        11.52875,
+        9.642042,
+        11.138874999999999
       ],
       "scenario": "synthetic 1m-note project -> midi",
       "workload": {
@@ -355,14 +385,16 @@
     {
       "case": "midi_parse_1m",
       "correctness": true,
-      "max_ms": 6.234375,
-      "median_ms": 6.2187079999999995,
-      "min_ms": 5.905958,
-      "p95_ms": 6.234375,
+      "max_ms": 6.423042000000001,
+      "median_ms": 6.128833,
+      "min_ms": 5.991541000000001,
+      "p95_ms": 6.423042000000001,
       "samples_ms": [
-        6.234375,
-        6.2187079999999995,
-        5.905958
+        6.134125,
+        6.423042000000001,
+        5.991541000000001,
+        6.128833,
+        6.059417
       ],
       "scenario": "synthetic 1m-note midi -> model",
       "workload": {
@@ -373,21 +405,21 @@
     }
   ],
   "command": "quick",
-  "commit": "03b987c6",
-  "cpu_ms": 687.479,
+  "commit": "f664102a",
+  "cpu_ms": 719.7359999999999,
   "machine": {
     "arch": "aarch64",
-    "build": "4231",
-    "commit": "03b987c6",
+    "build": "4236",
+    "commit": "f664102a",
     "cpu": "Apple M5",
     "host": "jienengjianghaodeMacBook-Air.local",
     "os": "macos"
   },
   "notes": 1000000,
   "ok": true,
-  "rounds": 3,
+  "rounds": 5,
   "schema": 1,
-  "started_unix": 1798378261,
+  "started_unix": 1798380051,
   "tracks": 16,
   "workload_ok": true
 }
