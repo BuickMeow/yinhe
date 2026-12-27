@@ -89,11 +89,6 @@ impl PlaybackNoteCursor {
             region,
         }
     }
-
-    /// 定位到该 key 第一个 `start_tick > tick` 的音符。
-    pub(crate) fn after(model: &dyn NoteSource, key: u8, tick: u32) -> Self {
-        Self::at(model, key, tick.saturating_add(1))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,11 +214,6 @@ mod tests {
         assert_eq!(side, MergedSide::Region);
         advance_merged(&model, 60, &mut cursor, side);
         let (next, _) = peek_merged(&model, 60, &mut cursor, 50_000, len).expect("下一音符");
-        assert_eq!(next.start_tick, 50_001);
-
-        // cursor_after 跳过当前 tick 上的音符。
-        let mut cursor = PlaybackNoteCursor::after(&model, 60, 50_000);
-        let (next, _) = peek_merged(&model, 60, &mut cursor, 50_000, len).expect("after 后缀");
         assert_eq!(next.start_tick, 50_001);
     }
 

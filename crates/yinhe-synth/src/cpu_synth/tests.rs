@@ -585,6 +585,70 @@ fn channel_mask_keeps_voices_that_finish_in_block() {
     assert_eq!(synth.channel_mask(), &[0; 4]);
 }
 
+/// OwnLc 轨的实际输出在 home LC dense，而非源 MIDI 通道 dense：
+/// 块末存活与块内结束两条路径都必须按 `track_output_dense` 标记活跃位图。
+#[test]
+fn channel_mask_uses_own_lc_routed_dense() {
+    let make = || {
+        let mut synth = CpuSynth::new(48_000);
+        let mut map = vec![Vec::new(); 128];
+        map[60] = vec![crate::sf_parser::KeyInfo {
+            sample_data: Arc::from(vec![0.25f32; 4_800]),
+            offset: 0,
+            lovel: 0,
+            hivel: 127,
+            ..Default::default()
+        }];
+        synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded(0, 0, map)]);
+        // 源 MIDI 通道 0（dense 0）的 track 1 走 OwnLc → home LC dense 1。
+        synth.set_track_output_dense(vec![u32::MAX, 1]);
+        synth
+    };
+    let on = |end_sample: u64| SynthEvent::NoteOn {
+        track: 1,
+        sample: 0,
+        channel: 0,
+        key: 60,
+        velocity: 100,
+        end_sample,
+    };
+
+    // 块末仍存活：refresh_channel_mask 走输出路由。
+    let mut alive = make();
+    alive.send_event(on(u64::MAX));
+    let mut bufs = buffers(512);
+    alive.render_to_mixer(&mut bufs);
+    assert_eq!(alive.voice_count(), 1);
+    alive.refresh_channel_mask();
+    assert_eq!(
+        alive.channel_mask()[0] & ((1 << 0) | (1 << 1)),
+        1 << 1,
+        "存活 voice 必须标记 routed dense 1，而非源通道 dense 0"
+    );
+    alive.clear_channel_mask();
+
+    // 块内结束：retain 里的 died 掩码同样走输出路由，音频落 dense 1。
+    let mut short = make();
+    short.send_event(on(100));
+    let mut long_bufs = buffers(4_800);
+    short.render_to_mixer(&mut long_bufs);
+    assert_eq!(short.voice_count(), 0, "音符应在块内结束");
+    short.refresh_channel_mask();
+    assert_eq!(
+        short.channel_mask()[0] & ((1 << 0) | (1 << 1)),
+        1 << 1,
+        "块内结束的 voice 必须标记 routed dense 1"
+    );
+    assert!(
+        long_bufs[1].left.iter().any(|&v| v != 0.0),
+        "音频应落 dense 1"
+    );
+    assert!(
+        long_bufs[0].left.iter().all(|&v| v == 0.0),
+        "源 MIDI dense 0 不应出声"
+    );
+}
+
 /// 每轨峰值按输出块累积：后续事件段没有 voice 时不能把整块读数清零。
 #[test]
 fn track_peak_accumulates_across_segments() {

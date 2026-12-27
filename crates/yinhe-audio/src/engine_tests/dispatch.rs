@@ -154,6 +154,135 @@ fn test_notes_update_repositions_cursors_without_replaying() {
     assert_eq!(engine.playback.active_notes.len(), 1, "新音符已 NoteOn");
 }
 
+/// 自构造测试音色：4.8k 帧双声道正弦 + 循环区间，全程不依赖外部 SF2/SFZ。
+fn write_test_tone(dir: &std::path::Path, sr: u32) -> std::path::PathBuf {
+    let wav_path = dir.join("tone.wav");
+    let sfz_path = dir.join("tone.sfz");
+    let frames = 4_800usize;
+    let left: Vec<f32> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / sr as f32).sin() * 0.2)
+        .collect();
+    let right: Vec<f32> = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * 330.0 * i as f32 / sr as f32).sin() * 0.15)
+        .collect();
+    std::fs::write(
+        &wav_path,
+        crate::audio_source::encode_wav_bytes(&left, &right, sr).expect("wav"),
+    )
+    .expect("write wav");
+    std::fs::write(
+        &sfz_path,
+        "<region>\nsample=tone.wav\nloop_mode=loop_continuous\nloop_start=0\nloop_end=4000\nampeg_release=0.02\n",
+    )
+    .expect("write sfz");
+    sfz_path
+}
+
+/// 新建工程（Master + 1 条音轨，OwnLc）引擎：加载空模型 + 测试音色 +
+/// App spawn 后的混音参数，最后同步 OwnLc 输出路由。
+fn new_project_engine(doc: &Document, sr: u32, sfz: &std::path::Path) -> AudioEngine {
+    let layout = crate::spawn::channels_for_model(&doc.data.model);
+    let mut engine = AudioEngine::new(sr, layout);
+    engine.handle_command(AudioCommand::LoadModel {
+        model: Arc::clone(&doc.data.model),
+    });
+    // 源通道 0 的 dense=0，挂自构造测试音色。
+    engine
+        .synth
+        .cpu_synth
+        .load_dense_soundfonts(0, std::slice::from_ref(&sfz.to_path_buf()))
+        .expect("load test tone");
+    let params = yinhe_editor_core::engine_mixer_params(
+        &doc.mixer,
+        yinhe_editor_core::profile::Profile::BlackMidi,
+    );
+    engine.set_mixer_params(params);
+    engine.sync_track_lc_routing();
+    engine
+}
+
+fn add_first_note_and_prepare(doc: &mut Document, sr: u32) -> (AudioModel, Arc<YinModel>, u64) {
+    let action = doc
+        .add_note(
+            1,
+            NoteEvent {
+                start_tick: 0,
+                end_tick: 480,
+                key: 60,
+                velocity: 100,
+                id: 0,
+            },
+        )
+        .expect("应添加音符");
+    doc.push_undo(action, "add", doc.capture_snapshot());
+    doc.data.bump_revision();
+    crate::prepare_model::prepare_notes(&doc.data.model, sr)
+}
+
+fn assert_sustained_audio(engine: &mut AudioEngine, msg: &str) {
+    let mut out = vec![0.0f32; 512 * 2];
+    let mut first_peak = 0.0f32;
+    let mut tail_peak = 0.0f32;
+    let mut finite = true;
+    for block in 0..4 {
+        engine.render(&mut out);
+        let block_peak = out.iter().fold(0.0f32, |m, v| {
+            finite &= v.is_finite();
+            m.max(v.abs())
+        });
+        if block == 0 {
+            first_peak = block_peak;
+        } else {
+            tail_peak = tail_peak.max(block_peak);
+        }
+    }
+    assert!(
+        finite && first_peak > 1e-4 && tail_peak > 1e-4,
+        "{msg}，first_peak={first_peak} tail_peak={tail_peak} finite={finite}"
+    );
+}
+
+/// 新建工程（Master + 1 条音轨，OwnLc）+ 写首音符 + 生产路径 UpdateNotes：
+/// 正式播放必须产生持续非零 PCM（OwnLc 输出经 home LC dense，混音台空闲
+/// 跳过掩码不能只看源 MIDI 通道）。
+#[test]
+fn test_new_project_first_note_plays_through_production_update() {
+    let sr = 48_000u32;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sfz_path = write_test_tone(dir.path(), sr);
+
+    let mut doc = Document::empty_new_project();
+    let mut engine = new_project_engine(&doc, sr, &sfz_path);
+
+    // 生产路径：UpdateNotes → worker PrepareNotes → apply_notes_only。
+    let (audio_model, yin_model, duration) = add_first_note_and_prepare(&mut doc, sr);
+    engine.apply_notes_only(audio_model, yin_model, duration);
+    engine.handle_command(AudioCommand::Play { from_sample: 0 });
+
+    assert_sustained_audio(&mut engine, "新建工程正式播放应输出持续非零 PCM");
+}
+
+/// 新建工程首音符 tick 0；先按 Play 再收到异步 PreparedNotes（首块渲染前），
+/// apply_notes_only 不得把尚未派发的 tick 0 音符跳过。
+#[test]
+fn test_new_project_play_before_prepared_notes_keeps_tick_zero_note() {
+    let sr = 48_000u32;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sfz_path = write_test_tone(dir.path(), sr);
+
+    let mut doc = Document::empty_new_project();
+    let mut engine = new_project_engine(&doc, sr, &sfz_path);
+
+    // 播放命令先到（此刻模型还是新建空工程）。
+    engine.handle_command(AudioCommand::Play { from_sample: 0 });
+
+    // 随后写入首音符，异步 PrepareNotes 结果在首块渲染前落到引擎。
+    let (audio_model, yin_model, duration) = add_first_note_and_prepare(&mut doc, sr);
+    engine.apply_notes_only(audio_model, yin_model, duration);
+
+    assert_sustained_audio(&mut engine, "Play 后到达的首音不应被游标跳过");
+}
+
 /// 空 Document 已用满 0-15 通道，所以先 remove_track(16) 释放 channel 15，
 /// 再 add_track 让新 track 分配到 channel 15。
 #[test]

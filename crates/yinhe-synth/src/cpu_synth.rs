@@ -283,6 +283,20 @@ pub fn build_render_pool() -> Option<Arc<rayon::ThreadPool>> {
         .map(Arc::new)
 }
 
+/// 单轨合成输出的实际 dense 通道：OwnLc 轨走 home LC，其余回落源 MIDI 通道。
+#[inline]
+fn voice_output_dense(track_output_dense: &[u32], track: u16, channel: u8) -> usize {
+    let routed = track_output_dense
+        .get(track as usize)
+        .copied()
+        .unwrap_or(u32::MAX);
+    if routed != u32::MAX {
+        routed as usize
+    } else {
+        channel as usize
+    }
+}
+
 impl CpuSynth {
     pub fn new(sample_rate: u32) -> Self {
         Self::new_with_pool(sample_rate, None)
@@ -526,9 +540,9 @@ impl CpuSynth {
             if v.finished() {
                 continue;
             }
-            let c = v.channel as usize;
-            if c < MAX_CHANNELS {
-                self.channel_mask[c / 64] |= 1u64 << (c % 64);
+            let dest = voice_output_dense(&self.track_output_dense, v.track, v.channel);
+            if dest < MAX_CHANNELS {
+                self.channel_mask[dest / 64] |= 1u64 << (dest % 64);
             }
         }
     }
@@ -798,7 +812,10 @@ impl CpuSynth {
                 // 最后一个声部也可能在这里消失，重建时已找不到这个键。
                 self.key_indices[Self::key_slot(v.channel, v.key)].clear();
                 lifetime.record(v.lifetime_frames(voice_end), sample_rate, v.killed);
-                let c = v.channel as usize;
+                // OwnLc 轨实际输出 dense 与源 MIDI 通道不同；混音台空闲跳过
+                // 掩码必须标记实际写出音频的通道，否则块内结束的 voice 尾音
+                // 会被整条跳过（新建工程 OwnLc 首音消失的另一半原因）。
+                let c = voice_output_dense(&self.track_output_dense, v.track, v.channel);
                 if c < MAX_CHANNELS {
                     died[c / 64] |= 1u64 << (c % 64);
                 }

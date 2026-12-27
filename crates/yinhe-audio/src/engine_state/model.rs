@@ -129,15 +129,27 @@ impl AudioEngine {
         self.setup_percussion(&model);
         self.playback.duration_samples = duration_samples;
         self.playback.model = Some(model);
-
-        // 块末重定位：`<= current_tick` 的音符已经派发完，用 cursor_after
-        // 跳过同一 tick 上的音符，避免块边界上的音符被重复触发。
-        let tick = self.playback.current_tick;
-        for (key, cursor) in self.playback.note_cursor.iter_mut().enumerate() {
-            *cursor =
-                crate::playback_cursor::PlaybackNoteCursor::after(&*yin_model, key as u8, tick);
-        }
         self.playback.yin_model = Some(yin_model);
+
+        // 游标按「已派发范围」定位：渲染块派发 `start_tick < end_exclusive`，
+        // 而 `end_exclusive = sample_to_tick(sample_position - 1) + 1`。块末若
+        // 恰停在 tick 起点（如 Play 后首块渲染前异步 PreparedNotes 到达），
+        // 该 tick 的音符尚未派发，必须用 `at` 保留；否则才跳过 `current_tick`。
+        let next_tick = if self.playback.sample_position == 0 {
+            0
+        } else {
+            self.sample_to_tick(self.playback.sample_position - 1)
+                .saturating_add(1)
+        };
+        let model = self.playback.yin_model.clone();
+        for (key, cursor) in self.playback.note_cursor.iter_mut().enumerate() {
+            *cursor = match model.as_deref() {
+                Some(yin_model) => {
+                    crate::playback_cursor::PlaybackNoteCursor::at(yin_model, key as u8, next_tick)
+                }
+                None => crate::playback_cursor::PlaybackNoteCursor::default(),
+            };
+        }
         self.sync_track_lc_routing();
     }
 
