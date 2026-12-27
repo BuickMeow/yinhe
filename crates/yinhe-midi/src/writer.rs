@@ -402,6 +402,27 @@ fn prepare_export(
     })
 }
 
+/// 估算单轨导出期间除 `per_track_notes` 外的额外占用：NoteOff 顺序表、
+/// EventBuf 输出缓冲、以及自动化/歌词/Program Change 展开后的事件与文本。
+/// 这是并行批次预算用的保守估算，不是严格的 OS 内存上限。
+fn estimate_track_export_bytes(track: &yinhe_core::TrackData, notes: usize) -> usize {
+    let automation_events: usize = track
+        .automation_lanes
+        .iter()
+        .map(|lane| lane.events.len())
+        .sum();
+    let lyric_bytes: usize = track.lyrics.iter().map(|e| e.text.len()).sum();
+    let aux_sources = automation_events
+        .saturating_add(track.lyrics.len())
+        .saturating_add(track.program_change.len().saturating_mul(4))
+        .saturating_add(4);
+    notes
+        .saturating_mul(10)
+        .saturating_add(aux_sources.saturating_mul(64))
+        .saturating_add(lyric_bytes)
+        .saturating_add(4096)
+}
+
 fn write_prepared<W: Write>(
     model: &YinModel,
     prepared: PreparedExport,
@@ -466,7 +487,7 @@ fn write_prepared<W: Write>(
         if !included[i] {
             continue;
         }
-        let est = notes.len().saturating_mul(6).saturating_add(4096);
+        let est = estimate_track_export_bytes(&model.tracks[i], notes.len());
         if !batch.is_empty() && batch_est.saturating_add(est) > PARALLEL_ENCODE_BUDGET_BYTES {
             batches.push(std::mem::take(&mut batch));
             batch_est = 0;
