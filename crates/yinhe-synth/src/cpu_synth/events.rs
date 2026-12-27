@@ -58,12 +58,14 @@ impl CpuSynth {
         if self.update_keyswitch(ch_idx, key) {
             return;
         }
-        let ch = self.channels[ch_idx];
+        let (bank, bank_lsb, program) = {
+            let ch = &self.channels[ch_idx];
+            (ch.bank, ch.bank_lsb, ch.program)
+        };
         let maps = Arc::clone(&self.port_key_maps[ch_idx]);
         let entries = maps.as_slice();
         let t_sel = prof_start();
-        let Some(sel) =
-            sf_parser::select_layers_multi(entries, ch.bank, ch.bank_lsb, ch.program, key, vel)
+        let Some(sel) = sf_parser::select_layers_multi(entries, bank, bank_lsb, program, key, vel)
         else {
             return;
         };
@@ -73,12 +75,6 @@ impl CpuSynth {
         let seq_counter = self.seq_counters[slot];
         self.seq_counters[slot] = seq_counter.wrapping_add(1);
         let rand = sf_parser::extra::hash_rand(channel, key, seq_counter);
-        let gate_ctx = sf_parser::GateCtx {
-            cc: &ch.cc,
-            sw_last: ch.sw_last,
-            seq_counter,
-            rand,
-        };
         let infos = sel.infos;
         let extras = sel.extras;
         let group = self.next_group;
@@ -101,7 +97,19 @@ impl CpuSynth {
             let mut gate_speed_scale = 1.0f32;
             let mut info_volume = info.volume;
             if let Some(extra) = extra {
-                let Some(gate) = sf_parser::evaluate(extra, key, &gate_ctx) else {
+                // 只借通道状态评估门控，避免把整个 ChannelState（约 400B）
+                // 按 NoteOn 复制；评估结束即释放借用再做 voice/淘汰写操作。
+                let gate = {
+                    let ch = &self.channels[ch_idx];
+                    let gate_ctx = sf_parser::GateCtx {
+                        cc: &ch.cc,
+                        sw_last: ch.sw_last,
+                        seq_counter,
+                        rand,
+                    };
+                    sf_parser::evaluate(extra, key, &gate_ctx)
+                };
+                let Some(gate) = gate else {
                     continue;
                 };
                 info_volume *= gate.gain;
@@ -131,7 +139,8 @@ impl CpuSynth {
                 continue;
             }
             if batchable {
-                let speed = info.speed_mult * gate_speed_scale * ch.pitch_multiplier();
+                let pitch_mult = self.channels[ch_idx].pitch_multiplier();
+                let speed = info.speed_mult * gate_speed_scale * pitch_mult;
                 let scan = self.key_indices[slot].len().min(16);
                 let hit = self.key_indices[slot]
                     .iter()
@@ -168,7 +177,7 @@ impl CpuSynth {
                 end_sample,
                 frame,
                 self.sample_rate,
-                &ch,
+                &self.channels[ch_idx],
                 block_start_abs,
             );
             // 门控增益/音高：只缩放 region 基础倍率（不动通道弯音倍率）。
@@ -545,17 +554,15 @@ impl CpuSynth {
         let Some(ch_idx) = dense_channel(channel as usize) else {
             return;
         };
-        let ch = self.channels[ch_idx];
+        let (bank, bank_lsb, program) = {
+            let ch = &self.channels[ch_idx];
+            (ch.bank, ch.bank_lsb, ch.program)
+        };
         let maps = Arc::clone(&self.port_key_maps[ch_idx]);
         let entries = maps.as_slice();
-        let Some(sel) = sf_parser::select_release_layers_multi(
-            entries,
-            ch.bank,
-            ch.bank_lsb,
-            ch.program,
-            key,
-            vel,
-        ) else {
+        let Some(sel) =
+            sf_parser::select_release_layers_multi(entries, bank, bank_lsb, program, key, vel)
+        else {
             return;
         };
         let rand = sf_parser::extra::hash_rand(
@@ -563,12 +570,6 @@ impl CpuSynth {
             key,
             self.seq_counters[ch_idx * 128 + key as usize],
         );
-        let gate_ctx = sf_parser::GateCtx {
-            cc: &ch.cc,
-            sw_last: ch.sw_last,
-            seq_counter: 0,
-            rand,
-        };
         let group = self.next_group;
         self.next_group = self.next_group.wrapping_add(1);
         let slot = Self::key_slot(channel, key);
@@ -578,7 +579,17 @@ impl CpuSynth {
             let mut speed_scale = 1.0f32;
             let mut volume = info.volume;
             if let Some(extra) = extra {
-                let Some(gate) = sf_parser::evaluate(extra, key, &gate_ctx) else {
+                let gate = {
+                    let ch = &self.channels[ch_idx];
+                    let gate_ctx = sf_parser::GateCtx {
+                        cc: &ch.cc,
+                        sw_last: ch.sw_last,
+                        seq_counter: 0,
+                        rand,
+                    };
+                    sf_parser::evaluate(extra, key, &gate_ctx)
+                };
+                let Some(gate) = gate else {
                     continue;
                 };
                 volume *= gate.gain;
@@ -596,7 +607,7 @@ impl CpuSynth {
                 u64::MAX,
                 frame,
                 self.sample_rate,
-                &ch,
+                &self.channels[ch_idx],
                 block_start_abs,
             );
             if extra.is_some() || speed_scale != 1.0 {
