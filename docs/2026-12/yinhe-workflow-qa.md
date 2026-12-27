@@ -110,9 +110,9 @@ cargo test -p yinhe-tests --test yin_save_load_repro document_save_and_reopen_ro
 - 小样本检查准确性。再用相同生成规则分别造稀疏长曲、局部音墙、同刻爆发、重叠长音、多轨密集 CC。固定随机种子，在开头、中间、末尾和随机位置重放选择、跳转、拖动、撤销。用小规模朴素遍历作为参照，核对受影响成员。
 - 真实大曲与一亿音符目标独立记录。固定 release、硬件、分辨率、音频缓冲、音源、工程摘要和操作序列。分别测首次与重复操作，记录输入到首帧、提交耗时、主线程最长阻塞、峰值内存、音频欠载和误改数。样本足够再报 p50/p95，少量样本列原值。压力场景要含保存中首次编辑与连续 undo。单项超时就停止并登记，换小样本定位；没有实测不得写“一亿已通过”。
 - 每个候选版保留一行记录。比较同样例同设备的前后数据，先定位恶化原因再定预算。60 Hz 的每帧约 16.7 ms，只是显示参考，不能代替输入至可见反馈的实测。移动另记发热、后台恢复和系统回收。
-- 压测入口：`YIN_PERF_AUTOPLAY=1` 自动开播、`YIN_PERF_JUMP=1` 播放中每 2 s 发 Seek、`YIN_PERF_EDIT=1` 每 500 ms 走正常 undo 路径注入一个音符（合成编辑，测提交与呈现）、`YIN_PERF_LATENCY=1` 逐次打印延迟样本。
-- 探针能力：`underruns=N` 来自 `AudioHandle::underrun_samples()`（cpal 回调补零样本累计），
-  `YIN_PERF_AUTOPLAY=1` 仅在测试时自动开播；输入阶段 `input` 只是 egui 单帧输入耗时。
+- 压测入口：`YIN_PERF_AUTOPLAY=1` 自动开播、`YIN_PERF_PREVIEW=1` 音频就绪后经正常 PreviewNotes 通道试听首轨音符、`YIN_PERF_JUMP=1` 播放中每 2 s 发 Seek、`YIN_PERF_EDIT=1` 每 500 ms 走正常 undo 路径注入一个音符（合成编辑，测提交与呈现）、`YIN_PERF_LATENCY=1` 逐次打印延迟样本。
+- 探针能力：`underruns=N` 来自 `AudioHandle::underrun_samples()`（cpal 回调在播放/试听/空闲乐器/尾音渲染活跃期间补零样本累计），
+  `YIN_PERF_AUTOPLAY=1` / `YIN_PERF_PREVIEW=1` 仅在测试时自动触发；输入阶段 `input` 只是 egui 单帧输入耗时。
 - 延迟字段口径（`YIN_PERF=1` 输出）：
   - `i2c_*`：输入 → 提交。输入基准是 egui 采集事件的帧入口（不是 OS 事件时间），
     打开工程的事件基准是 `load_path` 调用时刻；提交点是 `push_undo` 或文档入 workspace。
