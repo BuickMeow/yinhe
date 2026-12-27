@@ -510,7 +510,9 @@ fn cmd_archive_export(args: &Args) -> Result<Value, String> {
         &pause,
         &cancel,
         |p| {
-            if p < 0.5 {
+            if format == yinhe_editor_core::midi_7z::MidiArchiveFormat::Zip {
+                timer.enter("stream_compress");
+            } else if p < 0.5 {
                 timer.enter("midi");
             } else if p > 0.5 {
                 timer.enter("compress");
