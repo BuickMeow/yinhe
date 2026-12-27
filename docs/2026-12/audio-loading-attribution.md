@@ -69,9 +69,53 @@
 - 未覆盖首次试听/首次播放欠载与 GPU 上传阶段（当前主路径为 CPU 音源）。
 - `Load::Activate` 前的隐藏窗口轮询间隔可通过加载期唤醒/窗口策略优化，尚未改动。
 
+## P0 收尾验证（2026-12-27，提交 `87b0917b` 附近）
+
+### 隐藏窗口主动唤醒
+
+实现：`yinhe_core::WakeNotifier` 在 MIDI/.yin/归档加载完成、音频 spawn 完成与
+`audio_ready` 置位后通知 UI；UI 首次 `ui()` 捕获 root 原生窗口，经独立通知线程
+调用 `Window::request_redraw()` 直达 eframe `RedrawRequested` Full pass，绕开
+不可见窗口 100ms repaint 节流；其他平台退化为 `ctx.request_repaint()`。
+
+| 场景（单次 Tracy trace） | Parse→CreateDocument | Spawn→PrepareModel | Ready→Activate | Parse 起点→Activate 结束 |
+|---|---:|---:|---:|---:|
+| 隐藏启动窗口：`start.mid` + Starry SFZ | **0.107ms**（原 41.5ms） | **0.952ms**（原 97.2ms） | **0.060ms**（原 97.7ms） | 913.3 + 176.3 = 1089.6ms（Parse 913.3ms） |
+| 前台窗口：先开 `352_BPM81.mid`，再打开 `start.mid` | **0.224ms** | **1.038ms** | **0.168ms** | 852.5 + 37.6 = 890.2ms（Parse 852.5ms） |
+
+解析后工作从约 392ms 降至约 176ms（隐藏窗口，含 SFZ 读盘）；三段等待合计从约
+236ms 降至约 1.1ms。前台窗口同样无等待放大。数字为单次归因，机器仍有其他负载。
+
+### 同音色库引擎复用
+
+同一进程先后通过 macOS 文件打开事件打开两份 `352_BPM81.mid`（主窗口可见）：
+
+- 第二次 `Load::ParseMidi` 1.417ms；
+- `Audio::AdoptEngine` **0.089ms**，Tracy message：
+  `Audio::AdoptEngine ok: reused engine and soundfonts covered`；
+- 清除旧 `audio_ready` 后等待 renderer：`Audio::PrepareModel` 0.028ms，
+  `Audio::Ready` 后约 **0.44ms** 执行 `Load::Activate`；
+- Parse 起点到 Activate 结束约 **22.8ms**（含首次文档创建/UI 帧间隔）；无 `Audio::Spawn`。
+- 修复了过户时旧 `audio_ready` 提前放行、以及在线替换音色库时 `sf_loaded_base`
+  未重置的问题（`7f8f932e`）。
+
+### 首次试听 / 首次播放欠载
+
+- `underrun_samples` 现在按渲染器 `render_active`（播放/试听/空闲乐器/尾音）计数；
+  新增 `YIN_PERF_PREVIEW=1` 探针在音频就绪后通过正常 `PreviewNotes` 通道触发一次试听。
+- `352_BPM81.mid`：`YIN_PERF_PREVIEW=1` 触发 `auto preview track=1 channel=0 key=60`，
+  `underruns=0`；`YIN_PERF_AUTOPLAY=1` 首次播放 8s 内 `underruns=0`。
+- `start.mid`（1.64 亿音符）+ Starry SFZ：首次试听与自动播放分别运行 8s，
+  两者均 `underruns=0`（`auto preview track=1 channel=15 key=60`）。
+- `xsynth-soundfonts` 依赖已在 `1cada93a` 移除（`Cargo.lock` 中已无该包）。
+
 ## 相关提交
 
 - `5a8d1fee` 加载链路 Tracy 阶段埋点
 - `940aa100` SFZ 采样并行加载重采样
 - `fb63f83b` SF2 预设展开并行解码采样并复用峰值
 - `303bc803` 音色库缓存未命中单飞构建
+- `1cada93a` 移除 xsynth-soundfonts 并直接使用 rubato
+- `87b0917b` 后台加载/音频就绪后主动唤醒 UI
+- `5d79421d` 纯试听欠载计数与自动试听探针
+- `7f8f932e` 引擎过户等待新模型就绪后再激活
