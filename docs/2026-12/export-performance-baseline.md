@@ -79,6 +79,17 @@
 - `peak_rss` 与导出前几乎相同：进程峰值来自音色库/引擎准备，导出本身在该样本下没有明显新增峰值；临时字节为 0（WAV 直接写最终路径，仍是数据安全待办）。
 - 首次试听/首次播放探针（非此基准进程）：`YIN_PERF=1 YIN_PERF_PREVIEW=1` 与 `YIN_PERF_AUTOPLAY=1` 分别打开 `352_BPM81.mid` 与 `start.mid`，8s 内累计 `underruns=0`，`auto preview` 正常触发；详见 `audio-loading-attribution.md`。
 
+### 6.1 音色库加载峰值内存（`audio-load`，3 轮中位数）
+
+| 音色库（1000 音符模型） | Wall | CPU | Peak RSS（导出/加载前 RSS） |
+|---|---:|---:|---:|
+| `GeneralUser-GS.sf2` | 78.3ms | 22.3ms | 33.5MB（7.3） |
+| `Nexus Trap Piano V2.sf2` | 179.0ms | 750.1ms | 838.8MB（7.4） |
+| `Project CF-162.sf2` | 173.5ms | 799.2ms | 939.0MB（7.2） |
+
+- 两个大 SF2 峰值 RSS 都超过 800MB，说明并行加载/重采样的临时 PCM 仍是主要内存来源；当前保留速度实现，后续若支持多音色库同时驻留需重新评估预算。
+- `audio-load` 的值包含 cpal spawn/线程创建与 SF2 解码，壁钟高于单独 SF2 构建微基准；对比时需保持同一链路口径。
+
 ## 第一轮结论与优化优先级
 
 1. **P0：MIDI 导出索引与排序/单轨缓冲**
@@ -96,7 +107,7 @@
 6. **P2：音频导出合成吞吐**
    - 当前 render 占 97%+；先按 Note dispatch/voice allocation/stealing/插值/ADSR/filter/mixing 既有微基准归因，WAV 批写/限幅暂不是首轮主要瓶颈；补插件路径与首次试听/播放专项。
 7. **基准体系后续补齐**
-   - 本轮工具：`cargo xtask bench <midi-load|midi-export|midi-merge|archive-export|flp-export|project-save|audio-render>`；已在 `yinhe-bench` 输出统一 JSON 指标。
+   - 本轮工具：`cargo xtask bench <midi-load|midi-export|midi-merge|archive-export|flp-export|project-save|audio-load|audio-render>`；已在 `yinhe-bench` 输出统一 JSON 指标。
    - 待补：导出期专用分配追踪（当前 lifetime peak 会被样本准备期掩盖）、Tracy 导出阶段 spans、真实大工程 `.yin` 保存/重开、插件导出、`start.mid` 1.64 亿音符完整导出（预计超 120 秒，不纳入常规基准）、WAV 取消/已有目标保护。
 
 ## 本轮已修复的相关缺陷（基线前置）
