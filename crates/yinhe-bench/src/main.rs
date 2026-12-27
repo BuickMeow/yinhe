@@ -79,7 +79,7 @@ fn usage() -> &'static str {
      audio-load: --input <midi> 或 --notes N [--sf <path>]\n\
      audio-render: [--scenario piano|rate|short|burst|pedal|layers|sf2] [--notes N] [--seconds S]\n\
                    [--rate N] [--gate-ms MS] [--keys N] [--per-key N] [--max-voices N]\n\
-                   [--sf <path>] [--bit-depth 16|24|32f] [--breakdown]"
+                   [--sf <path>] [--bit-depth 16|24|32f] [--breakdown] [--prof-mode 0..3]"
 }
 
 fn git_commit() -> String {
