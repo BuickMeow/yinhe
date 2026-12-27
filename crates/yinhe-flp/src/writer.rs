@@ -279,6 +279,13 @@ fn build_note_index(
         notes_total: total_notes,
     });
 
+    // 进入排序阶段先报一次，进度与阶段耗时口径才能把排序本身计入 Sorting。
+    progress(FlpExportProgress {
+        stage: FlpExportStage::Sorting,
+        fraction: 0.25,
+        notes_done: scanned,
+        notes_total: total_notes,
+    });
     let mut sort_done = 0u64;
     let sort_total = total_tracks.max(1) as u64;
     for track_notes in &mut per_track {
