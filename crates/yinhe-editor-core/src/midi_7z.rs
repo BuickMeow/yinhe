@@ -200,11 +200,11 @@ fn write_7z(
     Ok(())
 }
 
-fn write_zip(
-    file: File,
+fn write_zip_streaming(
+    model: &YinModel,
     out_path: &Path,
     entry_name: &str,
-    total: u64,
+    opts: &MidiExportOptions,
     pause: &AtomicBool,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
@@ -215,23 +215,34 @@ fn write_zip(
         .compression_method(zip::CompressionMethod::Deflated);
     zip.start_file(entry_name, options)
         .map_err(|e| format!("写入 zip 失败: {e}"))?;
-    let mut reader = ProgressReader {
-        inner: file,
-        total,
-        done: 0,
-        last_report: 0,
-        pause,
-        cancel,
-        progress,
-    };
-    std::io::copy(&mut reader, &mut zip).map_err(|e| format!("写入 zip 失败: {e}"))?;
+    let mut last_reported = 0.0f32;
+    yinhe_midi::write_to_writer_with_progress(model, opts, &mut zip, |p| {
+        while pause.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        // 生成与 Deflate 压缩在写入过程中同步发生，进度合并到 0.02..0.98。
+        let f = 0.02 + p.fraction().clamp(0.0, 1.0) * 0.96;
+        if f > last_reported {
+            last_reported = f;
+            progress(f);
+        }
+    })
+    .map_err(|e| format!("生成 MIDI 失败: {e}"))?;
+    wait_if_paused(pause, cancel)?;
     zip.finish().map_err(|e| format!("完成 zip 失败: {e}"))?;
     Ok(())
 }
 
 /// 导出一个 MIDI 到压缩包（7z 或 zip）。
 ///
-/// `progress` 收到 0.0..1.0：前 0.5 是写 MIDI，后 0.5 是压缩。
+/// `progress` 收到 0.0..1.0。7z 先写 MIDI（前 0.5）再压缩（后 0.5）；
+/// ZIP 流式写压缩，进度合并推进。
 pub fn export_midi_archive(
     model: &YinModel,
     out_path: &Path,
@@ -241,65 +252,68 @@ pub fn export_midi_archive(
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
 ) -> Result<(), String> {
-    let parent = out_path.parent().unwrap_or_else(|| Path::new("."));
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = parent.join(format!(".yinhe-{nonce}.mid.part"));
-    let tmp_guard = TempGuard(tmp.clone());
-
     progress(0.02);
     wait_if_paused(pause, cancel)?;
-    yinhe_midi::write_to_file_with_progress(model, &tmp, opts, |p| {
-        while pause.load(Ordering::Relaxed) {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        progress(p.fraction() * 0.5);
-    })
-    .map_err(|e| format!("生成 MIDI 失败: {e}"))?;
-    wait_if_paused(pause, cancel)?;
-    progress(0.5);
-
-    let total = fs::metadata(&tmp)
-        .map_err(|e| format!("读取临时 MIDI 失败: {e}"))?
-        .len();
-    let file = File::open(&tmp).map_err(|e| format!("打开临时 MIDI 失败: {e}"))?;
     let entry_name = midi_entry_name(out_path);
     let archive_tmp = temp_archive_path(out_path, format)?;
     let archive_guard = TempGuard(archive_tmp.clone());
 
     match format {
-        MidiArchiveFormat::SevenZ => write_7z(
-            file,
-            &archive_tmp,
-            &entry_name,
-            total,
-            pause,
-            cancel,
-            &mut progress,
-        ),
-        MidiArchiveFormat::Zip => write_zip(
-            file,
-            &archive_tmp,
-            &entry_name,
-            total,
-            pause,
-            cancel,
-            &mut progress,
-        ),
-    }?;
+        MidiArchiveFormat::Zip => {
+            // ZIP 支持流式写入：编码器直接接到 ZipWriter，不再落临时 MIDI。
+            write_zip_streaming(
+                model,
+                &archive_tmp,
+                &entry_name,
+                opts,
+                pause,
+                cancel,
+                &mut progress,
+            )?;
+        }
+        MidiArchiveFormat::SevenZ => {
+            let parent = out_path.parent().unwrap_or_else(|| Path::new("."));
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = parent.join(format!(".yinhe-{nonce}.mid.part"));
+            let tmp_guard = TempGuard(tmp.clone());
+            yinhe_midi::write_to_file_with_progress(model, &tmp, opts, |p| {
+                while pause.load(Ordering::Relaxed) {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                progress(p.fraction() * 0.5);
+            })
+            .map_err(|e| format!("生成 MIDI 失败: {e}"))?;
+            wait_if_paused(pause, cancel)?;
+            progress(0.5);
+
+            let total = fs::metadata(&tmp)
+                .map_err(|e| format!("读取临时 MIDI 失败: {e}"))?
+                .len();
+            let file = File::open(&tmp).map_err(|e| format!("打开临时 MIDI 失败: {e}"))?;
+            write_7z(
+                file,
+                &archive_tmp,
+                &entry_name,
+                total,
+                pause,
+                cancel,
+                &mut progress,
+            )?;
+            drop(tmp_guard);
+        }
+    }
     replace_archive(&archive_tmp, out_path)?;
 
     drop(archive_guard);
-    drop(tmp_guard);
     progress(1.0);
     Ok(())
 }
-
 /// 兼容旧调用：导出 7z。
 pub fn export_midi_7z(
     model: &YinModel,
