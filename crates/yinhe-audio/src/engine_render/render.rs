@@ -225,26 +225,28 @@ impl AudioEngine {
         // sample_to_tick 向下取整。派发区间必须包含最后一个实际采样点，
         // 否则块尾不足一 tick 的事件会推迟到下一块，短块甚至完全不派发。
         let end_exclusive = self.sample_to_tick(block_end_sample - 1).saturating_add(1);
-        let mut sample = block_start_sample;
-        let mut tick = self.playback.current_tick;
-        while sample < block_end_sample {
-            self.playback.segment_start_sample = sample;
-            let next = self.dispatch_and_find_next(tick, end_exclusive);
-            let next_sample = match next {
-                Some(t) if t < end_exclusive => {
-                    self.tick_to_sample(t).clamp(sample, block_end_sample)
+        if !self.try_dispatch_cpu_span(block_start_sample, block_end_sample, end_exclusive) {
+            let mut sample = block_start_sample;
+            let mut tick = self.playback.current_tick;
+            while sample < block_end_sample {
+                self.playback.segment_start_sample = sample;
+                let next = self.dispatch_and_find_next(tick, end_exclusive);
+                let next_sample = match next {
+                    Some(t) if t < end_exclusive => {
+                        self.tick_to_sample(t).clamp(sample, block_end_sample)
+                    }
+                    _ => block_end_sample,
+                };
+                // 多个 tick 可映射到同一采样点；只推进事件游标，不渲染空段。
+                // 事件先按 tick 顺序排入 CpuSynth，整段（整个 span）统一渲染一次：
+                // CpuSynth 自己按事件 sample 处理块内起点/延迟释放/控制事件，
+                // 避免每个 tick 都 O(V) 重扫并派发一次 Rayon 任务。
+                if next_sample > sample {
+                    sample = next_sample;
                 }
-                _ => block_end_sample,
-            };
-            // 多个 tick 可映射到同一采样点；只推进事件游标，不渲染空段。
-            // 事件先按 tick 顺序排入 CpuSynth，整段（整个 span）统一渲染一次：
-            // CpuSynth 自己按事件 sample 处理块内起点/延迟释放/控制事件，
-            // 避免每个 tick 都 O(V) 重扫并派发一次 Rayon 任务。
-            if next_sample > sample {
-                sample = next_sample;
+                let Some(next_tick) = next else { break };
+                tick = next_tick;
             }
-            let Some(next_tick) = next else { break };
-            tick = next_tick;
         }
         self.render_cpu_segment(offset, frames);
 

@@ -63,6 +63,160 @@ macro_rules! route_cpu_event {
 use super::{MidiMessages, event_to_midi, raw_cc};
 
 impl AudioEngine {
+    /// 纯 CPU、无控制事件、无 region 的整 span 音符派发快速路径。
+    ///
+    /// 旧路径按 tick 逐个事件调用 `dispatch_note_ons`，每个 tick 都重扫
+    /// 128 个键的 `peek_merged`；这里把 span 内各键的下一音符作 k 路归并，
+    /// 保持原来的 `(start_tick, key, 桶内顺序)`，直接投递到 CpuSynth 的
+    /// 事件队列（sample 使用精确 tick 映射）。有不满足条件的片段返回 false，
+    /// 调用方继续走通用 tick 循环。
+    pub(super) fn try_dispatch_cpu_span(
+        &mut self,
+        block_start_sample: u64,
+        block_end_sample: u64,
+        end_exclusive: u32,
+    ) -> bool {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        let Some(model) = self.playback.yin_model.clone() else {
+            return false;
+        };
+        if !model.regions.is_empty() {
+            return false;
+        }
+        if self.plugins.instruments.iter().any(|s| s.is_some()) {
+            return false;
+        }
+        let min_tick = self.playback.current_tick;
+        if let Some(cc) = self.playback.cc_events.get(self.playback.cc_cursor)
+            && (cc.tick < end_exclusive || cc.tick <= min_tick)
+        {
+            return false;
+        }
+        let limit = self.synth.voice_budget.onset_limit().filter(|_| {
+            !self.export.export_mode
+                && self.export.freeze_capture.is_none()
+                && !self.synth.cpu_synth.has_keyswitches()
+        });
+        if limit.is_some() {
+            return false;
+        }
+
+        let in_span = |tick: u32| tick < end_exclusive || tick <= min_tick;
+        let mut heap: BinaryHeap<Reverse<(u32, u8)>> = BinaryHeap::new();
+        for key_idx in 0..yinhe_types::KEY_COUNT {
+            let key = key_idx as u8;
+            let bucket = &model.notes[key_idx];
+            loop {
+                let cursor = self.playback.note_cursor[key_idx].raw;
+                let Some((norm, note_ref)) = bucket.peek(cursor) else {
+                    break;
+                };
+                let note = *note_ref;
+                if !in_span(note.start_tick) {
+                    break;
+                }
+                self.playback.note_cursor[key_idx].raw = norm;
+                if crate::prepare_model::audible_end(&model, &note, self.synth.ignore_velocity)
+                    .is_none()
+                {
+                    bucket.advance(&mut self.playback.note_cursor[key_idx].raw);
+                    continue;
+                }
+                heap.push(Reverse((note.start_tick, key)));
+                break;
+            }
+        }
+
+        self.playback.segment_start_sample = block_start_sample;
+        let max_sample = block_end_sample.saturating_sub(1);
+        while let Some(Reverse((tick, key))) = heap.pop() {
+            let bucket = &model.notes[key as usize];
+            loop {
+                let cursor = self.playback.note_cursor[key as usize].raw;
+                let Some((norm, note_ref)) = bucket.peek(cursor) else {
+                    break;
+                };
+                let note = *note_ref;
+                if note.start_tick > tick {
+                    break;
+                }
+                self.playback.note_cursor[key as usize].raw = norm;
+                bucket.advance(&mut self.playback.note_cursor[key as usize].raw);
+                let Some(end_tick) =
+                    crate::prepare_model::audible_end(&model, &note, self.synth.ignore_velocity)
+                else {
+                    continue;
+                };
+                let track = note.track as usize;
+                if self
+                    .playback
+                    .skip_track
+                    .get(track)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let Some(ch) = self
+                    .playback
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.track_channel(track))
+                else {
+                    continue;
+                };
+                let dense = self.channel_layout.dense_for(ch as usize);
+                if dense == u32::MAX {
+                    continue;
+                }
+                let sample = self
+                    .tick_to_sample(note.start_tick)
+                    .clamp(block_start_sample, max_sample);
+                self.send_cpu_note_event(
+                    key,
+                    note.velocity,
+                    track as u16,
+                    dense,
+                    end_tick,
+                    sample,
+                );
+            }
+            // 当前键在本 tick 的音符已消费完；预取下一颗可听音符（同一 span 内）。
+            loop {
+                let cursor = self.playback.note_cursor[key as usize].raw;
+                let Some((norm, note_ref)) = bucket.peek(cursor) else {
+                    break;
+                };
+                let note = *note_ref;
+                if !in_span(note.start_tick) {
+                    break;
+                }
+                self.playback.note_cursor[key as usize].raw = norm;
+                if crate::prepare_model::audible_end(&model, &note, self.synth.ignore_velocity)
+                    .is_none()
+                {
+                    bucket.advance(&mut self.playback.note_cursor[key as usize].raw);
+                    continue;
+                }
+                heap.push(Reverse((note.start_tick, key)));
+                break;
+            }
+        }
+
+        // 纯 CPU 音符的 NoteOff 在合成器里由 end_sample 触发；这里只维护
+        // active_notes 记账，供块间 mute/seek/pause 使用。
+        let ended_before = end_exclusive;
+        while let Some(Reverse(an)) = self.playback.active_notes.peek() {
+            if an.end_tick >= ended_before {
+                break;
+            }
+            self.playback.active_notes.pop();
+        }
+        true
+    }
+
     /// 合并了原来 `next_event_sample`、`dispatch_cc_until`、`dispatch_notes_at`
     /// 三个函数的职责，KEY_COUNT 桶只扫描一次。所有比较都在 tick 域，无需转换。
     ///
@@ -339,24 +493,44 @@ impl AudioEngine {
 
     fn start_cpu_note(&mut self, note: Onset) {
         let sample = self.playback.segment_start_sample;
-        let end_sample = self.tick_to_sample(note.end_tick);
+        self.send_cpu_note_event(
+            note.key,
+            note.velocity,
+            note.track,
+            note.dense,
+            note.end_tick,
+            sample,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)] // 事件字段直传
+    fn send_cpu_note_event(
+        &mut self,
+        key: u8,
+        velocity: u8,
+        track: u16,
+        dense: u32,
+        end_tick: u32,
+        sample: u64,
+    ) {
+        let end_sample = self.tick_to_sample(end_tick);
         self.synth
             .cpu_synth
             .send_event(yinhe_synth::SynthEvent::NoteOn {
-                track: note.track,
+                track,
                 sample,
-                channel: note.dense as u8,
-                key: note.key,
-                velocity: note.velocity,
+                channel: dense as u8,
+                key,
+                velocity,
                 end_sample,
             });
         self.playback.active_notes.push(Reverse(ActiveNote {
-            key: note.key,
-            dense: note.dense,
+            key,
+            dense,
             clap_channel: 0,
             is_instrument: false,
-            end_tick: note.end_tick,
-            track: note.track,
+            end_tick,
+            track,
         }));
     }
 
