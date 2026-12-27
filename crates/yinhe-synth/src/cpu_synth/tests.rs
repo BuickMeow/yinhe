@@ -133,6 +133,72 @@ fn stereo_sample_offset_is_frame_based() {
     );
 }
 
+/// 立体声常数包络快路径必须与通用循环逐样本一致（含 per-voice 滤波）。
+/// 用同一份采样、同一参数对比：A 无循环走快路径；B 设置一个在测试长度之后
+/// 才到达的循环区间，使 `loop_active` 为真而回绕尚未发生，走通用循环。
+#[test]
+fn stereo_constant_fast_path_matches_generic_loop_path() {
+    fn render(cutoff: f32, looped: bool) -> (Vec<f32>, Vec<f32>) {
+        let sr = 48_000u32;
+        let frames = 4_800usize;
+        let mut interleaved = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let l = (2.0 * std::f32::consts::PI * 220.0 * i as f32 / sr as f32).sin() * 0.4;
+            let r = (2.0 * std::f32::consts::PI * 330.0 * i as f32 / sr as f32).sin() * 0.3;
+            interleaved.push(l);
+            interleaved.push(r);
+        }
+        let mut map = vec![Vec::new(); 128];
+        map[60] = vec![crate::sf_parser::KeyInfo {
+            sample_data: Arc::from(interleaved),
+            is_stereo: true,
+            interp: 1,
+            cutoff,
+            loop_mode: if looped {
+                crate::sf_parser::LoopMode::LoopContinuous
+            } else {
+                crate::sf_parser::LoopMode::NoLoop
+            },
+            loop_start: if looped { 1_800 } else { 0 },
+            loop_end: if looped { 1_999 } else { 0 },
+            ampeg_attack: 0.001,
+            ampeg_hold: 0.2,
+            ampeg_decay: 0.001,
+            ampeg_sustain: 1.0,
+            ampeg_release: 0.01,
+            lovel: 0,
+            hivel: 127,
+            ..Default::default()
+        }];
+        let mut synth = CpuSynth::new(sr);
+        synth.set_interpolation(1);
+        synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded(0, 0, map)]);
+        synth.send_event(SynthEvent::NoteOn {
+            track: 0,
+            sample: 0,
+            channel: 0,
+            key: 60,
+            velocity: 100,
+            end_sample: u64::MAX,
+        });
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for _ in 0..3 {
+            let mut bufs = buffers(500);
+            synth.render_to_mixer(&mut bufs);
+            left.extend_from_slice(&bufs[0].left);
+            right.extend_from_slice(&bufs[0].right);
+        }
+        (left, right)
+    }
+    for cutoff in [8_000.0f32, 0.0] {
+        let (fl, fr) = render(cutoff, false);
+        let (gl, gr) = render(cutoff, true);
+        assert_eq!(fl, gl, "cutoff={cutoff}: 左声道快路径必须逐样本一致");
+        assert_eq!(fr, gr, "cutoff={cutoff}: 右声道快路径必须逐样本一致");
+    }
+}
+
 /// 循环采样进入 Sustain 常数段后，插值必须使用回绕后的循环内位置。
 ///
 /// 回归：常数段快路径先回绕 `idx`、再算 `frac = t - idx`，得到从循环起点
