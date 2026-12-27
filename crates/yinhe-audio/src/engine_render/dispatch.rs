@@ -174,14 +174,7 @@ impl AudioEngine {
                 let sample = self
                     .tick_to_sample(note.start_tick)
                     .clamp(block_start_sample, max_sample);
-                self.send_cpu_note_event(
-                    key,
-                    note.velocity,
-                    track as u16,
-                    dense,
-                    end_tick,
-                    sample,
-                );
+                self.send_cpu_note_event(key, note.velocity, track as u16, dense, end_tick, sample);
             }
             // 当前键在本 tick 的音符已消费完；预取下一颗可听音符（同一 span 内）。
             loop {
