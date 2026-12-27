@@ -653,7 +653,20 @@ impl ArrScheduler {
             .and_then(|worker| worker.with_completed(|output| output.meta));
         let mut hold_prefetch = gpu_exact_current_after && waiting_meta.is_some();
         if gpu_exact_current_after {
-            if let (Some(waiting), Some(request)) = (waiting_meta, note_request.as_ref()) {
+            // 目标窗口完全落在当前 GPU 窗口内时，构建它不会带来任何新内容，
+            // 避免把“先收窄再扩宽”的中间窗口当成下一窗口；即使邮箱里已有等待的
+            // 预取结果，也不能为这种目标窗口替换它。
+            let desired_contained_in_gpu = match (gpu_current_meta, note_request.as_ref()) {
+                (Some(gpu), Some(request)) => {
+                    request.meta.same_document_data(&gpu)
+                        && request.meta.same_build_params(&gpu)
+                        && gpu.covers_window(&request.meta)
+                }
+                _ => false,
+            };
+            if desired_contained_in_gpu {
+                hold_prefetch = true;
+            } else if let (Some(waiting), Some(request)) = (waiting_meta, note_request.as_ref()) {
                 let desired = request.meta;
                 // 新目标严格包含已完成的预取窗口时才替换它（例如先遇到窄窗口，
                 // 随后扩展成更宽的下一窗口）；往返场景的平移窗口互不包含，不追赶。
@@ -667,15 +680,6 @@ impl ArrScheduler {
                     && strictly_larger
                 {
                     hold_prefetch = false;
-                }
-            } else if let (Some(gpu), Some(request)) = (gpu_current_meta, note_request.as_ref()) {
-                // 目标窗口完全落在当前 GPU 窗口内时，构建它不会带来任何新内容，
-                // 避免把“先收窄再扩宽”的中间窗口当成下一窗口。
-                if request.meta.same_document_data(&gpu)
-                    && request.meta.same_build_params(&gpu)
-                    && gpu.covers_window(&request.meta)
-                {
-                    hold_prefetch = true;
                 }
             }
         }
@@ -844,6 +848,8 @@ impl ArrScheduler {
         self.front_updated_at = Some(Instant::now());
         self.perf.draws = self.perf.draws.saturating_add(1);
         self.perf.texture_updates = self.perf.texture_updates.saturating_add(1);
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!("AR texture draws", self.perf.draws as f64);
         self.record_effective_display();
         if let Some(current) = current_note_meta
             && self
@@ -1783,6 +1789,356 @@ mod tests {
             scheduler.perf_snapshot().note_effective_displays > 0,
             "应记录有效显示帧"
         );
+        let perf = scheduler.perf_snapshot();
+        assert!(
+            perf.note_worker_builds_completed >= 2,
+            "应记录后台构建完成次数"
+        );
+        assert!(perf.note_results_received >= 2, "应记录结果接收次数");
+        assert!(perf.note_results_deferred >= 1, "应记录延迟上传次数");
+        assert_eq!(perf.note_results_rejected, 0, "正常预取不应被拒绝");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn async_request_with_window(
+        model: &Arc<yinhe_core::YinModel>,
+        view: &yinhe_types::ArrangementView,
+        track_visible: &[bool],
+        hidden_notes: &yinhe_types::HiddenNotes,
+        revision: u64,
+        tv_hash: u64,
+        win_lo: f64,
+        win_hi: f64,
+    ) -> ArrNoteBuildInputs {
+        let mut req =
+            async_request_for(model, view, track_visible, hidden_notes, revision, tv_hash);
+        req.meta.win_lo = win_lo;
+        req.meta.win_hi = win_hi;
+        req.meta.key = super::super::note_build::arr_note_layer_key(
+            &req.view,
+            &req.hidden_notes,
+            win_lo,
+            win_hi,
+            req.meta.track_range,
+            tv_hash,
+            revision,
+            req.meta.model_id,
+        );
+        req
+    }
+
+    #[test]
+    fn async_prefetch_skips_target_contained_in_gpu_layer() {
+        let Some((_wgpu_state, mut renderer, mut ctx, base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let model = Arc::new(yinhe_test_helpers::make_test_model());
+        let view = async_view_from_uniforms(&base);
+        let hidden = yinhe_types::HiddenNotes::default();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let repaint = eframe::egui::Context::default();
+
+        // 先让 GPU 音符层持有比当前可见范围宽得多的窗口 [0, 900]。
+        let initial_key =
+            async_request_with_window(&model, &view, &[true], &hidden, 1, 11, 0.0, 900.0)
+                .meta
+                .key;
+        let (first, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(async_request_with_window(
+                &model,
+                &view,
+                &[true],
+                &hidden,
+                1,
+                11,
+                0.0,
+                900.0,
+            )),
+            Some(repaint.clone()),
+        );
+        assert!(matches!(
+            first.paint,
+            PaintPlan::Blank | PaintPlan::Preview(_)
+        ));
+        let mut settled = false;
+        for _ in 0..500 {
+            let _ = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &base,
+                viewport,
+                Some(async_request_with_window(
+                    &model,
+                    &view,
+                    &[true],
+                    &hidden,
+                    1,
+                    11,
+                    0.0,
+                    900.0,
+                )),
+                Some(repaint.clone()),
+            );
+            let perf = scheduler.perf_snapshot();
+            if renderer.note_layer_cache_key(0) == Some(initial_key)
+                && perf.note_uploads >= 1
+                && perf.draws >= 1
+            {
+                settled = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(settled, "宽窗口 GPU 层应先完成上传与绘制");
+
+        // 目标窗口 [0, 600] 完全落在当前 GPU 窗口 [0, 900] 内，且参数相同：
+        // 构建它不会带来任何新内容，不应排入后台任务。
+        let contained =
+            async_request_with_window(&model, &view, &[true], &hidden, 1, 11, 0.0, 600.0);
+        let contained_key = contained.meta.key;
+        assert_ne!(contained_key, initial_key);
+        let submitted_before = scheduler.perf_snapshot().note_jobs_submitted;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(contained),
+            Some(repaint.clone()),
+        );
+        assert_eq!(
+            scheduler.perf_snapshot().note_jobs_submitted,
+            submitted_before,
+            "完全被 GPU 层包含的目标窗口不应提交后台构建"
+        );
+        assert!(
+            scheduler
+                .note_worker
+                .as_ref()
+                .is_some_and(|worker| worker.would_enqueue(contained_key)),
+            "被跳过的子窗口请求不应进入 worker 队列"
+        );
+
+        // 即使已完成邮箱中已有更窄的预取结果 [0, 300]，目标 [0, 600] 虽然严格更大，
+        // 但仍完全落在 GPU 窗口内，也不能为它替换掉已有预取结果。
+        let waiting = async_request_with_window(&model, &view, &[true], &hidden, 1, 11, 0.0, 300.0);
+        let waiting_key = waiting.meta.key;
+        assert!(
+            scheduler
+                .note_worker
+                .as_ref()
+                .expect("worker")
+                .request(waiting)
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if scheduler.note_worker.as_ref().is_some_and(|worker| {
+                worker
+                    .with_completed(|out| out.meta.key == waiting_key)
+                    .unwrap_or(false)
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "等待预取结果构建超时");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(async_request_with_window(
+                &model,
+                &view,
+                &[true],
+                &hidden,
+                1,
+                11,
+                0.0,
+                600.0,
+            )),
+            Some(repaint.clone()),
+        );
+        assert_eq!(
+            scheduler.perf_snapshot().note_jobs_submitted,
+            submitted_before,
+            "目标窗口仍被 GPU 层包含时不得替换等待中的预取结果"
+        );
+        assert!(
+            scheduler.note_worker.as_ref().is_some_and(|worker| {
+                worker
+                    .with_completed(|out| out.meta.key == waiting_key)
+                    .unwrap_or(false)
+            }),
+            "等待中的预取结果应保留"
+        );
+    }
+
+    #[test]
+    fn async_prefetch_waiting_result_replaced_only_by_strictly_larger_window() {
+        let Some((_wgpu_state, mut renderer, mut ctx, base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let model = Arc::new(yinhe_test_helpers::make_test_model());
+        let view = async_view_from_uniforms(&base);
+        let hidden = yinhe_types::HiddenNotes::default();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let repaint = eframe::egui::Context::default();
+
+        let initial_key =
+            async_request_with_window(&model, &view, &[true], &hidden, 1, 11, 0.0, 900.0)
+                .meta
+                .key;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(async_request_with_window(
+                &model,
+                &view,
+                &[true],
+                &hidden,
+                1,
+                11,
+                0.0,
+                900.0,
+            )),
+            Some(repaint.clone()),
+        );
+        let mut settled = false;
+        for _ in 0..500 {
+            let _ = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &base,
+                viewport,
+                Some(async_request_with_window(
+                    &model,
+                    &view,
+                    &[true],
+                    &hidden,
+                    1,
+                    11,
+                    0.0,
+                    900.0,
+                )),
+                Some(repaint.clone()),
+            );
+            if renderer.note_layer_cache_key(0) == Some(initial_key)
+                && scheduler.perf_snapshot().draws >= 1
+            {
+                settled = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(settled, "初始 GPU 层应先完成绘制");
+
+        // 邮箱中已有等待的预取窗口 [100, 1000]，它本身不覆盖当前视口 [0, 260]。
+        let waiting =
+            async_request_with_window(&model, &view, &[true], &hidden, 1, 11, 100.0, 1000.0);
+        let waiting_key = waiting.meta.key;
+        assert!(
+            scheduler
+                .note_worker
+                .as_ref()
+                .expect("worker")
+                .request(waiting)
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if scheduler.note_worker.as_ref().is_some_and(|worker| {
+                worker
+                    .with_completed(|out| out.meta.key == waiting_key)
+                    .unwrap_or(false)
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "等待预取结果构建超时");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        // 新目标 [0, 950] 不被 GPU 窗口 [0, 900] 包含，但也没有完整包含等待窗口
+        // [100, 1000]：不得为它替换等待中的预取结果。
+        let submitted_before = scheduler.perf_snapshot().note_jobs_submitted;
+        let not_superset =
+            async_request_with_window(&model, &view, &[true], &hidden, 1, 11, 0.0, 950.0);
+        let not_superset_key = not_superset.meta.key;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(not_superset),
+            Some(repaint.clone()),
+        );
+        assert_eq!(
+            scheduler.perf_snapshot().note_jobs_submitted,
+            submitted_before,
+            "未完整包含等待窗口的目标不应触发替换"
+        );
+        assert!(
+            scheduler.note_worker.as_ref().is_some_and(|worker| {
+                worker
+                    .with_completed(|out| out.meta.key == waiting_key)
+                    .unwrap_or(false)
+                    && worker.would_enqueue(not_superset_key)
+            }),
+            "等待结果应保留且未完整包含的目标不得排队"
+        );
+
+        // 新目标 [0, 1100] 严格包含等待窗口 [100, 1000]：应允许提交并替换等待结果。
+        let superset =
+            async_request_with_window(&model, &view, &[true], &hidden, 1, 11, 0.0, 1100.0);
+        let superset_key = superset.meta.key;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(superset),
+            Some(repaint.clone()),
+        );
+        assert_eq!(
+            scheduler.perf_snapshot().note_jobs_submitted,
+            submitted_before + 1,
+            "严格包含等待窗口的新目标应提交后台构建"
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if scheduler.note_worker.as_ref().is_some_and(|worker| {
+                worker
+                    .with_completed(|out| out.meta.key == superset_key)
+                    .unwrap_or(false)
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "替换后的预取结果应完成构建");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]
