@@ -4,10 +4,10 @@
 //! `sevenz-rust2` 的 LZMA2 写入器压缩成 `.7z`。MIDI 本身不再整体进内存；
 //! 临时文件在成功/失败后都会删除。
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sevenz_rust2::encoder_options::Lzma2Options;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration};
@@ -27,11 +27,51 @@ pub fn midi_entry_name(out_path: &Path) -> String {
     }
 }
 
+static NEXT_ARCHIVE_TMP: AtomicU64 = AtomicU64::new(0);
+
 struct TempGuard(PathBuf);
 
 impl Drop for TempGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn temp_archive_path(out_path: &Path, format: MidiArchiveFormat) -> Result<PathBuf, String> {
+    let name = out_path
+        .file_name()
+        .ok_or_else(|| "导出路径缺少文件名".to_string())?;
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(format!(
+        ".{}.{}.{}.{}.part",
+        name.to_string_lossy(),
+        std::process::id(),
+        NEXT_ARCHIVE_TMP.fetch_add(1, Ordering::Relaxed),
+        format.extension()
+    )))
+}
+
+/// 成功关闭并落盘临时压缩包后，再替换目标文件。
+///
+/// 目标路径在压缩期间完全不被触碰：取消、磁盘写满或压缩失败时，
+/// 原文件保持原样，临时文件由 `TempGuard` 清理。
+fn replace_archive(tmp: &Path, out_path: &Path) -> Result<(), String> {
+    OpenOptions::new()
+        .write(true)
+        .open(tmp)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("同步压缩包失败: {e}"))?;
+    match fs::rename(tmp, out_path) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(_) if out_path.is_file() => {
+            fs::remove_file(out_path).map_err(|e| format!("替换目标文件失败: {e}"))?;
+            fs::rename(tmp, out_path).map_err(|e| format!("替换目标文件失败: {e}"))
+        }
+        Err(e) => Err(format!("替换目标文件失败: {e}")),
     }
 }
 
@@ -63,12 +103,14 @@ impl<R: Read> Read for ProgressReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while self.pause.load(Ordering::Relaxed) {
             if self.cancel.load(Ordering::Relaxed) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                // 不能用 Interrupted：std::io::copy 会自动重试 Interrupted，
+                // 取消标志保持置位时会陷入死循环。
+                return Err(io::Error::other("cancelled"));
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         if self.cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            return Err(io::Error::other("cancelled"));
         }
         let n = self.inner.read(buf)?;
         self.done = self.done.saturating_add(n as u64);
@@ -227,11 +269,13 @@ pub fn export_midi_archive(
         .len();
     let file = File::open(&tmp).map_err(|e| format!("打开临时 MIDI 失败: {e}"))?;
     let entry_name = midi_entry_name(out_path);
+    let archive_tmp = temp_archive_path(out_path, format)?;
+    let archive_guard = TempGuard(archive_tmp.clone());
 
-    let result = match format {
+    match format {
         MidiArchiveFormat::SevenZ => write_7z(
             file,
-            out_path,
+            &archive_tmp,
             &entry_name,
             total,
             pause,
@@ -240,20 +284,18 @@ pub fn export_midi_archive(
         ),
         MidiArchiveFormat::Zip => write_zip(
             file,
-            out_path,
+            &archive_tmp,
             &entry_name,
             total,
             pause,
             cancel,
             &mut progress,
         ),
-    };
+    }?;
+    replace_archive(&archive_tmp, out_path)?;
 
+    drop(archive_guard);
     drop(tmp_guard);
-    if result.is_err() {
-        let _ = fs::remove_file(out_path);
-        return result;
-    }
     progress(1.0);
     Ok(())
 }
@@ -382,6 +424,123 @@ mod zip_tests {
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).unwrap();
         assert!(bytes.starts_with(b"MThd"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use std::sync::Arc;
+    use yinhe_core::{NoteEvent, TrackData, YinModel};
+
+    fn tiny_model() -> YinModel {
+        let mut m = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        m.load_track_notes(vec![vec![NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 100,
+        }]]);
+        m.rebuild();
+        m
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "yinhe-archive-safety-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn assert_no_temp_files(dir: &Path) {
+        let leftovers: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .filter(|name| name.to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "不应残留临时文件: {leftovers:?}");
+    }
+
+    #[test]
+    fn cancel_during_compression_preserves_existing_archive_7z() {
+        let dir = temp_dir("7z");
+        let archive = dir.join("song.7z");
+        fs::write(&archive, b"old-7z-content").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = export_midi_archive(
+            &tiny_model(),
+            &archive,
+            MidiArchiveFormat::SevenZ,
+            &MidiExportOptions::default(),
+            &AtomicBool::new(false),
+            &cancel,
+            |p| {
+                if p > 0.5 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(result.is_err(), "取消后应返回错误，而不是成功替换");
+        assert_eq!(fs::read(&archive).unwrap(), b"old-7z-content");
+        assert_no_temp_files(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_during_compression_preserves_existing_archive_zip() {
+        let dir = temp_dir("zip");
+        let archive = dir.join("song.zip");
+        fs::write(&archive, b"old-zip-content").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = export_midi_archive(
+            &tiny_model(),
+            &archive,
+            MidiArchiveFormat::Zip,
+            &MidiExportOptions::default(),
+            &AtomicBool::new(false),
+            &cancel,
+            |p| {
+                if p > 0.5 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(result.is_err(), "取消后应返回错误，而不是成功替换");
+        assert_eq!(fs::read(&archive).unwrap(), b"old-zip-content");
+        assert_no_temp_files(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn successful_export_replaces_existing_archive_without_temp_leftovers() {
+        let dir = temp_dir("replace");
+        let archive = dir.join("song.zip");
+        fs::write(&archive, b"old").unwrap();
+        export_midi_archive(
+            &tiny_model(),
+            &archive,
+            MidiArchiveFormat::Zip,
+            &MidiExportOptions::default(),
+            &AtomicBool::new(false),
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .expect("export");
+        let bytes = fs::read(&archive).unwrap();
+        assert!(bytes.starts_with(b"PK"), "目标应被新的 zip 原子替换");
+        assert_no_temp_files(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }
