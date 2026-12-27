@@ -98,7 +98,7 @@ fn temp_output_path(path: &Path) -> Result<PathBuf, FlpError> {
     )))
 }
 
-fn write_stream(
+pub(crate) fn write_stream(
     model: &YinModel,
     out: &mut impl Write,
     progress: &mut impl FnMut(FlpExportProgress),

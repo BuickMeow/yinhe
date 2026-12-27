@@ -1,15 +1,14 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::FlpExportStats;
 use crate::error::FlpError;
-use crate::progress::{FlpExportProgress, FlpExportStage, remap_fraction};
-use crate::writer::write_to_file_with_progress;
+use crate::progress::{FlpExportProgress, FlpExportStage};
+use crate::writer::write_stream;
 
 static NEXT_ARCHIVE_TMP: AtomicU64 = AtomicU64::new(0);
-const COPY_CHUNK: usize = 1 << 20;
 
 struct TempGuard(PathBuf);
 
@@ -35,38 +34,23 @@ pub fn write_zip_to_file_with_progress(
     mut progress: impl FnMut(FlpExportProgress),
 ) -> Result<FlpExportStats, FlpError> {
     let path = path.as_ref();
-    let (raw_tmp, zip_tmp) = temp_paths(path)?;
-    let raw_guard = TempGuard(raw_tmp.clone());
+    let zip_tmp = temp_zip_path(path)?;
     let zip_guard = TempGuard(zip_tmp.clone());
 
-    let mut stats = write_to_file_with_progress(model, &raw_tmp, |p| {
-        progress(remap_fraction(p, 0.85));
-    })?;
-    let raw_len = stats.bytes.max(1);
+    // 直接把 FLP 流写进 ZIP Deflate 入口，不再落一份完整 raw FLP 再读回压缩。
     let entry_name = flp_entry_name(path);
-    let mut raw_file = File::open(&raw_tmp)?;
     let zip_file = File::create(&zip_tmp)?;
     let mut zip = zip::ZipWriter::new(zip_file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     zip.start_file(entry_name, options)?;
-    let mut buf = vec![0u8; COPY_CHUNK];
-    let mut done = 0u64;
-    loop {
-        let read = raw_file.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        zip.write_all(&buf[..read])?;
-        done = done.saturating_add(read as u64);
-        let ratio = (done as f32 / raw_len as f32).clamp(0.0, 1.0);
-        progress(FlpExportProgress {
-            stage: FlpExportStage::Compressing,
-            fraction: 0.85 + 0.15 * ratio,
-            notes_done: 0,
-            notes_total: 0,
-        });
-    }
+    let mut last_fraction = 0.0f32;
+    let mut stats = write_stream(model, &mut zip, &mut |p: FlpExportProgress| {
+        // 压缩随写入同步发生，进度按写入推进到 0.98，收尾再置 1.0。
+        let fraction = (p.fraction() * 0.98).max(last_fraction);
+        last_fraction = fraction;
+        progress(FlpExportProgress { fraction, ..p });
+    })?;
     let file = zip.finish()?;
     file.sync_all()?;
     drop(file);
@@ -79,9 +63,14 @@ pub fn write_zip_to_file_with_progress(
         }
         Err(err) => return Err(err.into()),
     }
-    drop(raw_guard);
     drop(zip_guard);
     stats.bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(stats.bytes);
+    progress(FlpExportProgress {
+        stage: FlpExportStage::Compressing,
+        fraction: 1.0,
+        notes_done: stats.notes,
+        notes_total: stats.notes,
+    });
     Ok(stats)
 }
 
@@ -98,7 +87,7 @@ fn flp_entry_name(path: &Path) -> String {
     }
 }
 
-fn temp_paths(path: &Path) -> Result<(PathBuf, PathBuf), FlpError> {
+fn temp_zip_path(path: &Path) -> Result<PathBuf, FlpError> {
     let name = path.file_name().ok_or_else(|| {
         FlpError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -110,14 +99,10 @@ fn temp_paths(path: &Path) -> Result<(PathBuf, PathBuf), FlpError> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let nonce = NEXT_ARCHIVE_TMP.fetch_add(1, Ordering::Relaxed);
-    let base = format!(
-        ".{}.{}.{}",
+    Ok(parent.join(format!(
+        ".{}.{}.{}.zip.part",
         name.to_string_lossy(),
         std::process::id(),
         nonce
-    );
-    Ok((
-        parent.join(format!("{base}.flp.part")),
-        parent.join(format!("{base}.zip.part")),
-    ))
+    )))
 }

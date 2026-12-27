@@ -25,10 +25,3 @@ impl FlpExportProgress {
         self.fraction.clamp(0.0, 1.0)
     }
 }
-
-pub(crate) fn remap_fraction(progress: FlpExportProgress, scale: f32) -> FlpExportProgress {
-    FlpExportProgress {
-        fraction: progress.fraction() * scale,
-        ..progress
-    }
-}
