@@ -217,6 +217,13 @@ impl AudioHandle {
         self.audio_ready.load(Ordering::Relaxed)
     }
 
+    /// 引擎开始加载新模型/音色库前由 UI 主动清除就绪标志，
+    /// 避免 renderer 尚未处理新命令时把旧引擎状态误判为已就绪。
+    /// 新状态完成时 renderer 会重新置位并唤醒 UI。
+    pub fn clear_audio_ready(&self) {
+        self.audio_ready.store(false, Ordering::Release);
+    }
+
     /// 混音台 dense 通道数（= 引擎 compacted 通道数）。
     pub fn mixer_channel_count(&self) -> usize {
         self.meters.channel_count()

@@ -445,7 +445,7 @@ impl App {
     /// 以下条件时直接把新文档的模型与通道状态推给现有引擎即可（毫秒级）：
     /// 1. 引擎活着且设置快照未变（采样率/缓冲/设备/合成后端/插值）；
     /// 2. 引擎布局覆盖新文档的通道需求（`ChannelLayout::covers_model`）；
-    /// 3. 新文档需要的音色库配置逐通道与引擎已加载的完全一致；
+    /// 3. 临时音色库配置差异不强行换流：不覆盖时走 `SetSoundFonts` 在线替换；
     /// 4. 新旧文档的机架都没有插件 insert / 插件乐器（引擎内部状态干净，
     ///    避免旧插件残留或需要替换语义）。
     ///
@@ -502,6 +502,8 @@ impl App {
             .send(yinhe_audio::AudioCommand::SetMidiOnlyAutomation {
                 midi_only: self.midi_only_automation(),
             });
+        // 先清就绪标志：renderer 处理 LoadModel/PrepareModel 前不得激活/播放新文档。
+        audio.handle.clear_audio_ready();
         audio.handle.send(yinhe_audio::AudioCommand::LoadModel {
             model: model.clone(),
         });
@@ -525,6 +527,7 @@ impl App {
             });
         }
 
+        let sf_loaded_base = audio.handle.sf_loaded_count();
         self.audio.state.active_doc = Some(idx);
         self.audio.state.playback_clock = None;
         self.audio.state.natural_end = false;
@@ -541,6 +544,7 @@ impl App {
             self.audio.state.sf_pending = false;
             progress::set_stage(&self.jobs.load_progress, 2, progress::StageStatus::Done);
         } else {
+            self.audio.state.sf_loaded_base = sf_loaded_base;
             self.audio.state.engine_sf_configs = port_configs;
             self.audio.state.sf_total = self.audio.state.engine_sf_configs.len();
             self.audio.state.sf_pending = true;
