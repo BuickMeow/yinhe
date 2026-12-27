@@ -170,7 +170,7 @@
 
 - 自动化：
   - `cargo test -p yinhe-synth --lib`：108 通过（含新增立体声快路径逐样本回归）。
-  - `cargo test -p yinhe-audio --lib`：251 通过（含 span 派发状态/端到端输出回归；24 ignored）。
+  - `cargo test -p yinhe-audio --lib`：227 通过（含 span 派发状态/端到端输出回归；24 ignored）。
   - `cargo clippy -p yinhe-audio -p yinhe-synth -p yinhe-bench --all-targets`：通过，无新增警告。
   - 回归覆盖：快速 span 派发与逐 tick 回退的 256 键游标/活动音符/端到端输出（≤1e-6）；
     常数包络快路径与通用循环逐样本相等（滤波开/关）；LFO 网格跨块长逐样本一致；
