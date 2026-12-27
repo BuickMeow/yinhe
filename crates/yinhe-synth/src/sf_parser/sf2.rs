@@ -206,12 +206,26 @@ fn expand_preset(
 
     let regions =
         super::sf2_raw::build_preset_regions(&preset.zones, &raw.instruments, &raw.samples);
+    // 预设内各 region 常反复引用同一批采样：按 sample 索引去重后并行解码/缓存，
+    // 后续 Prepared 构建只查缓存（峰值也在缓存里只算一次）。
+    let mut unique_samples: Vec<usize> = regions
+        .iter()
+        .map(|region| region.sample as usize)
+        .collect();
+    unique_samples.sort_unstable();
+    unique_samples.dedup();
+    {
+        use rayon::prelude::*;
+        unique_samples.par_iter().for_each(|&idx| {
+            let _ = raw.sample_data(idx);
+        });
+    }
     let mut prepared: Vec<Prepared<'_>> = Vec::with_capacity(regions.len());
     for region in &regions {
         let Some(h) = raw.samples.get(region.sample as usize) else {
             continue;
         };
-        let Some(data) = raw.sample_data(region.sample as usize) else {
+        let Some((data, peak)) = raw.sample_data(region.sample as usize) else {
             continue;
         };
         let src_frames = sample_frames(h);
@@ -223,7 +237,6 @@ fn expand_preset(
         if data.len() != src_frames as usize * scale {
             continue;
         }
-        let peak = data.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
         if peak == 0.0 {
             continue;
         }

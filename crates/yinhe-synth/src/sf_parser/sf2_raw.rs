@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use super::sf2_runtime::*;
@@ -97,7 +98,7 @@ impl RawZone {
 
 /// 一个 SF2 文件的全部头部 + 采样访问器。
 pub(super) struct RawSf2 {
-    file: Mutex<File>,
+    path: PathBuf,
     smpl: (u64, u64),
     sm24: Option<(u64, u64)>,
     pub samples: Vec<RawSampleHeader>,
@@ -106,7 +107,7 @@ pub(super) struct RawSf2 {
     cache: SampleCache,
 }
 
-type SampleCache = Mutex<HashMap<(usize, usize), Arc<[f32]>>>;
+type SampleCache = Mutex<HashMap<(usize, usize), (Arc<[f32]>, f32)>>;
 
 fn read_at(file: &mut File, offset: u64, len: u64) -> Result<Vec<u8>, String> {
     file.seek(SeekFrom::Start(offset))
@@ -723,7 +724,7 @@ impl RawSf2 {
         }
 
         Ok(Self {
-            file: Mutex::new(file),
+            path: path.to_path_buf(),
             smpl,
             sm24: chunks.sm24,
             samples,
@@ -736,7 +737,7 @@ impl RawSf2 {
     /// 解码一个 sample（源采样率）。立体声返回交错 LRLR。
     ///
     /// 左右声道通过 `sample_link` 配对；找不到配对时按 mono 处理。
-    pub(super) fn sample_data(&self, idx: usize) -> Option<Arc<[f32]>> {
+    pub(super) fn sample_data(&self, idx: usize) -> Option<(Arc<[f32]>, f32)> {
         let h = self.samples.get(idx)?;
         // ROM sample（0x8000）与 SF3 Vorbis（0x0010）不在 SF2 的 smpl 16-bit
         // 格式里，直接跳过该 region，避免把压缩数据当 PCM 播放成噪声。
@@ -761,13 +762,13 @@ impl RawSf2 {
             (idx, idx)
         };
         let key = (left_idx, right_idx);
-        if let Some(cached) = self
+        if let Some((data, peak)) = self
             .cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
         {
-            return Some(Arc::clone(cached));
+            return Some((Arc::clone(data), *peak));
         }
         let data = {
             #[cfg(feature = "tracy")]
@@ -786,17 +787,18 @@ impl RawSf2 {
                 Arc::from(out)
             }
         };
+        let peak = data.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
         self.cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key, Arc::clone(&data));
-        Some(data)
+            .insert(key, (Arc::clone(&data), peak));
+        Some((data, peak))
     }
 
     fn decode(&self, idx: usize) -> Option<Arc<[f32]>> {
         let h = self.samples.get(idx)?;
         let frames = (h.end - h.start) as usize;
-        let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let mut file = File::open(&self.path).ok()?;
         let mut out = Vec::with_capacity(frames);
         if let Some((off, _)) = self.sm24 {
             let lo = read_at(
