@@ -262,18 +262,28 @@ impl ExportJob {
 
     fn render_block(&mut self, engine: &mut AudioEngine, n: usize) -> Result<(), ExportError> {
         let buf = &mut self.buf[..n * STEREO_CHANNELS];
+        #[cfg(feature = "tracy")]
+        let _render_span = tracy_client::span!("Export::RenderBlock");
         let t_render = Instant::now();
         engine.render(buf);
         self.render_ns = self
             .render_ns
             .saturating_add(t_render.elapsed().as_nanos() as u64);
+        #[cfg(feature = "tracy")]
+        drop(_render_span);
         // 与实时输出一致：无条件前瞻限幅（32-bit float 同样限幅，避免"同一工程
         // 不同导出格式听感不同"；32f 的原始幅度可由用户自行关限幅后导出）。
+        #[cfg(feature = "tracy")]
+        let _limit_span = tracy_client::span!("Export::LimitBlock");
         let t_limit = Instant::now();
         self.limiter.limit(buf);
         self.limiter_ns = self
             .limiter_ns
             .saturating_add(t_limit.elapsed().as_nanos() as u64);
+        #[cfg(feature = "tracy")]
+        drop(_limit_span);
+        #[cfg(feature = "tracy")]
+        let _write_span = tracy_client::span!("Export::WriteBlock");
         let t_write = Instant::now();
         write_samples(&mut self.writer, buf, self.bit_depth)?;
         self.write_ns = self

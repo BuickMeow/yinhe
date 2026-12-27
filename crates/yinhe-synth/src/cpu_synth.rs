@@ -659,6 +659,8 @@ impl CpuSynth {
         offset: usize,
         frames: usize,
     ) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Synth::RenderRange");
         let t_prof = prof_start();
         if frames == 0 || buffers.is_empty() {
             return;
@@ -859,6 +861,8 @@ impl CpuSynth {
         if frames == 0 {
             return;
         }
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Synth::VoiceFrames");
         // 并行策略：voice 按物理顺序 `par_chunks_mut` 分片（分片间 voice 数相同、
         // 单 voice 工作量近似 → 天然负载均衡，不依赖通道分布，黑乐谱通道集中
         // 也不失衡）。每分片累加到私有 scratch（分片 × 活跃轨 × 帧 × 6：

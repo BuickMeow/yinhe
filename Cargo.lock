@@ -7560,6 +7560,7 @@ dependencies = [
  "libc",
  "serde_json",
  "sysinfo",
+ "tracy-client",
  "yinhe-audio",
  "yinhe-core",
  "yinhe-editor-core",

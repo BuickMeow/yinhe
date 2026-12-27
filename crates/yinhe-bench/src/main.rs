@@ -1305,6 +1305,8 @@ fn cmd_audio_render(args: &Args) -> Result<Value, String> {
 }
 
 fn main() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = raw.first().cloned() else {
         eprintln!("{}", usage());

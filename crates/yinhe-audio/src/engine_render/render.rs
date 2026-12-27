@@ -32,6 +32,8 @@ fn write_master(output: &mut [f32], master_l: &[f32], master_r: &[f32]) {
 
 impl AudioEngine {
     pub(crate) fn render(&mut self, output: &mut [f32]) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::Render");
         let frames = output.len() / STEREO_CHANNELS;
         if frames == 0 {
             output.fill(0.0);
@@ -85,7 +87,11 @@ impl AudioEngine {
             active.fill(true);
         }
         // 内置音源通道处理段（CC7/10/11/71/74）在混音台 insert 链之前生效。
+        #[cfg(feature = "tracy")]
+        let _dsp_span = tracy_client::span!("Audio::ChannelDsp");
         self.render_channel_dsp(frames, &active);
+        #[cfg(feature = "tracy")]
+        drop(_dsp_span);
         // 暂停/停止的淡出作用在**干声输入**（insert 链之前）：效果器尾音
         // 不会被一起淡掉，之后可继续自然衰减。
         self.apply_pause_fade_out(frames);
@@ -127,7 +133,11 @@ impl AudioEngine {
             active[dense] = true;
         }
 
+        #[cfg(feature = "tracy")]
+        let _mixer_span = tracy_client::span!("Audio::Mixer");
         let (master_l, master_r) = self.mix.mixer.process_with_active(Some(&active));
+        #[cfg(feature = "tracy")]
+        drop(_mixer_span);
         self.meter.channel_active = active;
         write_master(output, master_l, master_r);
     }
@@ -203,6 +213,8 @@ impl AudioEngine {
         if frames == 0 {
             return;
         }
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::RenderSpan");
         let block_start_sample = self.playback.sample_position;
         let block_end_sample = block_start_sample + frames as u64;
         let block_end_tick = self.sample_to_tick(block_end_sample);
@@ -251,6 +263,8 @@ impl AudioEngine {
 
     /// 渲染一个 CPU 段到混音台通道缓冲（`offset_frames` 是输出块内偏移）。
     fn render_cpu_segment(&mut self, offset_frames: usize, frames: usize) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::CpuSynth");
         let Self { synth, mix, .. } = self;
         synth
             .cpu_synth

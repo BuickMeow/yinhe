@@ -4,7 +4,11 @@ version.workspace = true
 license.workspace = true
 edition = "2024"
 
+[features]
+tracy = ["dep:tracy-client", "yinhe-audio/tracy"]
+
 [dependencies]
+tracy-client = { version = "0.19.1", optional = true, default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 yinhe-core = { path = "../yinhe-core" }
 yinhe-types = { path = "../yinhe-types" }
 yinhe-midi = { path = "../yinhe-midi" }
