@@ -758,6 +758,60 @@ fn test_full_render_all_events_exactly_once() {
     );
 }
 
+/// 整 span CPU 归并派发与逐 tick 通用路径保持游标/活动音符记账一致。
+/// 覆盖同 tick 多键、同键多音符、低力度过滤与跨块边界。
+#[test]
+fn span_dispatch_matches_tick_dispatch_state() {
+    let model = make_model_with_notes(vec![
+        (60, 0, 20, 100, 0),
+        (64, 0, 40, 100, 0),
+        (60, 5, 12, 100, 0),
+        (67, 10, 30, 1, 0),
+        (62, 11, 50, 90, 0),
+        (60, 600, 620, 100, 0),
+    ]);
+    // 加一条无害 CC 强制走逐 tick 通用路径作对照。
+    let mut fallback_model = model.clone();
+    Arc::make_mut(&mut fallback_model.tracks[0])
+        .automation_lanes
+        .push(AutomationLane {
+            target: cc_target(20),
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 0,
+                tick: 0,
+                value: 0.0,
+                shape: SegmentShape::Step,
+            }],
+        });
+    fallback_model.rebuild();
+    let layout = crate::spawn::channels_for_model(&model);
+    let mut fast = AudioEngine::new(48_000, layout.clone());
+    fast.load_model(&Arc::new(model));
+    fast.playback.playing = true;
+    let mut slow = AudioEngine::new(48_000, layout);
+    slow.load_model(&Arc::new(fallback_model));
+    slow.playback.playing = true;
+
+    let mut out = vec![0.0f32; 512 * 2];
+    for _ in 0..3 {
+        fast.render(&mut out);
+        slow.render(&mut out);
+        assert_eq!(fast.playback.sample_position, slow.playback.sample_position);
+        assert_eq!(fast.playback.current_tick, slow.playback.current_tick);
+        assert_eq!(
+            fast.playback.active_notes.len(),
+            slow.playback.active_notes.len()
+        );
+        for key in 0..KEY_COUNT {
+            assert_eq!(
+                fast.playback.note_cursor[key].raw, slow.playback.note_cursor[key].raw,
+                "key {key} 游标应一致"
+            );
+        }
+    }
+}
+
 /// 极快 tempo（1 tick < 1 sample）：多个 tick 映射同一 sample，零长渲染段
 /// 不死循环、事件不丢（tick 域化后零长段路径的正确性防护）。
 #[test]
