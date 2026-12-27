@@ -1,11 +1,19 @@
 //! 自动化曲线快照管理：当前快照、同步构建与后台预取。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::build::{AutomationCurveSnapshot, build_snapshot};
 use super::input::AutomationCurveInput;
 use super::plan::{AutomationCurvePlan, AutomationCurveWindow};
+use super::worker::{can_submit_curve_job, submit_curve_job};
+
+struct PendingPrefetch {
+    rx: Receiver<Arc<AutomationCurveSnapshot>>,
+    identity: u64,
+    cancel: Arc<AtomicBool>,
+}
 
 /// 单在途后台构建 + 当前快照管理。
 ///
@@ -15,8 +23,10 @@ use super::plan::{AutomationCurvePlan, AutomationCurveWindow};
 #[derive(Default)]
 pub struct AutomationCurveManager {
     current: Option<Arc<AutomationCurveSnapshot>>,
-    pending: Option<(Receiver<Arc<AutomationCurveSnapshot>>, u64)>,
+    pending: Option<PendingPrefetch>,
     generation: u64,
+    #[cfg(test)]
+    sync_only: bool,
     pub last_build_sync: bool,
     pub last_accepted_prefetch: bool,
     pub last_requested_window: Option<AutomationCurveWindow>,
@@ -24,28 +34,6 @@ pub struct AutomationCurveManager {
 
 /// 后台预取完成时唤醒 UI 重绘的回调。
 pub type AutomationCurveWake = Box<dyn Fn() + Send + Sync>;
-
-type AutomationCurveJob = Box<dyn FnOnce() + Send + 'static>;
-
-/// 全应用唯一的 AM 世界曲线后台 worker（按提交顺序串行构建，避免每个
-/// PR 面板/AR 各自常驻构建线程）。任务内捕获异常，保证单次构建失败不会杀死 worker。
-fn submit_curve_job(job: AutomationCurveJob) -> bool {
-    use std::sync::OnceLock;
-    static TX: OnceLock<Option<mpsc::Sender<AutomationCurveJob>>> = OnceLock::new();
-    let tx = TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<AutomationCurveJob>();
-        let spawned = std::thread::Builder::new()
-            .name("yinhe-am-curve".into())
-            .stack_size(8 * 1024 * 1024)
-            .spawn(move || {
-                while let Ok(job) = rx.recv() {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                }
-            });
-        spawned.ok().map(|_| tx)
-    });
-    tx.as_ref().is_some_and(|tx| tx.send(job).is_ok())
-}
 
 /// 一次 manager 更新后的可见结果。
 #[derive(Clone)]
@@ -66,10 +54,45 @@ impl AutomationCurveManager {
 
     /// 清空当前/在途快照（文档切换/关闭时用）。
     pub fn reset(&mut self) {
+        self.cancel_pending();
         self.current = None;
-        self.pending = None;
         self.generation = self.generation.wrapping_add(1);
         self.last_requested_window = None;
+    }
+
+    /// A/B 基准用：关闭后台预取，改为分页窗口变化时同步构建新快照。
+    #[cfg(test)]
+    pub(crate) fn set_prefetch_enabled(&mut self, enabled: bool) {
+        self.sync_only = !enabled;
+    }
+
+    /// 丢弃在途预取并通知 worker 跳过尚未开始的排队任务。
+    fn cancel_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    fn install_sync_snapshot(
+        &mut self,
+        identity: u64,
+        window: AutomationCurveWindow,
+        input: AutomationCurveInput,
+    ) -> AutomationCurveUpdate {
+        let mut input = input;
+        // 保留调用方设置的窗口；构建器从 input.window 读取。
+        input.window = window;
+        let mut snap = build_snapshot(identity, &input);
+        snap.key = snap.layer_key(0);
+        self.current = Some(Arc::new(snap));
+        self.generation = self.generation.wrapping_add(1);
+        self.last_build_sync = true;
+        self.last_requested_window = Some(window);
+        AutomationCurveUpdate {
+            sync_built: true,
+            accepted_prefetch: false,
+            snapshot: self.current.clone(),
+        }
     }
 
     /// 推进快照状态；`build_input` 只在需要同步构建/发起后台预取时调用。
@@ -85,10 +108,10 @@ impl AutomationCurveManager {
         self.last_build_sync = false;
         self.last_accepted_prefetch = false;
         // 1) 接收后台结果（仅一个在途；身份必须仍匹配）。
-        if let Some((rx, pending_identity)) = &self.pending {
-            match rx.try_recv() {
+        let recv_result = self.pending.as_ref().map(|p| (p.identity, p.rx.try_recv()));
+        if let Some((pending_identity, result)) = recv_result {
+            match result {
                 Ok(snapshot) => {
-                    let pending_identity = *pending_identity;
                     self.pending = None;
                     if pending_identity == plan.identity
                         && snapshot.identity == plan.identity
@@ -110,21 +133,9 @@ impl AutomationCurveManager {
             snap.identity == plan.identity && plan.covers_visible(&snap.window)
         });
         if !current_covers {
-            self.pending = None; // 丢弃旧在途结果接收端
-            let mut input = build_input(plan.window);
-            // 保留调用方设置的窗口；构建器从 input.window 读取。
-            input.window = plan.window;
-            let mut snap = build_snapshot(plan.identity, &input);
-            snap.key = snap.layer_key(0);
-            self.current = Some(Arc::new(snap));
-            self.generation = self.generation.wrapping_add(1);
-            self.last_build_sync = true;
-            self.last_requested_window = Some(plan.window);
-            return AutomationCurveUpdate {
-                sync_built: true,
-                accepted_prefetch: false,
-                snapshot: self.current.clone(),
-            };
+            self.cancel_pending();
+            let input = build_input(plan.window);
+            return self.install_sync_snapshot(plan.identity, plan.window, input);
         }
         // 3) 旧快照覆盖当前视口：窗口不同则单在途预取。
         let need_window = self
@@ -134,18 +145,39 @@ impl AutomationCurveManager {
         if need_window && self.pending.is_none() {
             let identity = plan.identity;
             let window = plan.window;
+            #[cfg(test)]
+            if self.sync_only {
+                let input = build_input(window);
+                return self.install_sync_snapshot(identity, window, input);
+            }
+            if !can_submit_curve_job() {
+                // 队列已满：保留旧快照，下一帧再试，避免复制窗口事件后立即丢弃。
+                return AutomationCurveUpdate {
+                    sync_built: false,
+                    accepted_prefetch: false,
+                    snapshot: self.current.clone(),
+                };
+            }
             let input = build_input(window);
+            let cancel = Arc::new(AtomicBool::new(false));
             let (tx, rx) = mpsc::channel();
-            let submitted = submit_curve_job(Box::new(move || {
-                let mut snap = build_snapshot(identity, &input);
-                snap.key = snap.layer_key(0);
-                let sent = tx.send(Arc::new(snap)).is_ok();
-                if sent && let Some(wake) = wake {
-                    wake();
-                }
-            }));
+            let submitted = submit_curve_job(
+                Arc::clone(&cancel),
+                Box::new(move || {
+                    let mut snap = build_snapshot(identity, &input);
+                    snap.key = snap.layer_key(0);
+                    let sent = tx.send(Arc::new(snap)).is_ok();
+                    if sent && let Some(wake) = wake {
+                        wake();
+                    }
+                }),
+            );
             if submitted {
-                self.pending = Some((rx, identity));
+                self.pending = Some(PendingPrefetch {
+                    rx,
+                    identity,
+                    cancel,
+                });
                 self.last_requested_window = Some(window);
             }
         }

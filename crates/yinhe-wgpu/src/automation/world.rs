@@ -19,6 +19,7 @@ mod input;
 mod manager;
 mod paths;
 mod plan;
+mod worker;
 
 pub use build::{AutomationCurveBuildStats, AutomationCurveSnapshot, build_snapshot};
 pub use input::{
@@ -28,6 +29,12 @@ pub use manager::{AutomationCurveManager, AutomationCurveUpdate, AutomationCurve
 pub use plan::{
     AUTOMATION_LOD_BLOCKS, AUTOMATION_LOD_MAX_PX, AutomationCurvePlan, AutomationCurveWindow,
 };
+pub use worker::CurveWorkerStats;
+
+/// 世界曲线后台 worker 累计统计（观测/测试用）。
+pub fn curve_worker_stats() -> CurveWorkerStats {
+    worker::curve_worker_stats()
+}
 
 #[cfg(test)]
 mod tests;

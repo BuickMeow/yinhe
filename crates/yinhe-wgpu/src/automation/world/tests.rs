@@ -506,6 +506,61 @@ fn manager_prefetch_runs_on_worker_and_keeps_old_snapshot_until_ready() {
     }
 }
 
+#[test]
+fn manager_reset_and_identity_switch_never_accept_stale_prefetch() {
+    let mut manager = AutomationCurveManager::default();
+    let lane = lane_with_events(0, &(0..2000).map(|i| i * 40).collect::<Vec<_>>(), |i| {
+        (i % 100) as f32 / 100.0
+    });
+    let colors = [[0.8, 0.4, 0.2, 1.0]];
+    let build = |window: AutomationCurveWindow| AutomationCurveInput {
+        window,
+        anchor_scale: 0.5,
+        dark_mode: true,
+        lanes: vec![AutomationCurveLaneInput::collect(
+            &lane,
+            window,
+            1.0,
+            0.0,
+            80.0,
+            &colors,
+            false,
+            false,
+            &[],
+            AnchorSelection::None,
+        )],
+    };
+    let start = 100_000u32;
+    let span = 26_000u32;
+    let plan_old = AutomationCurvePlan::new(55, start, start + span, 0.05);
+    assert!(manager.update(plan_old, build, None).sync_built);
+    let old_window = manager.current().expect("initial").window;
+    let next = (1..200u32)
+        .map(|step| start + step * 128)
+        .find(|&cand| {
+            let p = AutomationCurvePlan::new(55, cand, cand + span, 0.05);
+            p.window != old_window && old_window.covers(p.visible_lo, p.visible_hi)
+        })
+        .expect("应存在跨页预取视图");
+    let plan_prefetch = AutomationCurvePlan::new(55, next, next + span, 0.05);
+    assert!(!manager.update(plan_prefetch, build, None).sync_built);
+
+    // 模拟切文档/清空：在途结果必须被取消且不能再被采纳。
+    manager.reset();
+    assert!(manager.current().is_none());
+    let plan_new_doc = AutomationCurvePlan::new(99, start, start + span, 0.05);
+    let upd = manager.update(plan_new_doc, build, None);
+    assert!(upd.sync_built, "新文档首次应同步构建");
+    assert_eq!(upd.snapshot.expect("new snapshot").identity, 99);
+    let deadline = Instant::now() + std::time::Duration::from_millis(50);
+    while Instant::now() < deadline {
+        let upd = manager.update(plan_new_doc, build, None);
+        assert!(!upd.accepted_prefetch, "旧文档预取不得覆盖新文档");
+        assert_eq!(manager.current().expect("new snapshot").identity, 99);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 fn read_rgba(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
