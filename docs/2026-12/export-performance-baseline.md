@@ -174,3 +174,14 @@
 ### 并行预算实测边界
 - 预算不是硬内存上限；估算已纳入 NoteOff/EventBuf（10B/音符）、自动化与 Program Change（保守 64B/源事件）、歌词文本与基础缓冲。
 - 实测 release 峰值：10M 单轨：peak RSS 604.6MB（输出 60.0MB）；100k 音符 + 200 万 CC 单轨：156.1MB（导出前 71.9MB）；2M 音符 4 轨 × 50 万 CC：估算修正前 260.3MB、修正后 244.0MB（导出前约 162MB），修正后因分批更保守（并发降低）壁钟 34ms→69ms；1M 音符 16 轨 + 每轨 5 万 CC + 1 万歌词：峰值 133.2MB。
+
+## P1 音频渲染专项（2026-12-27）
+
+详见 `docs/2026-12/audio-render-performance.md`。要点：
+- `audio-render` 扩展 piano/rate/short/burst/pedal/layers/sf2 场景与 `--breakdown`/`--prof-mode`；补充块级 Tracy span。
+- 实施整块派发、纯 CPU span 归并派发、常数包络立体声快路径。交替 A/B 中位：
+  piano 50k/30s 1128.6ms（26.6×）→ **324.2ms（92.5×）**（安静单次 298.6ms / 100.5×）；
+  pedal 593.5→249.3ms、short 660.3→273.1ms、layers 210.0→94.8ms（约 2.2–2.4×）；
+  rate10k 228.1→116.4ms；SF2 404.2→332.1ms（剩余为每轨 TrackFx/reduce 28%）。
+- 真实片段：Broken World 1s 7.5×（p95 2.72ms/512 块）；start.mid 0.25s 峰值窗口 1.41×（p95 8.67ms）。
+- 未实施：SF2 每轨效果器并行/优化、1M/s 与百万同 tick burst 的 NoteOn/临时 voice 内存（峰值 RSS 约 1.05GB）、SIMD SoA。
