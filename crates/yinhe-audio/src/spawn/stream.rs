@@ -62,6 +62,8 @@ pub(crate) struct StreamCallback {
     /// 回调把 renderer 侧播放状态/位置/时长镜像到 UI 侧原子量。
     playing: Arc<AtomicBool>,
     renderer_playing: Arc<AtomicBool>,
+    /// 渲染器是否正在产出音频（含纯试听/空闲乐器/尾音）。
+    render_active: Arc<AtomicBool>,
     sample_position: Arc<AtomicU64>,
     /// 循环回绕累计绝对偏移：回调上报 `consumer_abs - offset`，回绕后播放
     /// 位置才不会永久领先/落后一个 ring。
@@ -152,6 +154,7 @@ pub(crate) fn init_renderer(
         underrun_samples: Arc::clone(&renderer_state.underrun_samples),
         playing,
         renderer_playing: Arc::clone(&renderer_state.playback.playing),
+        render_active: Arc::clone(&renderer_state.playback.render_active),
         sample_position: Arc::clone(&sample_position),
         loop_wrap_offset: Arc::clone(&renderer_state.playback.loop_wrap_offset),
         duration_samples,
@@ -213,6 +216,7 @@ pub(crate) fn build_output_stream(
         underrun_samples,
         playing,
         renderer_playing,
+        render_active,
         sample_position,
         loop_wrap_offset,
         duration_samples,
@@ -253,8 +257,9 @@ pub(crate) fn build_output_stream(
                     data[popped..].fill(0.0);
                     // 输出时间轴照常前进：这些补零帧也要计入（供实时 MIDI 时间映射）。
                     live_clock.add_underrun_frames((missing / STEREO_CHANNELS) as u64);
-                    // 欠载计数：仅播放中（未播放时 ring 空是正常静音）。
-                    if playing.load(Ordering::Relaxed) {
+                    // 欠载计数：播放或试听/乐器渲染期间 ring 补零才算欠载
+                    // （完全空闲时 ring 空是正常静音）。
+                    if playing.load(Ordering::Relaxed) || render_active.load(Ordering::Relaxed) {
                         underrun_samples.fetch_add(missing as u64, Ordering::Relaxed);
                     }
                 }

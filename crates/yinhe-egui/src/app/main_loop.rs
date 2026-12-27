@@ -204,6 +204,45 @@ impl eframe::App for App {
                 self.handle_playback(true, false, false);
             }
         }
+        // 测试用自动试听：YIN_PERF_PREVIEW=1 时，音频就绪后试听一次首轨音符。
+        if perf_on
+            && std::env::var("YIN_PERF_PREVIEW").as_deref() == Ok("1")
+            && let Some(audio) = self.audio.state.handle.as_ref()
+            && audio.handle.audio_ready()
+        {
+            static PREVIEW: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            if PREVIEW.set(()).is_ok()
+                && let Some(idx) = self.docs.workspace().active_doc
+            {
+                let doc = &self.docs.workspace().documents[idx];
+                let target = doc.data.model.tracks.iter().enumerate().find(|(i, t)| {
+                    t.kind == yinhe_core::TrackKind::Midi
+                        && doc
+                            .data
+                            .model
+                            .track_note_count
+                            .get(*i)
+                            .copied()
+                            .unwrap_or(0)
+                            > 0
+                });
+                if let Some((track_idx, track)) = target {
+                    let channel = track.global_channel();
+                    eprintln!("[yin_perf] auto preview track={track_idx} channel={channel} key=60");
+                    audio.handle.send(yinhe_audio::AudioCommand::PreviewNotes {
+                        session: u64::MAX - 1,
+                        notes: vec![yinhe_audio::PreviewNoteParams {
+                            track: track_idx as u16,
+                            channel,
+                            key: 60,
+                            velocity: 100,
+                            target_tick: 0,
+                            duration_ticks: doc.data.model.meta.ppq.max(1),
+                        }],
+                    });
+                }
+            }
+        }
 
         // ── 前台工作时间：窗口失焦即暂停 ──
         self.tick_work_time(ui.ctx());

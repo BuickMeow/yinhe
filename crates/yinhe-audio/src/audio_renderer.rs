@@ -107,6 +107,9 @@ pub(crate) struct PlaybackShared {
     /// 已消费绝对样本换算成逻辑播放位置。
     pub(crate) loop_wrap_offset: Arc<AtomicU64>,
     pub(crate) playing: Arc<AtomicBool>,
+    /// 渲染器是否正在主动产出音频（播放/试听/空闲乐器/尾音）。
+    /// cpal 回调据此把 ring 补零计为欠载，覆盖未播放的纯试听场景。
+    pub(crate) render_active: Arc<AtomicBool>,
     pub(crate) duration_samples: Arc<AtomicU64>,
     pub(crate) initialized: Arc<AtomicBool>,
     /// 每次 seek/reload 等需要让 cpal 回调清 ring 的操作都会 `fetch_add(1)`。
@@ -195,6 +198,7 @@ impl RendererSharedState {
                 producer_sample_position: Arc::new(AtomicU64::new(0)),
                 loop_wrap_offset: Arc::new(AtomicU64::new(0)),
                 playing: Arc::new(AtomicBool::new(false)),
+                render_active: Arc::new(AtomicBool::new(false)),
                 duration_samples: Arc::new(AtomicU64::new(0)),
                 initialized: Arc::new(AtomicBool::new(false)),
                 reset_generation: Arc::new(AtomicU64::new(0)),
@@ -650,6 +654,14 @@ impl AudioRenderer {
             .playback
             .playing
             .store(self.engine.playing(), Ordering::Release);
+        let render_active = self.engine.playing()
+            || self.engine.previewing()
+            || self.engine.has_instruments()
+            || self.tailing;
+        self.state
+            .playback
+            .render_active
+            .store(render_active, Ordering::Release);
     }
 }
 
