@@ -119,11 +119,13 @@ pub(crate) fn init_renderer(
     insert_return_tx: Sender<Vec<Box<dyn InsertProcessor>>>,
     instrument_return_tx: Sender<(u64, Box<dyn InstrumentProcessor>)>,
     interpolation: Interpolation,
+    wake: yinhe_core::WakeNotifier,
 ) -> Result<RendererStarted, String> {
     let (ring_producer, ring_consumer) = AudioRing::new(RING_CAPACITY).split();
     let mut renderer_state = RendererSharedState::new(engine.sample_rate);
     renderer_state.sf.generation = sf_gen;
     renderer_state.sf.progress = sf_progress;
+    renderer_state.wake = wake;
 
     let producer_sample_position = Arc::clone(&renderer_state.playback.producer_sample_position);
     let loop_wrap_offset = Arc::clone(&renderer_state.playback.loop_wrap_offset);
@@ -333,6 +335,25 @@ pub fn spawn_cpal_audio(
     device_name: Option<&str>,
     interpolation: Interpolation,
 ) -> Result<CpalAudioHandle, String> {
+    spawn_cpal_audio_with_wake(
+        sample_rate,
+        layout,
+        buffer_size,
+        device_name,
+        interpolation,
+        yinhe_core::WakeNotifier::new(),
+    )
+}
+
+/// 同 [`spawn_cpal_audio`]，额外接收异步加载完成后的 UI 唤醒回调。
+pub fn spawn_cpal_audio_with_wake(
+    sample_rate: u32,
+    layout: ChannelLayout,
+    buffer_size: BufferSize,
+    device_name: Option<&str>,
+    interpolation: Interpolation,
+    wake: yinhe_core::WakeNotifier,
+) -> Result<CpalAudioHandle, String> {
     let (cmd_tx, cmd_rx) = bounded::<AudioCommand>(AUDIO_CMD_CHANNEL_CAPACITY);
     let (transport_tx, transport_rx) = unbounded::<AudioCommand>();
     let sample_position = Arc::new(AtomicU64::new(0));
@@ -422,6 +443,7 @@ pub fn spawn_cpal_audio(
         insert_return_tx,
         instrument_return_tx,
         interpolation,
+        wake,
     )?;
 
     // 流在回调注册之后才创建，用 Arc<Mutex<Option>> 共享给错误回调；

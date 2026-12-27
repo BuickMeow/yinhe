@@ -137,6 +137,8 @@ pub struct FileLoader {
     /// 本次加载用的 MIDI 文本编码。压缩包打开与真正解析 MIDI 分两步
     /// （单条目自动加载 / 多条目选完再加载），编码需在此留存。
     import_encoding: MidiImportEncoding,
+    /// 后台线程发布完成状态后唤醒 UI；未安装时为空操作。
+    wake: yinhe_core::WakeNotifier,
 }
 
 impl FileLoader {
@@ -150,7 +152,13 @@ impl FileLoader {
             pause: Arc::new(AtomicBool::new(false)),
             started_at: None,
             import_encoding: MidiImportEncoding::Utf8,
+            wake: yinhe_core::WakeNotifier::new(),
         }
+    }
+
+    /// 安装加载完成后的 UI 唤醒回调。
+    pub fn set_wake(&mut self, wake: yinhe_core::WakeNotifier) {
+        self.wake = wake;
     }
 
     /// 本次加载已用时（未开始返回 None）。
@@ -221,6 +229,7 @@ impl FileLoader {
         let path_for_thread = path_str.clone();
         let progress = self.load_progress.clone();
         let pause = self.pause.clone();
+        let wake = self.wake.clone();
         let LoadStageLabels {
             yin,
             yin_decompress,
@@ -261,6 +270,7 @@ impl FileLoader {
                     let _ = tx.send(YinLoadEvent::Complete(Err(e.to_string())));
                 }
             }
+            wake.notify();
         });
         self.yin_loader = Some(YinLoader { path: path_str, rx });
     }
@@ -279,6 +289,7 @@ impl FileLoader {
         let (tx, rx) = mpsc::channel();
         let path_for_thread = path_str.clone();
         let progress = self.load_progress.clone();
+        let wake = self.wake.clone();
         let LoadStageLabels { archive, .. } = self.labels.clone();
         std::thread::spawn(move || {
             progress::set_stage_label(&progress, 0, archive);
@@ -291,6 +302,7 @@ impl FileLoader {
                     });
             progress::set_stage(&progress, 0, StageStatus::Done);
             let _ = tx.send(ArchiveLoadEvent::Complete(result));
+            wake.notify();
         });
         self.archive_loader = Some(ArchiveLoader { path: path_str, rx });
     }
@@ -302,6 +314,7 @@ impl FileLoader {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_for_thread = cancel.clone();
         let pause = self.pause.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             Self::parse_midi_file_and_report(
                 &path_for_thread,
@@ -310,6 +323,7 @@ impl FileLoader {
                 progress,
                 cancel_for_thread,
                 pause,
+                wake,
             );
         });
         self.midi_loader = Some(MidiLoader {
@@ -322,6 +336,7 @@ impl FileLoader {
     }
 
     /// Parse a MIDI file from disk (mmap) in the current thread and report progress/result.
+    #[allow(clippy::too_many_arguments)]
     fn parse_midi_file_and_report(
         path: &str,
         encoding: MidiImportEncoding,
@@ -329,6 +344,7 @@ impl FileLoader {
         progress: SharedProgress,
         cancel: Arc<AtomicBool>,
         pause: Arc<AtomicBool>,
+        wake: yinhe_core::WakeNotifier,
     ) {
         progress::set_stage(&progress, 0, StageStatus::Active);
         let tx_inner = tx.clone();
@@ -346,10 +362,11 @@ impl FileLoader {
             }
             let _ = tx_inner.send(MidiLoadEvent::Progress(p));
         });
-        Self::report_midi_result(result, tx, progress);
+        Self::report_midi_result(result, tx, progress, wake);
     }
 
     /// Parse MIDI bytes in the current thread and report progress/result via channel.
+    #[allow(clippy::too_many_arguments)]
     fn parse_midi_and_report(
         data: Vec<u8>,
         encoding: MidiImportEncoding,
@@ -357,6 +374,7 @@ impl FileLoader {
         progress: SharedProgress,
         cancel: Arc<AtomicBool>,
         pause: Arc<AtomicBool>,
+        wake: yinhe_core::WakeNotifier,
     ) {
         progress::set_stage(&progress, 0, StageStatus::Active);
         let tx_inner = tx.clone();
@@ -376,7 +394,7 @@ impl FileLoader {
                 let _ = tx_inner.send(MidiLoadEvent::Progress(p));
             })
         });
-        Self::report_midi_result(result, tx, progress);
+        Self::report_midi_result(result, tx, progress, wake);
     }
 
     /// stage 0 覆盖整个解析（音轨并行解析 + 模型构建），完成才标 Done。
@@ -384,10 +402,12 @@ impl FileLoader {
         result: Result<YinModel, yinhe_midi::MidiError>,
         tx: mpsc::Sender<MidiLoadEvent>,
         progress: SharedProgress,
+        wake: yinhe_core::WakeNotifier,
     ) {
         progress::set_stage(&progress, 0, StageStatus::Done);
         progress::set_visible(&progress, false);
         let _ = tx.send(MidiLoadEvent::Complete(Box::new(result)));
+        wake.notify();
     }
 
     /// Poll the background thread for loading progress/completion.
@@ -536,6 +556,7 @@ impl FileLoader {
         let cancel_for_thread = cancel.clone();
         let pause = self.pause.clone();
         let encoding = self.import_encoding;
+        let wake = self.wake.clone();
         progress::set_visible(&self.load_progress, true);
         self.pause.store(false, Ordering::Relaxed);
         self.started_at = Some(Instant::now());
@@ -546,10 +567,19 @@ impl FileLoader {
                     let _ = tx.send(MidiLoadEvent::Complete(Box::new(Err(
                         yinhe_midi::MidiError::Io(std::io::Error::other(e.to_string())),
                     ))));
+                    wake.notify();
                     return;
                 }
             };
-            Self::parse_midi_and_report(data, encoding, tx, progress, cancel_for_thread, pause);
+            Self::parse_midi_and_report(
+                data,
+                encoding,
+                tx,
+                progress,
+                cancel_for_thread,
+                pause,
+                wake,
+            );
         });
         self.midi_loader = Some(MidiLoader {
             path: entry.name,

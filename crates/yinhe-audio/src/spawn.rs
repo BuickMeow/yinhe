@@ -36,7 +36,7 @@ mod worker;
 pub use command::{AudioCommand, InsertTarget, PreviewNoteParams, PreviewSession};
 pub use device::{discover_sample_rates, list_input_devices, list_output_devices};
 pub use handle::{AudioHandle, CpalAudioHandle};
-pub use stream::spawn_cpal_audio;
+pub use stream::{spawn_cpal_audio, spawn_cpal_audio_with_wake};
 
 pub(crate) use command::{AmMuteMap, ChasePurpose, WorkerCmd, WorkerResult};
 #[cfg(test)]

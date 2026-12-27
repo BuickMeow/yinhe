@@ -39,6 +39,7 @@ pub(crate) mod render_host;
 pub(crate) mod rescale_state;
 pub(crate) mod splash;
 pub(crate) mod startup;
+pub(crate) mod ui_wake;
 pub(crate) mod view_state;
 pub(crate) mod view_toggles;
 
@@ -182,6 +183,9 @@ pub struct App {
     pub(crate) last_midi_encoding: yinhe_midi::MidiImportEncoding,
     /// Tracks the last applied automation density to detect changes.
     pub(crate) last_automation_density: u32,
+    /// 后台加载/音频就绪后的 UI 唤醒句柄；首次 ui() 装入具体实现。
+    pub(crate) wake: yinhe_core::WakeNotifier,
+    wake_installed: bool,
     pub(crate) last_conductor_color: [f32; 4],
 
     // ── System resource monitoring ──
@@ -276,6 +280,7 @@ impl App {
         let queue = render_ctx.queue().clone();
         let format = render_ctx.target_format();
 
+        let wake = yinhe_core::WakeNotifier::new();
         let jobs = jobs::JobCenter::new();
 
         // 主题初始化（读取设置的标准色）+ 窗口/IME 深浅同步
@@ -423,6 +428,8 @@ impl App {
             window_pinned: false,
             last_midi_encoding: yinhe_midi::MidiImportEncoding::Utf8,
             last_automation_density,
+            wake: wake.clone(),
+            wake_installed: false,
             last_conductor_color: crate::theme::conductor_color_f32(),
 
             sys_monitor: SystemMonitor::new(),
@@ -448,6 +455,7 @@ impl App {
             app.gpu.render_thread = Some(handle);
         }
 
+        app.jobs.file_loader.set_wake(wake);
         app.clamp_profile_ui(&cc.egui_ctx);
         app
     }

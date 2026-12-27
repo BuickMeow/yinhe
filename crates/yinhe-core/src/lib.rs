@@ -25,6 +25,7 @@ mod selection;
 mod selection_highlight;
 mod source;
 mod tempo_map;
+mod wake;
 
 pub use audio_warp::{WarpMap, WarpMarker};
 pub use clip::{Clip, clip_at, clips_in_range, validate_clips};
@@ -50,4 +51,5 @@ pub use tempo_map::{
     DEFAULT_BPM, DEFAULT_MPQ, TempoMap, TempoSegment, bar_at_tick, bar_divide, bpm_from_mpq,
     mpq_from_bpm, recompute_tempo_start_times, seconds_to_ticks, ticks_to_seconds, total_bars,
 };
+pub use wake::WakeNotifier;
 pub use yinhe_types::{Note, NoteBitset, PcEvent};

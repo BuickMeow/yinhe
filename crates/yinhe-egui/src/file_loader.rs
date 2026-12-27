@@ -46,6 +46,10 @@ impl FileLoader {
     }
 
     /// 本次加载已用时（加载完成 toast 显示“加载时间”用）。
+    pub fn set_wake(&mut self, wake: yinhe_core::WakeNotifier) {
+        self.core.set_wake(wake);
+    }
+
     pub fn load_elapsed(&self) -> Option<std::time::Duration> {
         self.core.load_elapsed()
     }

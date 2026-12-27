@@ -130,6 +130,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.ensure_ui_wake(ui.ctx(), frame);
         #[cfg(feature = "tracy")]
         let _ui_frame_span = tracy_client::span!("UI::Frame");
         self.gpu.paint_budget.begin_frame();

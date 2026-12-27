@@ -96,6 +96,8 @@ pub(crate) struct RendererSharedState {
     /// 欠载累计样本数（立体声交错）：播放中 cpal 回调从 ring 取不到足够样本
     /// 而补零的总量。非零增长 = 渲染跟不上（音频断续/咔哒的客观指标）。
     pub(crate) underrun_samples: Arc<AtomicU64>,
+    /// 模型/音色库/音频就绪后的 UI 唤醒（跨线程调用，不在实时回调里使用）。
+    pub(crate) wake: yinhe_core::WakeNotifier,
 }
 
 /// 播放位置与 ring 重置相关的共享状态。
@@ -203,6 +205,7 @@ impl RendererSharedState {
             sf: SoundfontShared::new(),
             underrun_samples: Arc::new(AtomicU64::new(0)),
             live_clock: LiveOutputClockShared::new(sample_rate),
+            wake: yinhe_core::WakeNotifier::new(),
         }
     }
 }
@@ -326,6 +329,7 @@ impl AudioRenderer {
         // 几秒"。就绪条件只看 `loading`，见 `SoundfontShared::try_mark_audio_ready`。
         if self.state.sf.try_mark_audio_ready() {
             play_log("[play] 音频就绪（模型+音色库+采样上传+管线预热完成）");
+            self.state.wake.notify();
         }
     }
 

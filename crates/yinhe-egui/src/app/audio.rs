@@ -256,6 +256,7 @@ impl App {
         // 结果（+**发起时的设置快照**）经 mpsc 回传，UI 每帧 poll_audio_spawn
         // 收取；快照与当前设置不一致时丢弃（在飞期间用户改了设置）。
         let spawn_key = crate::app::audio_state::EngineSpawnKey::of(self.settings.audio_mut());
+        let wake = self.wake.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("audio-spawn".into())
@@ -263,12 +264,13 @@ impl App {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     #[cfg(feature = "tracy")]
                     let _spawn_span = tracy_client::span!("Audio::Spawn");
-                    yinhe_audio::spawn_cpal_audio(
+                    yinhe_audio::spawn_cpal_audio_with_wake(
                         sr,
                         layout,
                         buffer_size,
                         device_name.as_deref(),
                         interpolation,
+                        wake.clone(),
                     )
                 }));
                 let result = match result {
@@ -276,6 +278,7 @@ impl App {
                     Err(payload) => Err(format!("Audio spawn panicked: {payload:?}")),
                 };
                 let _ = tx.send(result);
+                wake.notify();
             })
             .expect("spawn audio thread");
 
