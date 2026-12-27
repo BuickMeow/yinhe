@@ -921,22 +921,37 @@ impl CpuVoice {
         }
     }
 
+    /// 采样位置解析式：`abs_sample`（绝对 sample）处的采样帧进度。
+    ///
+    /// 时间差必须保留符号。voice 可能在块内非零 `start_offset` 起音，
+    /// 此时块首或段首绝对位置早于 `anchor_abs`；释放层预创建也有同类场景。
+    /// 用 `u64` 直接相减会下溢成巨大正数，插值后产生异常大采样。
+    #[inline]
+    pub(super) fn sample_time_at_abs(&self, abs_sample: u64) -> f64 {
+        let delta = if abs_sample >= self.anchor_abs {
+            (abs_sample - self.anchor_abs) as f64
+        } else {
+            -((self.anchor_abs - abs_sample) as f64)
+        };
+        self.anchor_time + delta * f64::from(self.speed)
+    }
+
     /// 段边界换速（弯音/调音/LFO）：复刻 WGSL 的 time 校正，
     /// 保持"上一帧末 + 新速度"的位置连续。
-    pub(super) fn set_speed(&mut self, multiplier: f32, block_frame: u32, sample_start: u64) {
+    pub(super) fn set_speed(&mut self, multiplier: f32, block_frame: u32, block_start_abs: u64) {
         self.pitch_mult = multiplier;
         let new_speed = self.base_speed * multiplier * self.lfo_pitch_mult;
         if new_speed == self.speed {
             return;
         }
         let old_speed = self.speed;
+        // 必须在写入新速度前按旧速度求块首采样进度（共享解析式，保留负时间差）。
+        let time_at_block_start = self.sample_time_at_abs(block_start_abs);
         self.speed = new_speed;
-        let time_at_block_start =
-            self.anchor_time + (sample_start - self.anchor_abs) as f64 * f64::from(old_speed);
         let base = if self.started { 0 } else { self.start_offset };
         let n = block_frame.saturating_sub(base) as f64;
         self.anchor_time = time_at_block_start + (n - 1.0) * (old_speed - new_speed) as f64;
-        self.anchor_abs = sample_start;
+        self.anchor_abs = block_start_abs;
     }
 
     /// kill：淘汰时 1ms 淡出（xsynth `ReleaseType::Kill` 语义——把 release 时长

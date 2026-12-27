@@ -41,13 +41,11 @@ impl CpuVoice {
             return;
         }
         self.started = true;
-        // 锚点解析出偏离（替代块末 advance_block 的逐 voice 累加）：
-        // `time0` 每次换速后重算，所以放在循环里（见下）。
-        // 用 i64 差值：释放层在块首预创建（start_offset 落在块内），其起点之后
-        // 的段可能仍早于 anchor_abs，u64 相减会下溢。
-        let time0_at = |v: &Self| {
-            v.anchor_time + (sample_start as i64 - v.anchor_abs as i64) as f64 * f64::from(v.speed)
-        };
+        // 锚点解析出段首采样进度（替代块末 advance_block 的逐 voice 累加）：
+        // `time0` 每次换速后重算，所以放在循环里（见下）。与控制事件切段共用
+        // `sample_time_at_abs`：进入本函数的 `sample_start` 是段首绝对位置
+        // （fi_start > 0 时也成立），块首绝对位置 = sample_start - fi_start。
+        let block_start_abs = sample_start.saturating_sub(fi_start as u64);
         // 到期释放的段内帧（未释放且未被踏板保持时有效；<= 段首表示段首已到期）。
         // 释放点在包络切片边界应用——取代逐帧 O(V×frames) 的到期扫描
         //（8139 voice × 512 帧 × 1723 块 = 72 亿次比较，实测主导成本）。
@@ -115,7 +113,7 @@ impl CpuVoice {
                     // 新网格单元：只在单元起点重算一次（跨块/跨分段复用缓存）。
                     self.refresh_sfz_lfo_cell(cell);
                     self.lfo_cell = cell;
-                    self.set_speed(self.pitch_mult, (fi_start + done) as u32, sample_start);
+                    self.set_speed(self.pitch_mult, (fi_start + done) as u32, block_start_abs);
                 }
                 let next_grid = (cell + 1) * LFO_GRID;
                 let to_grid = (next_grid - self.lfo_frames) as usize;
@@ -148,7 +146,7 @@ impl CpuVoice {
                     self.update_sf2_filter(self.sample_rate);
                 }
             }
-            let time0 = time0_at(self);
+            let time0 = self.sample_time_at_abs(sample_start);
             self.render_sub(out, done, sub, fi_start, time0, constant, profile_mode);
             if lfo_on {
                 self.lfo_frames += sub as u32;

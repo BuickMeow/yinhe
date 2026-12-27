@@ -1307,6 +1307,119 @@ fn cc121_reset_keeps_sfz_cc_defaults() {
     assert_eq!(synth.channels[0].cc[7], 0, "非 SFZ 控制器按 CC121 重置");
 }
 
+/// 块内非零位置起音后立即弯音换速：采样锚点时间差必须保留负号，
+/// 不能让 `block_start_abs < anchor_abs` 触发 u64 下溢产生巨大采样。
+#[test]
+fn mid_block_note_on_pitch_bend_does_not_underflow_sample_time() {
+    let mut synth = CpuSynth::new(48_000);
+    let mut map = vec![Vec::new(); 128];
+    let sample: Vec<f32> = (0..4_800)
+        .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+        .collect();
+    map[60] = vec![crate::sf_parser::KeyInfo {
+        sample_data: Arc::from(sample),
+        interp: 1,
+        speed_mult: 1.0,
+        lovel: 0,
+        hivel: 127,
+        loop_mode: crate::sf_parser::LoopMode::LoopContinuous,
+        loop_start: 0,
+        loop_end: 4_000,
+        ..Default::default()
+    }];
+    synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded(0, 0, map)]);
+
+    synth.seek(10_000);
+    synth.send_event(SynthEvent::NoteOn {
+        track: 0,
+        sample: 10_100,
+        channel: 0,
+        key: 60,
+        velocity: 100,
+        end_sample: 20_000,
+    });
+    synth.send_event(SynthEvent::Control {
+        sample: 10_200,
+        channel: 0,
+        event: ControlEvent::PitchBend(0.5),
+    });
+    let mut bufs = buffers(1_024);
+    synth.render_range(&mut bufs, 0, 1_024);
+    let peak = bufs[0]
+        .left
+        .iter()
+        .chain(bufs[0].right.iter())
+        .fold(0.0f32, |m, &v| m.max(v.abs()));
+    assert!(
+        peak.is_finite() && peak <= 4.0,
+        "块内起音后换速不得下溢产生异常采样，peak={peak}"
+    );
+    assert!(
+        bufs[0].left[300..600].iter().any(|v| v.abs() > 1e-4),
+        "换速后应继续输出正常音频"
+    );
+}
+
+/// 不同块长渲染同一组“块内起音 + 弯音换速”事件应逐样本一致。
+#[test]
+fn mid_block_pitch_bend_output_is_block_size_independent() {
+    let render = |block: usize| -> (Vec<f32>, Vec<f32>) {
+        let mut synth = CpuSynth::new(48_000);
+        let mut map = vec![Vec::new(); 128];
+        let sample: Vec<f32> = (0..4_800).map(|i| (i as f32 * 0.013).sin() * 0.5).collect();
+        map[60] = vec![crate::sf_parser::KeyInfo {
+            sample_data: Arc::from(sample),
+            interp: 1,
+            speed_mult: 1.0,
+            lovel: 0,
+            hivel: 127,
+            loop_mode: crate::sf_parser::LoopMode::LoopContinuous,
+            loop_start: 0,
+            loop_end: 4_000,
+            ..Default::default()
+        }];
+        synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded(0, 0, map)]);
+        synth.seek(10_000);
+        synth.send_event(SynthEvent::NoteOn {
+            track: 0,
+            sample: 10_100,
+            channel: 0,
+            key: 60,
+            velocity: 100,
+            end_sample: 20_000,
+        });
+        synth.send_event(SynthEvent::Control {
+            sample: 10_200,
+            channel: 0,
+            event: ControlEvent::PitchBend(0.5),
+        });
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut done = 0usize;
+        while done < 1_024 {
+            let n = block.min(1_024 - done);
+            let mut bufs = buffers(n);
+            synth.render_range(&mut bufs, 0, n);
+            left.extend_from_slice(&bufs[0].left);
+            right.extend_from_slice(&bufs[0].right);
+            done += n;
+        }
+        (left, right)
+    };
+    let (l128, r128) = render(128);
+    let (l256, r256) = render(256);
+    let (l1024, r1024) = render(1_024);
+    for (a, b) in [(&l128, &l256), (&l128, &l1024)] {
+        let diff = a
+            .iter()
+            .zip(b.iter())
+            .fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
+        assert!(diff <= 1e-6, "不同块长输出不一致：max_diff={diff}");
+    }
+    assert_eq!(r128, r256);
+    assert_eq!(r128, r1024);
+}
+
 #[test]
 fn fading_voice_does_not_evict_survivor_in_next_short_block() {
     let mut synth = two_hat_layers(0);
