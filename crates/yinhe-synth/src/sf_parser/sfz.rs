@@ -33,50 +33,39 @@ pub(super) fn build_key_map_from_sfz_with_progress(
     let mut release: Vec<Vec<KeyInfo>> = vec![Vec::new(); 128];
     let mut extras: Vec<LayerExtra> = Vec::new();
 
-    // wav 按路径去重加载并重采样到目标采样率（同一文件被多个 region 引用）
-    let mut wav_cache: HashMap<PathBuf, (Arc<[f32]>, u32, bool)> = HashMap::new();
+    // 按首次出现顺序收集去重后的采样路径；独立采样受控并行读取/解码/重采样。
+    let mut sample_index: HashMap<PathBuf, usize> = HashMap::new();
+    let mut sample_paths: Vec<PathBuf> = Vec::new();
+    for region in &file.regions {
+        if !sample_index.contains_key(&region.sample_path) {
+            let idx = sample_paths.len();
+            sample_index.insert(region.sample_path.clone(), idx);
+            sample_paths.push(region.sample_path.clone());
+        }
+    }
+    let loaded: Vec<Result<PreparedSample, String>> = {
+        use rayon::prelude::*;
+        sample_paths
+            .par_iter()
+            .map(|path| super::load_prepared_sample(path, sample_rate))
+            .collect()
+    };
+    for (path, result) in sample_paths.iter().zip(&loaded) {
+        if let Err(err) = result {
+            eprintln!("[yinhe-synth] Warning: failed to load {path:?}: {err}");
+        }
+    }
 
     #[cfg(feature = "tracy")]
     let _build_span = tracy_client::span!("SF::BuildKeyMap");
     for (region_idx, region) in file.regions.iter().enumerate() {
         on_progress((region_idx + 1) as f32 / region_count as f32);
         // 采样加载失败只跳过该 region（损坏/缺失的 wav 不应拖垮整个音色库）
-        let (samples, src_sr, is_stereo) = match wav_cache.get(&region.sample_path) {
-            Some(entry) => entry.clone(),
-            None => {
-                let Ok((raw, src_sr, raw_stereo)) = load_wav_as_f32(&region.sample_path) else {
-                    eprintln!(
-                        "[yinhe-synth] Warning: failed to load {:?}",
-                        region.sample_path
-                    );
-                    continue;
-                };
-                let out = if src_sr == sample_rate {
-                    Ok(Arc::<[f32]>::from(raw))
-                } else if raw_stereo {
-                    // 重采样前必须分声道解交错：单声道序列插值不能直接作用于 LRLR 数据
-                    resample_interleaved(raw, src_sr, sample_rate)
-                } else {
-                    // 单声道：按单声道序列重采样
-                    resample_mono(raw, src_sr, sample_rate)
-                };
-                let out = match out {
-                    Ok(out) => out,
-                    Err(err) => {
-                        eprintln!(
-                            "[yinhe-synth] Warning: failed to resample {:?}: {err}",
-                            region.sample_path
-                        );
-                        continue;
-                    }
-                };
-                wav_cache.insert(
-                    region.sample_path.clone(),
-                    (out.clone(), src_sr, raw_stereo),
-                );
-                (out, src_sr, raw_stereo)
-            }
+        let sample_idx = sample_index[&region.sample_path];
+        let Ok((samples, src_sr, is_stereo)) = loaded[sample_idx].as_ref() else {
+            continue;
         };
+        let (samples, src_sr, is_stereo) = (samples.clone(), *src_sr, *is_stereo);
 
         // 采样率换算因子：offset/loop 索引从源采样率映射到目标采样率
         let factor = sample_rate as f32 / src_sr as f32;

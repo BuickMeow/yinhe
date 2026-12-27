@@ -826,6 +826,27 @@ fn resample_interleaved(raw: Vec<f32>, src_sr: u32, dst_sr: u32) -> Result<Arc<[
     Ok(Arc::from(out))
 }
 
+/// 单个采样准备结果：目标采样率 PCM、源采样率、是否立体声交错。
+pub(super) type PreparedSample = (Arc<[f32]>, u32, bool);
+
+/// 读取并准备单个 SFZ 采样：读取/解码 WAV，必要时按声道重采样到目标采样率。
+pub(super) fn load_prepared_sample(
+    path: &Path,
+    sample_rate: u32,
+) -> Result<PreparedSample, String> {
+    let (raw, src_sr, raw_stereo) = load_wav_as_f32(path)?;
+    let out = if src_sr == sample_rate {
+        Arc::<[f32]>::from(raw)
+    } else if raw_stereo {
+        // 重采样前必须分声道解交错：单声道序列插值不能直接作用于 LRLR 数据
+        resample_interleaved(raw, src_sr, sample_rate)?
+    } else {
+        // 单声道：按单声道序列重采样
+        resample_mono(raw, src_sr, sample_rate)?
+    };
+    Ok((out, src_sr, raw_stereo))
+}
+
 /// Load a WAV file as f32 samples.
 /// 立体声返回 LRLR 交错数据（不再平均成单声道），单声道返回原样。
 /// 返回 (samples, sample_rate, is_stereo)。
