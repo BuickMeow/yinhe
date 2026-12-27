@@ -169,6 +169,20 @@ fn horizontal_zoom_scales_around_anchor_with_origin_switch() {
 }
 
 #[test]
+fn clamp_ratio_identity_and_clamped_pan() {
+    let u = uniforms(0, 0.1, 10.0, 120.0, 12.0, 0);
+    let p = placement(&u, &u);
+    assert!(p.clamp_ratio() < 1e-4, "identity clamp={}", p.clamp_ratio());
+    let moved = uniforms(0, 0.1, 810.0, 120.0, 12.0, 0);
+    let p = placement(&u, &moved);
+    assert!(
+        p.clamp_ratio() > 0.5,
+        "大幅平移应产生明显 Clamp: {}",
+        p.clamp_ratio()
+    );
+}
+
+#[test]
 fn vertical_axes_swap_roles() {
     let old = uniforms(1, 0.1, 20.0, 30.0, 12.0, 0);
     let new = uniforms(1, 0.2, 44.0, 30.0, 18.0, 100);

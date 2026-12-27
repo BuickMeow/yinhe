@@ -11,6 +11,8 @@ pub(crate) struct ArrangeData<'a> {
     pub midi: Option<&'a dyn yinhe_types::NoteSource>,
     /// 完整模型（区域对象渲染/框选/预览读取）。
     pub model: Option<&'a yinhe_core::YinModel>,
+    /// 共享模型 Arc 快照（后台音符构建只增引用，不深拷贝 MIDI）。
+    pub model_arc: Option<&'a std::sync::Arc<yinhe_core::YinModel>>,
     pub track_visible: &'a [bool],
     pub track_locked: &'a [bool],
     pub track_colors: &'a [[f32; 4]],

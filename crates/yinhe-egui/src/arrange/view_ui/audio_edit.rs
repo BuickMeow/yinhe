@@ -702,6 +702,7 @@ mod tests {
             ArrangeData {
                 midi: None,
                 model: None,
+                model_arc: None,
                 track_visible: &self.visible,
                 track_locked: &[],
                 track_colors: &self.colors,

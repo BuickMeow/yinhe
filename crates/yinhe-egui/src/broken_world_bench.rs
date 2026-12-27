@@ -897,6 +897,8 @@ impl ArDriver {
             prep,
             requested_physical: self.viewport,
             paint_budget: budget,
+            note_request: None,
+            repaint_ctx: None,
         });
     }
 

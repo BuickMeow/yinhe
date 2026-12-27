@@ -3,6 +3,7 @@ pub(crate) mod am_lanes;
 mod edit_cmds;
 mod layout;
 pub(crate) mod note_build;
+pub(crate) mod note_worker;
 pub(crate) mod scheduler;
 mod types;
 mod view;

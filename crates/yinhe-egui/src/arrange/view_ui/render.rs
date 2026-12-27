@@ -1,11 +1,7 @@
 use eframe::egui;
 
-use yinhe_types::{ArRowLayout, ArrangementView, HiddenNotes};
-use yinhe_wgpu::{InstanceRenderer, build_ghost_notes, layer_cache_key, plan_arr_window};
-
-use crate::arrange::note_build::{
-    arr_note_layer_key, build_arr_note_instances, upload_arr_note_instances,
-};
+use yinhe_types::{ArRowLayout, ArrangementView};
+use yinhe_wgpu::{InstanceRenderer, build_ghost_notes, layer_cache_key};
 
 use super::types::GhostNote;
 
@@ -90,111 +86,30 @@ pub(crate) fn draw_grid(
 
 const EMPTY_GHOST_LAYER_KEY: u64 = 0x4E57_0000_0000_0002;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ArNoteLayerPrep {
-    pub rebuilt: bool,
-    /// 整个 upload_note_layers（窗口规划 + 构建 + GPU 写入）。
-    pub total_ms: f64,
-    /// 仅实例构建闭包墙钟耗时（含并行构建）。
-    pub build_ms: f64,
-    pub build: yinhe_wgpu::ArrNoteBuildStats,
-}
-
-/// 上传音符层与 ghost 层，并返回 AR CPU 准备耗时分解。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn upload_note_layers(
+/// 上传 ghost 预览层并返回耗时（空 ghost 时仅走缓存键跳过）。
+pub(crate) fn upload_ghost_layer(
     renderer: &mut InstanceRenderer,
     view: &ArrangementView,
-    row_layout: &ArRowLayout,
     data: &crate::arrange::ArrangeData<'_>,
-    hidden_notes: &HiddenNotes,
     ghost_notes: &mut [GhostNote],
     w: f32,
-    h: f32,
-    tv_hash: u64,
-    revision: u64,
     track_range: (usize, usize),
-) -> ArNoteLayerPrep {
-    let _ = h;
-    let _ = row_layout;
-    let total_start = std::time::Instant::now();
-    // 音符实例是 tick 空间数据：缓存键用对齐并留半屏余量的稳定预取窗口，
-    // 不再把随亚像素滚动抖动的可见 tick 边界放进键里。窗口内滚动只改
-    // uniforms，不重建整层；跨窗口才重新扫描并上传。
-    let (win_lo, win_hi) = plan_arr_window(view, w);
-    let notes_key = arr_note_layer_key(
-        view,
-        hidden_notes,
-        win_lo,
-        win_hi,
-        track_range,
-        tv_hash,
-        revision,
-    );
-    let mut build = yinhe_wgpu::ArrNoteBuildStats::default();
-    let mut build_ms = 0.0;
-    let mut rebuilt = false;
-    #[cfg(feature = "tracy")]
-    let note_upload_started = std::time::Instant::now();
-    let cache_miss = notes_key == 0
-        || renderer
-            .note_layer_cache_key(0)
-            .is_none_or(|key| key != notes_key);
-    if cache_miss {
-        // P2.1：CPU 实例构建与 GPU 上传拆分，同步路径仍按当前帧语义完成。
-        if let Some(midi) = data.midi {
-            #[cfg(feature = "tracy")]
-            let _build_span = tracy_client::span!("AR::NoteBuild");
-            let (notes, stats, ms) = build_arr_note_instances(
-                midi,
-                view,
-                win_lo,
-                win_hi,
-                track_range,
-                data.track_visible,
-                hidden_notes,
-            );
-            build = stats;
-            build_ms = ms;
-            rebuilt = upload_arr_note_instances(renderer, notes_key, notes);
-        } else {
-            rebuilt = upload_arr_note_instances(renderer, notes_key, Vec::new());
-        }
-    }
+) -> f64 {
+    let started = std::time::Instant::now();
     // ghost 非空时每帧重建（拖动预览变化快）；为空时用稳定非零键跳过空层
     // 重复上传，同时在从非空变为空的当帧仍会覆盖清零旧 ghost。
     let ghost_key = if ghost_notes.is_empty() {
-        crate::arrange::view_ui::render::EMPTY_GHOST_LAYER_KEY
+        EMPTY_GHOST_LAYER_KEY
     } else {
         0
     };
-    #[cfg(feature = "tracy")]
-    let note_upload_call_ms = note_upload_started.elapsed().as_secs_f64() * 1000.0;
-    #[cfg(feature = "tracy")]
-    let ghost_upload_started = std::time::Instant::now();
     renderer.upload_note_layer(1, ghost_key, |out| {
         build_ghost_notes(out, ghost_notes, w, view, track_range, data.track_visible);
     });
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
     #[cfg(feature = "tracy")]
-    let ghost_upload_ms = ghost_upload_started.elapsed().as_secs_f64() * 1000.0;
-    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-    #[cfg(feature = "tracy")]
-    {
-        tracy_client::plot!("AR note build wall ms", build_ms);
-        tracy_client::plot!(
-            "AR note upload ms",
-            (note_upload_call_ms - build_ms).max(0.0)
-        );
-        tracy_client::plot!("AR note rebuilt", f64::from(rebuilt));
-        tracy_client::plot!("AR ghost upload ms", ghost_upload_ms);
-        tracy_client::plot!("AR note layer total ms", total_ms);
-    }
-    ArNoteLayerPrep {
-        rebuilt,
-        total_ms,
-        build_ms,
-        build,
-    }
+    tracy_client::plot!("AR ghost upload ms", ms);
+    ms
 }
 
 /// MIDI Clip 标题栏高度（px）。绘制与命中测试共用。
@@ -762,6 +677,7 @@ mod tests {
         let data = crate::arrange::ArrangeData {
             midi: Some(&**model as &dyn NoteSource),
             model: Some(model),
+            model_arc: None,
             track_visible: &doc.edit.track_visible,
             track_locked: &doc.edit.track_locked,
             track_colors: &doc.edit.track_cache.colors,

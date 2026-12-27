@@ -919,6 +919,7 @@ fn draw_arrangement_view<'a>(
         let data = ArrangeData {
             midi: Some(model as &dyn yinhe_types::NoteSource),
             model: Some(model),
+            model_arc: Some(&doc.data.model),
             track_visible: &effective_visible,
             track_locked: &doc.edit.track_locked,
             track_colors: &doc.edit.track_cache.colors,

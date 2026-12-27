@@ -2,26 +2,54 @@
 //!
 //! 将昂贵扫描/聚合/合并与 wgpu 资源写入拆开，供同步路径与后续后台构建共用。
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use yinhe_types::{ArrangementView, HiddenFilter, HiddenNotes, NoteSource};
+use yinhe_core::YinModel;
+use yinhe_types::{ArrangementView, HiddenFilter, HiddenNotes};
 use yinhe_wgpu::{
     ArrNoteBuildStats, InstanceRenderer, NoteInstance, SUMMARY_BLOCK_TICKS,
-    build_arr_notes_culled_in_window_timed, layer_cache_key, select_summary_level,
+    build_arr_notes_culled_in_window_timed_cancellable, layer_cache_key, select_summary_level,
 };
 
-/// AR 音符层的真实构建参数缓存键：只编码实际影响实例输出的
-/// 摘要档位、合并间距、窗口边界、轨道范围与数据版本，不直接放入
-/// 原始 ppu 浮点值，避免同一输出参数下的微小倍率抖动触发整层重建。
-pub(crate) fn arr_note_layer_key(
-    view: &ArrangementView,
-    hidden_notes: &HiddenNotes,
-    win_lo: f64,
-    win_hi: f64,
-    track_range: (usize, usize),
-    tv_hash: u64,
-    revision: u64,
-) -> u64 {
+/// AR 音符层请求/结果的轻量校验元数据（不持有模型/大数组）。
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ArrNoteBuildMeta {
+    pub key: u64,
+    pub model_id: u64,
+    pub revision: u64,
+    pub tv_hash: u64,
+    pub hidden_hash: u64,
+    pub summary_block: u64,
+    pub merge_gap_ticks: u32,
+    pub win_lo: f64,
+    pub win_hi: f64,
+    pub track_range: (usize, usize),
+    pub visible_lo: f64,
+    pub visible_hi: f64,
+    pub visible_tracks: (usize, usize),
+}
+
+/// 提交到后台线程的 AR 音符构建输入（只共享 Arc 模型与小组参数，不深拷贝 MIDI）。
+pub(crate) struct ArrNoteBuildInputs {
+    pub meta: ArrNoteBuildMeta,
+    pub model: Arc<YinModel>,
+    pub view: ArrangementView,
+    pub track_visible: Vec<bool>,
+    pub hidden_notes: HiddenNotes,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// 后台构建完成的纯 CPU 实例结果，等待 UI 线程校验并上传。
+pub(crate) struct ArrNoteBuildOutput {
+    pub meta: ArrNoteBuildMeta,
+    pub notes: Vec<NoteInstance>,
+    pub stats: ArrNoteBuildStats,
+    pub build_ms: f64,
+}
+
+fn arr_note_build_params(view: &ArrangementView, hidden_notes: &HiddenNotes) -> (u64, u32) {
     let ppu = view.base.pixels_per_tick as f32;
     let summary_block = if hidden_notes.is_empty_hidden() {
         select_summary_level(ppu)
@@ -30,7 +58,26 @@ pub(crate) fn arr_note_layer_key(
     } else {
         0
     };
-    let merge_gap_ticks = u64::from((1.0 / ppu).ceil() as u32);
+    let merge_gap_ticks = (1.0 / ppu).ceil() as u32;
+    (summary_block, merge_gap_ticks)
+}
+
+/// AR 音符层的真实构建参数缓存键：只编码实际影响实例输出的
+/// 摘要档位、合并间距、窗口边界、轨道范围与数据版本，不直接放入
+/// 原始 ppu 浮点值，避免同一输出参数下的微小倍率抖动触发整层重建。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn arr_note_layer_key(
+    view: &ArrangementView,
+    hidden_notes: &HiddenNotes,
+    win_lo: f64,
+    win_hi: f64,
+    track_range: (usize, usize),
+    tv_hash: u64,
+    revision: u64,
+    model_id: u64,
+) -> u64 {
+    let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes);
+    let merge_gap_ticks = u64::from(merge_gap_ticks);
     layer_cache_key(&[
         win_lo.to_bits(),
         win_hi.to_bits(),
@@ -40,35 +87,89 @@ pub(crate) fn arr_note_layer_key(
         track_range.1 as u64,
         tv_hash,
         revision,
+        model_id,
         hidden_notes.hidden_count(),
+        hidden_notes.hidden_hash(),
     ])
 }
 
-/// 纯 CPU 构建 AR 音符实例（不触碰 GPU 资源）。
+/// 为当前 AR 视图生成一个后台音符构建请求（只做 O(track 数) 浅拷贝）。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_arr_note_instances(
-    midi: &dyn NoteSource,
+pub(crate) fn plan_arr_note_build_request(
+    model: Arc<YinModel>,
     view: &ArrangementView,
-    win_lo: f64,
-    win_hi: f64,
+    w: f32,
     track_range: (usize, usize),
+    visible_tracks: (usize, usize),
     track_visible: &[bool],
     hidden_notes: &HiddenNotes,
-) -> (Vec<NoteInstance>, ArrNoteBuildStats, f64) {
-    let mut notes = Vec::new();
-    let started = Instant::now();
-    let stats = build_arr_notes_culled_in_window_timed(
-        &mut notes,
-        midi,
+    tv_hash: u64,
+    revision: u64,
+) -> ArrNoteBuildInputs {
+    let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(view, w);
+    let (visible_lo, visible_hi) = view.visible_tick_range(w);
+    let model_id = Arc::as_ptr(&model) as usize as u64;
+    let hidden_hash = hidden_notes.hidden_hash();
+    let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes);
+    let key = arr_note_layer_key(
         view,
+        hidden_notes,
         win_lo,
         win_hi,
         track_range,
-        track_visible,
-        hidden_notes,
+        tv_hash,
+        revision,
+        model_id,
     );
-    let build_ms = started.elapsed().as_secs_f64() * 1000.0;
-    (notes, stats, build_ms)
+    ArrNoteBuildInputs {
+        meta: ArrNoteBuildMeta {
+            key,
+            model_id,
+            revision,
+            tv_hash,
+            hidden_hash,
+            summary_block,
+            merge_gap_ticks,
+            win_lo,
+            win_hi,
+            track_range,
+            visible_lo,
+            visible_hi,
+            visible_tracks,
+        },
+        model,
+        view: view.clone(),
+        track_visible: track_visible.to_vec(),
+        hidden_notes: hidden_notes.clone(),
+        cancel: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+impl ArrNoteBuildInputs {
+    /// 消费请求并在当前线程执行纯 CPU 构建；模型/输入引用在返回前释放。
+    pub(crate) fn build(self) -> ArrNoteBuildOutput {
+        let meta = self.meta;
+        let mut notes = Vec::new();
+        let started = Instant::now();
+        let stats = build_arr_notes_culled_in_window_timed_cancellable(
+            &mut notes,
+            &*self.model,
+            &self.view,
+            meta.win_lo,
+            meta.win_hi,
+            meta.track_range,
+            &self.track_visible,
+            &self.hidden_notes,
+            &self.cancel,
+        );
+        let build_ms = started.elapsed().as_secs_f64() * 1000.0;
+        ArrNoteBuildOutput {
+            meta,
+            notes,
+            stats,
+            build_ms,
+        }
+    }
 }
 
 /// 将纯 CPU 构建结果写入 AR 音符层；返回是否实际重建了图层。
@@ -88,9 +189,15 @@ mod tests {
     fn arr_note_layer_key_uses_builder_params_not_raw_ppu_bits() {
         let view = ArrangementView::default();
         let hidden = HiddenNotes::default();
-        let key =
-            |v: &ArrangementView| arr_note_layer_key(v, &hidden, 0.0, 100_000.0, (2, 30), 17, 9);
+        let key = |v: &ArrangementView| {
+            arr_note_layer_key(v, &hidden, 0.0, 100_000.0, (2, 30), 17, 9, 77)
+        };
         let base_key = key(&view);
+        assert_ne!(
+            arr_note_layer_key(&view, &hidden, 0.0, 100_000.0, (2, 30), 17, 9, 78),
+            base_key,
+            "不同模型身份不得复用音符层"
+        );
         let mut jitter = view.clone();
         jitter.base.pixels_per_tick *= 1.000_001;
         assert_eq!(key(&jitter), base_key);
@@ -107,7 +214,16 @@ mod tests {
         let mut hidden_notes = HiddenNotes::default();
         hidden_notes.insert(1, 60);
         assert_ne!(
-            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 9),
+            arr_note_layer_key(
+                &no_hidden,
+                &hidden_notes,
+                0.0,
+                100_000.0,
+                (2, 30),
+                17,
+                9,
+                77
+            ),
             base_key
         );
         let mut no_hidden = no_hidden;
@@ -122,9 +238,19 @@ mod tests {
                 100_000.0,
                 (2, 30),
                 17,
-                9
+                9,
+                77
             ),
-            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 9)
+            arr_note_layer_key(
+                &no_hidden,
+                &hidden_notes,
+                0.0,
+                100_000.0,
+                (2, 30),
+                17,
+                9,
+                77
+            )
         );
     }
 }

@@ -323,6 +323,47 @@ impl TexturePlacement {
         out
     }
 
+    /// 当前有效音乐内容区中，映射到旧纹理有效区之外（将被 Clamp）的面积占比。
+    pub(crate) fn clamp_ratio(&self) -> f32 {
+        if self.size_x <= 0.0
+            || self.size_y <= 0.0
+            || self.old_w <= 0.0
+            || self.old_h <= 0.0
+            || self.view_w <= 0.0
+            || self.view_h <= 0.0
+            || !self.min_x.is_finite()
+            || !self.min_y.is_finite()
+            || !self.size_x.is_finite()
+            || !self.size_y.is_finite()
+        {
+            return 1.0;
+        }
+        let old = self.old_insets;
+        let new = self.new_insets;
+        let old_x0 = f64::from(old.left);
+        let old_x1 = f64::from(old.view_w - old.right);
+        let old_y0 = f64::from(old.top);
+        let old_y1 = f64::from(old.view_h - old.bottom);
+        let new_x0 = f64::from(new.left);
+        let new_x1 = f64::from(new.view_w - new.right);
+        let new_y0 = f64::from(new.top);
+        let new_y1 = f64::from(new.view_h - new.bottom);
+        let new_area = (new_x1 - new_x0).max(0.0) * (new_y1 - new_y0).max(0.0);
+        if old_x1 <= old_x0 || old_y1 <= old_y0 || new_area <= 0.0 {
+            return 1.0;
+        }
+        let map_x =
+            |x: f64| f64::from(self.min_x) + x / f64::from(self.old_w) * f64::from(self.size_x);
+        let map_y =
+            |y: f64| f64::from(self.min_y) + y / f64::from(self.old_h) * f64::from(self.size_y);
+        let ox0 = map_x(old_x0).max(new_x0);
+        let ox1 = map_x(old_x1).min(new_x1);
+        let oy0 = map_y(old_y0).max(new_y0);
+        let oy1 = map_y(old_y1).min(new_y1);
+        let covered = (ox1 - ox0).max(0.0) * (oy1 - oy0).max(0.0);
+        (1.0 - covered / new_area).clamp(0.0, 1.0) as f32
+    }
+
     /// 旧纹理的有效音乐内容区与当前视口有效内容区是否仍有重叠。
     /// 无重叠意味着旧画面已完全失去有效覆盖，继续复用只会整片 Clamp，
     /// 必须立即推进新画面；有重叠时允许移动期间临时重投影旧画面。

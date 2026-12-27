@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -440,6 +440,34 @@ pub fn build_notes_culled_in_window_timed(
         track_range,
         track_visible,
         hidden_notes,
+        None,
+    )
+}
+
+/// 可协作取消的 AR 窗口实例构建：每个 key 启动前检查取消标志，
+/// 丢弃尚未开始的 key 工作，尽快为最新请求让路。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn build_notes_culled_in_window_timed_cancellable(
+    out: &mut Vec<NoteInstance>,
+    midi: &dyn NoteSource,
+    view: &ArrangementView,
+    tick_start_f: f64,
+    tick_end_f: f64,
+    track_range: (usize, usize),
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    cancel: &AtomicBool,
+) -> ArrNoteBuildStats {
+    build_notes_culled_range(
+        out,
+        midi,
+        view,
+        tick_start_f,
+        tick_end_f,
+        track_range,
+        track_visible,
+        hidden_notes,
+        Some(cancel),
     )
 }
 
@@ -470,6 +498,7 @@ pub fn build_notes_culled(
         track_range,
         track_visible,
         hidden_notes,
+        None,
     );
 }
 
@@ -483,6 +512,7 @@ fn build_notes_culled_range(
     track_range: (usize, usize),
     track_visible: &[bool],
     hidden_notes: &dyn yinhe_types::HiddenFilter,
+    cancel: Option<&AtomicBool>,
 ) -> ArrNoteBuildStats {
     let ppu = view.base.pixels_per_tick as f32;
     let tick_start = tick_start_f.max(0.0) as u32;
@@ -512,6 +542,9 @@ fn build_notes_culled_range(
     let key_instances: Vec<Vec<NoteInstance>> = (0u8..=yinhe_types::MAX_KEY)
         .into_par_iter()
         .filter_map(|key| {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return None;
+            }
             stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
                 let mut local = Vec::new();
                 let mut merges = TrackMerges::new(

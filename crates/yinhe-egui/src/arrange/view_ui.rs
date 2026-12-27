@@ -228,6 +228,7 @@ pub fn show(
     let scroll_y = view.base.scroll_y;
     let (first_row, last_row) = row_layout.visible_row_range(scroll_y as f32, h as f32, lh);
     let track_range = row_layout.prefetch_track_range(scroll_y as f32, h as f32, lh);
+    let visible_track_range = row_layout.visible_track_range(scroll_y as f32, h as f32, lh);
     let track_offsets = row_layout.track_offsets(lh);
     renderer.upload_track_offsets(&track_offsets);
     // 轨道 AR 每行均为全行高：上传全 lane_height，shader 行为与 row_heights 引入前一致。
@@ -236,23 +237,55 @@ pub fn show(
         acc.wrapping_mul(0x9e3779b97f4a7c15)
             .wrapping_add(o.to_bits() as u64)
     });
-    let note_prep = {
+    #[cfg(feature = "tracy")]
+    let _sig_data_span = tracy_client::span!("AR::Signatures");
+    let model_id = data
+        .model
+        .map(|m| m as *const yinhe_core::YinModel as usize as u64)
+        .unwrap_or(0);
+    let hidden_hash = yinhe_types::HiddenFilter::hidden_hash(&hidden_notes);
+    let mut data_sig = crate::piano_view::progressive::ContentSignature::new();
+    data_sig.u64(model_id);
+    data_sig.u64(cfg.revision);
+    data_sig.u64(tv_hash);
+    data_sig.u64(offsets_hash);
+    data_sig.u64(row_layout.total_rows() as u64);
+    data_sig.u64(hidden_hash);
+    data_sig.u64(yinhe_wgpu::hash_bools(data.track_visible));
+    data_sig.u32(uniforms.mode);
+    data_sig.u32(uniforms.key_count);
+    data_sig.u32(uniforms.row_count);
+    data_sig.u32(uniforms.layout_hash);
+    data_sig.f32(uniforms.lane_height);
+    let data_sig = data_sig.finish();
+
+    let note_sync_started = std::time::Instant::now();
+    {
         #[cfg(feature = "tracy")]
         let _span = tracy_client::span!("AR::NotePrep");
-        render::upload_note_layers(
+        render::upload_ghost_layer(
             renderer,
             view,
-            row_layout,
             &data,
-            &hidden_notes,
             &mut ghost_notes,
             w as f32,
-            h as f32,
+            track_range,
+        );
+    }
+    let note_request = data.model_arc.map(|model_arc| {
+        crate::arrange::note_build::plan_arr_note_build_request(
+            std::sync::Arc::clone(model_arc),
+            view,
+            w as f32,
+            track_range,
+            visible_track_range,
+            data.track_visible,
+            &hidden_notes,
             tv_hash,
             cfg.revision,
-            track_range,
         )
-    };
+    });
+    let note_sync_ms = note_sync_started.elapsed().as_secs_f64() * 1000.0;
     let am_rows = super::am_lanes::visible_am_rows(
         row_layout,
         first_row,
@@ -348,27 +381,6 @@ pub fn show(
     );
     // AR 单纹理调度：保持一致时零 GPU 工作；移动/缩放先重投影旧画面，
     // 忙时复用，能整帧完成或停稳/旧画面将失去覆盖时再提交整帧。
-    #[cfg(feature = "tracy")]
-    let _sig_span = tracy_client::span!("AR::Signatures");
-    let model_id = data
-        .model
-        .map(|m| m as *const yinhe_core::YinModel as usize as u64)
-        .unwrap_or(0);
-    let hidden_hash = yinhe_types::HiddenFilter::hidden_hash(&hidden_notes);
-    let mut data_sig = crate::piano_view::progressive::ContentSignature::new();
-    data_sig.u64(model_id);
-    data_sig.u64(cfg.revision);
-    data_sig.u64(tv_hash);
-    data_sig.u64(offsets_hash);
-    data_sig.u64(row_layout.total_rows() as u64);
-    data_sig.u64(hidden_hash);
-    data_sig.u64(yinhe_wgpu::hash_bools(data.track_visible));
-    data_sig.u32(uniforms.mode);
-    data_sig.u32(uniforms.key_count);
-    data_sig.u32(uniforms.row_count);
-    data_sig.u32(uniforms.layout_hash);
-    data_sig.f32(uniforms.lane_height);
-    let data_sig = data_sig.finish();
     let mut csig = crate::piano_view::progressive::ContentSignature::new();
     csig.u64(data_sig);
     csig.uniforms_content(&uniforms);
@@ -403,32 +415,17 @@ pub fn show(
     let content_sig = csig.finish();
     #[cfg(feature = "tracy")]
     {
-        tracy_client::plot!("AR note prep ms", note_prep.total_ms);
+        tracy_client::plot!("AR note sync ms", note_sync_ms);
         tracy_client::plot!("AR folded ms", folded_ms);
         tracy_client::plot!("AR automation ms", automation_ms);
-        tracy_client::plot!(
-            "AR prep sum ms",
-            note_prep.total_ms + folded_ms + automation_ms
-        );
-        tracy_client::plot!("AR note candidates", note_prep.build.raw_candidates as f64);
-        tracy_client::plot!("AR note emitted", note_prep.build.emitted as f64);
-        tracy_client::plot!(
-            "AR summary segments",
-            note_prep.build.summary_segments as f64
-        );
+        tracy_client::plot!("AR prep sum ms", note_sync_ms + folded_ms + automation_ms);
     }
     let transient = !ghost_notes.is_empty() || !hidden_notes.is_empty() || had_am_ghost;
     let prep = super::scheduler::ArrPrepSample {
-        note_rebuilt: note_prep.rebuilt,
-        note_total_ms: note_prep.total_ms,
-        note_build_ms: note_prep.build_ms,
-        note_summary_ms: note_prep.build.summary_ms,
-        note_raw_ms: note_prep.build.raw_ms,
-        note_summary_segments: note_prep.build.summary_segments,
-        note_candidates: note_prep.build.raw_candidates,
-        note_emitted: note_prep.build.emitted,
+        note_total_ms: note_sync_ms,
         folded_ms,
         automation_ms,
+        ..super::scheduler::ArrPrepSample::default()
     };
     #[cfg(feature = "tracy")]
     let _sched_span = tracy_client::span!("AR::SchedulerCall");
@@ -442,6 +439,8 @@ pub fn show(
         prep,
         requested_physical: (pw, ph),
         paint_budget,
+        note_request,
+        repaint_ctx: Some(ui.ctx().clone()),
     });
     match out.paint {
         crate::piano_view::progressive::PaintPlan::Preview(placement) => {
@@ -776,6 +775,7 @@ mod tests {
                     let data = super::super::ArrangeData {
                         midi: None,
                         model: None,
+                        model_arc: None,
                         track_visible: &track_visible,
                         track_locked: &[],
                         track_colors: &track_colors,

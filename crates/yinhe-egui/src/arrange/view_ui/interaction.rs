@@ -932,6 +932,7 @@ mod tests {
             let data = crate::arrange::ArrangeData {
                 midi: Some(model as &dyn yinhe_types::NoteSource),
                 model: Some(model),
+                model_arc: None,
                 track_visible: &fixture.visible,
                 track_locked: &fixture.locked,
                 track_colors: &fixture.colors,
