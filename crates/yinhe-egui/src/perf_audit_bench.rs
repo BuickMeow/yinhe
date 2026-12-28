@@ -20,12 +20,13 @@ use std::time::Instant;
 use yinhe_core::Selection;
 use yinhe_core::YinModel;
 use yinhe_types::{HiddenFilter, HiddenNoteEntry, HiddenNotes, KEY_COUNT, NoteSource};
-use yinhe_wgpu::{InstanceRenderer, Uniforms};
+use yinhe_wgpu::{InstanceRenderer, ProgressiveLayer, Uniforms};
 
 use crate::broken_world_bench::{
     PR_KW, gpu_device, load_scene, make_pr_uniforms, track_colors, wait_gpu,
 };
 use crate::paint_budget::SharedFrameBudget;
+use crate::piano_view::gpu_upload::plan::UploadAction;
 use crate::piano_view::gpu_upload::{GpuUploadState, UploadOutcome, UploadSyncState, upload};
 use crate::piano_view::progressive::{
     ContentSignature, ContentVersion, FrameRequest, PaintPlan, ProgressiveState,
@@ -86,6 +87,7 @@ struct BenchDriver {
     sync: UploadSyncState,
     tv: Vec<bool>,
     hidden: HiddenNotes,
+    lod_enabled: bool,
     tv_hash: u64,
     hidden_hash: u64,
     exclude_key: (u64, u64),
@@ -97,7 +99,9 @@ struct BenchDriver {
 #[allow(dead_code)]
 struct FrameSample {
     upload: UploadOutcome,
+    sig_ms: f64,
     upload_ms: f64,
+    prep_ms: f64,
     frame_ms: f64,
     paint_clamp_ratio: f32,
     paint_preview: bool,
@@ -117,12 +121,22 @@ impl BenchDriver {
         model: Arc<YinModel>,
         single_track: Option<u16>,
     ) -> Self {
+        Self::new_with_lod(wgpu_state, viewport, model, single_track, false)
+    }
+
+    fn new_with_lod(
+        wgpu_state: &Arc<eframe::egui_wgpu::RenderState>,
+        viewport: (u32, u32),
+        model: Arc<YinModel>,
+        single_track: Option<u16>,
+        lod_enabled: bool,
+    ) -> Self {
         let mut renderer = InstanceRenderer::new(
             wgpu_state.device.clone(),
             wgpu_state.queue.clone(),
             wgpu_state.target_format,
         );
-        renderer.set_lod_enabled(false);
+        renderer.set_lod_enabled(lod_enabled);
         renderer.upload_track_colors(&track_colors(&model));
         renderer.upload_track_selected(&HashSet::new());
         renderer.ensure_layers(1);
@@ -149,6 +163,7 @@ impl BenchDriver {
             sync: UploadSyncState::default(),
             tv,
             hidden,
+            lod_enabled,
             tv_hash,
             hidden_hash,
             exclude_key: (u64::MAX, u64::MAX),
@@ -185,7 +200,7 @@ impl BenchDriver {
         data.u64(note_sig);
         data.u64(self.tv_hash);
         data.u64(self.hidden_hash);
-        data.bool(false);
+        data.bool(self.lod_enabled);
         let data_sig = data.finish();
         let mut style = ContentSignature::new();
         style.u64(self.doc.edit.selected.state_hash());
@@ -198,7 +213,9 @@ impl BenchDriver {
 
     fn frame(&mut self, uniforms: &Uniforms, diagnostics: bool) -> FrameSample {
         self.budget.begin_frame();
+        let sig_started = Instant::now();
         let (data_sig, style_sig) = self.signatures();
+        let sig_ms = sig_started.elapsed().as_secs_f64() * 1000.0;
         let version = ContentVersion::new(data_sig, style_sig);
         let upload_started = Instant::now();
         let before = self.renderer.gpu_upload_stats();
@@ -207,7 +224,7 @@ impl BenchDriver {
             midi: Some(self.doc.data.model.as_ref()),
             revision: self.doc.data.revision,
             note_revisions: &self.doc.data.model.note_revisions,
-            lod_enabled: false,
+            lod_enabled: self.lod_enabled,
             track_visible: &self.tv,
             track_selected: &HashSet::new(),
             hidden_notes: &self.hidden,
@@ -223,6 +240,7 @@ impl BenchDriver {
         let copy_bytes = after.copy_bytes - before.copy_bytes;
         let note_calls = after.note_calls - before.note_calls;
         let copy_calls = after.copy_calls - before.copy_calls;
+        let prep_started = Instant::now();
         self.renderer.upload_uniforms(*uniforms);
         self.renderer
             .upload_selection(&yinhe_wgpu::build_selection_uniform(
@@ -230,6 +248,7 @@ impl BenchDriver {
             ));
         self.renderer
             .upload_selection_exclude_hashed(&self.exclude_table, self.exclude_hash);
+        let prep_ms = prep_started.elapsed().as_secs_f64() * 1000.0;
         let frame_started = Instant::now();
         let out = self.state.frame(FrameRequest {
             render_ctx: &mut self.ctx,
@@ -243,7 +262,7 @@ impl BenchDriver {
                 None
             },
             requested_physical: self.viewport,
-            lod_enabled: false,
+            lod_enabled: self.lod_enabled,
             selected_has_notes: false,
         });
         let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
@@ -261,7 +280,9 @@ impl BenchDriver {
             .current_display_exact(version, uniforms, self.viewport);
         FrameSample {
             upload: outcome,
+            sig_ms,
             upload_ms,
+            prep_ms,
             frame_ms,
             paint_clamp_ratio,
             paint_preview,
@@ -641,10 +662,52 @@ fn single_track_ab_bench() {
     let _ = queue;
 }
 
+#[derive(Default)]
+struct UploadCounts {
+    skip: usize,
+    mark_only: usize,
+    full: usize,
+    dirty_keys: usize,
+    incremental: usize,
+    partial_eligible: usize,
+    incremental_fallback: usize,
+    note_bytes: u64,
+    copy_bytes: u64,
+    note_calls: u32,
+    copy_calls: u32,
+}
+
+impl UploadCounts {
+    fn record(&mut self, sample: &FrameSample) {
+        match sample.upload.action {
+            UploadAction::Skip => self.skip += 1,
+            UploadAction::MarkOnly => self.mark_only += 1,
+            UploadAction::Full => self.full += 1,
+            UploadAction::DirtyKeys(_) => self.dirty_keys += 1,
+            UploadAction::Incremental => self.incremental += 1,
+        }
+        if sample.upload.partial_eligible {
+            self.partial_eligible += 1;
+        }
+        if sample.upload.incremental_fallback {
+            self.incremental_fallback += 1;
+        }
+        self.note_bytes += sample.note_bytes;
+        self.copy_bytes += sample.copy_bytes;
+        self.note_calls += sample.note_calls;
+        self.copy_calls += sample.copy_calls;
+    }
+}
+
 struct ScrollMetrics {
     frames: usize,
     cpu_med_ms: f64,
+    cpu_p95_ms: f64,
     cpu_max_ms: f64,
+    sig_med_ms: f64,
+    upload_med_ms: f64,
+    prep_med_ms: f64,
+    state_med_ms: f64,
     first_exact_frame: Option<usize>,
     first_exact_ms: Option<f64>,
     converged_exact: bool,
@@ -658,6 +721,13 @@ struct ScrollMetrics {
     max_clamp: f32,
     max_preview_age_ms: f32,
     gpu_ms_sum: f64,
+    uploads: UploadCounts,
+    max_work_chunks: u64,
+    max_work_ranges: usize,
+    max_draw_entries: u32,
+    workspace_peak_mb: f64,
+    workspace_resident_mb: f64,
+    workspace_allocations: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -674,14 +744,28 @@ fn summarize_metrics(
     partial_before: (u64, u64, u64, u64),
     partial_after: (u64, u64, u64, u64),
     max_clamp: f32,
+    uploads: UploadCounts,
+    max_work_chunks: u64,
+    max_work_ranges: usize,
+    max_draw_entries: u32,
+    workspace_peak_mb: f64,
+    workspace_resident_mb: f64,
+    workspace_allocations: u32,
+    sig_med_ms: f64,
+    upload_med_ms: f64,
+    prep_med_ms: f64,
+    state_med_ms: f64,
 ) -> ScrollMetrics {
     let mut sorted = frames.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let med = sorted[sorted.len() / 2];
+    let p95_idx = ((sorted.len().saturating_sub(1)) as f64 * 0.95).round() as usize;
+    let p95 = sorted.get(p95_idx).copied().unwrap_or(0.0);
     let max = sorted.last().copied().unwrap_or(0.0);
     ScrollMetrics {
         frames: frames.len(),
         cpu_med_ms: med,
+        cpu_p95_ms: p95,
         cpu_max_ms: max,
         first_exact_frame: first_exact.map(|x| x.0),
         first_exact_ms: first_exact.map(|x| x.1),
@@ -700,16 +784,32 @@ fn summarize_metrics(
         max_clamp,
         max_preview_age_ms: perf_after.preview_age_ms_max.max(0.0) as f32,
         gpu_ms_sum: perf_after.gpu_total_ms_sum - perf_before.gpu_total_ms_sum,
+        uploads,
+        max_work_chunks,
+        max_work_ranges,
+        max_draw_entries,
+        workspace_peak_mb,
+        workspace_resident_mb,
+        workspace_allocations,
+        sig_med_ms,
+        upload_med_ms,
+        prep_med_ms,
+        state_med_ms,
     }
 }
 
 impl ScrollMetrics {
     fn print(&self, case: &str, phase: &str) {
         eprintln!(
-            "[ab][interaction] case={case} phase={phase} frames={} cpu_med_ms={:.3} cpu_max_ms={:.3} first_exact_frame={:?} first_exact_ms={:?} converged={} command_ms={:.2} input_ms={:.1} settle_ms={:.1} converge_ms={:.1} full_redraws={} tex_updates={} partial_refreshes={} max_clamp={:.3} max_preview_age_ms={:.1} gpu_ms_sum={:.2}",
+            "[ab][interaction] case={case} phase={phase} frames={} cpu_med_ms={:.3} cpu_p95_ms={:.3} cpu_max_ms={:.3} sig_med_ms={:.4} upload_med_ms={:.4} prep_med_ms={:.4} state_med_ms={:.4} first_exact_frame={:?} first_exact_ms={:?} converged={} command_ms={:.2} input_ms={:.1} settle_ms={:.1} converge_ms={:.1} full_redraws={} tex_updates={} partial_refreshes={} max_clamp={:.3} max_preview_age_ms={:.1} gpu_ms_sum={:.2} uploads=skip:{},mark:{},full:{},dirty:{},incr:{},partial:{},fallback:{} bytes={}/{} calls={}/{} max_work_chunks={} max_work_ranges={} max_draw_entries={} ws_peak_mb={:.2} ws_resident_mb={:.2} ws_alloc={}",
             self.frames,
             self.cpu_med_ms,
+            self.cpu_p95_ms,
             self.cpu_max_ms,
+            self.sig_med_ms,
+            self.upload_med_ms,
+            self.prep_med_ms,
+            self.state_med_ms,
             self.first_exact_frame,
             self.first_exact_ms.map(|v| (v * 100.0).round() / 100.0),
             self.converged_exact,
@@ -723,6 +823,23 @@ impl ScrollMetrics {
             self.max_clamp,
             self.max_preview_age_ms,
             self.gpu_ms_sum,
+            self.uploads.skip,
+            self.uploads.mark_only,
+            self.uploads.full,
+            self.uploads.dirty_keys,
+            self.uploads.incremental,
+            self.uploads.partial_eligible,
+            self.uploads.incremental_fallback,
+            self.uploads.note_bytes,
+            self.uploads.copy_bytes,
+            self.uploads.note_calls,
+            self.uploads.copy_calls,
+            self.max_work_chunks,
+            self.max_work_ranges,
+            self.max_draw_entries,
+            self.workspace_peak_mb,
+            self.workspace_resident_mb,
+            self.workspace_allocations,
         );
     }
 }
@@ -749,10 +866,19 @@ fn run_scroll_trajectory_timed(
     driver.state.reset_perf_window();
     let perf_before = driver.state.perf_snapshot();
     let partial_before = driver.state.partial_refresh_stats();
+    let workspace_before = driver.renderer.cull_workspace_stats();
     let start = Instant::now();
     let mut cpu_frames = Vec::new();
+    let mut sig_frames = Vec::new();
+    let mut upload_frames = Vec::new();
+    let mut prep_frames = Vec::new();
+    let mut state_frames = Vec::new();
     let mut first_exact = None;
     let mut max_clamp = 0.0f32;
+    let mut uploads = UploadCounts::default();
+    let mut max_work_chunks = 0u64;
+    let mut max_work_ranges = 0usize;
+    let mut max_draw_entries = 0u32;
     for i in 0..frames {
         let offset = offsets_px[i % offsets_px.len()];
         let zoom_factor = if zoom {
@@ -773,7 +899,18 @@ fn run_scroll_trajectory_timed(
         let sample = driver.frame(&last_u, true);
         let elapsed_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
         cpu_frames.push(elapsed_ms);
+        sig_frames.push(sample.sig_ms);
+        upload_frames.push(sample.upload_ms);
+        prep_frames.push(sample.prep_ms);
+        state_frames.push(sample.frame_ms);
         max_clamp = max_clamp.max(sample.paint_clamp_ratio);
+        uploads.record(&sample);
+        let work = driver
+            .renderer
+            .progressive_visible_work(ProgressiveLayer::Raw, &last_u);
+        max_work_chunks = max_work_chunks.max(work.total_chunks);
+        max_work_ranges = max_work_ranges.max(work.ranges.len());
+        max_draw_entries = max_draw_entries.max(driver.renderer.last_draw_entries());
         if pace_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(pace_ms));
         }
@@ -803,6 +940,7 @@ fn run_scroll_trajectory_timed(
     let converge_ms = command_started.elapsed().as_secs_f64() * 1000.0;
     let perf_after = driver.state.perf_snapshot();
     let partial_after = driver.state.partial_refresh_stats();
+    let workspace_after = driver.renderer.cull_workspace_stats();
     summarize_metrics(
         &cpu_frames,
         first_exact,
@@ -816,6 +954,19 @@ fn run_scroll_trajectory_timed(
         partial_before,
         partial_after,
         max_clamp,
+        uploads,
+        max_work_chunks,
+        max_work_ranges,
+        max_draw_entries,
+        workspace_after.peak_bytes as f64 / 1_048_576.0,
+        workspace_after.resident_bytes as f64 / 1_048_576.0,
+        workspace_after
+            .allocations
+            .saturating_sub(workspace_before.allocations),
+        percentile_ms(sig_frames, 0.5),
+        percentile_ms(upload_frames, 0.5),
+        percentile_ms(prep_frames, 0.5),
+        percentile_ms(state_frames, 0.5),
     )
 }
 
@@ -1337,6 +1488,312 @@ fn interaction_ab_bench() {
         max_of(&converge_ms),
     );
     log_memory("interaction_end");
+}
+
+/// 单轨下 A 原始 / B 移动 64 音后立即 Undo / C 移动与 Undo 均收敛后，
+/// 执行完全相同的连续缩放平移轨迹；同时重复第二阶段确认是否持续变慢。
+/// 只复用现有 BenchDriver 与轨迹工具，不新建测试框架。
+#[test]
+#[ignore = "需要本地 Broken World 44M MIDI 与真实 GPU（release 运行，可能较长）"]
+fn undo_single_track_pair_bench() {
+    let scene = load_scene();
+    let Some(wgpu_state) = gpu_device() else {
+        eprintln!("[ab][undo_pair] no wgpu adapter; skipped");
+        return;
+    };
+    let device = wgpu_state.device.clone();
+    let vp = (scene.pr_w as u32, scene.pr_h as u32);
+    let ppu = scene.ppu;
+    let main_w = f64::from(scene.pr_w) - f64::from(PR_KW);
+    let base_scroll = (scene.center_tick * ppu - main_w * 0.5).max(0.0);
+    let tick_lo = (base_scroll / ppu).floor().max(0.0) as u32;
+    let tick_hi = ((base_scroll + main_w) / ppu).ceil().max(0.0) as u32;
+    let Some((_, anchor_note)) = find_visible_note(&scene.model, tick_lo, tick_hi, None) else {
+        eprintln!("[ab][undo_pair] no visible note");
+        return;
+    };
+    let target_track = anchor_note.track;
+    let notes = select_track_notes_for_move(&scene.model, target_track, tick_lo, tick_hi, 64);
+    assert!(!notes.is_empty(), "单轨可见区应有可移动音符");
+    let move_key = notes[0].0;
+    let lod_enabled = std::env::var("YIN_PAIR_LOD").is_ok();
+    let mut driver = BenchDriver::new_with_lod(
+        &wgpu_state,
+        vp,
+        Arc::clone(&scene.model),
+        Some(target_track),
+        lod_enabled,
+    );
+    let base_u = make_pr_uniforms(
+        driver.doc.data.model.as_ref(),
+        base_scroll,
+        ppu,
+        scene.pr_w,
+        scene.pr_h,
+    );
+    let first = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (_, _, load_ok) = driver.settle_exact(&base_u, 600, true);
+    assert!(load_ok, "单轨初始画面应精确显示");
+    eprintln!(
+        "[ab][undo_pair] load action={:?} upload_ms={:.2} bytes={} copy={} target_track={target_track} move_notes={} move_key={move_key}",
+        first.upload.action,
+        first.upload_ms,
+        first.note_bytes + first.copy_bytes,
+        first.copy_bytes,
+        notes.len(),
+    );
+    assert!(
+        notes.len() >= 32,
+        "单轨可见区应能找到成组移动音符，实际 {}",
+        notes.len()
+    );
+
+    driver.doc.edit.selected = selection_for_notes(&notes, true);
+    driver.doc.edit.allow_overlapping_notes = true;
+    let _ = driver.settle_exact(&base_u, 600, true);
+    let traj_frames = env_usize("YIN_AB_FRAMES", 24).max(16);
+    let pace_ms = env_u64("YIN_AB_PACE_MS", 16);
+
+    let state = |driver: &mut BenchDriver, label: &str| {
+        let (data_sig, style_sig) = driver.signatures();
+        let exact = driver.state.current_display_exact(
+            ContentVersion::new(data_sig, style_sig),
+            &base_u,
+            driver.viewport,
+        );
+        let perf = driver.state.perf_snapshot();
+        let up = driver.renderer.gpu_upload_stats();
+        let ws = driver.renderer.cull_workspace_stats();
+        let uploaded = driver.sync.uploaded_tracks.iter().filter(|&&v| v).count();
+        eprintln!(
+            "[ab][undo_pair] state={label} doc_rev={} pending_deltas={} sync_done_rev={} uploaded_tracks={uploaded} exact={exact} upload_bytes={}/{} copy={} calls={}/{} ws_alloc={} ws_res_mb={:.2} ws_peak_mb={:.2} full_redraws={} tex_updates={} partial={} starts={} cancel={}",
+            driver.doc.data.revision,
+            driver.doc.data.pending_gpu_note_deltas.len(),
+            driver.sync.done_revision,
+            up.note_bytes,
+            up.summary_bytes,
+            up.copy_bytes,
+            up.note_calls,
+            up.summary_calls,
+            ws.allocations,
+            ws.resident_bytes as f64 / 1_048_576.0,
+            ws.peak_bytes as f64 / 1_048_576.0,
+            perf.full_redraws,
+            perf.texture_updates,
+            perf.partial_frames,
+            perf.progressive_starts,
+            perf.task_cancellations,
+        );
+    };
+
+    let run_phase = |driver: &mut BenchDriver, label: &str| {
+        let m = run_scroll_trajectory(driver, base_scroll, ppu, true, traj_frames, pace_ms);
+        m.print("undo_pair", label);
+        m
+    };
+    let move_selected = |driver: &mut BenchDriver| -> bool {
+        let before = driver.doc.capture_snapshot();
+        let Some(action) = driver.doc.move_selected_notes(20, 0) else {
+            return false;
+        };
+        driver.doc.push_undo(action, "undo-pair-move", before);
+        driver.doc.edit.pianoroll_view.base.dirty = true;
+        true
+    };
+    let undo_desktop = |driver: &mut BenchDriver| {
+        let _ = driver.doc.undo_with_sync();
+        // 对齐桌面 apply_history_change；音频通知未在 headless GPU 驱动内启动。
+        driver.doc.data.bump_revision();
+        driver.doc.edit.pianoroll_view.base.dirty = true;
+    };
+
+    // A：原始状态基线。
+    state(&mut driver, "A_before");
+    let _ = run_phase(&mut driver, "A_baseline");
+    let _ = run_phase(&mut driver, "A_warm_repeat");
+    state(&mut driver, "A_after");
+
+    // B：移动后在 GPU 尚未消费增量前立即 Undo（两条日志在 plan 合并为零净变化）。
+    let b_moved = move_selected(&mut driver);
+    assert!(b_moved, "B 组移动应成功");
+    undo_desktop(&mut driver);
+    eprintln!(
+        "[ab][undo_pair] B_pre gap pending_deltas={} note_revisions_changed={}",
+        driver.doc.data.pending_gpu_note_deltas.len(),
+        driver.doc.data.model.note_revisions[move_key as usize] != 0,
+    );
+    let b = run_phase(&mut driver, "B_immediate_undo");
+    state(&mut driver, "B_after");
+    let b_after = run_phase(&mut driver, "B_after_settle");
+    state(&mut driver, "B_after_settle");
+
+    // C：移动收敛后 Undo，再等撤销收敛，执行相同轨迹。
+    assert!(move_selected(&mut driver), "C 组移动应成功");
+    let move_started = Instant::now();
+    let move_sample = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (move_settle_frames, _, _, move_settle_ok) =
+        driver.settle_exact_since(&base_u, 600, true, move_started);
+    let move_settle_ms = move_started.elapsed().as_secs_f64() * 1000.0;
+    assert!(move_settle_ok, "C 组移动应收敛到精确画面");
+    eprintln!(
+        "[ab][undo_pair] C_move action={:?} upload_ms={:.2} bytes={} copy={} partial={} settle_frames={move_settle_frames} settle_ms={move_settle_ms:.2} pending_after={}",
+        move_sample.upload.action,
+        move_sample.upload_ms,
+        move_sample.note_bytes + move_sample.copy_bytes,
+        move_sample.copy_bytes,
+        move_sample.upload.partial_eligible,
+        driver.doc.data.pending_gpu_note_deltas.len(),
+    );
+    undo_desktop(&mut driver);
+    let undo_started = Instant::now();
+    let undo_sample = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (undo_settle_frames, undo_settle_ms, undo_settle_ok) =
+        driver.settle_exact(&base_u, 600, true);
+    assert!(undo_settle_ok, "C 组撤销应收敛到精确画面");
+    eprintln!(
+        "[ab][undo_pair] C_undo action={:?} upload_ms={:.2} bytes={} copy={} partial={} total_ms={:.2} settle_frames={undo_settle_frames} settle_ms={undo_settle_ms:.2} pending_after={}",
+        undo_sample.upload.action,
+        undo_sample.upload_ms,
+        undo_sample.note_bytes + undo_sample.copy_bytes,
+        undo_sample.copy_bytes,
+        undo_sample.upload.partial_eligible,
+        undo_started.elapsed().as_secs_f64() * 1000.0,
+        driver.doc.data.pending_gpu_note_deltas.len(),
+    );
+    let c = run_phase(&mut driver, "C_settled_undo");
+    state(&mut driver, "C_after");
+    let c_after = run_phase(&mut driver, "C_after_settle");
+    state(&mut driver, "C_after_settle");
+
+    // D：模拟 Ghost 拖动期间隐藏源音符、释放帧解除隐藏并提交移动，再 Undo。
+    let hidden_entries: Vec<HiddenNoteEntry> = notes
+        .iter()
+        .filter_map(|(key, n)| {
+            let current = driver.doc.data.model.notes[*key as usize]
+                .iter()
+                .find(|x| x.id == n.id)
+                .copied()?;
+            Some(HiddenNoteEntry::from_note(
+                current.id,
+                *key,
+                current.start_tick,
+                current.end_tick,
+                current.track,
+                current.velocity,
+            ))
+        })
+        .collect();
+    for entry in &hidden_entries {
+        driver.hidden.insert_entry(*entry);
+    }
+    driver.hidden_hash = HiddenFilter::hidden_hash(&driver.hidden);
+    let drag_hide_started = Instant::now();
+    let drag_hide_sample = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (drag_hide_frames, _, drag_hide_ok) = driver.settle_exact(&base_u, 600, true);
+    eprintln!(
+        "[ab][undo_pair] D_drag_hide action={:?} upload_ms={:.2} bytes={} copy={} total_ms={:.2} settle_frames={drag_hide_frames} ok={drag_hide_ok} hidden={}",
+        drag_hide_sample.upload.action,
+        drag_hide_sample.upload_ms,
+        drag_hide_sample.note_bytes + drag_hide_sample.copy_bytes,
+        drag_hide_sample.copy_bytes,
+        drag_hide_started.elapsed().as_secs_f64() * 1000.0,
+        driver.hidden.len(),
+    );
+    assert!(move_selected(&mut driver), "D 组释放帧移动应成功");
+    driver.hidden.clear();
+    driver.hidden_hash = HiddenFilter::hidden_hash(&driver.hidden);
+    let release_started = Instant::now();
+    let release_sample = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (release_settle_frames, _, _, release_settle_ok) =
+        driver.settle_exact_since(&base_u, 600, true, release_started);
+    let release_settle_ms = release_started.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "[ab][undo_pair] D_release action={:?} upload_ms={:.2} bytes={} copy={} partial={} total_ms={:.2} settle_frames={release_settle_frames} settle_ms={release_settle_ms:.2} ok={release_settle_ok} hidden={}",
+        release_sample.upload.action,
+        release_sample.upload_ms,
+        release_sample.note_bytes + release_sample.copy_bytes,
+        release_sample.copy_bytes,
+        release_sample.upload.partial_eligible,
+        release_started.elapsed().as_secs_f64() * 1000.0,
+        driver.hidden.len(),
+    );
+    assert!(release_settle_ok, "D 组释放应精确收敛");
+    undo_desktop(&mut driver);
+    let d_undo_started = Instant::now();
+    let d_undo_sample = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (d_undo_settle_frames, d_undo_settle_ms, d_undo_settle_ok) =
+        driver.settle_exact(&base_u, 600, true);
+    eprintln!(
+        "[ab][undo_pair] D_undo action={:?} upload_ms={:.2} bytes={} copy={} partial={} total_ms={:.2} settle_frames={d_undo_settle_frames} settle_ms={d_undo_settle_ms:.2} ok={d_undo_settle_ok}",
+        d_undo_sample.upload.action,
+        d_undo_sample.upload_ms,
+        d_undo_sample.note_bytes + d_undo_sample.copy_bytes,
+        d_undo_sample.copy_bytes,
+        d_undo_sample.upload.partial_eligible,
+        d_undo_started.elapsed().as_secs_f64() * 1000.0,
+    );
+    assert!(d_undo_settle_ok, "D 组撤销应精确收敛");
+    let d = run_phase(&mut driver, "D_after_drag_undo");
+    let _ = run_phase(&mut driver, "A_final_repeat");
+    state(&mut driver, "D_after");
+    let _ = (b, b_after, c, c_after, d);
+    log_memory("undo_pair_end");
+}
+
+/// 收集单轨可见区内的一组待移动音符：优先取可见音符最多的音高桶，
+/// 让整键重建成本在基准里可观测；不足 limit 时退回其他桶补齐。
+fn select_track_notes_for_move(
+    model: &YinModel,
+    track: u16,
+    tick_lo: u32,
+    tick_hi: u32,
+    limit: usize,
+) -> Vec<(u8, yinhe_types::Note)> {
+    let center = (f64::from(tick_lo) + f64::from(tick_hi)) * 0.5;
+    let span = (f64::from(tick_hi) - f64::from(tick_lo)).max(1.0);
+    for scale in [1.0f64, 2.0, 4.0, 8.0] {
+        let lo = (center - span * 0.5 * scale).max(0.0) as u32;
+        let hi = (center + span * 0.5 * scale).max(f64::from(lo) + 1.0) as u32;
+        let mut densest: Option<(u8, usize)> = None;
+        for key in 32..=96u8 {
+            let count = model.notes[key as usize]
+                .range(lo, hi)
+                .filter(|note| note.track == track && note.start_tick >= lo && note.start_tick < hi)
+                .count();
+            if densest.is_none_or(|(_, best)| count > best) {
+                densest = Some((key, count));
+            }
+        }
+        let Some((key, count)) = densest else {
+            continue;
+        };
+        if count < limit {
+            continue;
+        }
+        let mut out = Vec::with_capacity(limit);
+        for note in model.notes[key as usize].range(lo, hi) {
+            if note.track != track || note.start_tick < lo || note.start_tick >= hi {
+                continue;
+            }
+            out.push((key, *note));
+            if out.len() >= limit {
+                break;
+            }
+        }
+        if out.len() >= limit {
+            eprintln!(
+                "[ab][undo_pair] chosen_key={key} key_visible_track_notes={count} range={lo}..{hi}"
+            );
+            return out;
+        }
+    }
+    Vec::new()
 }
 
 fn percentile_ms(mut samples: Vec<f64>, q: f64) -> f64 {
