@@ -201,47 +201,36 @@ impl ProgressiveState {
                 if !c0f.is_finite() || !c1f.is_finite() {
                     return None;
                 }
-                let covered_lo = canvas.covered_floor;
-                let covered_hi = covered_lo + canvas.m_px;
-                let a = (c0f.floor() as i64).max(covered_lo);
-                let b = (c1f.ceil() as i64).min(covered_hi);
-                if a >= b {
+                let c0 = c0f.floor() as i64;
+                let c1 = c1f.ceil() as i64;
+                // 行在种子帧的规范纵向范围；调用 plan_region_tasks 时再裁剪到
+                // 当前环画布覆盖区，因此在纵向/斜向平移后仍命中正确物理行。
+                let row = u.key_row(range.key);
+                if row == u32::MAX {
                     continue;
                 }
-                let len = b - a;
-                let x_start = (a + canvas.kb_phys).rem_euclid(canvas.p_px);
-                let first_len = len.min(canvas.p_px - x_start);
-                let mut segments_c = vec![(a, first_len, x_start)];
-                if first_len < len {
-                    segments_c.push((a + first_len, len - first_len, 0));
-                }
-                for (u0, width, physical_x) in segments_c {
-                    if width <= 0 {
-                        continue;
-                    }
-                    let width_u32 = u32::try_from(width).ok()?;
-                    let work_u = canvas.slice_work_uniforms(u, u0, width_u32)?;
-                    let work = renderer.progressive_visible_work_in_keys(
-                        yinhe_wgpu::ProgressiveLayer::Raw,
-                        &work_u,
-                        range.key,
-                        range.key,
-                    );
-                    let mut render_u = canvas.slice_render_uniforms(u, u0, physical_x)?;
-                    let inv_sx = 1.0 / canvas.anchor_sx;
-                    render_u.cull_clip_min_x = (physical_x as f64 * inv_sx) as f32;
-                    render_u.cull_clip_max_x = ((physical_x as f64 + width as f64) * inv_sx) as f32;
-                    total_chunks = total_chunks.saturating_add(work.total_chunks);
-                    batches.push(yinhe_wgpu::ProgressiveRectBatch {
-                        rect: (physical_x as u32, y0, width_u32, y1.saturating_sub(y0)),
-                        clear_rect: true,
-                        uniforms: render_u,
-                        layer: yinhe_wgpu::ProgressiveLayer::Raw,
-                        segments: work.ranges,
-                        phase: yinhe_wgpu::ProgressivePhase::Both,
-                        finish: true,
-                    });
-                }
+                let kh_log = f64::from(u.key_height);
+                let rows = f64::from(u.row_count.max(1));
+                let top_seed_logical =
+                    (rows - 1.0 - f64::from(row)) * kh_log - f64::from(canvas.anchor_scroll_y);
+                let top_r = top_seed_logical * canvas.anchor_sy;
+                let bot_r = top_r + kh_log * canvas.anchor_sy;
+                let r0 = (top_r.floor() as i64).saturating_sub(1);
+                let r1 = (bot_r.ceil() as i64).saturating_add(1);
+                let (tasks, chunks, _, _) = canvas.plan_region_tasks(
+                    renderer,
+                    u,
+                    yinhe_wgpu::ProgressiveLayer::Raw,
+                    c0,
+                    c1,
+                    r0,
+                    r1,
+                    false,
+                    false,
+                    true,
+                )?;
+                total_chunks = total_chunks.saturating_add(chunks);
+                batches.extend(tasks);
             } else {
                 // 固定画面只缓存当前可见视口：把脏 tick 夹到可见时间范围，
                 // 避免整行样式脏范围（0..u32::MAX）让单 key 工作窗口扩成全曲。

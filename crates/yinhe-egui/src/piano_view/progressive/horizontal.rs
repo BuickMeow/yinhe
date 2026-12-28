@@ -76,7 +76,6 @@ struct HorizontalKey {
     height_bits: u32,
     keyboard_bits: u32,
     key_height_bits: u32,
-    scroll_y_bits: u32,
     mode: u32,
     orientation: u32,
     key_count: u32,
@@ -105,7 +104,6 @@ impl HorizontalKey {
             height_bits: u.height.to_bits(),
             keyboard_bits: u.keyboard_width.to_bits(),
             key_height_bits: u.key_height.to_bits(),
-            scroll_y_bits: u.scroll_y.to_bits(),
             mode: u.mode,
             orientation: u.orientation,
             key_count: u.key_count,
@@ -240,10 +238,15 @@ pub(super) struct HorizontalCanvas {
     pub(super) anchor_o: f64,
     pub(super) anchor_ppu: f32,
     pub(super) anchor_sx: f64,
+    /// 种子帧的纵向滚动值与物理像素缩放（垂直环坐标锚点）。
+    pub(super) anchor_scroll_y: f32,
+    pub(super) anchor_sy: f64,
     pub(super) kb_phys: i64,
     pub(super) p_px: i64,
     pub(super) m_px: i64,
     pub(super) covered_floor: i64,
+    /// 垂直环覆盖区规范起点（物理行坐标 mod 纹理高）。
+    pub(super) covered_y_floor: i64,
     pub(super) content_sig: u64,
     pub(super) data_sig: u64,
     pub(super) style_sig: u64,
@@ -307,15 +310,22 @@ impl HorizontalCanvas {
             return Err(SeedReject::EmptyContent);
         }
         let anchor_o = world_physical_time(uniforms, sx).ok_or(SeedReject::InvalidScale)?;
+        let sy = f64::from(actual.1) / f64::from(uniforms.height);
+        if !sy.is_finite() || sy <= 0.0 {
+            return Err(SeedReject::InvalidScale);
+        }
         Ok(Self {
             key: HorizontalKey::from_uniforms(uniforms, actual),
             anchor_o,
             anchor_ppu: uniforms.pixels_per_tick,
             anchor_sx: sx,
+            anchor_scroll_y: uniforms.scroll_y,
+            anchor_sy: sy,
             kb_phys,
             p_px,
             m_px,
             covered_floor: 0,
+            covered_y_floor: 0,
             content_sig,
             data_sig,
             style_sig,
@@ -347,6 +357,12 @@ impl HorizontalCanvas {
         let sx = f64::from(actual.0) / f64::from(uniforms.width);
         let o = world_physical_time(uniforms, sx)?;
         let shift = o - self.anchor_o;
+        (shift.is_finite() && shift.abs() < 1e15).then_some(shift)
+    }
+
+    /// 当前视口相对种子帧的纵向规范物理位移（正值 = 可见内容规范起点下移）。
+    pub(super) fn vertical_shift(&self, uniforms: &Uniforms) -> Option<f64> {
+        let shift = self.anchor_sy * f64::from(uniforms.scroll_y - self.anchor_scroll_y);
         (shift.is_finite() && shift.abs() < 1e15).then_some(shift)
     }
 
@@ -422,6 +438,72 @@ impl HorizontalCanvas {
         Some(v)
     }
 
+    /// 当前目标是否仍有等待补画的平移（横向或纵向覆盖区未追平/超出覆盖区）。
+    pub(super) fn pending_for(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
+        if !self.pan_compatible(uniforms, actual) {
+            return true;
+        }
+        let Some(shift) = self.shift(uniforms, actual) else {
+            return true;
+        };
+        let Some(shift_y) = self.vertical_shift(uniforms) else {
+            return true;
+        };
+        let tx = shift.floor() as i64;
+        let ty = shift_y.floor() as i64;
+        if tx != self.covered_floor || ty != self.covered_y_floor {
+            return true;
+        }
+        let covered_start = self.covered_floor as f64;
+        let covered_end = covered_start + self.m_px as f64;
+        if !(shift < covered_end && shift + self.m_px as f64 > covered_start) {
+            return true;
+        }
+        let h = i64::from(self.key.actual_h) as f64;
+        let covered_y_start = self.covered_y_floor as f64;
+        let covered_y_end = covered_y_start + h;
+        !(shift_y < covered_y_end && shift_y + h > covered_y_start)
+    }
+
+    /// 二维环局部批次的实际绘制 uniforms：把规范矩形起点 `(c0, r0)` 映射到
+    /// 物理目标左上角 `(px0, py0)`；视口仍保持完整物理范围，由 scissor 限定写入。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn slice_render_uniforms_2d(
+        &self,
+        base: &Uniforms,
+        c0: i64,
+        r0: i64,
+        px0: i64,
+        py0: i64,
+    ) -> Option<Uniforms> {
+        if self.anchor_sx <= 0.0 || self.anchor_sy <= 0.0 {
+            return None;
+        }
+        let sx = self.anchor_sx;
+        let sy = self.anchor_sy;
+        let ppu = f64::from(base.pixels_per_tick);
+        let rate = ppu * sx;
+        if !rate.is_finite() || rate <= 0.0 {
+            return None;
+        }
+        let origin = f64::from(base.tick_origin);
+        let k_eff = px0 as f64 - c0 as f64;
+        let scroll_logical = (self.anchor_o - origin * rate - k_eff) / sx;
+        let scroll_y_logical = f64::from(self.anchor_scroll_y) + (r0 - py0) as f64 / sy;
+        let mut v = *base;
+        v.keyboard_width = 0.0;
+        v.scroll_x = scroll_logical as f32;
+        v.scroll_y = scroll_y_logical as f32;
+        if !v.width.is_finite()
+            || v.width <= 0.0
+            || !v.scroll_x.is_finite()
+            || !v.scroll_y.is_finite()
+        {
+            return None;
+        }
+        Some(v)
+    }
+
     pub(super) fn display(
         &self,
         uniforms: &Uniforms,
@@ -458,6 +540,11 @@ impl HorizontalCanvas {
             ratio: old_rate / cur_rate,
             cur_o,
             cur_sx: sx,
+            old_sy: self.anchor_sy,
+            anchor_scroll_y: self.anchor_scroll_y,
+            cur_scroll_y: uniforms.scroll_y,
+            covered_r0: self.covered_y_floor,
+            covered_r_len: i64::from(actual.1),
         })
     }
 }
@@ -485,6 +572,11 @@ pub(crate) struct HorizontalDisplay {
     ratio: f64,
     cur_o: f64,
     cur_sx: f64,
+    old_sy: f64,
+    anchor_scroll_y: f32,
+    cur_scroll_y: f32,
+    covered_r0: i64,
+    covered_r_len: i64,
 }
 
 impl HorizontalDisplay {
@@ -517,6 +609,9 @@ impl HorizontalDisplay {
     }
 
     /// 生成最终合成片段（逻辑目标矩形 + 归一化 UV 矩形），保证只覆盖有效音乐内容区。
+    ///
+    /// 横向与纵向都按环寻址：规范列 `(c + K) mod P`、规范行 `r mod H`；
+    /// 任一轴在物理纹理接缝处拆分片段，覆盖区外按最近有效列/行 Clamp。
     pub(crate) fn pieces(&self, content_rect: egui::Rect) -> Vec<(egui::Rect, egui::Rect)> {
         let mut out = Vec::new();
         if self.texture_w == 0
@@ -524,8 +619,10 @@ impl HorizontalDisplay {
             || self.view_w <= 0.0
             || self.view_h <= 0.0
             || self.cur_sx <= 0.0
+            || self.old_sy <= 0.0
             || self.ratio <= 0.0
             || self.covered_len <= 0
+            || self.covered_r_len <= 0
             || !self.cur_o.is_finite()
             || !self.old_anchor_o.is_finite()
             || content_rect.width() <= 0.0
@@ -538,6 +635,7 @@ impl HorizontalDisplay {
             return out;
         }
         let p_tex = f64::from(self.texture_w);
+        let h_tex = f64::from(self.texture_h);
         let cur_o = self.cur_o;
         let ratio = self.ratio;
         let anchor = self.old_anchor_o;
@@ -555,66 +653,131 @@ impl HorizontalDisplay {
             let logical = f64::from(self.insets.left) + p / self.cur_sx;
             (logical / f64::from(self.view_w)) as f32
         };
-        let y0 = content_rect.min.y;
-        let y1 = content_rect.max.y;
-        let push_piece =
-            |out: &mut Vec<(egui::Rect, egui::Rect)>, p0: f64, p1: f64, uv: egui::Rect| {
-                if p1 <= p0 + 1e-9 {
-                    return;
-                }
-                let x0 = content_rect.min.x + x_frac(p0) * content_rect.width();
-                let x1 = content_rect.min.x + x_frac(p1) * content_rect.width();
-                let dest = egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
-                if dest.width() > 0.0 {
-                    out.push((dest, uv));
-                }
-            };
-        let clamp_uv = |canonical_pixel: i64| -> egui::Rect {
-            let x = ((canonical_pixel + self.old_kb_phys).rem_euclid(self.texture_w as i64)) as f64;
-            let u = ((x + 0.5) / p_tex) as f32;
-            egui::Rect::from_min_max(egui::pos2(u, 0.0), egui::pos2(u, 1.0))
+        let y_frac = |q: f64| -> f32 {
+            let cur_sy = h_tex / f64::from(self.view_h);
+            let logical = f64::from(self.insets.top) + q / cur_sy;
+            (logical / f64::from(self.view_h)) as f32
         };
-        // 覆盖区外：左右 Clamp 到最近有效列（显示旧画面，不闪白）。
+        // X 方向物理内容坐标片段 -> UV u。
+        let mut x_segs: Vec<(f64, f64, f32, f32)> = Vec::new();
+        let clamp_u = |canonical_pixel: i64| -> f32 {
+            let x = ((canonical_pixel + self.old_kb_phys).rem_euclid(self.texture_w as i64)) as f64;
+            ((x + 0.5) / p_tex) as f32
+        };
         if valid_p0 > 0.0 {
-            push_piece(&mut out, 0.0, valid_p0, clamp_uv(self.covered_c0));
+            let u = clamp_u(self.covered_c0);
+            x_segs.push((0.0, valid_p0, u, u));
         }
         if valid_p1 < m_cur {
-            push_piece(
-                &mut out,
-                valid_p1,
-                m_cur,
-                clamp_uv(self.covered_c0 + self.covered_len - 1),
-            );
+            let u = clamp_u(self.covered_c0 + self.covered_len - 1);
+            x_segs.push((valid_p1, m_cur, u, u));
         }
-        if valid_p1 <= valid_p0 {
-            return out;
+        if valid_p1 > valid_p0 + 1e-9 {
+            let kf = self.old_kb_phys as f64;
+            let mut p = valid_p0;
+            let mut x_raw = c_at(p) + kf;
+            let end_x = c_at(valid_p1) + kf;
+            let mut guard = 0;
+            while p < valid_p1 - 1e-9 && guard < 8 {
+                guard += 1;
+                let q = x_raw.rem_euclid(p_tex);
+                let remaining_x = end_x - x_raw;
+                let take_x = remaining_x.min(p_tex - q).max(0.0);
+                if take_x <= 1e-9 {
+                    break;
+                }
+                let p_end = (p + take_x / ratio).min(valid_p1);
+                if p_end <= p + 1e-9 {
+                    break;
+                }
+                x_segs.push((
+                    p,
+                    p_end,
+                    (q / p_tex) as f32,
+                    ((q + take_x) / p_tex).clamp(0.0, 1.0) as f32,
+                ));
+                let advanced_px = (p_end - p) * ratio;
+                p = p_end;
+                x_raw += advanced_px;
+            }
         }
-        // 覆盖区内：c 线性映射到物理列 (c + K) mod P，按物理 P 接缝拆段。
-        let kf = self.old_kb_phys as f64;
-        let mut p = valid_p0;
-        let mut x_raw = c_at(p) + kf;
-        let end_x = c_at(valid_p1) + kf;
-        let mut guard = 0;
-        while p < valid_p1 - 1e-9 && guard < 8 {
-            guard += 1;
-            let q = x_raw.rem_euclid(p_tex);
-            let remaining_x = end_x - x_raw;
-            let take_x = remaining_x.min(p_tex - q).max(0.0);
-            if take_x <= 1e-9 {
-                break;
+        if x_segs.is_empty() {
+            let u = clamp_u(self.covered_c0);
+            x_segs.push((0.0, m_cur, u, u));
+        }
+        // Y 方向：当前屏幕物理行 q -> 规范 r = q + d，物理行 = r mod H。
+        let d = self.old_sy * f64::from(self.cur_scroll_y - self.anchor_scroll_y);
+        let r0 = self.covered_r0 as f64;
+        let r1 = r0 + self.covered_r_len as f64;
+        let valid_q0 = (r0 - d).clamp(0.0, h_tex);
+        let valid_q1 = (r1 - d).clamp(0.0, h_tex);
+        let clamp_v = |canonical_row: i64| -> f32 {
+            let row = canonical_row.rem_euclid(self.texture_h as i64) as f64;
+            ((row + 0.5) / h_tex) as f32
+        };
+        let mut y_segs: Vec<(f64, f64, f32, f32)> = Vec::new();
+        if valid_q0 > 0.0 {
+            let v = clamp_v(self.covered_r0);
+            y_segs.push((0.0, valid_q0, v, v));
+        }
+        if valid_q1 < h_tex {
+            let v = clamp_v(self.covered_r0 + self.covered_r_len - 1);
+            y_segs.push((valid_q1, h_tex, v, v));
+        }
+        if valid_q1 > valid_q0 + 1e-9 {
+            let phys_start = r0.rem_euclid(h_tex);
+            let mut q = valid_q0;
+            let mut guard = 0;
+            while q < valid_q1 - 1e-9 && guard < 8 {
+                guard += 1;
+                let raw = (phys_start + (q + d - r0)).rem_euclid(h_tex);
+                let raw = if raw >= h_tex - 1e-9 { 0.0 } else { raw };
+                let remaining = valid_q1 - q;
+                let take = remaining.min((h_tex - raw).max(1e-9));
+                if take <= 1e-9 {
+                    break;
+                }
+                let q_end = (q + take).min(valid_q1);
+                if q_end <= q + 1e-9 {
+                    break;
+                }
+                y_segs.push((
+                    q,
+                    q_end,
+                    (raw / h_tex) as f32,
+                    ((raw + take) / h_tex).clamp(0.0, 1.0) as f32,
+                ));
+                q = q_end;
             }
-            let p_end = (p + take_x / ratio).min(valid_p1);
-            if p_end <= p + 1e-9 {
-                break;
+        }
+        if y_segs.is_empty() {
+            let v = clamp_v(self.covered_r0);
+            y_segs.push((0.0, h_tex, v, v));
+        }
+        for &(px0, px1, u0, u1) in &x_segs {
+            if px1 <= px0 + 1e-9 {
+                continue;
             }
-            let uv = egui::Rect::from_min_max(
-                egui::pos2((q / p_tex) as f32, 0.0),
-                egui::pos2(((q + take_x) / p_tex).clamp(0.0, 1.0) as f32, 1.0),
-            );
-            push_piece(&mut out, p, p_end, uv);
-            let advanced_px = (p_end - p) * ratio;
-            p = p_end;
-            x_raw += advanced_px;
+            let x0 = content_rect.min.x + x_frac(px0) * content_rect.width();
+            let x1 = content_rect.min.x + x_frac(px1) * content_rect.width();
+            if x1 <= x0 {
+                continue;
+            }
+            for &(q0, q1, v0, v1) in &y_segs {
+                if q1 <= q0 + 1e-9 {
+                    continue;
+                }
+                let y0 = content_rect.min.y + y_frac(q0) * content_rect.height();
+                let y1 = content_rect.min.y + y_frac(q1) * content_rect.height();
+                if y1 <= y0 {
+                    continue;
+                }
+                let dest = egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+                let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
+                if dest.width() > 0.0 && dest.height() > 0.0 {
+                    out.push((dest, uv));
+                }
+            }
         }
         out
     }
@@ -639,6 +802,250 @@ pub(super) struct HorizontalBatchPlan {
     pub(super) any_segments: bool,
     pub(super) completed_slice: bool,
     pub(super) complete: bool,
+}
+
+/// 把规范一维区间 `[start, start+len)` 按环映射拆成物理连续段：
+/// 返回 `(规范起点, 长度, 物理起点)`，物理坐标 `((c + offset) mod period)`。
+fn wrap_segments(start: i64, len: i64, period: i64, offset: i64) -> Vec<(i64, i64, i64)> {
+    let mut out = Vec::new();
+    if period <= 0 || len <= 0 {
+        return out;
+    }
+    let mut cur = start;
+    let mut remaining = len;
+    while remaining > 0 {
+        let phys = (cur + offset).rem_euclid(period);
+        let take = remaining.min(period - phys).max(1);
+        out.push((cur, take, phys));
+        cur += take;
+        remaining -= take;
+    }
+    out
+}
+
+/// 在给定 2D 渲染 uniforms 的物理纵段 `[py0, py0+h)` 内可见的 key 范围。
+fn visible_key_range_for_segment(u: &Uniforms, py0: i64, h: i64, sy: f64) -> Option<(u8, u8)> {
+    if u.mode != 1 || u.key_height <= 0.0 || u.key_count == 0 {
+        return Some((0, 127));
+    }
+    let first = (u.key_offset.min(255)) as u8;
+    let last = ((u.key_offset.saturating_add(u.key_count.saturating_sub(1))).min(255)) as u8;
+    if last < first {
+        return None;
+    }
+    let rows = u.row_count.max(1) as f32;
+    let kh = u.key_height;
+    let y0 = py0 as f64;
+    let y1 = (py0 + h) as f64;
+    let mut lo: Option<u8> = None;
+    let mut hi: Option<u8> = None;
+    for key in first..=last {
+        if u.pr_key_hidden(key) {
+            continue;
+        }
+        let row = u.key_row(key) as f32;
+        let top_logical = (rows - 1.0 - row) * kh - u.scroll_y;
+        let top = f64::from(top_logical) * sy;
+        let bot = top + f64::from(kh) * sy;
+        if bot > y0 - 1e-6 && top < y1 + 1e-6 {
+            lo = Some(lo.map_or(key, |v| v.min(key)));
+            hi = Some(hi.map_or(key, |v| v.max(key)));
+        }
+    }
+    lo.zip(hi)
+}
+
+impl HorizontalCanvas {
+    /// 规划规范矩形 `[c0,c1) × [r0,r1)` 的局部批次（按物理环接缝拆分）。
+    ///
+    /// `clip_to_coverage` 为 true 时只保留当前画布覆盖区内部分（局部编辑/样式
+    /// 刷新用，变化在覆盖区外则零矩形）；新暴露区域填充时不裁剪。
+    /// 返回 `(tasks, total_chunks, cost, any_segments)`。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan_region_tasks(
+        &self,
+        renderer: &yinhe_wgpu::InstanceRenderer,
+        base: &Uniforms,
+        layer: yinhe_wgpu::ProgressiveLayer,
+        c0: i64,
+        c1: i64,
+        r0: i64,
+        r1: i64,
+        selected_has_notes: bool,
+        split_selected_phases: bool,
+        clip_to_coverage: bool,
+    ) -> Option<(Vec<yinhe_wgpu::ProgressiveRectBatch>, u64, u64, bool)> {
+        let (mut c0, mut c1, mut r0, mut r1) = (c0, c1, r0, r1);
+        if clip_to_coverage {
+            let h = i64::from(self.key.actual_h);
+            c0 = c0.max(self.covered_floor);
+            c1 = c1.min(self.covered_floor.saturating_add(self.m_px));
+            r0 = r0.max(self.covered_y_floor);
+            r1 = r1.min(self.covered_y_floor.saturating_add(h));
+        }
+        let mut tasks: Vec<yinhe_wgpu::ProgressiveRectBatch> = Vec::new();
+        let mut total_chunks = 0u64;
+        let mut cost = 0u64;
+        let mut any_segments = false;
+        if c1 <= c0 || r1 <= r0 {
+            return Some((tasks, total_chunks, cost, any_segments));
+        }
+        let h_tex = i64::from(self.key.actual_h);
+        if h_tex <= 0 || self.p_px <= 0 || self.m_px <= 0 {
+            return None;
+        }
+        let x_segs = wrap_segments(c0, c1 - c0, self.p_px, self.kb_phys);
+        let y_segs = wrap_segments(r0, r1 - r0, h_tex, 0);
+        for &(c_seg, w_seg, px0) in &x_segs {
+            if w_seg <= 0 {
+                continue;
+            }
+            let w_u32 = u32::try_from(w_seg).ok()?;
+            let work_u = self.slice_work_uniforms(base, c_seg, w_u32)?;
+            for &(r_seg, h_seg, py0) in &y_segs {
+                if h_seg <= 0 {
+                    continue;
+                }
+                let mut render_u = self.slice_render_uniforms_2d(base, c_seg, r_seg, px0, py0)?;
+                let inv_sx = 1.0 / self.anchor_sx;
+                render_u.cull_clip_min_x = (px0 as f64 * inv_sx) as f32;
+                render_u.cull_clip_max_x = ((px0 + w_seg) as f64 * inv_sx) as f32;
+                let key_range =
+                    visible_key_range_for_segment(&render_u, py0, h_seg, self.anchor_sy);
+                let work = match key_range {
+                    Some((lo, hi)) if lo <= hi => {
+                        renderer.progressive_visible_work_in_keys(layer, &work_u, lo, hi)
+                    }
+                    _ => yinhe_wgpu::ProgressiveWork::default(),
+                };
+                let chunks = work.total_chunks;
+                let selected_phase = split_selected_phases
+                    && selected_has_notes
+                    && chunks > 0
+                    && renderer.progressive_has_selected_tracks();
+                let rect = (px0 as u32, py0 as u32, w_seg as u32, h_seg as u32);
+                if selected_phase {
+                    let phase_chunks = chunks.saturating_mul(2);
+                    total_chunks = total_chunks.saturating_add(phase_chunks);
+                    cost = cost.saturating_add(phase_chunks.max(1));
+                    any_segments |= chunks > 0;
+                    let unselected = work.ranges.clone();
+                    tasks.push(yinhe_wgpu::ProgressiveRectBatch {
+                        rect,
+                        clear_rect: true,
+                        uniforms: render_u,
+                        layer,
+                        segments: unselected,
+                        phase: yinhe_wgpu::ProgressivePhase::UnselectedOnly,
+                        finish: false,
+                    });
+                    tasks.push(yinhe_wgpu::ProgressiveRectBatch {
+                        rect,
+                        clear_rect: false,
+                        uniforms: render_u,
+                        layer,
+                        segments: work.ranges,
+                        phase: yinhe_wgpu::ProgressivePhase::SelectedOnly,
+                        finish: true,
+                    });
+                } else {
+                    total_chunks = total_chunks.saturating_add(chunks);
+                    cost = cost.saturating_add(chunks.max(1));
+                    any_segments |= chunks > 0;
+                    tasks.push(yinhe_wgpu::ProgressiveRectBatch {
+                        rect,
+                        clear_rect: true,
+                        uniforms: render_u,
+                        layer,
+                        segments: work.ranges,
+                        phase: yinhe_wgpu::ProgressivePhase::Both,
+                        finish: true,
+                    });
+                }
+            }
+        }
+        Some((tasks, total_chunks, cost, any_segments))
+    }
+}
+
+/// 二维环（横向 + 纵向）平移的同步批次规划：只填充新旧覆盖矩形的差集区域。
+///
+/// 纵向环没有额外 spare 行：新进入的规范行恰好映射到已滚出覆盖区的物理行，
+/// 因此可在一次提交内覆盖写入并推进覆盖区。若与旧覆盖区任一轴无交集或
+/// 工作量超过预算则返回 None，由调用方回退整帧路径。
+#[allow(clippy::too_many_arguments)]
+fn plan_diagonal_batch(
+    canvas: &HorizontalCanvas,
+    renderer: &yinhe_wgpu::InstanceRenderer,
+    base: &Uniforms,
+    selected_has_notes: bool,
+    target_x: i64,
+    target_y: i64,
+    budget: u64,
+) -> Option<HorizontalBatchPlan> {
+    let cx = canvas.covered_floor;
+    let cy = canvas.covered_y_floor;
+    let m = canvas.m_px;
+    let h = i64::from(canvas.key.actual_h);
+    if m <= 0 || h <= 0 {
+        return None;
+    }
+    let tx = target_x;
+    let ty = target_y;
+    if tx >= cx + m || tx + m <= cx || ty >= cy + h || ty + h <= cy {
+        return None;
+    }
+    let mut rects: Vec<(i64, i64, i64, i64)> = Vec::new();
+    // 新进入的纵向行带：横跨新视口完整宽度。
+    if ty > cy {
+        rects.push((tx, tx + m, cy + h, ty + h));
+    } else if ty < cy {
+        rects.push((tx, tx + m, ty, cy));
+    }
+    // 新进入的横向列带：纵跨新视口完整高度。
+    if tx > cx {
+        rects.push((cx + m, tx + m, ty, ty + h));
+    } else if tx < cx {
+        rects.push((tx, cx, ty, ty + h));
+    }
+    let mut tasks = Vec::new();
+    let mut total_chunks = 0u64;
+    let mut cost = 0u64;
+    let mut any_segments = false;
+    for (c0, c1, r0, r1) in rects {
+        let (t, chunks, co, any) = canvas.plan_region_tasks(
+            renderer,
+            base,
+            canvas.layer,
+            c0,
+            c1,
+            r0,
+            r1,
+            selected_has_notes,
+            true,
+            false,
+        )?;
+        tasks.extend(t);
+        total_chunks = total_chunks.saturating_add(chunks);
+        cost = cost.saturating_add(co);
+        any_segments |= any;
+        if cost > budget {
+            return None;
+        }
+    }
+    let mut next = canvas.clone();
+    next.pending = None;
+    next.covered_floor = tx;
+    next.covered_y_floor = ty;
+    let changed = tx != cx || ty != cy;
+    Some(HorizontalBatchPlan {
+        canvas: next,
+        tasks,
+        total_chunks,
+        any_segments,
+        completed_slice: changed,
+        complete: true,
+    })
 }
 
 /// 在预算内连续规划横向新增切片：完成一段后立即以推进后的覆盖区起点规划
@@ -814,6 +1221,13 @@ impl ProgressiveState {
     }
 
     #[cfg(test)]
+    pub(super) fn horizontal_test_status_2d(&self) -> Option<(i64, i64, bool)> {
+        self.horizontal
+            .as_ref()
+            .map(|c| (c.covered_floor, c.covered_y_floor, c.pending.is_some()))
+    }
+
+    #[cfg(test)]
     pub(super) fn horizontal_test_shift_floor(
         &self,
         uniforms: &Uniforms,
@@ -822,6 +1236,14 @@ impl ProgressiveState {
         self.horizontal
             .as_ref()?
             .shift(uniforms, actual)
+            .map(|s| s.floor() as i64)
+    }
+
+    #[cfg(test)]
+    pub(super) fn horizontal_test_shift_y_floor(&self, uniforms: &Uniforms) -> Option<i64> {
+        self.horizontal
+            .as_ref()?
+            .vertical_shift(uniforms)
             .map(|s| s.floor() as i64)
     }
 
@@ -952,6 +1374,57 @@ impl ProgressiveState {
                 return None;
             }
         };
+        // 纵向或斜向平移走二维环同步批次：新进入的规范行写入已滚出覆盖区的
+        // 物理行，不保留 pending（无 spare 行时不能边写边继续显示旧覆盖）。
+        let planar_only = canvas.covered_y_floor == 0
+            && ctx.uniforms.scroll_y.to_bits() == canvas.anchor_scroll_y.to_bits();
+        if !planar_only {
+            let Some(shift_y) = canvas.vertical_shift(&ctx.uniforms) else {
+                self.drop_horizontal(horizontal::InvalidateReason::PanMiss);
+                self.front = None;
+                return None;
+            };
+            let target_x = shift.floor() as i64;
+            let target_y = shift_y.floor() as i64;
+            let Some(plan) = plan_diagonal_batch(
+                &canvas,
+                renderer,
+                &ctx.uniforms,
+                ctx.selected_has_notes,
+                target_x,
+                target_y,
+                budget,
+            ) else {
+                self.drop_horizontal(horizontal::InvalidateReason::PanMiss);
+                self.front = None;
+                return None;
+            };
+            let changed = plan.completed_slice;
+            let tasks = plan.tasks;
+            let total_chunks = plan.total_chunks;
+            let any_segments = plan.any_segments;
+            self.horizontal = Some(plan.canvas);
+            if tasks.is_empty() {
+                return Some(false);
+            }
+            let ok = self.execute_horizontal_rect_tasks(
+                renderer,
+                ctx,
+                &tasks,
+                total_chunks,
+                any_segments,
+            );
+            if !ok {
+                self.horizontal = None;
+                self.front = None;
+                self.legacy_fallback = true;
+                return Some(false);
+            }
+            if changed {
+                self.front_changed_at = Some(Instant::now());
+            }
+            return Some(true);
+        }
         let covered_start = canvas.covered_floor as f64;
         let covered_end = covered_start + canvas.m_px as f64;
         // 当前可见规范区间与已有覆盖区完全无交集：旧像素已无参考价值，回退重绘。

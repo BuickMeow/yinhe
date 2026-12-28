@@ -1110,3 +1110,129 @@ fn selection_style_partial_refresh_fixed_front_matches_full_render() {
         "固定前缓冲选区局部重绘必须与完整重绘逐像素一致"
     );
 }
+
+/// 纵向平移后环画布的覆盖行发生回绕：局部音符编辑必须按规范行映射到物理
+/// 矩形，合成结果与完整重绘逐像素一致。
+#[test]
+fn partial_refresh_after_vertical_pan_matches_full_render() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    assert!(state.horizontal.is_some());
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let sy = f64::from(viewport.1) / f64::from(base.height);
+    let mut panned = base;
+    panned.scroll_x += (6.0 / sx) as f32;
+    panned.scroll_y += (20.0 / sy) as f32;
+    let _ = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &panned,
+        viewport,
+        11,
+        11,
+        11,
+        None,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(state.horizontal.is_some(), "纵向平移后应保留环画布");
+    assert_eq!(
+        state.horizontal_test_status_2d().map(|s| (s.0, s.1)),
+        state
+            .horizontal_test_shift_floor(&panned, viewport)
+            .zip(state.horizontal_test_shift_y_floor(&panned)),
+        "二维覆盖区应追平目标"
+    );
+
+    let mut notes = key48_notes();
+    notes.push(yinhe_wgpu::NoteInstance {
+        start_tick: 150,
+        end_tick: 190,
+        packed: yinhe_wgpu::NoteInstance::pack(48, 0, 120),
+    });
+    notes.sort_by_key(|n| n.start_tick);
+    assert!(renderer.try_incremental_key_upload(48, &notes, 2));
+    let dirty = [super::super::DirtyKeyRange {
+        key: 48,
+        tick_lo: 150,
+        tick_hi: 190,
+    }];
+    let refreshes_before = state.partial_refresh_stats().0;
+    let full_before = state.perf_snapshot().full_redraws;
+    let out = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &panned,
+        viewport,
+        12,
+        12,
+        11,
+        Some(&dirty),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let (refreshes, _, _, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0, "纵向平移后的局部编辑应走局部矩形路径");
+    assert_eq!(refreshes, refreshes_before + 1);
+    assert_eq!(state.perf_snapshot().full_redraws, full_before);
+    let PaintPlan::Horizontal(display) = out.paint else {
+        panic!("纵向平移后的局部刷新应返回环合成: {:?}", out.paint);
+    };
+    let tex = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &panned);
+    let (sampled, uncovered) = sample_horizontal_display(&display, &panned, viewport, &tex);
+    assert_eq!(uncovered, 0);
+    let mut mismatches = 0usize;
+    let sx_scale = f64::from(viewport.0) / f64::from(panned.width);
+    let px0 = (f64::from(panned.keyboard_width) * sx_scale).ceil() as u32;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let idx = (py * viewport.0 + px) as usize;
+            if sampled[idx] != reference[idx] {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(
+        mismatches, 0,
+        "纵向平移后的局部刷新必须与完整重绘逐像素一致"
+    );
+}

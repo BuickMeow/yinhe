@@ -520,24 +520,7 @@ impl ProgressiveState {
         uniforms: &Uniforms,
         actual: (u32, u32),
     ) -> bool {
-        if canvas.has_pending() {
-            return true;
-        }
-        if !canvas.pan_compatible(uniforms, actual) {
-            return true;
-        }
-        match canvas.shift(uniforms, actual) {
-            Some(shift) => {
-                let target = shift.floor() as i64;
-                if target != canvas.covered_floor {
-                    return true;
-                }
-                let covered_start = canvas.covered_floor as f64;
-                let covered_end = covered_start + canvas.m_px as f64;
-                !(shift < covered_end && shift + canvas.m_px as f64 > covered_start)
-            }
-            None => true,
-        }
+        canvas.has_pending() || canvas.pending_for(uniforms, actual)
     }
 
     fn more_work_pending(

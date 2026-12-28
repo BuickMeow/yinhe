@@ -869,6 +869,9 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
     final_u.scroll_y = 620.0;
     // 让共享时间片被其他画布占满，迫使最终视口走原地渐进而非快速整帧。
     budget.record_gpu(crate::paint_budget::CanvasKind::Ar, 12.66);
+    // 二维环画布现在可跨 scroll_y 变化复用；本用例专门覆盖最终缩放进入
+    // 原地渐进分批的路径，因此显式丢弃旧环画布，避免被缩放整帧快速路径吸收。
+    state.horizontal = None;
     let final_scene = SceneKey::new(&final_u);
     let mut saw_final_detail = false;
     let mut settled = false;
@@ -1234,6 +1237,390 @@ fn horizontal_pan_matches_full_render_pixel_exact() {
             "step={step_px}px: 横向补画合成与完整绘制存在 {mismatches}/{compared} 像素差"
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_vertical_or_diagonal(
+    state: &mut ProgressiveState,
+    renderer: &mut yinhe_wgpu::InstanceRenderer,
+    render_ctx: &mut crate::render_context::RenderContext,
+    budget: &mut crate::paint_budget::SharedFrameBudget,
+    device: &wgpu::Device,
+    uniforms: &Uniforms,
+    viewport: (u32, u32),
+    content_sig: u64,
+    data_sig: u64,
+    selected_has_notes: bool,
+) -> FrameOutput {
+    let expected_x = state
+        .horizontal_test_shift_floor(uniforms, viewport)
+        .expect("环画布应可计算横向目标");
+    let expected_y = state
+        .horizontal_test_shift_y_floor(uniforms)
+        .expect("环画布应可计算纵向目标");
+    for _ in 0..120 {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let out = run_progressive_frame_sig(
+            state,
+            renderer,
+            render_ctx,
+            budget,
+            uniforms,
+            viewport,
+            content_sig,
+            data_sig,
+            selected_has_notes,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let status = state
+            .horizontal_test_status_2d()
+            .expect("纵向/斜向平移应保持二维环画布");
+        if status == (expected_x, expected_y, false) && state.in_flight.is_none() {
+            return out;
+        }
+    }
+    panic!(
+        "二维环补画未在有限帧内收敛: status={:?}",
+        state.horizontal_test_status_2d()
+    );
+}
+
+/// 纯纵向平移与斜向平移进入二维环复用：只补写新进入的规范行/列，最终合成
+/// 必须与同视口完整绘制逐像素一致。
+#[test]
+fn vertical_and_diagonal_pan_matches_full_render_pixel_exact() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let first = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        7,
+        7,
+        true,
+    );
+    assert!(
+        state.horizontal.is_some(),
+        "完整 Raw 帧应建立环画布（paint={:?}）",
+        first.paint
+    );
+    state.force_chunk_budget(4096);
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let sy = f64::from(viewport.1) / f64::from(base.height);
+    let px0 = (f64::from(base.keyboard_width) * sx).ceil() as u32;
+    let mut u = base;
+    let steps: [(f64, f64); 5] = [
+        (0.0, 3.0),
+        (0.0, -2.0),
+        (4.0, 2.0),
+        (-3.0, 5.0),
+        (6.0, -4.0),
+    ];
+    for (dx_px, dy_px) in steps {
+        u.scroll_x += (dx_px / sx) as f32;
+        u.scroll_y += (dy_px / sy) as f32;
+        let out = drain_vertical_or_diagonal(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &device,
+            &u,
+            viewport,
+            7,
+            7,
+            true,
+        );
+        assert!(state.horizontal.is_some(), "平移后应保留二维环画布");
+        let PaintPlan::Horizontal(display) = out.paint else {
+            panic!("纵向/斜向平移应使用环合成: {:?}", out.paint);
+        };
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let tex = read_rgba(
+            &device,
+            &queue,
+            render_ctx.front_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &u);
+        let (sampled, uncovered) = sample_horizontal_display(&display, &u, viewport, &tex);
+        assert_eq!(
+            uncovered, 0,
+            "step=({dx_px},{dy_px}): 音乐内容区不应有未覆盖像素"
+        );
+        let mut mismatches = 0usize;
+        let mut compared = 0usize;
+        for py in 0..viewport.1 {
+            for px in px0..viewport.0 {
+                let idx = (py * viewport.0 + px) as usize;
+                compared += 1;
+                if sampled[idx] != reference[idx] {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert!(compared > 0);
+        assert_eq!(
+            mismatches, 0,
+            "step=({dx_px},{dy_px}): 纵向/斜向环合成与完整绘制存在 {mismatches}/{compared} 像素差"
+        );
+    }
+}
+
+/// 跨越物理行接缝的纵向平移：新进入的 key 行从纹理底部回绕写入已滚出
+/// 覆盖区的物理行，合成仍必须与完整绘制逐像素一致。
+#[test]
+fn vertical_wrap_pan_matches_full_render_pixel_exact() {
+    use crate::paint_budget::SharedFrameBudget;
+    use yinhe_wgpu::{InstanceRenderer, NoteInstance};
+
+    let viewport = (320u32, 200u32);
+    let Some(wgpu_state) = headless_render_state() else {
+        return;
+    };
+    let mut renderer = InstanceRenderer::new(
+        wgpu_state.device.clone(),
+        wgpu_state.queue.clone(),
+        wgpu_state.target_format,
+    );
+    if !renderer.supports_progressive_batches() {
+        return;
+    }
+    renderer.begin_streaming_cull_upload();
+    for (idx, key) in [0u8, 4, 8, 48, 52, 56].into_iter().enumerate() {
+        let mut notes = Vec::new();
+        notes.push(NoteInstance {
+            start_tick: 0,
+            end_tick: 160,
+            packed: NoteInstance::pack(key, 0, 96),
+        });
+        let mut t = 17 + idx as u32 * 5;
+        while t < 220 {
+            let len = 4 + (t % 13);
+            let track = ((t / 17) % 3) as u16;
+            notes.push(NoteInstance {
+                start_tick: t,
+                end_tick: t + len,
+                packed: NoteInstance::pack(key, track, 50 + (t % 60) as u8),
+            });
+            t += 23;
+        }
+        notes.sort_by_key(|n| n.start_tick);
+        assert!(renderer.stream_upload_key_raw(key, &notes, 1));
+    }
+    renderer.upload_track_colors(&[
+        [0.85, 0.25, 0.2, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.9, 1.0],
+    ]);
+    renderer.upload_track_mask(&[true, true, true]);
+    renderer.upload_track_selected(&[1u16].into_iter().collect());
+    renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
+        &yinhe_core::Selection::default(),
+    ));
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |_| {});
+    let mut render_ctx = crate::render_context::RenderContext::from_render_state(
+        std::sync::Arc::clone(&wgpu_state),
+        viewport.0,
+        viewport.1,
+    );
+    let mut base = uniforms(0, 2.0, 200.0, 620.0, 10.0, 0);
+    base.width = viewport.0 as f32;
+    base.height = viewport.1 as f32;
+    base.keyboard_width = 24.0;
+    base.note_outline = 1;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let first = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        7,
+        7,
+        true,
+    );
+    assert!(
+        state.horizontal.is_some(),
+        "初始整帧应建立环画布: {:?}",
+        first.paint
+    );
+    state.force_chunk_budget(4096);
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let sy = f64::from(viewport.1) / f64::from(base.height);
+    let px0 = (f64::from(base.keyboard_width) * sx).ceil() as u32;
+    // 初始可见 key 48/52/56；向下平移 190px 后 key 0/4/8 从底部回绕进入。
+    let mut u = base;
+    for (dx_px, dy_px) in [(0.0, 190.0), (5.0, 0.0), (0.0, -190.0), (-4.0, 0.0)] {
+        u.scroll_x += (dx_px / sx) as f32;
+        u.scroll_y += (dy_px / sy) as f32;
+        let out = drain_vertical_or_diagonal(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &device,
+            &u,
+            viewport,
+            7,
+            7,
+            true,
+        );
+        assert!(state.horizontal.is_some());
+        let PaintPlan::Horizontal(display) = out.paint else {
+            panic!("跨接缝纵向平移应使用环合成: {:?}", out.paint);
+        };
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let tex = read_rgba(
+            &device,
+            &queue,
+            render_ctx.front_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &u);
+        let (sampled, uncovered) = sample_horizontal_display(&display, &u, viewport, &tex);
+        assert_eq!(uncovered, 0, "step=({dx_px},{dy_px}) 应有完整覆盖");
+        let mut mismatches = 0usize;
+        for py in 0..viewport.1 {
+            for px in px0..viewport.0 {
+                let idx = (py * viewport.0 + px) as usize;
+                if sampled[idx] != reference[idx] {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert_eq!(
+            mismatches, 0,
+            "step=({dx_px},{dy_px}): 跨接缝纵向环合成存在像素差"
+        );
+    }
+}
+
+/// 二维环增量超出单帧预算时必须放弃复用并按预算走渐进回退，最终仍与
+/// 完整绘制逐像素一致（不能绕过预算强行整帧）。
+#[test]
+fn diagonal_pan_over_budget_falls_back_and_converges_pixel_exact() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    let first = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        7,
+        7,
+        true,
+    );
+    assert!(
+        state.horizontal.is_some(),
+        "初始整帧应建立环画布: {:?}",
+        first.paint
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    state.force_chunk_budget(1);
+    let sx = f64::from(viewport.0) / f64::from(base.width);
+    let sy = f64::from(viewport.1) / f64::from(base.height);
+    let mut u = base;
+    u.scroll_x += (120.0 / sx) as f32;
+    u.scroll_y += (20.0 / sy) as f32;
+    let _ = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &u,
+        viewport,
+        7,
+        7,
+        true,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        state.horizontal.is_none(),
+        "超预算二维环增量应回退，不得绕过预算"
+    );
+    let mut settled = false;
+    for _ in 0..500 {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let out = run_progressive_frame_sig(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &u,
+            viewport,
+            7,
+            7,
+            true,
+        );
+        if state.detail.is_none() && state.in_flight.is_none() && !out.repaint {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "回退后的渐进重建应在有限帧内完成");
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let got = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &u);
+    let sx_scale = f64::from(viewport.0) / f64::from(u.width);
+    let px0 = (f64::from(u.keyboard_width) * sx_scale).ceil() as u32;
+    let mut mismatches = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let idx = (py * viewport.0 + px) as usize;
+            if got[idx] != reference[idx] {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "预算回退后的最终画面必须逐像素一致");
 }
 
 /// 横向缩放（仅 ppu 变化）：GPU 忙时拉伸旧画面，空闲时整帧原子重绘；
