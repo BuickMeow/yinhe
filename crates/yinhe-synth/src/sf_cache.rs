@@ -128,7 +128,7 @@ pub fn prefetch_key_maps_with_progress(
 
 /// 加载一组音色库的 key map 并合并为一份（Arc 共享）：单库直接复用缓存
 /// Arc（零克隆），多库拼接一次。供 CPU/GPU 后端按通道登记。
-pub(crate) fn load_key_maps_merged(
+pub fn load_key_maps_merged(
     paths: &[std::path::PathBuf],
     sample_rate: u32,
     interp: u32,

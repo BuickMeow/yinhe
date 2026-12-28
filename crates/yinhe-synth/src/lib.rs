@@ -27,6 +27,7 @@ pub use channel_state::{ChaseSkip, MAX_CHANNELS};
 pub use biquad::biquad_coeffs;
 pub use cpu_synth::{CpuSynth, VoiceStats, build_render_pool, render_thread_count};
 pub use events::{ControlEvent, SynthEvent};
+pub use sf_cache::load_key_maps_merged;
 pub use sf_cache::prefetch_key_maps;
 pub use sf_cache::prefetch_key_maps_with_progress;
 pub use sf_cache::sweep_key_map_cache;

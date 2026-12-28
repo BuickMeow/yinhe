@@ -114,6 +114,8 @@ pub struct SoftSynthStatus {
     pub pending_peak: usize,
     pub received_events: u64,
     pub rendered_blocks: u64,
+    /// 已应用的最新全局音色库更新代次（0 = 启动时初始加载）。
+    pub soundfont_generation: u64,
     /// 最近一块最终输出的峰值（限幅/防线之后）。
     pub output_peak: f32,
     /// 运行以来最终输出峰值。
@@ -124,9 +126,9 @@ pub struct SoftSynthStatus {
 }
 
 impl SoftSynthStatus {
-    /// 正常路径：不处于错误状态且最终输出安全防线从未触发。
+    /// 正常路径：不处于错误状态、无加载错误且最终输出安全防线从未触发。
     pub fn is_clean(&self) -> bool {
-        self.state != SoftSynthState::Error && self.output_safety.is_clean()
+        self.state != SoftSynthState::Error && self.error.is_none() && self.output_safety.is_clean()
     }
 }
 
@@ -150,6 +152,10 @@ struct SoftSynthStatusShared {
     pending_peak: AtomicUsize,
     received_events: AtomicU64,
     rendered_blocks: AtomicU64,
+    /// 最新请求的音色库更新代次（用于丢弃过期加载结果）。
+    sf_generation: AtomicU64,
+    /// 最新已应用的音色库更新代次。
+    soundfont_generation: AtomicU64,
     output_peak_bits: AtomicU32,
     output_peak_max_bits: AtomicU32,
     underrun_frames: AtomicU64,
@@ -179,6 +185,8 @@ impl SoftSynthStatusShared {
             pending_peak: AtomicUsize::new(0),
             received_events: AtomicU64::new(0),
             rendered_blocks: AtomicU64::new(0),
+            sf_generation: AtomicU64::new(0),
+            soundfont_generation: AtomicU64::new(0),
             output_peak_bits: AtomicU32::new(0.0f32.to_bits()),
             output_peak_max_bits: AtomicU32::new(0.0f32.to_bits()),
             underrun_frames: AtomicU64::new(0),
@@ -198,6 +206,19 @@ impl SoftSynthStatusShared {
     fn set_error(&self, message: String) {
         *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
         self.set_state(SoftSynthState::Error);
+    }
+
+    /// 运行中的非致命错误（例如在线切换音色库失败）：保留服务/端口与旧音色。
+    fn set_error_keep_state(&self, message: String) {
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+    }
+
+    /// 成功加载新音色库后清除错误；若之前因初始音色库失败处于 Error，则恢复到 Running。
+    fn clear_error(&self) {
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if self.state() == SoftSynthState::Error {
+            self.set_state(SoftSynthState::Running);
+        }
     }
 
     fn snapshot(&self) -> SoftSynthStatus {
@@ -225,6 +246,7 @@ impl SoftSynthStatusShared {
             pending_peak: self.pending_peak.load(Ordering::Relaxed),
             received_events: self.received_events.load(Ordering::Relaxed),
             rendered_blocks: self.rendered_blocks.load(Ordering::Relaxed),
+            soundfont_generation: self.soundfont_generation.load(Ordering::Acquire),
             output_peak: f32::from_bits(self.output_peak_bits.load(Ordering::Relaxed)),
             output_peak_max: f32::from_bits(self.output_peak_max_bits.load(Ordering::Relaxed)),
             underrun_frames: self.underrun_frames.load(Ordering::Relaxed),
@@ -257,9 +279,67 @@ enum ServiceInput {
     ExternalQueue(MidiLiveReceiver),
 }
 
+enum SfLoadCmd {
+    Load {
+        generation: u64,
+        paths: Vec<PathBuf>,
+    },
+    Shutdown,
+}
+
+struct SfLoadResult {
+    generation: u64,
+    result: Result<Arc<Vec<yinhe_synth::KeyMapEntry>>, String>,
+}
+
+/// 空输出线程 Drop 时置位停止并 join，避免启动失败/提前返回时线程泄漏。
+struct NullOutGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for NullOutGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// 音色库后台加载线程 Drop 时发送 Shutdown 并 join。
+struct LoaderGuard {
+    tx: Sender<SfLoadCmd>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for LoaderGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(SfLoadCmd::Shutdown);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn load_soundfont_maps(
+    paths: &[PathBuf],
+    sample_rate: u32,
+    interpolation: u32,
+) -> Result<Arc<Vec<yinhe_synth::KeyMapEntry>>, String> {
+    for path in paths {
+        if !path.is_file() {
+            return Err(format!("找不到音色库: {}", path.display()));
+        }
+    }
+    yinhe_synth::load_key_maps_merged(paths, sample_rate, interpolation)
+}
+
 /// 独立软音源渲染核心（无设备/无 MIDI 端口依赖，便于离线与并发测试）。
 pub(crate) struct SoftSynthEngine {
     pub(crate) synth: LiveSynth,
+    sample_rate: u32,
+    interpolation: u32,
     limiter: VolumeLimiter,
     master_volume: f32,
     left: Vec<f32>,
@@ -271,7 +351,19 @@ pub(crate) struct SoftSynthEngine {
 }
 
 impl SoftSynthEngine {
+    #[cfg(test)]
     pub(crate) fn new(
+        sample_rate: u32,
+        config: &SoftSynthConfig,
+        pool: Option<Arc<rayon::ThreadPool>>,
+    ) -> Result<Self, String> {
+        let mut engine = Self::new_without_soundfonts(sample_rate, config, pool)?;
+        engine.load_soundfont_paths(&config.soundfont_paths)?;
+        Ok(engine)
+    }
+
+    /// 创建尚未加载音色库的引擎；音色库由调用方单独加载（服务可把加载失败降级为非致命）。
+    pub(crate) fn new_without_soundfonts(
         sample_rate: u32,
         config: &SoftSynthConfig,
         pool: Option<Arc<rayon::ThreadPool>>,
@@ -279,21 +371,14 @@ impl SoftSynthEngine {
         if sample_rate == 0 {
             return Err("采样率无效".to_string());
         }
-        if config.soundfont_paths.is_empty() {
-            return Err("未选择音色库".to_string());
-        }
-        for path in &config.soundfont_paths {
-            if !path.is_file() {
-                return Err(format!("找不到音色库: {}", path.display()));
-            }
-        }
         let mut synth = LiveSynth::new(sample_rate, config.interpolation, pool);
-        synth.load_soundfonts(&config.soundfont_paths)?;
         synth.set_max_voices(config.max_voices.max(1));
         synth.set_key_voice_limit(config.key_voice_limit);
         synth.set_adaptive_budget(config.adaptive_budget);
         Ok(Self {
             synth,
+            sample_rate,
+            interpolation: config.interpolation,
             limiter: VolumeLimiter::new(sample_rate),
             master_volume: config.master_volume.clamp(0.0, 1.0),
             left: Vec::new(),
@@ -303,6 +388,18 @@ impl SoftSynthEngine {
             last_peak: 0.0,
             peak_max: 0.0,
         })
+    }
+
+    /// 加载/替换 16 个通道的音色库（空列表 = 清空映射、输出静音）。
+    pub(crate) fn load_soundfont_paths(&mut self, paths: &[PathBuf]) -> Result<(), String> {
+        let maps = load_soundfont_maps(paths, self.sample_rate, self.interpolation)?;
+        self.synth.install_key_map_all(maps);
+        Ok(())
+    }
+
+    /// 安装后台线程已加载好的 key map（在线切换不阻塞、不重置状态）。
+    pub(crate) fn install_key_map_arc(&mut self, maps: Arc<Vec<yinhe_synth::KeyMapEntry>>) {
+        self.synth.install_key_map_all(maps);
     }
 
     pub(crate) fn attach_input_queue(&mut self, rx: MidiLiveReceiver) {
@@ -486,6 +583,7 @@ pub struct SoftSynthService {
     shared: Arc<SoftSynthStatusShared>,
     stop: Arc<AtomicBool>,
     cmd_tx: Sender<SoftSynthCmd>,
+    loader_tx: Sender<SfLoadCmd>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -525,6 +623,8 @@ impl SoftSynthService {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let (cmd_tx, cmd_rx) = unbounded();
+        let (loader_tx, loader_rx) = unbounded();
+        let thread_loader_tx = loader_tx.clone();
         let thread_shared = Arc::clone(&shared);
         let thread_stop = Arc::clone(&stop);
         let join = thread::Builder::new()
@@ -537,6 +637,8 @@ impl SoftSynthService {
                     cmd_rx,
                     output_mode,
                     input,
+                    loader_rx,
+                    thread_loader_tx,
                 );
                 match result {
                     Ok(()) => {
@@ -552,6 +654,7 @@ impl SoftSynthService {
             shared,
             stop,
             cmd_tx,
+            loader_tx,
             join: Some(join),
         })
     }
@@ -580,6 +683,17 @@ impl SoftSynthService {
         let _ = self.cmd_tx.send(SoftSynthCmd::Panic);
     }
 
+    /// 在线替换全局音色库（后台线程解析，完成后再在渲染线程原子替换 key map）。
+    /// 不重建 CoreMIDI 端口、输出流或渲染线程；旧声部自然收尾，新音符使用新音色库。
+    pub fn set_soundfont_paths(&self, paths: Vec<PathBuf>) {
+        let generation = self
+            .shared
+            .sf_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        let _ = self.loader_tx.send(SfLoadCmd::Load { generation, paths });
+    }
+
     /// 停止并同步释放虚拟 MIDI 端口、输出流、渲染线程与合成器资源。
     pub fn stop(&mut self) {
         let Some(join) = self.join.take() else {
@@ -600,6 +714,7 @@ impl Drop for SoftSynthService {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // 服务线程需要持有全部资源与通道端点
 fn run_service_inner(
     config: SoftSynthConfig,
     shared: Arc<SoftSynthStatusShared>,
@@ -607,6 +722,8 @@ fn run_service_inner(
     cmd_rx: Receiver<SoftSynthCmd>,
     output_mode: SoftSynthOutputMode,
     input: ServiceInput,
+    loader_rx: Receiver<SfLoadCmd>,
+    loader_tx: Sender<SfLoadCmd>,
 ) -> Result<(), String> {
     let port_name = config.port_name.trim().to_string();
     if port_name.is_empty() {
@@ -631,7 +748,13 @@ fn run_service_inner(
     };
     shared.sample_rate.store(sample_rate, Ordering::Relaxed);
 
-    let mut engine = SoftSynthEngine::new(sample_rate, &config, None)?;
+    let mut engine = SoftSynthEngine::new_without_soundfonts(sample_rate, &config, None)?;
+    // 初始音色库在后台服务线程加载（不在 UI/设备回调中）；失败不退出服务，
+    // 端口/输出流继续建立并显示错误，后续全局音色库更新可在线恢复。
+    let initial_soundfont_error = engine
+        .load_soundfont_paths(&config.soundfont_paths)
+        .err()
+        .map(|e| format!("加载音色库失败: {e}"));
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -663,7 +786,7 @@ fn run_service_inner(
 
     let stream_error = Arc::new(AtomicBool::new(false));
     let stream_error_msg: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let (stream, mut null_thread): (Option<crate::audio_out::Stream>, Option<JoinHandle<()>>) =
+    let (stream, null_guard): (Option<crate::audio_out::Stream>, Option<NullOutGuard>) =
         match output_mode {
             SoftSynthOutputMode::SystemDefault => {
                 let device = device.ok_or_else(|| "没有可用的输出设备".to_string())?;
@@ -709,7 +832,13 @@ fn run_service_inner(
                         }
                     })
                     .map_err(|e| format!("启动软音源输出线程失败: {e}"))?;
-                (None, Some(handle))
+                (
+                    None,
+                    Some(NullOutGuard {
+                        stop: Arc::clone(&stop),
+                        handle: Some(handle),
+                    }),
+                )
             }
         };
 
@@ -755,6 +884,59 @@ fn run_service_inner(
         s.play().map_err(|e| format!("启动软音源输出流失败: {e}"))?;
     }
     shared.set_state(SoftSynthState::Running);
+    if let Some(error) = initial_soundfont_error {
+        shared.set_error(error);
+    }
+
+    // 音色库后台加载线程（全局音色库在线切换用）：渲染线程只接收已解析好的 Arc。
+    let (sf_result_tx, sf_result_rx) = unbounded::<SfLoadResult>();
+    let sf_sample_rate = sample_rate;
+    let sf_interpolation = config.interpolation;
+    let loader_handle = thread::Builder::new()
+        .name("yinhe-soft-synth-sf".into())
+        .spawn(move || {
+            let mut pending: Option<(u64, Vec<PathBuf>)> = None;
+            loop {
+                if pending.is_none() {
+                    match loader_rx.recv() {
+                        Ok(SfLoadCmd::Load { generation, paths }) => {
+                            pending = Some((generation, paths));
+                        }
+                        Ok(SfLoadCmd::Shutdown) | Err(_) => break,
+                    }
+                }
+                let mut shutdown = false;
+                while let Ok(cmd) = loader_rx.try_recv() {
+                    match cmd {
+                        SfLoadCmd::Load { generation, paths } => {
+                            pending = Some((generation, paths))
+                        }
+                        SfLoadCmd::Shutdown => {
+                            shutdown = true;
+                            break;
+                        }
+                    }
+                }
+                if shutdown {
+                    break;
+                }
+                let Some((generation, paths)) = pending.take() else {
+                    continue;
+                };
+                let result = load_soundfont_maps(&paths, sf_sample_rate, sf_interpolation);
+                if sf_result_tx
+                    .send(SfLoadResult { generation, result })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| format!("启动软音源音色库线程失败: {e}"))?;
+    let _loader_guard = LoaderGuard {
+        tx: loader_tx,
+        handle: Some(loader_handle),
+    };
 
     let mut rendered_blocks = 0u64;
     let mut loop_result: Result<(), String> = Ok(());
@@ -777,6 +959,25 @@ fn run_service_inner(
                 } => engine.set_polyphony(max_voices, key_voice_limit),
                 SoftSynthCmd::SetAdaptiveBudget(enabled) => engine.set_adaptive_budget(enabled),
                 SoftSynthCmd::Panic => engine.panic(),
+            }
+        }
+        while let Ok(sf_result) = sf_result_rx.try_recv() {
+            let current = shared.sf_generation.load(Ordering::Acquire);
+            if sf_result.generation != current {
+                continue;
+            }
+            match sf_result.result {
+                Ok(maps) => {
+                    engine.install_key_map_arc(maps);
+                    shared.clear_error();
+                    shared
+                        .soundfont_generation
+                        .store(sf_result.generation, Ordering::Release);
+                    yinhe_synth::sweep_key_map_cache();
+                }
+                Err(e) => {
+                    shared.set_error_keep_state(format!("加载音色库失败: {e}"));
+                }
             }
         }
         let free_samples = producer.slots();
@@ -805,15 +1006,13 @@ fn run_service_inner(
     if loop_result.is_err() {
         stop.store(true, Ordering::Release);
     }
-    if let Some(handle) = null_thread.take() {
-        let _ = handle.join();
-    }
     if let Some(s) = stream.as_ref() {
         let _ = s.pause();
     }
     drop(stream);
     drop(engine);
     drop(_input_guard);
+    drop(null_guard);
     loop_result
 }
 
@@ -881,14 +1080,24 @@ mod tests {
     static NEXT_PORT: AtomicUsize = AtomicUsize::new(0);
 
     fn write_tone(dir: &std::path::Path, sr: u32) -> PathBuf {
-        let wav = dir.join("tone.wav");
-        let sfz = dir.join("tone.sfz");
+        write_tone_named(dir, "tone", "tone.sfz", sr, 440.0)
+    }
+
+    fn write_tone_named(
+        dir: &std::path::Path,
+        wav_stem: &str,
+        sfz_name: &str,
+        sr: u32,
+        freq: f32,
+    ) -> PathBuf {
+        let wav = dir.join(format!("{wav_stem}.wav"));
+        let sfz = dir.join(sfz_name);
         let frames = (sr as usize).min(9_600);
         let left: Vec<f32> = (0..frames)
-            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5)
+            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / sr as f32).sin() * 0.5)
             .collect();
         let right: Vec<f32> = (0..frames)
-            .map(|i| (2.0 * std::f32::consts::PI * 660.0 * i as f32 / sr as f32).sin() * 0.4)
+            .map(|i| (2.0 * std::f32::consts::PI * freq * 1.5 * i as f32 / sr as f32).sin() * 0.4)
             .collect();
         std::fs::write(
             &wav,
@@ -897,7 +1106,9 @@ mod tests {
         .expect("write wav");
         std::fs::write(
             &sfz,
-            "<region>\nsample=tone.wav loop_mode=loop_continuous\nloop_start=0\nloop_end=4000\nampeg_release=0.03\n",
+            format!(
+                "<region>\nsample={wav_stem}.wav loop_mode=loop_continuous\nloop_start=0\nloop_end=4000\nampeg_release=0.03\n"
+            ),
         )
         .expect("write sfz");
         sfz
@@ -1164,12 +1375,13 @@ mod tests {
     fn service_reports_invalid_config_errors() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut cfg = test_config(&dir.path().join("missing.sfz"), "Yinhe Synth Err");
+        let (_tx, rx) = midi_live_queue(16);
         let mut service =
-            SoftSynthService::start_with_output(cfg.clone(), SoftSynthOutputMode::Null)
+            SoftSynthService::start_with_queue_for_test(cfg.clone(), SoftSynthOutputMode::Null, rx)
                 .expect("start");
         let status = wait_until(
             &service,
-            |s| s.state == SoftSynthState::Error,
+            |s| s.state == SoftSynthState::Error && s.error.is_some(),
             Duration::from_secs(3),
         );
         assert!(
@@ -1183,8 +1395,10 @@ mod tests {
 
         let sfz = write_tone(dir.path(), 48_000);
         cfg = test_config(&sfz, "   ");
+        let (_tx, rx) = midi_live_queue(16);
         let mut service =
-            SoftSynthService::start_with_output(cfg, SoftSynthOutputMode::Null).expect("start");
+            SoftSynthService::start_with_queue_for_test(cfg, SoftSynthOutputMode::Null, rx)
+                .expect("start");
         let status = wait_until(
             &service,
             |s| s.state == SoftSynthState::Error,
@@ -1463,6 +1677,178 @@ mod tests {
         let status = service.status();
         assert_eq!(status.state, SoftSynthState::Running);
         assert!(status.output_safety.is_clean());
+        service.stop();
+    }
+
+    #[test]
+    fn engine_multi_soundfont_priority_and_empty_list() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let a = write_tone_named(dir.path(), "a", "a.sfz", 48_000, 220.0);
+        let b = write_tone_named(dir.path(), "b", "b.sfz", 48_000, 880.0);
+        let render = |paths: Vec<PathBuf>| -> Vec<f32> {
+            let mut cfg = test_config(&a, "priority");
+            cfg.soundfont_paths = paths;
+            let mut engine = SoftSynthEngine::new(48_000, &cfg, None).expect("engine");
+            let (mut tx, rx) = midi_live_queue(16);
+            engine.attach_input_queue(rx);
+            send_note(&mut tx, 0, 60, 100);
+            let mut out = Vec::new();
+            for _ in 0..4 {
+                out.extend_from_slice(engine.render_block(256, 0.5));
+            }
+            out
+        };
+        let first_only = render(vec![a.clone()]);
+        let first_then_second = render(vec![a.clone(), b.clone()]);
+        assert_eq!(
+            first_then_second, first_only,
+            "同 bank/preset 先加载的音色库应优先，完整列表顺序保持一致"
+        );
+        let second_first = render(vec![b.clone(), a.clone()]);
+        assert_ne!(
+            second_first, first_only,
+            "调换顺序后优先级应跟随全局列表顺序变化"
+        );
+
+        let mut cfg = test_config(&a, "empty");
+        cfg.soundfont_paths = Vec::new();
+        let mut engine = SoftSynthEngine::new(48_000, &cfg, None).expect("empty engine");
+        let (mut tx, rx) = midi_live_queue(16);
+        engine.attach_input_queue(rx);
+        send_note(&mut tx, 0, 60, 100);
+        for _ in 0..4 {
+            let out = engine.render_block(256, 0.5);
+            assert!(out.iter().all(|&v| v == 0.0));
+            assert!(out.iter().all(|v| v.is_finite()));
+        }
+        assert_eq!(engine.synth.active_voices(), 0);
+    }
+
+    #[test]
+    fn service_empty_global_soundfont_list_runs_silently() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let mut cfg = test_config(&sfz, "empty-service");
+        cfg.soundfont_paths = Vec::new();
+        let (mut tx, rx) = midi_live_queue(1024);
+        let mut service =
+            SoftSynthService::start_with_queue_for_test(cfg, SoftSynthOutputMode::Null, rx)
+                .expect("start");
+        let status = wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Running && s.rendered_blocks >= 2,
+            Duration::from_secs(5),
+        );
+        assert!(status.error.is_none());
+        assert!(status.is_clean());
+        send_note(&mut tx, 0, 60, 100);
+        thread::sleep(Duration::from_millis(80));
+        let status = service.status();
+        assert_eq!(status.active_voices, 0, "空音色库列表应保持静音但服务运行");
+        assert!(status.is_clean());
+        service.stop();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn service_online_soundfont_update_keeps_port_and_recovers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz1 = write_tone_named(dir.path(), "one", "one.sfz", 48_000, 330.0);
+        let sfz2 = write_tone_named(dir.path(), "two", "two.sfz", 48_000, 550.0);
+        let missing = dir.path().join("missing.sfz");
+        let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let port_name = format!("Yinhe Synth Update {}-{id}", std::process::id());
+        let cfg = test_config(&sfz1, &port_name);
+        let mut service =
+            SoftSynthService::start_with_output(cfg, SoftSynthOutputMode::Null).expect("start");
+        let status = wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Running && s.rendered_blocks >= 2,
+            Duration::from_secs(5),
+        );
+        assert_eq!(status.soundfont_generation, 0);
+        let mut conn = connect_sender(&port_name);
+        conn.send(&[0x90, 60, 100]).expect("initial NoteOn");
+        wait_until(
+            &service,
+            |s| s.active_voices > 0 && s.output_peak > 1e-4,
+            Duration::from_secs(3),
+        );
+
+        // 在线切换到缺失文件：端口不断，保留旧音色并报告错误。
+        service.set_soundfont_paths(vec![missing]);
+        let status = wait_until(
+            &service,
+            |s| {
+                s.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("找不到音色库"))
+            },
+            Duration::from_secs(3),
+        );
+        assert_eq!(status.state, SoftSynthState::Running);
+        assert_eq!(status.port_name, port_name);
+        assert_eq!(status.soundfont_generation, 0, "失败更新不应替换旧音色");
+        service.panic();
+        wait_until(&service, |s| s.active_voices == 0, Duration::from_secs(3));
+        conn.send(&[0x90, 60, 100]).expect("old map NoteOn");
+        wait_until(&service, |s| s.active_voices > 0, Duration::from_secs(3));
+
+        // 在线切到新音色库（同一端口/发送连接）：成功后清错误并生效。
+        service.set_soundfont_paths(vec![sfz2.clone()]);
+        let status = wait_until(
+            &service,
+            |s| s.soundfont_generation == 2 && s.error.is_none(),
+            Duration::from_secs(5),
+        );
+        assert_eq!(status.state, SoftSynthState::Running);
+        service.panic();
+        wait_until(&service, |s| s.active_voices == 0, Duration::from_secs(3));
+        let before = service.status().received_events;
+        conn.send(&[0x90, 60, 100]).expect("new map NoteOn");
+        let status = wait_until(
+            &service,
+            |s| s.received_events > before && s.active_voices > 0 && s.output_peak > 1e-4,
+            Duration::from_secs(3),
+        );
+        assert!(status.is_clean());
+        conn.send(&[0x80, 60, 0]).expect("NoteOff");
+        service.stop();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn service_online_empty_soundfont_list_clears_mapping() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let port_name = format!("Yinhe Synth Clear {}-{id}", std::process::id());
+        let cfg = test_config(&sfz, &port_name);
+        let mut service =
+            SoftSynthService::start_with_output(cfg, SoftSynthOutputMode::Null).expect("start");
+        wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Running,
+            Duration::from_secs(5),
+        );
+        let mut conn = connect_sender(&port_name);
+        service.set_soundfont_paths(Vec::new());
+        let status = wait_until(
+            &service,
+            |s| s.soundfont_generation == 1 && s.error.is_none(),
+            Duration::from_secs(5),
+        );
+        assert!(status.is_clean());
+        service.panic();
+        wait_until(&service, |s| s.active_voices == 0, Duration::from_secs(3));
+        conn.send(&[0x90, 60, 100]).expect("NoteOn with empty map");
+        let deadline = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < deadline {
+            let status = service.status();
+            assert_eq!(status.active_voices, 0, "清空映射后新音符不应创建声部");
+            assert!(status.is_clean());
+            thread::sleep(Duration::from_millis(5));
+        }
         service.stop();
     }
 

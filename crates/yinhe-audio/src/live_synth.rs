@@ -535,6 +535,13 @@ impl LiveSynth {
         self.core.load_soundfonts(paths)
     }
 
+    /// 在线替换已解析的 key map（16 个输入通道共享同一份 Arc），不重置声部、
+    /// 通道状态、DSP 或输出时钟；用于全局音色库在线切换。
+    pub(crate) fn install_key_map_all(&mut self, maps: Arc<Vec<KeyMapEntry>>) {
+        let all: Vec<u32> = (0..LIVE_CHANNELS as u32).collect();
+        self.core.synth.install_dense_key_map(&all, maps);
+    }
+
     pub fn attach_input_queue(&mut self, rx: MidiLiveReceiver) {
         self.input.attach_queue(rx);
     }
