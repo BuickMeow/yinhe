@@ -81,8 +81,6 @@ pub(crate) struct ArrangeViewCfg<'a> {
     pub revision: u64,
     /// 会话内稳定的文档身份（渲染层缓存失效用，不随写时复制变化）。
     pub doc_id: u64,
-    /// 音符几何内容指纹（只随音符/区域内容变化，不含全局 revision）。
-    pub note_sig: u64,
     pub clip_enabled: bool,
     /// 黑乐谱工作区：AR 只显示纯 MIDI target 的自动化 lane。
     pub midi_only_automation: bool,

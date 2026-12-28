@@ -18,8 +18,18 @@
 //!   加载/结构变化后的全量重建入口
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::Note;
+
+/// 块内容修订号发号器：任何会改变块内容的写路径都分配一个新值。
+/// 快照克隆保留修订号，因此同一内容跨模型快照仍得到相同窗口指纹；
+/// 不同内容的块不会共享修订号。
+static NEXT_CHUNK_REV: AtomicU64 = AtomicU64::new(1);
+
+fn next_chunk_rev() -> u64 {
+    NEXT_CHUNK_REV.fetch_add(1, Ordering::Relaxed)
+}
 
 /// 65536 音符/块 = 1MB/块。2 的幂：分配器友好；u16 块内偏移恰好够用
 /// （索引 0..=65535 是 u16 完整定义域）。
@@ -57,6 +67,9 @@ pub struct NoteBucket {
     /// 都在视口左侧结束，不可能相交。这样长音符只污染自己所在的块，
     /// 不再需要全局/每 key 的 `max_note_len` 回看。
     max_ends: Vec<u32>,
+    /// 与 `chunks` 平行的内容修订号：只随真正改写该块的写路径推进。
+    /// 用于按时间窗口计算音符指纹，避免屏外编辑令 AR 当前窗口失效。
+    chunk_revs: Vec<u64>,
 }
 
 impl NoteBucket {
@@ -68,6 +81,7 @@ impl NoteBucket {
         let mut chunks = Vec::with_capacity(notes.len().div_ceil(BUCKET_CHUNK_CAP));
         let mut starts = Vec::with_capacity(chunks.capacity());
         let mut max_ends = Vec::with_capacity(chunks.capacity());
+        let mut chunk_revs = Vec::with_capacity(chunks.capacity());
         let iter = notes.into_iter();
         let mut current: Vec<Note> = Vec::with_capacity(BUCKET_CHUNK_CAP);
         let mut current_max_end = 0u32;
@@ -84,17 +98,20 @@ impl NoteBucket {
                     &mut current,
                     Vec::with_capacity(BUCKET_CHUNK_CAP),
                 )));
+                chunk_revs.push(next_chunk_rev());
             }
         }
         if !current.is_empty() {
             current.shrink_to_fit();
             max_ends.push(current_max_end);
             chunks.push(Arc::new(current));
+            chunk_revs.push(next_chunk_rev());
         }
         Self {
             chunks,
             starts,
             max_ends,
+            chunk_revs,
         }
     }
 
@@ -107,6 +124,7 @@ impl NoteBucket {
         self.chunks.clear();
         self.starts.clear();
         self.max_ends.clear();
+        self.chunk_revs.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -282,6 +300,9 @@ impl NoteBucket {
     /// 若修改了 `end_tick`，调用方必须随后 [`rebuild_max_ends`](Self::rebuild_max_ends)；
     /// 只改 `track` 等不影响 end 的字段时不需要。
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Note> + '_ {
+        for rev in &mut self.chunk_revs {
+            *rev = next_chunk_rev();
+        }
         self.chunks
             .iter_mut()
             .flat_map(|c| Arc::make_mut(c).iter_mut())
@@ -325,6 +346,26 @@ impl NoteBucket {
         }
     }
 
+    /// 与 `[tick_start, tick_end]` 可能相交的块内容修订组合指纹。
+    ///
+    /// 只哈希窗口候选块的修订号序列；窗口外块的编辑不影响结果。
+    /// 块边界移动/增删会改变候选序列，因此保守地令指纹变化，不会漏失效。
+    pub fn window_revision(&self, tick_start: u32, tick_end: u32) -> u64 {
+        let Some(first) = self.first_intersecting_chunk(tick_start, tick_end) else {
+            return 0;
+        };
+        let end = self.starts.partition_point(|&s| s <= tick_end);
+        if first >= end {
+            return 0;
+        }
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        hash = (hash ^ (end - first) as u64).wrapping_mul(0x0000_0100_0000_01B3);
+        for &rev in &self.chunk_revs[first..end] {
+            hash = (hash ^ rev).wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        hash
+    }
+
     /// 第一个可能相交的块下标：块首 <= tick_end 且块内 max_end >= tick_start。
     fn first_intersecting_chunk(&self, tick_start: u32, tick_end: u32) -> Option<usize> {
         let end = self.starts.partition_point(|&s| s <= tick_end);
@@ -366,12 +407,14 @@ impl NoteBucket {
             self.chunks.push(Arc::new(vec![note]));
             self.starts.push(note.start_tick);
             self.max_ends.push(note.end_tick);
+            self.chunk_revs.push(next_chunk_rev());
             return;
         }
         let idx = self.chunk_index_for(note.start_tick);
         let chunk = Arc::make_mut(&mut self.chunks[idx]);
         let pos = chunk.partition_point(|n| n.start_tick < note.start_tick);
         chunk.insert(pos, note);
+        self.chunk_revs[idx] = next_chunk_rev();
         self.max_ends[idx] = self.max_ends[idx].max(note.end_tick);
         if pos == 0 {
             // 插到块头改变了块首元素，starts 必须同步（否则块级二分失序）。
@@ -384,6 +427,7 @@ impl NoteBucket {
             let right_max = right.iter().map(|n| n.end_tick).max().unwrap_or(0);
             self.starts.insert(idx + 1, right[0].start_tick);
             self.max_ends.insert(idx + 1, right_max);
+            self.chunk_revs.insert(idx + 1, next_chunk_rev());
             self.chunks.insert(idx + 1, Arc::new(right));
         }
     }
@@ -454,6 +498,9 @@ impl NoteBucket {
                 new.end_tick != old.end_tick,
             )
         };
+        if new != old {
+            self.chunk_revs[ci] = next_chunk_rev();
+        }
 
         if start_changed {
             let empty = {
@@ -466,6 +513,7 @@ impl NoteBucket {
                 self.chunks.remove(ci);
                 self.starts.remove(ci);
                 self.max_ends.remove(ci);
+                self.chunk_revs.remove(ci);
             } else {
                 if ni == 0 {
                     self.starts[ci] = self.chunks[ci][0].start_tick;
@@ -499,10 +547,12 @@ impl NoteBucket {
             let note = chunk.remove(ni);
             (note, chunk.is_empty())
         };
+        self.chunk_revs[ci] = next_chunk_rev();
         if empty {
             self.chunks.remove(ci);
             self.starts.remove(ci);
             self.max_ends.remove(ci);
+            self.chunk_revs.remove(ci);
         } else {
             if ni == 0 {
                 self.starts[ci] = self.chunks[ci][0].start_tick;
@@ -529,15 +579,18 @@ impl NoteBucket {
                 self.max_ends
                     .push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
                 self.chunks.push(Arc::new(part.to_vec()));
+                self.chunk_revs.push(next_chunk_rev());
             }
             return;
         }
         let old_chunks = std::mem::take(&mut self.chunks);
         let old_starts = std::mem::take(&mut self.starts);
         let old_max_ends = std::mem::take(&mut self.max_ends);
+        let old_chunk_revs = std::mem::take(&mut self.chunk_revs);
         let mut result_chunks: Vec<Arc<Vec<Note>>> = Vec::with_capacity(old_chunks.len() + 1);
         let mut starts: Vec<u32> = Vec::with_capacity(old_chunks.len() + 1);
         let mut max_ends: Vec<u32> = Vec::with_capacity(old_chunks.len() + 1);
+        let mut result_revs: Vec<u64> = Vec::with_capacity(old_chunks.len() + 1);
         let mut cursor = 0usize;
         for (i, chunk) in old_chunks.into_iter().enumerate() {
             let last_start = chunk.last().map(|n| n.start_tick);
@@ -550,6 +603,7 @@ impl NoteBucket {
                 result_chunks.push(chunk);
                 starts.push(old_starts[i]);
                 max_ends.push(old_max_ends[i]);
+                result_revs.push(old_chunk_revs[i]);
                 continue;
             }
             let merged = merge_runs(&chunk, &new[cursor..end]);
@@ -558,11 +612,13 @@ impl NoteBucket {
                 starts.push(merged[0].start_tick);
                 max_ends.push(merged.iter().map(|n| n.end_tick).max().unwrap_or(0));
                 result_chunks.push(Arc::new(merged));
+                result_revs.push(next_chunk_rev());
             } else {
                 for part in merged.chunks(BUCKET_CHUNK_CAP) {
                     starts.push(part[0].start_tick);
                     max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
                     result_chunks.push(Arc::new(part.to_vec()));
+                    result_revs.push(next_chunk_rev());
                 }
             }
         }
@@ -571,10 +627,12 @@ impl NoteBucket {
             starts.push(part[0].start_tick);
             max_ends.push(part.iter().map(|n| n.end_tick).max().unwrap_or(0));
             result_chunks.push(Arc::new(part.to_vec()));
+            result_revs.push(next_chunk_rev());
         }
         self.chunks = result_chunks;
         self.starts = starts;
         self.max_ends = max_ends;
+        self.chunk_revs = result_revs;
     }
 
     /// 删除 `start_tick ∈ [lo, hi)` 的连续段（全 track 框选快路径），
@@ -608,10 +666,12 @@ impl NoteBucket {
                 (removed, chunk.is_empty())
             };
             out.extend(removed);
+            self.chunk_revs[i] = next_chunk_rev();
             if empty {
                 self.chunks.remove(i);
                 self.starts.remove(i);
                 self.max_ends.remove(i);
+                self.chunk_revs.remove(i);
             } else {
                 self.refresh_chunk_meta(i);
             }
@@ -672,6 +732,7 @@ impl NoteBucket {
                 }
                 chunk.is_empty()
             };
+            self.chunk_revs[i] = next_chunk_rev();
             if empty {
                 empty_blocks.push(i);
             } else {
@@ -682,6 +743,7 @@ impl NoteBucket {
             self.chunks.remove(i);
             self.starts.remove(i);
             self.max_ends.remove(i);
+            self.chunk_revs.remove(i);
         }
         out
     }
@@ -693,8 +755,10 @@ impl NoteBucket {
         while i < self.chunks.len() {
             let chunk = Arc::make_mut(&mut self.chunks[i]);
             chunk.retain(&mut f);
+            self.chunk_revs[i] = next_chunk_rev();
             if chunk.is_empty() {
                 self.chunks.remove(i);
+                self.chunk_revs.remove(i);
             } else {
                 i += 1;
             }
@@ -712,8 +776,10 @@ impl NoteBucket {
         while i < self.chunks.len() {
             let chunk = Arc::make_mut(&mut self.chunks[i]);
             chunk.retain_mut(&mut f);
+            self.chunk_revs[i] = next_chunk_rev();
             if chunk.is_empty() {
                 self.chunks.remove(i);
+                self.chunk_revs.remove(i);
             } else {
                 i += 1;
             }
@@ -735,10 +801,12 @@ impl NoteBucket {
             let note = chunk.remove(pos);
             (note, chunk.is_empty(), pos == 0)
         };
+        self.chunk_revs[idx] = next_chunk_rev();
         if empty {
             self.chunks.remove(idx);
             self.starts.remove(idx);
             self.max_ends.remove(idx);
+            self.chunk_revs.remove(idx);
         } else {
             if first {
                 self.starts[idx] = self.chunks[idx][0].start_tick;
@@ -776,10 +844,12 @@ impl NoteBucket {
                 chunk.retain(|n| !ids.contains(&n.id));
                 removed += before - chunk.len();
             }
+            self.chunk_revs[i] = next_chunk_rev();
             if self.chunks[i].is_empty() {
                 self.chunks.remove(i);
                 self.starts.remove(i);
                 self.max_ends.remove(i);
+                self.chunk_revs.remove(i);
             } else {
                 self.refresh_chunk_meta(i);
                 i += 1;
@@ -869,6 +939,7 @@ impl NoteBucket {
                 }
                 chunk.truncate(write);
             }
+            self.chunk_revs[ci] = next_chunk_rev();
             if self.chunks[ci].is_empty() {
                 empty_chunks.push(ci);
             } else {
@@ -886,6 +957,7 @@ impl NoteBucket {
             self.chunks.remove(ci);
             self.starts.remove(ci);
             self.max_ends.remove(ci);
+            self.chunk_revs.remove(ci);
         }
         removed.sort_by_key(|n| (n.start_tick, n.id));
         removed
@@ -903,6 +975,7 @@ impl NoteBucket {
         f(note);
         let updated = *note;
         self.max_ends[idx] = chunk.iter().map(|n| n.end_tick).max().unwrap_or(0);
+        self.chunk_revs[idx] = next_chunk_rev();
         Some(updated)
     }
 
@@ -1025,6 +1098,7 @@ impl NoteBucket {
                     } else {
                         new_max
                     };
+                    self.chunk_revs[ci] = next_chunk_rev();
                     touched_chunks.push(ci);
                 }
             }
@@ -1094,6 +1168,7 @@ impl NoteBucket {
                 .map(|n| n.end_tick)
                 .max()
                 .unwrap_or(0);
+            self.chunk_revs[idx] = next_chunk_rev();
         }
         touched
     }
@@ -2202,5 +2277,31 @@ mod tests {
         assert!(Arc::ptr_eq(&tail.chunks[1], &tail_snapshot.chunks[1]));
         assert_eq!(tail.last().unwrap().id, 777_777);
         assert_sorted(&tail);
+    }
+
+    /// 窗口指纹只看与窗口相交的块：远处块的编辑不改变窗口修订，
+    /// 窗口内块被改写则变化。
+    #[test]
+    fn window_revision_only_tracks_chunks_intersecting_window() {
+        let cap = BUCKET_CHUNK_CAP;
+        let mut notes: Vec<Note> = (0..cap).map(|i| note(i as u32 + 1, i as u32 * 2)).collect();
+        notes.push(note(cap as u32 + 1, 10_000_000));
+        let mut b = NoteBucket::from_sorted(notes);
+        assert_eq!(b.chunks.len(), 2);
+        let before = b.window_revision(9_000_000, 11_000_000);
+        // 改写第一个块（会触发块分裂），窗口内仍是最后一个块，应保持不变。
+        b.insert_sorted(note(9_999_999, 100));
+        assert_eq!(b.chunks.len(), 3);
+        assert_eq!(
+            b.window_revision(9_000_000, 11_000_000),
+            before,
+            "窗口外块的编辑不应改变窗口指纹"
+        );
+        // 修改窗口内音符则指纹必须变化。
+        let last = *b.last().expect("last");
+        b.update_at(last.start_tick, last.track, last.id, |n| n.end_tick += 1)
+            .expect("update last");
+        assert_ne!(b.window_revision(9_000_000, 11_000_000), before);
+        assert_eq!(b.window_revision(1_000_000_000, 1_000_000_100), 0);
     }
 }

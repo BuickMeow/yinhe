@@ -241,11 +241,16 @@ pub fn show(
     #[cfg(feature = "tracy")]
     let _sig_data_span = tracy_client::span!("AR::Signatures");
     let hidden_hash = yinhe_types::HiddenFilter::hidden_hash(&hidden_notes);
+    // 音符内容用当前预取窗口内的窗口指纹：只随窗口内音符/区域变化，
+    // 屏外编辑不改变 data_sig、不会取消或重建当前 AR 窗口。
+    let window_note_sig = data.model_arc.map_or(0, |model_arc| {
+        super::note_build::arr_window_note_signature(model_arc, view, w as f32)
+    });
     let mut data_sig = crate::piano_view::progressive::ContentSignature::new();
-    // 文档身份用会话内稳定 doc_id，音符内容用 note_sig；不再使用模型 Arc
-    // 指针与全局 revision，避免写时复制或样式/混音编辑让 AR 音符层失效。
+    // 文档身份用会话内稳定 doc_id；不再使用模型 Arc 指针或全局 revision，
+    // 避免写时复制/样式/混音参数变化让 AR 音符层失效。
     data_sig.u64(cfg.doc_id);
-    data_sig.u64(cfg.note_sig);
+    data_sig.u64(window_note_sig);
     data_sig.u64(tv_hash);
     data_sig.u64(offsets_hash);
     data_sig.u64(row_layout.total_rows() as u64);
@@ -282,7 +287,7 @@ pub fn show(
             &hidden_notes,
             tv_hash,
             cfg.doc_id,
-            cfg.note_sig,
+            window_note_sig,
         )
     });
     let note_sync_ms = note_sync_started.elapsed().as_secs_f64() * 1000.0;

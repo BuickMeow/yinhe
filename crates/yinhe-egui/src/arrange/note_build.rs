@@ -128,6 +128,17 @@ pub(crate) fn arr_note_layer_key(
     ])
 }
 
+/// 当前 AR 预取窗口内的音符内容指纹。
+///
+/// 直接使用模型按块修订汇总的窗口指纹，窗口外音符编辑不会改变它，
+/// 因此不会推翻/重建当前 AR 音符层或前缓冲。
+pub(crate) fn arr_window_note_signature(model: &YinModel, view: &ArrangementView, w: f32) -> u64 {
+    let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(view, w);
+    let tick_start = win_lo.max(0.0) as u32;
+    let tick_end = win_hi.max(win_lo + 1.0) as u32;
+    model.window_note_signature(tick_start, tick_end)
+}
+
 /// 为当前 AR 视图生成一个后台音符构建请求（只做 O(track 数) 浅拷贝）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_arr_note_build_request(
@@ -273,5 +284,82 @@ mod tests {
             ),
             arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 1, 9)
         );
+    }
+
+    #[test]
+    fn arr_window_signature_and_layer_key_stable_for_out_of_window_edit() {
+        use yinhe_core::{NoteEvent, TrackData, YinModel};
+        let mut model = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 1,
+                start_tick: 100,
+                end_tick: 160,
+                key: 60,
+                velocity: 100,
+            },
+            NoteEvent {
+                id: 2,
+                start_tick: 500_000,
+                end_tick: 500_060,
+                key: 61,
+                velocity: 100,
+            },
+        ]]);
+        let model = Arc::new(model);
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 0.1;
+        view.base.left_panel_width = 0.0;
+        view.base.scroll_x = 0.0;
+        let hidden = HiddenNotes::default();
+        let w = 1_000.0f32;
+        let make_req = |m: &Arc<YinModel>| {
+            let sig = arr_window_note_signature(m, &view, w);
+            let req = plan_arr_note_build_request(
+                Arc::clone(m),
+                &view,
+                w,
+                (0, 1),
+                (0, 1),
+                &[true],
+                &hidden,
+                17,
+                1,
+                sig,
+            );
+            (sig, req.meta)
+        };
+        let (sig0, meta0) = make_req(&model);
+
+        // 编辑窗口外音符：窗口指纹与音符层缓存键不变，旧结果仍有效。
+        let mut outside = (*model).clone();
+        let far = outside.notes[61].first().copied().expect("far note");
+        outside
+            .update_note_at(61, far.start_tick, far.track, far.id, |n| {
+                n.velocity = 42;
+            })
+            .expect("edit far");
+        let outside = Arc::new(outside);
+        let (sig_out, meta_out) = make_req(&outside);
+        assert_eq!(sig_out, sig0, "窗口外编辑不应改变窗口指纹");
+        assert_eq!(meta_out.key, meta0.key, "窗口外编辑不应使音符层键失效");
+        assert!(meta0.same_document_data(&meta_out));
+
+        // 编辑窗口内音符：窗口指纹与缓存键必须变化，旧结果会被拒绝。
+        let mut inside = (*model).clone();
+        let near = inside.notes[60].first().copied().expect("near note");
+        inside
+            .update_note_at(60, near.start_tick, near.track, near.id, |n| {
+                n.end_tick += 30;
+            })
+            .expect("edit near");
+        let inside = Arc::new(inside);
+        let (sig_in, meta_in) = make_req(&inside);
+        assert_ne!(sig_in, sig0);
+        assert_ne!(meta_in.key, meta0.key);
+        assert!(!meta0.same_document_data(&meta_in));
     }
 }

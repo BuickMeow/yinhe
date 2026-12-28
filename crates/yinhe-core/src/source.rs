@@ -51,6 +51,41 @@ pub fn note_geometry_signature(
     hash
 }
 
+impl YinModel {
+    /// AR 时间窗口内的音符内容指纹（普通音符 + 区域派生音符）。
+    ///
+    /// 普通音符按 `NoteBucket` 块修订号汇总：只有与 `[tick_start, tick_end]`
+    /// 可能相交的块参与哈希，屏外块编辑不会令当前窗口失效；块粒度保守
+    /// 到 65536 音符块。区域对象是少量权威几何，只要存在区域就沿用全局
+    /// 区域修订（编辑区域仍会重建，保证正确性）。
+    pub fn window_note_signature(&self, tick_start: u32, tick_end: u32) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |value: u64| {
+            hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
+        };
+        for (key, bucket) in self.notes.iter().enumerate() {
+            mix(key as u64);
+            mix(bucket.window_revision(tick_start, tick_end));
+        }
+        if self.regions.is_empty()
+            && self.region_revision == 0
+            && self.region_stats_revision == 0
+            && self.region_note_count == 0
+        {
+            mix(0);
+        } else {
+            mix(1);
+            mix(self.region_revision);
+            mix(self.region_stats_revision);
+            mix(u64::from(self.region_note_count));
+            for &revision in &self.region_revisions {
+                mix(revision);
+            }
+        }
+        hash
+    }
+}
+
 impl NoteSource for YinModel {
     fn key_notes(&self, key: u8) -> &NoteBucket {
         self.notes[key as usize].as_ref()
@@ -512,4 +547,59 @@ mod tests {
         assert!(!out[62]);
     }
 
+    #[test]
+    fn window_note_signature_ignores_out_of_window_note_edits_and_restores_on_snapshot() {
+        let mut model = YinModel {
+            tracks: vec![
+                Arc::new(crate::TrackData::new(0, 0)),
+                Arc::new(crate::TrackData::new(1, 0)),
+            ],
+            ..Default::default()
+        };
+        let n = |id, start, key| crate::NoteEvent {
+            id,
+            start_tick: start,
+            end_tick: start + 60,
+            key,
+            velocity: 100,
+        };
+        model.load_track_notes(vec![
+            vec![n(1, 100, 60), n(2, 100, 62)],
+            vec![n(3, 50_000, 61)],
+        ]);
+        let in_window_before = model.window_note_signature(0, 1_000);
+        let global_before =
+            note_geometry_signature(&model.note_revisions, Some(&model.region_revisions));
+
+        // 编辑窗口外（时间远大于窗口）的音符：窗口指纹不变，全局指纹变化。
+        let outside = model.notes[61].first().copied().expect("outside note");
+        let (_, after_outside) = model
+            .update_note_at(61, outside.start_tick, outside.track, outside.id, |note| {
+                note.velocity = 42;
+            })
+            .expect("update outside");
+        assert_eq!(after_outside.velocity, 42);
+        assert_eq!(
+            model.window_note_signature(0, 1_000),
+            in_window_before,
+            "窗口外音符编辑不应令 AR 当前窗口失效"
+        );
+        assert_ne!(
+            note_geometry_signature(&model.note_revisions, Some(&model.region_revisions)),
+            global_before,
+            "说明这是窗口级而非全局指纹"
+        );
+
+        // 窗口内编辑必须改变窗口指纹；恢复到快照后指纹也应恢复。
+        let snapshot = model.clone();
+        let inside = model.notes[60].first().copied().expect("inside note");
+        model
+            .update_note_at(60, inside.start_tick, inside.track, inside.id, |note| {
+                note.end_tick += 30;
+            })
+            .expect("update inside");
+        let edited = model.window_note_signature(0, 1_000);
+        assert_ne!(edited, in_window_before, "窗口内编辑必须使窗口指纹变化");
+        assert_eq!(snapshot.window_note_signature(0, 1_000), in_window_before);
+    }
 }

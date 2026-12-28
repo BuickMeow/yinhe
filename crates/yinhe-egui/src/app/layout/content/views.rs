@@ -155,10 +155,6 @@ impl App {
             let doc = &mut docs.workspace_mut().documents[idx];
             // 走带视图始终使用普通选框工具：工具选择只作用于钢琴卷帘。
             let arrange_tool = crate::widgets::tools_panel::Tool::Select;
-            let note_sig = yinhe_core::note_geometry_signature(
-                &doc.data.model.note_revisions,
-                Some(&doc.data.model.region_revisions),
-            );
             let cfg = crate::arrange::ArrangeViewCfg {
                 is_playing,
                 follow_mode,
@@ -166,7 +162,6 @@ impl App {
                 min_border_width: settings.audio_mut().min_border_width,
                 revision: doc.data.revision,
                 doc_id: doc.doc_id,
-                note_sig,
                 clip_enabled,
                 midi_only_automation,
                 audio_edit_enabled,
