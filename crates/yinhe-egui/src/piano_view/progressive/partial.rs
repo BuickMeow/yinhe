@@ -27,19 +27,16 @@ impl ProgressiveState {
     ) -> bool {
         #[cfg(feature = "tracy")]
         let _partial_span = tracy_client::span!("PR::PartialRefresh");
-        if self.in_flight.is_some() || self.detail.is_some() || self.swap_pending.is_some() {
+        if self.in_flight.is_some() || self.task.is_some() {
             return self.skip_partial_refresh();
         }
-        let Some(front) = self.front else {
+        let Some(front) = self.front.as_ref() else {
             return self.skip_partial_refresh();
         };
-        let data_changed = front.version.data != ctx.version.data;
-        let style_changed = front.version.style != ctx.version.style;
+        let data_changed = front.version.data_changed(ctx.version);
+        let style_changed = front.version.style_changed(ctx.version);
         if !data_changed && !style_changed {
-            if front.version.content == ctx.version.content {
-                return true;
-            }
-            return self.skip_partial_refresh();
+            return true;
         }
         // 同帧同时有几何与样式变化时局部矩形无法同时保证新旧样式/索引，
         // 回退整帧调度；普通编辑与样式变化分帧时均可局部处理。
@@ -59,11 +56,10 @@ impl ProgressiveState {
         }
 
         let scene = ViewParams::from_uniforms(&ctx.uniforms);
-        let use_horizontal = if let Some(canvas) = &self.horizontal {
+        let use_horizontal = if let Some(canvas) = front.active_canvas() {
             let clean = !canvas.has_pending()
-                && canvas.pan_compatible(&ctx.uniforms, ctx.actual)
-                && !self.horizontal_pending(canvas, &ctx.uniforms, ctx.actual)
-                && canvas.version == front.version;
+                && canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.actual)
+                && !front.active_horizontal_pending(&ctx.uniforms, ctx.actual);
             if !clean {
                 return self.skip_partial_refresh();
             }
@@ -115,18 +111,12 @@ impl ProgressiveState {
             front.scene = scene;
             front.uv_max = (1.0, 1.0);
         }
-        if use_horizontal {
-            if let Some(canvas) = self.horizontal.as_mut() {
-                canvas.set_version(ctx.version);
-            }
-        } else {
+        if !use_horizontal {
             self.seed_horizontal(
                 &ctx.uniforms,
                 ctx.actual,
                 ctx.requested_physical,
                 ctx.uv_max,
-                ctx.version,
-                RenderedQuality::Raw,
             );
         }
         true
@@ -170,7 +160,7 @@ impl ProgressiveState {
             let tick_lo = range.tick_lo;
             let tick_hi = range.tick_hi.max(tick_lo.saturating_add(1));
             if use_horizontal {
-                let canvas = self.horizontal.as_ref()?;
+                let canvas = self.front.as_ref()?.active_canvas()?;
                 let rate = f64::from(canvas.anchor_ppu) * canvas.anchor_sx;
                 if !rate.is_finite() || rate <= 0.0 {
                     return None;

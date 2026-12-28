@@ -445,11 +445,6 @@ pub(crate) fn upload_and_prepare(
             track_colors,
             nonlocal_style_sig,
         );
-        // 完整内容指纹 = 数据指纹 ⊕ 样式指纹。
-        let mut sig = ContentSignature::new();
-        sig.u64(data_sig);
-        sig.u64(style_sig);
-        let content_sig = sig.finish();
         let note_edit_dirty = upload_outcome.partial_eligible && !lod_changed;
         let dirty_ranges: Option<&[DirtyKeyRange]> = if note_edit_dirty {
             Some(upload_outcome.note_edits.as_slice())
@@ -461,11 +456,7 @@ pub(crate) fn upload_and_prepare(
             render_ctx,
             renderer: pianoroll,
             uniforms: &job.uniforms,
-            version: crate::piano_view::progressive::ContentVersion::new(
-                content_sig,
-                data_sig,
-                style_sig,
-            ),
+            version: crate::piano_view::progressive::ContentVersion::new(data_sig, style_sig),
             doc_id,
             dirty_ranges,
             requested_physical: (pw, ph),

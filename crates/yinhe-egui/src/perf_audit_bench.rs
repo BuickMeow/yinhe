@@ -70,7 +70,6 @@ struct FrameSample {
     paint_preview: bool,
     exact: bool,
     data_sig: u64,
-    content_sig: u64,
     style_sig: u64,
     note_bytes: u64,
     copy_bytes: u64,
@@ -142,7 +141,7 @@ impl BenchDriver {
         self.exclude_key = key;
     }
 
-    fn signatures(&mut self) -> (u64, u64, u64) {
+    fn signatures(&mut self) -> (u64, u64) {
         self.refresh_exclude();
         let note_sig = yinhe_core::note_geometry_signature(
             &self.doc.data.model.note_revisions,
@@ -161,15 +160,13 @@ impl BenchDriver {
         style.u64(self.exclude_hash);
         style.u64(track_colors(self.doc.data.model.as_ref()).len() as u64);
         let style_sig = style.finish();
-        let mut content = ContentSignature::new();
-        content.u64(data_sig);
-        content.u64(style_sig);
-        (data_sig, style_sig, content.finish())
+        (data_sig, style_sig)
     }
 
     fn frame(&mut self, uniforms: &Uniforms, diagnostics: bool) -> FrameSample {
         self.budget.begin_frame();
-        let (data_sig, style_sig, content_sig) = self.signatures();
+        let (data_sig, style_sig) = self.signatures();
+        let version = ContentVersion::new(data_sig, style_sig);
         let upload_started = Instant::now();
         let before = self.renderer.gpu_upload_stats();
         let outcome = upload(GpuUploadState {
@@ -205,7 +202,7 @@ impl BenchDriver {
             render_ctx: &mut self.ctx,
             renderer: &mut self.renderer,
             uniforms,
-            version: ContentVersion::new(content_sig, data_sig, style_sig),
+            version,
             doc_id: 1,
             dirty_ranges: if outcome.partial_eligible {
                 Some(outcome.note_edits.as_slice())
@@ -226,13 +223,9 @@ impl BenchDriver {
         if diagnostics {
             let _ = self.ctx.device().poll(wgpu::PollType::Poll);
         }
-        let exact = self.state.current_display_exact(
-            content_sig,
-            data_sig,
-            style_sig,
-            uniforms,
-            self.viewport,
-        );
+        let exact = self
+            .state
+            .current_display_exact(version, uniforms, self.viewport);
         FrameSample {
             upload: outcome,
             upload_ms,
@@ -241,7 +234,6 @@ impl BenchDriver {
             paint_preview,
             exact,
             data_sig,
-            content_sig,
             style_sig,
             note_bytes,
             copy_bytes,
@@ -263,9 +255,7 @@ impl BenchDriver {
                 wait_gpu(self.ctx.device());
             }
             if self.state.current_display_exact(
-                sample.content_sig,
-                sample.data_sig,
-                sample.style_sig,
+                ContentVersion::new(sample.data_sig, sample.style_sig),
                 uniforms,
                 self.viewport,
             ) {
@@ -677,9 +667,7 @@ fn run_scroll_trajectory(
         let _ = driver.ctx.device().poll(wgpu::PollType::Poll);
         if first_exact.is_none()
             && driver.state.current_display_exact(
-                sample.content_sig,
-                sample.data_sig,
-                sample.style_sig,
+                ContentVersion::new(sample.data_sig, sample.style_sig),
                 &last_u,
                 driver.viewport,
             )

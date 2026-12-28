@@ -88,30 +88,150 @@ impl RenderedQuality {
     }
 }
 
-/// 内容/数据/样式三层内容指纹的单一组合；同时承担局部同帧比较。
+/// 内容身份的两个独立事实：几何数据与样式；完整内容指纹由二者派生。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ContentVersion {
-    pub content: u64,
     pub data: u64,
     pub style: u64,
 }
 
 impl ContentVersion {
-    pub(crate) fn new(content: u64, data: u64, style: u64) -> Self {
-        Self {
-            content,
-            data,
-            style,
-        }
+    pub(crate) fn new(data: u64, style: u64) -> Self {
+        Self { data, style }
+    }
+
+    fn data_changed(self, current: Self) -> bool {
+        self.data != current.data
+    }
+
+    fn style_changed(self, current: Self) -> bool {
+        self.style != current.style
     }
 }
 
-#[derive(Clone, Copy)]
-struct FrontInfo {
+/// 已显示完整前缓冲；横向环画布与其共享内容版本、布局和质量，
+/// 隐藏渐进/待交换期间只保留为非活跃预览（`active = false`）。
+#[derive(Clone)]
+struct DisplayedFrame {
     version: ContentVersion,
     scene: ViewParams,
     quality: RenderedQuality,
     uv_max: (f32, f32),
+    horizontal: Option<HorizontalSlot>,
+}
+
+#[derive(Clone)]
+struct HorizontalSlot {
+    canvas: horizontal::HorizontalCanvas,
+    active: bool,
+}
+
+impl DisplayedFrame {
+    fn from_job(job: RenderJob) -> Self {
+        Self {
+            version: job.version,
+            scene: job.scene,
+            quality: RenderedQuality::from_layer(job.layer),
+            uv_max: job.uv_max,
+            horizontal: None,
+        }
+    }
+
+    /// 内容版本与视口是否完全匹配当前帧。
+    fn matches(&self, version: ContentVersion, scene: &ViewParams) -> bool {
+        self.version == version && self.scene.bits_eq(scene)
+    }
+
+    /// 当前完整质量是否就是目标绘制层。
+    fn matches_quality(&self, layer: yinhe_wgpu::ProgressiveLayer) -> bool {
+        self.quality == RenderedQuality::from_layer(layer)
+    }
+
+    fn is_current(
+        &self,
+        version: ContentVersion,
+        scene: &ViewParams,
+        layer: yinhe_wgpu::ProgressiveLayer,
+    ) -> bool {
+        self.matches(version, scene) && self.matches_quality(layer)
+    }
+
+    fn active_canvas(&self) -> Option<&horizontal::HorizontalCanvas> {
+        self.horizontal
+            .as_ref()
+            .filter(|slot| slot.active)
+            .map(|slot| &slot.canvas)
+    }
+
+    fn preview_canvas(&self) -> Option<&horizontal::HorizontalCanvas> {
+        self.horizontal
+            .as_ref()
+            .filter(|slot| !slot.active)
+            .map(|slot| &slot.canvas)
+    }
+
+    fn horizontal_layer(&self) -> Option<yinhe_wgpu::ProgressiveLayer> {
+        self.quality.layer()
+    }
+
+    /// 横向画布失效原因唯一判定：数据变化优先于样式，其次布局。
+    fn horizontal_invalidation(&self, ctx: &FrameCtx) -> Option<horizontal::InvalidateReason> {
+        let canvas = &self.horizontal.as_ref()?.canvas;
+        if self.version.data_changed(ctx.version) {
+            Some(horizontal::InvalidateReason::Data)
+        } else if self.version.style_changed(ctx.version) {
+            Some(horizontal::InvalidateReason::Style)
+        } else if !canvas.layout_compatible(&self.scene, &ctx.uniforms, ctx.actual) {
+            Some(horizontal::InvalidateReason::Layout)
+        } else {
+            None
+        }
+    }
+
+    fn active_horizontal_pending(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
+        self.active_canvas().is_some_and(|canvas| {
+            canvas.has_pending() || canvas.pending_for(&self.scene, uniforms, actual)
+        })
+    }
+
+    #[cfg(test)]
+    fn active_horizontal_display(
+        &self,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> Option<horizontal::HorizontalDisplay> {
+        self.active_canvas()?.display(&self.scene, uniforms, actual)
+    }
+
+    fn preview_horizontal_display(
+        &self,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> Option<horizontal::HorizontalDisplay> {
+        self.preview_canvas()?
+            .display(&self.scene, uniforms, actual)
+    }
+}
+
+/// 锚定绘制任务相对当前帧的兼容状态：数据/样式、视口重投影、投影比例与
+/// 可见覆盖范围只在这里比较，供隐藏渐进与待交换校验共用。
+#[derive(Clone, Copy, Debug)]
+struct FrameStatus {
+    content: bool,
+    transform: bool,
+    projection: bool,
+    coverage: bool,
+}
+
+impl FrameStatus {
+    fn exact(self) -> bool {
+        self.content && self.transform && self.projection && self.coverage
+    }
+
+    /// 仅视口缩放/移出覆盖范围，结果仍属于当前内容与布局。
+    fn stale_view_only(self) -> bool {
+        self.content && self.transform && !(self.projection && self.coverage)
+    }
 }
 
 /// 一次完整绘制任务的目标/内容描述；后缓冲渐进、待交换结果与整帧绘制共用。
@@ -137,13 +257,18 @@ impl RenderJob {
         }
     }
 
-    fn front(self) -> FrontInfo {
-        FrontInfo {
-            version: self.version,
-            scene: self.scene,
-            quality: RenderedQuality::from_layer(self.layer),
-            uv_max: self.uv_max,
+    fn status(self, version: ContentVersion, uniforms: &Uniforms) -> FrameStatus {
+        let current = ViewParams::from_uniforms(uniforms);
+        FrameStatus {
+            content: self.version == version,
+            transform: self.scene.transform_compatible(&current),
+            projection: self.scene.same_projection_scale(&current),
+            coverage: tick_spans_overlap(&self.uniforms, uniforms),
         }
+    }
+
+    fn into_frame(self) -> DisplayedFrame {
+        DisplayedFrame::from_job(self)
     }
 }
 
@@ -190,6 +315,12 @@ struct DetailFill {
 struct SwapPending {
     job: RenderJob,
     target_generation: u64,
+}
+
+/// 当前异步绘制任务：分批绘制中，或隐藏绘制完成等待交换。
+enum RenderTask {
+    Detail(DetailFill),
+    WaitingSwap(SwapPending),
 }
 
 struct InFlight {
@@ -287,13 +418,8 @@ pub(crate) struct FrameOutput {
 /// 渐进式 GPU Cull 调度器（随 PR 渲染宿主常驻）。
 #[derive(Default)]
 pub(crate) struct ProgressiveState {
-    front: Option<FrontInfo>,
-    detail: Option<DetailFill>,
-    horizontal: Option<horizontal::HorizontalCanvas>,
-    /// 隐藏渐进期间保留的旧横向画布预览（只读显示，不参与增量推进）。
-    preview_horizontal: Option<horizontal::HorizontalCanvas>,
-    /// 后台隐藏渐进已完成、等待 UI 线程校验后交换的前缓冲快照。
-    swap_pending: Option<SwapPending>,
+    front: Option<DisplayedFrame>,
+    task: Option<RenderTask>,
     in_flight: Option<InFlight>,
     /// 最近一帧 UI 请求的渲染目标与参数（后台推进器读取）。
     ctx: Option<FrameCtx>,
@@ -315,7 +441,6 @@ pub(crate) struct ProgressiveState {
     last_frame_start: Option<Instant>,
     last_gpu_done_at: Option<Instant>,
     last_submit_at: Option<Instant>,
-    last_content_sig: u64,
     front_changed_at: Option<Instant>,
     last_frame_had_pending: bool,
     /// 本帧 UI 同步泵是否完成过整帧绘制（用于该帧返回精确预览而非平移环显示）。
@@ -368,6 +493,37 @@ fn tick_spans_overlap(a: &Uniforms, b: &Uniforms) -> bool {
 }
 
 impl ProgressiveState {
+    fn detail(&self) -> Option<&DetailFill> {
+        match &self.task {
+            Some(RenderTask::Detail(detail)) => Some(detail),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn swap_pending(&self) -> Option<&SwapPending> {
+        match &self.task {
+            Some(RenderTask::WaitingSwap(pending)) => Some(pending),
+            _ => None,
+        }
+    }
+
+    /// 当前活跃横向环画布（隐藏渐进/待交换期间的只读预览不计入）。
+    fn horizontal(&self) -> Option<&horizontal::HorizontalCanvas> {
+        self.front.as_ref()?.active_canvas()
+    }
+
+    fn clear_horizontal(&mut self) {
+        if let Some(front) = self.front.as_mut() {
+            front.horizontal = None;
+        }
+    }
+
+    fn clear_frame(&mut self) {
+        self.front = None;
+        self.task = None;
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn perf_snapshot(&self) -> ProgressivePerfSnapshot {
         self.metrics.snapshot()
@@ -380,9 +536,7 @@ impl ProgressiveState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn current_display_exact(
         &self,
-        content_sig: u64,
-        data_sig: u64,
-        style_sig: u64,
+        version: ContentVersion,
         uniforms: &Uniforms,
         actual: (u32, u32),
     ) -> bool {
@@ -390,27 +544,17 @@ impl ProgressiveState {
             .in_flight
             .as_ref()
             .is_none_or(|f| f.done.load(std::sync::atomic::Ordering::Acquire));
-        if !in_flight_done || self.detail.is_some() || self.swap_pending.is_some() {
+        if !in_flight_done || self.task.is_some() {
             return false;
         }
-        let Some(front) = self.front else {
+        let Some(front) = self.front.as_ref() else {
             return false;
         };
         let scene = ViewParams::from_uniforms(uniforms);
-        let version = ContentVersion {
-            content: content_sig,
-            data: data_sig,
-            style: style_sig,
-        };
-        if front.version != version
-            || !matches!(front.quality, RenderedQuality::Raw)
-            || !front.scene.bits_eq(&scene)
-        {
+        if !matches!(front.quality, RenderedQuality::Raw) || !front.matches(version, &scene) {
             return false;
         }
-        if let Some(canvas) = &self.horizontal
-            && (canvas.has_pending() || canvas.pending_for(uniforms, actual))
-        {
+        if front.active_horizontal_pending(uniforms, actual) {
             return false;
         }
         true
@@ -428,7 +572,6 @@ impl ProgressiveState {
 
     /// 局部矩形刷新统计：(成功次数, 重绘矩形数, 提交 chunk 数, 跳过/回退次数)。
     #[cfg_attr(not(test), allow(dead_code))]
-    #[allow(dead_code)]
     pub(crate) fn partial_refresh_stats(&self) -> (u64, u64, u64, u64) {
         (
             self.metrics.partial_refreshes,
@@ -584,6 +727,18 @@ fn natural_summary_level(
     }
     let best = yinhe_wgpu::select_summary_level(uniforms.pixels_per_tick)?;
     (best..SUMMARY_BLOCK_TICKS.len()).find(|&level| renderer.summary_level_ready(level))
+}
+
+/// 当前帧应采用的绘制层唯一判定（LOD 关闭或未就绪为 Raw）。
+fn desired_layer(
+    renderer: &yinhe_wgpu::InstanceRenderer,
+    uniforms: &Uniforms,
+    lod_enabled: bool,
+) -> yinhe_wgpu::ProgressiveLayer {
+    match natural_summary_level(renderer, uniforms, lod_enabled) {
+        Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
+        None => yinhe_wgpu::ProgressiveLayer::Raw,
+    }
 }
 
 /// 测试用的视口布局兼容性判定（与内部 `ViewParams::transform_compatible` 同义）。

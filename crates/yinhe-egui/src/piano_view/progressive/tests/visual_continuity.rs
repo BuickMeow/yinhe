@@ -125,8 +125,8 @@ fn run_case(make_target: impl FnOnce(Uniforms) -> Uniforms, name: &str) {
             raw.iter()
                 .filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
                 .count(),
-            state.detail.is_some(),
-            state.detail.as_ref().map(|d| d.visible),
+            state.detail().is_some(),
+            state.detail().map(|d| d.visible),
             render_ctx.back_buffer_stats().0,
             out.paint
         );
@@ -154,7 +154,7 @@ fn run_case(make_target: impl FnOnce(Uniforms) -> Uniforms, name: &str) {
         assert!(frames < 200, "{name}: 渐进补全应在有限帧内完成");
         if raw == old_raw {
             assert_visible_preview(&out.paint, &format!("{name} 中间帧#{frames}"));
-            if let Some(detail) = &state.detail {
+            if let Some(detail) = state.detail() {
                 assert!(!detail.visible, "{name}: 有旧画面时必须隐藏到后缓冲");
                 assert!(
                     render_ctx.back_buffer_stats().0,
@@ -164,7 +164,7 @@ fn run_case(make_target: impl FnOnce(Uniforms) -> Uniforms, name: &str) {
             } else {
                 // 最后一批在途 / 等待交换，仍显示旧前缓冲。
                 assert!(
-                    state.swap_pending.is_some() || state.in_flight.is_some(),
+                    state.swap_pending().is_some() || state.in_flight.is_some(),
                     "{name}: 前缓冲未交换时应仍在补全或等待交换"
                 );
             }
@@ -173,9 +173,9 @@ fn run_case(make_target: impl FnOnce(Uniforms) -> Uniforms, name: &str) {
 
         // 前缓冲内容变化只允许发生在最终整体交换，且交换后立即回到单纹理。
         assert!(saw_hidden, "{name}: 应实际走过隐藏渐进");
-        assert!(state.detail.is_none(), "{name}: 交换后不应仍有 detail");
+        assert!(state.detail().is_none(), "{name}: 交换后不应仍有 detail");
         assert!(
-            state.swap_pending.is_none(),
+            state.swap_pending().is_none(),
             "{name}: 交换后不应仍有等待交换结果"
         );
         assert!(
@@ -298,7 +298,7 @@ fn continuous_zoom_reuses_back_discards_stale_result_and_swaps_latest() {
     );
     assert_visible_preview(&out.paint, "A 隐藏补全");
     assert_eq!(raw, old_raw);
-    assert!(state.detail.is_some());
+    assert!(state.detail().is_some());
     assert!(render_ctx.back_buffer_stats().0);
     let allocs_after_first = render_ctx.back_allocations();
     assert_eq!(allocs_after_first, 1);
@@ -316,7 +316,7 @@ fn continuous_zoom_reuses_back_discards_stale_result_and_swaps_latest() {
     );
     assert_visible_preview(&out.paint, "切到 B 首帧");
     assert!(raw == old_raw, "取消 A 任务不得清空前缓冲");
-    assert!(state.detail.is_none(), "A 的未完成 detail 应立即取消");
+    assert!(state.detail().is_none(), "A 的未完成 detail 应立即取消");
     assert!(render_ctx.back_buffer_stats().0, "连续缩放应保留 back");
     assert_eq!(render_ctx.back_allocations(), 1, "不得重新申请 back");
 
@@ -333,7 +333,7 @@ fn continuous_zoom_reuses_back_discards_stale_result_and_swaps_latest() {
         viewport,
     );
     let mut guard = 0;
-    while state.swap_pending.is_none() {
+    while state.swap_pending().is_none() {
         let (out, raw) = step_frame(
             &mut state,
             &mut renderer,
@@ -346,7 +346,7 @@ fn continuous_zoom_reuses_back_discards_stale_result_and_swaps_latest() {
         );
         guard += 1;
         assert!(guard < 200, "B 应能推进到等待交换");
-        if state.swap_pending.is_none() {
+        if state.swap_pending().is_none() {
             assert!(raw == old_raw, "等待交换期间不得修改前缓冲");
             assert_visible_preview(&out.paint, "B 中间帧");
         } else {
@@ -385,8 +385,8 @@ fn continuous_zoom_reuses_back_discards_stale_result_and_swaps_latest() {
             raw.iter()
                 .filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
                 .count(),
-            state.detail.is_some(),
-            state.swap_pending.is_some(),
+            state.detail().is_some(),
+            state.swap_pending().is_some(),
             render_ctx.back_buffer_stats().0,
             render_ctx.back_allocations(),
             out.paint
@@ -394,7 +394,7 @@ fn continuous_zoom_reuses_back_discards_stale_result_and_swaps_latest() {
     }
     assert!(raw == old_raw, "过时的 B 结果不得覆盖前缓冲");
     assert_visible_preview(&out.paint, "拒绝过时 B 结果");
-    assert!(state.swap_pending.is_none());
+    assert!(state.swap_pending().is_none());
     assert!(render_ctx.back_buffer_stats().0, "过时结果应保留 back 复用");
     assert_eq!(render_ctx.back_allocations(), 1);
 
@@ -433,8 +433,8 @@ fn continuous_zoom_reuses_back_discards_stale_result_and_swaps_latest() {
             continue;
         }
         // 最终交换完成后：单纹理、back 释放、像素等于 B2 完整绘制。
-        assert!(state.detail.is_none());
-        assert!(state.swap_pending.is_none());
+        assert!(state.detail().is_none());
+        assert!(state.swap_pending().is_none());
         assert!(!render_ctx.back_buffer_stats().0, "最终交换后应释放后缓冲");
         assert_eq!(render_ctx.back_allocations(), 1);
         let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &view_b2);
@@ -495,7 +495,7 @@ fn moving_pan_swaps_completed_back_then_converges_without_reallocating() {
             viewport,
         );
     }
-    assert!(state.detail.is_some());
+    assert!(state.detail().is_some());
     assert!(render_ctx.back_buffer_stats().0);
     assert_eq!(render_ctx.back_allocations(), 1);
 
@@ -594,7 +594,7 @@ fn playing_pan_after_zoom_starts_hidden_fill_and_swaps_without_stable_frame() {
         );
     }
     assert!(
-        state.horizontal.is_some(),
+        state.horizontal().is_some(),
         "初始完整帧应建立可平移的单纹理横向画布"
     );
     assert!(
@@ -624,7 +624,7 @@ fn playing_pan_after_zoom_starts_hidden_fill_and_swaps_without_stable_frame() {
             &view,
             viewport,
         );
-        if let Some(detail) = &state.detail {
+        if let Some(detail) = state.detail() {
             assert!(!detail.visible, "第 {step} 帧隐藏补全必须写入后缓冲");
             saw_hidden_detail = true;
             assert!(render_ctx.back_buffer_stats().0, "隐藏补全应存在后缓冲");
@@ -711,7 +711,7 @@ fn changed_content_discards_pending_back_without_swap() {
         );
     }
     let mut guard = 0;
-    while state.swap_pending.is_none() {
+    while state.swap_pending().is_none() {
         let _ = step_frame(
             &mut state,
             &mut renderer,
@@ -738,11 +738,11 @@ fn changed_content_discards_pending_back_without_swap() {
         false,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert!(state.swap_pending.is_none());
+    assert!(state.swap_pending().is_none());
     // 新内容在统一预算下进入渐进补全（不再绕过预算同步整帧），旧待交换
     // 结果已被丢弃；前缓冲继续保留为预览，新任务使用新的隐藏后缓冲。
     assert!(
-        state.detail.is_some(),
+        state.detail().is_some(),
         "超预算的样式变化应进入渐进补全而不是阻塞整帧重绘"
     );
     assert!(

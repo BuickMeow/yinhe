@@ -4516,10 +4516,10 @@ fn progressive_summary_level_budget_and_visible_work() {
     });
     let view = target.create_view(&Default::default());
     assert!(
-        !renderer.draw_summary_forced(&view, pw, ph, 1),
-        "未就绪档位必须返回 false"
+        renderer.draw_summary_forced(&view, pw, ph, 1).is_none(),
+        "未就绪档位必须返回 None"
     );
-    assert!(renderer.draw_summary_forced(&view, pw, ph, 0));
+    assert!(renderer.draw_summary_forced(&view, pw, ph, 0).is_some());
     assert_eq!(
         renderer.lod_block(),
         Some(crate::pianoroll::SUMMARY_BLOCK_TICKS[0])

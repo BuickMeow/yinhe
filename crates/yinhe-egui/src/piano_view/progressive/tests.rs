@@ -455,7 +455,7 @@ fn run_progressive_frame(
         render_ctx,
         renderer,
         uniforms,
-        version: ContentVersion::new(1, 1, 1),
+        version: ContentVersion::new(1, 1),
         doc_id: 1,
         dirty_ranges: None,
         requested_physical: viewport,
@@ -482,7 +482,7 @@ fn run_progressive_frame_sig(
         render_ctx,
         renderer,
         uniforms,
-        version: ContentVersion::new(content_sig, data_sig, content_sig),
+        version: ContentVersion::new(data_sig, content_sig),
         doc_id: 1,
         dirty_ranges: None,
         requested_physical: viewport,
@@ -766,9 +766,9 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
         &base,
         viewport,
     );
-    assert!(state.detail.is_some(), "超预算应进入原地渐进分批");
+    assert!(state.detail().is_some(), "超预算应进入原地渐进分批");
     assert_eq!(
-        state.front.expect("front").quality,
+        state.front.as_ref().expect("front").quality,
         RenderedQuality::Partial
     );
 
@@ -777,7 +777,7 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
     for step in 1..=12 {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         panned.scroll_x = step as f32 * 3.0;
-        let was_detailing = state.detail.is_some();
+        let was_detailing = state.detail().is_some();
         let _ = run_progressive_frame(
             &mut state,
             &mut renderer,
@@ -794,13 +794,13 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
             let _ = &budget;
             let _ = renderer.poll_gpu_timing();
         }
-        if state.detail.is_none() {
+        if state.detail().is_none() {
             finished = true;
             break;
         }
     }
     assert!(finished, "预算 1 下有限批次应最终补完");
-    let front = state.front.expect("front");
+    let front = state.front.as_ref().expect("front");
     assert_eq!(front.quality, RenderedQuality::Raw);
     assert!(
         front.scene.bits_eq(&anchor_scene),
@@ -897,7 +897,7 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
         &base,
         viewport,
     );
-    assert!(state.detail.is_some());
+    assert!(state.detail().is_some());
 
     // 连续平移 + 大幅缩放，模拟真实交互。
     for step in 1..=20u32 {
@@ -924,7 +924,7 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
     budget.record_gpu(crate::paint_budget::CanvasKind::Ar, 12.66);
     // 二维环画布现在可跨 scroll_y 变化复用；本用例专门覆盖最终缩放进入
     // 原地渐进分批的路径，因此显式丢弃旧环画布，避免被缩放整帧快速路径吸收。
-    state.horizontal = None;
+    state.clear_horizontal();
     let final_scene = ViewParams::from_uniforms(&final_u);
     let mut saw_final_detail = false;
     let mut settled = false;
@@ -938,12 +938,13 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
             &final_u,
             viewport,
         );
-        if state.detail.is_some() {
+        if state.detail().is_some() {
             saw_final_detail = true;
         }
-        if state.detail.is_none()
+        if state.detail().is_none()
             && state
                 .front
+                .as_ref()
                 .is_some_and(|f| f.quality == RenderedQuality::Raw && f.scene.bits_eq(&final_scene))
             && !out.repaint
         {
@@ -1019,7 +1020,7 @@ fn incremental_start_draws_first_batch_without_blank_frame() {
         &base,
         viewport,
     );
-    assert!(state.detail.is_some(), "预算 1 应停在中途渐进状态");
+    assert!(state.detail().is_some(), "预算 1 应停在中途渐进状态");
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let pixels = read_rgba(
         &device,
@@ -1108,8 +1109,8 @@ fn moving_never_idles_gpu_when_over_budget() {
             viewport,
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        assert!(state.detail.is_none(), "预算内连续移动应直接整帧更新");
-        let front = state.front.expect("front");
+        assert!(state.detail().is_none(), "预算内连续移动应直接整帧更新");
+        let front = state.front.as_ref().expect("front");
         assert_eq!(front.quality, RenderedQuality::Raw);
         assert!(front.scene.bits_eq(&ViewParams::from_uniforms(&last_scene)));
         let pixels = read_rgba(
@@ -1168,8 +1169,8 @@ fn moving_never_idles_gpu_when_over_budget() {
         PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
     ));
     let progressed = state.perf_snapshot().texture_updates > updates_before
-        || state.detail.is_some()
-        || state.horizontal.is_some();
+        || state.detail().is_some()
+        || state.horizontal().is_some();
     assert!(
         progressed,
         "GPU 空闲且超预算时必须立即推进绘制，不能只重投影旧画面"
@@ -1236,7 +1237,7 @@ fn horizontal_pan_matches_full_render_pixel_exact() {
         true,
     );
     assert!(
-        state.horizontal.is_some(),
+        state.horizontal().is_some(),
         "完整 Raw 帧应建立横向循环状态（paint={:?}）",
         first.paint
     );
@@ -1370,7 +1371,7 @@ fn vertical_and_diagonal_pan_matches_full_render_pixel_exact() {
         true,
     );
     assert!(
-        state.horizontal.is_some(),
+        state.horizontal().is_some(),
         "完整 Raw 帧应建立环画布（paint={:?}）",
         first.paint
     );
@@ -1401,7 +1402,7 @@ fn vertical_and_diagonal_pan_matches_full_render_pixel_exact() {
             7,
             true,
         );
-        assert!(state.horizontal.is_some(), "平移后应保留二维环画布");
+        assert!(state.horizontal().is_some(), "平移后应保留二维环画布");
         let PaintPlan::Horizontal(display) = out.paint else {
             panic!("纵向/斜向平移应使用环合成: {:?}", out.paint);
         };
@@ -1517,7 +1518,7 @@ fn vertical_wrap_pan_matches_full_render_pixel_exact() {
         true,
     );
     assert!(
-        state.horizontal.is_some(),
+        state.horizontal().is_some(),
         "初始整帧应建立环画布: {:?}",
         first.paint
     );
@@ -1542,7 +1543,7 @@ fn vertical_wrap_pan_matches_full_render_pixel_exact() {
             7,
             true,
         );
-        assert!(state.horizontal.is_some());
+        assert!(state.horizontal().is_some());
         let PaintPlan::Horizontal(display) = out.paint else {
             panic!("跨接缝纵向平移应使用环合成: {:?}", out.paint);
         };
@@ -1606,7 +1607,7 @@ fn diagonal_pan_over_budget_falls_back_and_converges_pixel_exact() {
         true,
     );
     assert!(
-        state.horizontal.is_some(),
+        state.horizontal().is_some(),
         "初始整帧应建立环画布: {:?}",
         first.paint
     );
@@ -1630,7 +1631,7 @@ fn diagonal_pan_over_budget_falls_back_and_converges_pixel_exact() {
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     assert!(
-        state.horizontal.is_none(),
+        state.horizontal().is_none(),
         "超预算二维环增量应回退，不得绕过预算"
     );
     let mut settled = false;
@@ -1647,7 +1648,7 @@ fn diagonal_pan_over_budget_falls_back_and_converges_pixel_exact() {
             7,
             true,
         );
-        if state.detail.is_none() && state.in_flight.is_none() && !out.repaint {
+        if state.detail().is_none() && state.in_flight.is_none() && !out.repaint {
             settled = true;
             break;
         }
@@ -1707,7 +1708,7 @@ fn horizontal_zoom_redraws_full_frame_atomically_and_matches_full_render() {
         9,
         true,
     );
-    assert!(state.horizontal.is_some(), "完整帧后应处于横向单纹理状态");
+    assert!(state.horizontal().is_some(), "完整帧后应处于横向单纹理状态");
     state.force_chunk_budget(1);
 
     let mut zoomed = base;
@@ -1808,7 +1809,7 @@ fn horizontal_pan_budgets_preserve_overlap_and_match_full_render() {
             13,
             true,
         );
-        assert!(state.horizontal.is_some(), "初始完整帧应建立横向状态");
+        assert!(state.horizontal().is_some(), "初始完整帧应建立横向状态");
         state.force_chunk_budget(budget_chunks);
         let mut u = base;
         for (step_idx, step_px) in [1.0f64, 8.0, 32.0, -32.0, -8.0, -1.0]
@@ -2053,7 +2054,7 @@ fn horizontal_zoom_then_immediate_pan_keeps_display_and_matches() {
         19,
         true,
     );
-    assert!(state.horizontal.is_some());
+    assert!(state.horizontal().is_some());
     state.force_chunk_budget(1);
     let mut zoomed = base;
     zoomed.pixels_per_tick = 2.6;
@@ -2173,7 +2174,7 @@ fn dense_single_pitch_row_zoom_does_not_blank_whole_screen() {
         viewport,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert!(state.horizontal.is_some(), "初始帧应建立横向单纹理状态");
+    assert!(state.horizontal().is_some(), "初始帧应建立横向单纹理状态");
     state.force_chunk_budget(1);
 
     let mut zoomed = base;
@@ -2249,7 +2250,7 @@ fn worker_pump_advances_pending_pan_without_ui_frame() {
         true,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert!(state.horizontal.is_some());
+    assert!(state.horizontal().is_some());
     state.force_chunk_budget(1);
     let sx = f64::from(viewport.0) / f64::from(base.width);
     let mut panned = base;
@@ -2340,7 +2341,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
             render_ctx: &mut render_ctx,
             renderer,
             uniforms: &base,
-            version: ContentVersion::new(61, 61, 61),
+            version: ContentVersion::new(61, 61),
             doc_id: 1,
             dirty_ranges: None,
             requested_physical: viewport,
@@ -2362,7 +2363,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
             renderer,
             progressive,
         } = &mut *guard;
-        assert!(progressive.horizontal.is_some());
+        assert!(progressive.horizontal().is_some());
         progressive.force_chunk_budget(1);
         progressive.gpu_ms_per_chunk = 0.01;
         renderer.upload_uniforms(panned);
@@ -2370,7 +2371,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
             render_ctx: &mut render_ctx,
             renderer,
             uniforms: &panned,
-            version: ContentVersion::new(61, 61, 61),
+            version: ContentVersion::new(61, 61),
             doc_id: 1,
             dirty_ranges: None,
             requested_physical: viewport,

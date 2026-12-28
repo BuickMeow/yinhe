@@ -34,7 +34,7 @@ fn forced_budget_batches_multi_slices_and_zoom_is_atomic() {
         false,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert!(state.horizontal.is_some());
+    assert!(state.horizontal().is_some());
     state.force_chunk_budget(256);
     let sx = f64::from(viewport.0) / f64::from(base.width);
     let kb_phys = physical_keyboard_px(&base, viewport);
@@ -144,7 +144,7 @@ fn continuous_zoom_converges_atomically() {
         false,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert!(state.horizontal.is_some());
+    assert!(state.horizontal().is_some());
     state.force_chunk_budget(4);
     let mut ppu = 2.0f32;
     for step in 0..24u32 {
@@ -253,12 +253,13 @@ fn zoom_while_gpu_busy_shows_only_old_stretched_then_atomic_new_frame() {
         viewport.0,
         viewport.1,
     );
-    let old_canvas = state.horizontal.clone().expect("初始横向画布");
-
     let mut zoomed = base;
     zoomed.pixels_per_tick = 3.0;
-    let old_display = old_canvas
-        .display(&zoomed, viewport)
+    let old_display = state
+        .front
+        .as_ref()
+        .expect("初始前缓冲")
+        .active_horizontal_display(&zoomed, viewport)
         .expect("旧画布应可拉伸显示");
     let (old_expected, old_uncovered) =
         sample_horizontal_display(&old_display, &zoomed, viewport, &old_raw);
@@ -366,7 +367,7 @@ fn moving_zoom_over_budget_defers_then_converges_after_settle() {
         true,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert!(state.horizontal.is_some(), "初始整帧应建立横向画布");
+    assert!(state.horizontal().is_some(), "初始整帧应建立横向画布");
     state.in_flight = None;
     // 再走一帧同视图，建立上一帧请求场景（首帧 target generation 变化会重置快照）。
     let _ = run_progressive_frame_sig(
@@ -406,7 +407,7 @@ fn moving_zoom_over_budget_defers_then_converges_after_settle() {
         out.paint
     );
     assert!(
-        state.horizontal.is_some() && state.in_flight.is_none(),
+        state.horizontal().is_some() && state.in_flight.is_none(),
         "超预算缩放移动中不应清空画布或提交整帧"
     );
     assert_eq!(state.perf_snapshot().texture_updates, updates_before);
@@ -427,11 +428,11 @@ fn moving_zoom_over_budget_defers_then_converges_after_settle() {
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     assert!(
-        state.horizontal.is_none(),
+        state.horizontal().is_none(),
         "停稳后应退出旧比例横向画布进入补全"
     );
     assert!(
-        state.detail.is_some() || matches!(out.paint, PaintPlan::Preview(_)),
+        state.detail().is_some() || matches!(out.paint, PaintPlan::Preview(_)),
         "停稳后应启动预算内渐进补全或已完成收敛: {:?}",
         out.paint
     );

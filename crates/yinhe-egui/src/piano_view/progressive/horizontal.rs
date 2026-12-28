@@ -68,6 +68,7 @@ impl HorizontalPending {
         target_floor: i64,
         renderer: &yinhe_wgpu::InstanceRenderer,
         base: &Uniforms,
+        layer: yinhe_wgpu::ProgressiveLayer,
         selected_has_notes: bool,
     ) -> Option<Self> {
         let diff = target_floor - covered_floor;
@@ -108,7 +109,7 @@ impl HorizontalPending {
         let work = {
             #[cfg(feature = "tracy")]
             let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-            renderer.progressive_visible_work(canvas.layer, &work_uniforms)
+            renderer.progressive_visible_work(layer, &work_uniforms)
         };
         // 绘制使用完整视口坐标系 + 整数物理像素平移，保持与整帧绘制相同的
         // NDC 量级与插值精度；矩形只通过 scissor 限制写入。
@@ -151,9 +152,10 @@ impl HorizontalPending {
     }
 }
 
+/// 环画布只保存几何/覆盖状态；内容版本、布局与质量统一由所属
+/// [`super::DisplayedFrame`] 持有，避免两份状态漂移。
 #[derive(Clone)]
 pub(super) struct HorizontalCanvas {
-    layout: ViewParams,
     actual: (u32, u32),
     pub(super) anchor_o: f64,
     pub(super) anchor_ppu: f32,
@@ -167,9 +169,6 @@ pub(super) struct HorizontalCanvas {
     pub(super) covered_floor: i64,
     /// 垂直环覆盖区规范起点（物理行坐标 mod 纹理高）。
     pub(super) covered_y_floor: i64,
-    pub(super) version: ContentVersion,
-    pub(super) quality: RenderedQuality,
-    pub(super) layer: yinhe_wgpu::ProgressiveLayer,
     pending: Option<HorizontalPending>,
 }
 
@@ -178,16 +177,12 @@ impl HorizontalCanvas {
         self.pending.is_some()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn seed(
         uniforms: &Uniforms,
         actual: (u32, u32),
         requested: (u32, u32),
         uv_max: (f32, f32),
-        version: ContentVersion,
-        quality: RenderedQuality,
     ) -> Result<Self, SeedReject> {
-        let layer = quality.layer().ok_or(SeedReject::PartialQuality)?;
         if actual != requested {
             return Err(SeedReject::SizeClipped);
         }
@@ -227,7 +222,6 @@ impl HorizontalCanvas {
             return Err(SeedReject::InvalidScale);
         }
         Ok(Self {
-            layout: ViewParams::from_uniforms(uniforms),
             actual,
             anchor_o,
             anchor_ppu: uniforms.pixels_per_tick,
@@ -239,44 +233,37 @@ impl HorizontalCanvas {
             m_px,
             covered_floor: 0,
             covered_y_floor: 0,
-            version,
-            quality,
-            layer,
             pending: None,
         })
     }
 
-    pub(super) fn set_version(&mut self, version: ContentVersion) {
-        self.version = version;
+    pub(super) fn layout_compatible(
+        &self,
+        layout: &ViewParams,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> bool {
+        self.actual == actual && layout.same_layout(&ViewParams::from_uniforms(uniforms))
     }
 
-    pub(super) fn layout_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
-        self.actual == actual
-            && self
-                .layout
-                .same_layout(&ViewParams::from_uniforms(uniforms))
-    }
-
-    /// 画布失效原因唯一判定：数据变化优先于样式，其次布局。
-    pub(super) fn invalidation(&self, ctx: &FrameCtx) -> Option<InvalidateReason> {
-        if self.version.data != ctx.version.data {
-            Some(InvalidateReason::Data)
-        } else if self.version.content != ctx.version.content {
-            Some(InvalidateReason::Style)
-        } else if !self.layout_compatible(&ctx.uniforms, ctx.actual) {
-            Some(InvalidateReason::Layout)
-        } else {
-            None
-        }
-    }
-
-    pub(super) fn pan_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
-        self.layout_compatible(uniforms, actual)
+    pub(super) fn pan_compatible(
+        &self,
+        layout: &ViewParams,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> bool {
+        self.layout_compatible(layout, uniforms, actual)
             && uniforms.pixels_per_tick.to_bits() == self.anchor_ppu.to_bits()
     }
 
-    pub(super) fn shift(&self, uniforms: &Uniforms, actual: (u32, u32)) -> Option<f64> {
-        if uniforms.width <= 0.0 || actual.0 == 0 || !self.pan_compatible(uniforms, actual) {
+    pub(super) fn shift(
+        &self,
+        layout: &ViewParams,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> Option<f64> {
+        if uniforms.width <= 0.0 || actual.0 == 0 || !self.pan_compatible(layout, uniforms, actual)
+        {
             return None;
         }
         let sx = f64::from(actual.0) / f64::from(uniforms.width);
@@ -331,11 +318,16 @@ impl HorizontalCanvas {
     }
 
     /// 当前目标是否仍有等待补画的平移（横向或纵向覆盖区未追平/超出覆盖区）。
-    pub(super) fn pending_for(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
-        if !self.pan_compatible(uniforms, actual) {
+    pub(super) fn pending_for(
+        &self,
+        layout: &ViewParams,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> bool {
+        if !self.pan_compatible(layout, uniforms, actual) {
             return true;
         }
-        let Some(shift) = self.shift(uniforms, actual) else {
+        let Some(shift) = self.shift(layout, uniforms, actual) else {
             return true;
         };
         let Some(shift_y) = self.vertical_shift(uniforms) else {
@@ -398,10 +390,11 @@ impl HorizontalCanvas {
 
     pub(super) fn display(
         &self,
+        layout: &ViewParams,
         uniforms: &Uniforms,
         actual: (u32, u32),
     ) -> Option<HorizontalDisplay> {
-        if !self.layout_compatible(uniforms, actual) {
+        if !self.layout_compatible(layout, uniforms, actual) {
             return None;
         }
         if uniforms.pixels_per_tick <= 0.0 || !uniforms.pixels_per_tick.is_finite() {
@@ -450,23 +443,34 @@ fn world_physical_time(u: &Uniforms, sx: f64) -> Option<f64> {
 }
 
 impl ProgressiveState {
-    #[allow(clippy::too_many_arguments)]
+    /// 按当前前缓冲版本/质量为其建立横向画布；画布不再单独复制身份字段。
     pub(super) fn seed_horizontal(
         &mut self,
         uniforms: &Uniforms,
         actual: (u32, u32),
         requested: (u32, u32),
         uv_max: (f32, f32),
-        version: ContentVersion,
-        quality: RenderedQuality,
     ) {
-        match HorizontalCanvas::seed(uniforms, actual, requested, uv_max, version, quality) {
+        let Some(quality) = self.front.as_ref().map(|front| front.quality) else {
+            return;
+        };
+        let result = if quality.layer().is_none() {
+            Err(SeedReject::PartialQuality)
+        } else {
+            HorizontalCanvas::seed(uniforms, actual, requested, uv_max)
+        };
+        match result {
             Ok(canvas) => {
-                self.horizontal = Some(canvas);
+                if let Some(front) = self.front.as_mut() {
+                    front.horizontal = Some(HorizontalSlot {
+                        canvas,
+                        active: true,
+                    });
+                }
                 self.metrics.horizontal_seed_ok = self.metrics.horizontal_seed_ok.saturating_add(1);
             }
             Err(reason) => {
-                self.horizontal = None;
+                self.clear_horizontal();
                 self.metrics.horizontal_seed_rejects[reason as usize] =
                     self.metrics.horizontal_seed_rejects[reason as usize].saturating_add(1);
                 #[cfg(feature = "tracy")]
@@ -481,20 +485,27 @@ impl ProgressiveState {
             self.metrics.horizontal_invalidations[reason as usize].saturating_add(1);
         #[cfg(feature = "tracy")]
         tracy_client::plot!("PR horizontal invalidated code", reason as usize as f64);
-        self.horizontal = None;
+        self.clear_horizontal();
+    }
+
+    fn set_active_canvas(&mut self, canvas: HorizontalCanvas) {
+        if let Some(front) = self.front.as_mut() {
+            front.horizontal = Some(HorizontalSlot {
+                canvas,
+                active: true,
+            });
+        }
     }
 
     #[cfg(test)]
     pub(super) fn horizontal_test_status(&self) -> Option<(i64, bool)> {
-        self.horizontal
-            .as_ref()
+        self.horizontal()
             .map(|c| (c.covered_floor, c.pending.is_some()))
     }
 
     #[cfg(test)]
     pub(super) fn horizontal_test_status_2d(&self) -> Option<(i64, i64, bool)> {
-        self.horizontal
-            .as_ref()
+        self.horizontal()
             .map(|c| (c.covered_floor, c.covered_y_floor, c.pending.is_some()))
     }
 
@@ -504,16 +515,16 @@ impl ProgressiveState {
         uniforms: &Uniforms,
         actual: (u32, u32),
     ) -> Option<i64> {
-        self.horizontal
-            .as_ref()?
-            .shift(uniforms, actual)
+        let front = self.front.as_ref()?;
+        front
+            .active_canvas()?
+            .shift(&front.scene, uniforms, actual)
             .map(|s| s.floor() as i64)
     }
 
     #[cfg(test)]
     pub(super) fn horizontal_test_shift_y_floor(&self, uniforms: &Uniforms) -> Option<i64> {
-        self.horizontal
-            .as_ref()?
+        self.horizontal()?
             .vertical_shift(uniforms)
             .map(|s| s.floor() as i64)
     }
@@ -526,18 +537,15 @@ impl ProgressiveState {
     ) -> FrameOutput {
         // 缩放期间横向画布只用于拉伸旧画面预览：纹理内容仍是旧锚定比例，
         // 不能把 front.scene 记成当前视口，否则停稳后整帧重绘判断会误判已是最新。
-        let pan_quality = self
-            .horizontal
-            .as_ref()
-            .filter(|c| c.pan_compatible(&ctx.uniforms, ctx.actual))
-            .map(|c| c.quality);
-        if let Some(quality) = pan_quality {
-            self.front = Some(FrontInfo {
-                version: ctx.version,
-                scene: ViewParams::from_uniforms(&ctx.uniforms),
-                quality,
-                uv_max: (1.0, 1.0),
-            });
+        let pan_compatible = self.front.as_ref().is_some_and(|front| {
+            front.active_canvas().is_some_and(|canvas| {
+                canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.actual)
+            })
+        });
+        if pan_compatible && let Some(front) = self.front.as_mut() {
+            front.version = ctx.version;
+            front.scene = ViewParams::from_uniforms(&ctx.uniforms);
+            front.uv_max = (1.0, 1.0);
         }
         self.output(PaintPlan::Horizontal(display), repaint)
     }
@@ -581,12 +589,15 @@ impl ProgressiveState {
         capped: bool,
         mut render_ctx: Option<&mut RenderContext>,
     ) -> Option<bool> {
-        let canvas = self.horizontal.as_ref()?.clone();
-        if let Some(reason) = canvas.invalidation(ctx) {
-            self.drop_horizontal(reason);
-            return None;
-        }
-        if !canvas.pan_compatible(&ctx.uniforms, ctx.actual) {
+        let (canvas, layer, layout) = {
+            let front = self.front.as_ref()?;
+            (
+                front.active_canvas()?.clone(),
+                front.horizontal_layer()?,
+                front.scene,
+            )
+        };
+        if !canvas.pan_compatible(&layout, &ctx.uniforms, ctx.actual) {
             // 单纹理内混合「旧画面拉伸」与「新比例区域」会覆盖旧画面在其它屏幕
             // 位置需要的源像素；缩放只在 GPU 空闲时整帧原子重绘，忙时由 compose
             // 继续显示旧纹理拉伸。后台推进器不在剩余小窗口里启动整帧，交给下一 UI 帧。
@@ -600,7 +611,7 @@ impl ProgressiveState {
                 #[cfg(feature = "tracy")]
                 let _visible_work_span = tracy_client::span!("PR::VisibleWork");
                 renderer
-                    .progressive_visible_work(canvas.layer, &ctx.uniforms)
+                    .progressive_visible_work(layer, &ctx.uniforms)
                     .total_chunks
             };
             let fits = self.zoom_full_render_fits(full_chunks);
@@ -621,11 +632,11 @@ impl ProgressiveState {
                 // 保留旧横向画布作为隐藏重建期间的预览，避免清屏扫描。
                 return None;
             }
-            self.horizontal = None;
+            self.clear_horizontal();
             let ok = self.draw_full_to_front(renderer, ctx, None, render_ctx.as_deref_mut());
             return Some(ok);
         }
-        let shift = match canvas.shift(&ctx.uniforms, ctx.actual) {
+        let shift = match canvas.shift(&layout, &ctx.uniforms, ctx.actual) {
             Some(s) => s,
             None => {
                 self.drop_horizontal(horizontal::InvalidateReason::PanMiss);
@@ -649,6 +660,7 @@ impl ProgressiveState {
                 &canvas,
                 renderer,
                 &ctx.uniforms,
+                layer,
                 ctx.selected_has_notes,
                 target_x,
                 target_y,
@@ -662,13 +674,12 @@ impl ProgressiveState {
             let tasks = plan.tasks;
             let total_chunks = plan.total_chunks;
             let any_segments = plan.any_segments;
-            self.horizontal = Some(plan.canvas);
+            self.set_active_canvas(plan.canvas);
             if tasks.is_empty() {
                 return Some(false);
             }
             let ok = self.submit_rect_batches(renderer, ctx, &tasks, total_chunks, any_segments);
             if !ok {
-                self.horizontal = None;
                 self.front = None;
                 self.legacy_fallback = true;
                 return Some(false);
@@ -691,6 +702,7 @@ impl ProgressiveState {
             &canvas,
             renderer,
             &ctx.uniforms,
+            layer,
             ctx.selected_has_notes,
             renderer.progressive_has_ghost_layer(),
             target_floor,
@@ -705,10 +717,10 @@ impl ProgressiveState {
             let raw_work = {
                 #[cfg(feature = "tracy")]
                 let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-                renderer.progressive_visible_work(canvas.layer, &ctx.uniforms)
+                renderer.progressive_visible_work(layer, &ctx.uniforms)
             };
             if self.full_render_fits(raw_work.total_chunks) {
-                self.horizontal = None;
+                self.clear_horizontal();
                 let ok = self.draw_full_to_front(renderer, ctx, None, render_ctx);
                 return Some(ok);
             }
@@ -717,13 +729,12 @@ impl ProgressiveState {
         let tasks = plan.tasks;
         let total_chunks = plan.total_chunks;
         let any_segments = plan.any_segments;
-        self.horizontal = Some(plan.canvas);
+        self.set_active_canvas(plan.canvas);
         if tasks.is_empty() {
             return Some(false);
         }
         let ok = self.submit_rect_batches(renderer, ctx, &tasks, total_chunks, any_segments);
         if !ok {
-            self.horizontal = None;
             self.front = None;
             self.legacy_fallback = true;
             return Some(false);

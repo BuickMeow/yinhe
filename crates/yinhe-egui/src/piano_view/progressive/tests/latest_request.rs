@@ -88,15 +88,14 @@ fn interrupted_full_song_scan_immediately_serves_latest_zoom_request() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let total = state
-            .detail
-            .as_ref()
+            .detail()
             .expect("全曲视图超预算后应进入渐进扫描")
             .work
             .total_chunks;
         assert!(total >= 10, "测试样本应覆盖多个渐进批次: total={total}");
 
         let target_consumed = ((total as f64) * fraction).floor() as u64;
-        while let Some(detail) = state.detail.as_ref() {
+        while let Some(detail) = state.detail() {
             let consumed = total - detail.work.remaining_chunks(&detail.cursor);
             if consumed >= target_consumed {
                 break;
@@ -116,8 +115,7 @@ fn interrupted_full_song_scan_immediately_serves_latest_zoom_request() {
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
         }
         let old_anchor_ppu = state
-            .detail
-            .as_ref()
+            .detail()
             .expect("到达目标进度前旧扫描不应结束")
             .job
             .scene
@@ -142,7 +140,7 @@ fn interrupted_full_song_scan_immediately_serves_latest_zoom_request() {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
 
         assert!(
-            state.detail.as_ref().is_none_or(|d| {
+            state.detail().is_none_or(|d| {
                 d.job.scene.pixels_per_tick.to_bits() == zoomed.pixels_per_tick.to_bits()
             }),
             "旧锚定扫描必须立即取消，不能被继续推进（fraction={fraction}）"

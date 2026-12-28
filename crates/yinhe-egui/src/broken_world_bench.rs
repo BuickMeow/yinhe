@@ -661,7 +661,7 @@ impl PrDriver {
             render_ctx: &mut self.ctx,
             renderer: &mut self.renderer,
             uniforms,
-            version: ContentVersion::new(1, 1, 1),
+            version: ContentVersion::new(1, 1),
             doc_id: 1,
             dirty_ranges: None,
             requested_physical: self.viewport,
@@ -1451,7 +1451,7 @@ impl RawUndoDriver {
         }
     }
 
-    fn signatures(&self) -> (u64, u64) {
+    fn signatures(&self) -> u64 {
         let note_sig = yinhe_core::note_geometry_signature(
             &self.doc.data.model.note_revisions,
             Some(&self.doc.data.model.region_revisions),
@@ -1462,15 +1462,11 @@ impl RawUndoDriver {
         data.u64(self.tv_hash);
         data.u64(self.hidden_hash);
         data.bool(false);
-        let data_sig = data.finish();
-        let mut content = crate::piano_view::progressive::ContentSignature::new();
-        content.u64(data_sig);
-        content.u64(self.style_sig);
-        (data_sig, content.finish())
+        data.finish()
     }
 
     fn frame(&mut self, device: &wgpu::Device, uniforms: &Uniforms) -> bool {
-        let (data_sig, content_sig) = self.signatures();
+        let data_sig = self.signatures();
         let outcome = {
             #[cfg(feature = "tracy")]
             let _upload_span = tracy_client::span!("PR::Upload");
@@ -1500,7 +1496,7 @@ impl RawUndoDriver {
             render_ctx: &mut self.pr.ctx,
             renderer: &mut self.pr.renderer,
             uniforms,
-            version: ContentVersion::new(content_sig, data_sig, self.style_sig),
+            version: ContentVersion::new(data_sig, self.style_sig),
             doc_id: 1,
             dirty_ranges: dirty,
             requested_physical: self.pr.viewport,

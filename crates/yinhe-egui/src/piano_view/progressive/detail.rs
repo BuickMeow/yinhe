@@ -16,15 +16,19 @@ impl ProgressiveState {
         #[cfg(feature = "tracy")]
         let _draw_full_span = tracy_client::span!("PR::DrawFull");
         let (width, height) = ctx.actual;
-        self.horizontal = None;
-        self.preview_horizontal = None;
-        self.swap_pending = None;
+        self.clear_horizontal();
+        self.task = None;
         if let Some(rc) = render_ctx {
             rc.release_back();
         }
-        let mut drawn_quality = summary_level.map(RenderedQuality::Summary);
-        let ok = if let Some(level) = summary_level {
-            renderer.draw_summary_forced(&ctx.target, width, height, level)
+        let layer = if let Some(level) = summary_level {
+            let Some(layer) = renderer.draw_summary_forced(&ctx.target, width, height, level)
+            else {
+                self.clear_frame();
+                self.legacy_fallback = true;
+                return false;
+            };
+            layer
         } else {
             renderer.upload_uniforms(ctx.uniforms);
             let mut enc = ctx
@@ -33,32 +37,17 @@ impl ProgressiveState {
                     label: Some("progressive_full_frame"),
                 });
             // 间接路径在 draw 内部提交命令；legacy 路径把命令写入 enc。
-            renderer.draw(&mut enc, &ctx.target, width, height);
-            drawn_quality = Some(match renderer.lod_block() {
-                Some(block) => match SUMMARY_BLOCK_TICKS.iter().position(|&b| b == block) {
-                    Some(level) => RenderedQuality::Summary(level),
-                    None => RenderedQuality::Raw,
-                },
-                None => RenderedQuality::Raw,
-            });
-            true
+            renderer
+                .draw(&mut enc, &ctx.target, width, height)
+                .unwrap_or(yinhe_wgpu::ProgressiveLayer::Raw)
         };
-        if !ok {
-            self.front = None;
-            self.detail = None;
-            self.preview_horizontal = None;
-            self.legacy_fallback = true;
-            return false;
-        }
         self.frame_full_draw = true;
         self.metrics.full_redraws = self.metrics.full_redraws.saturating_add(1);
         self.note_texture_update();
-        let quality = drawn_quality.unwrap_or(RenderedQuality::Raw);
-        let layer = quality.layer().unwrap_or(yinhe_wgpu::ProgressiveLayer::Raw);
         let job = RenderJob::from_ctx(ctx, layer);
-        self.front = Some(job.front());
+        self.front = Some(job.into_frame());
         self.front_changed_at = Some(Instant::now());
-        self.detail = None;
+        self.task = None;
         let chunks = renderer
             .progressive_visible_work(layer, &ctx.uniforms)
             .total_chunks;
@@ -66,14 +55,7 @@ impl ProgressiveState {
         // 整帧绘制常在极小可见块上执行，固定提交延迟会严重高估每 chunk 成本；
         // 预算只由占满预算的渐进批次校准。
         self.watch_submit(ctx, chunks, false, gpu_timed, true);
-        self.seed_horizontal(
-            &job.uniforms,
-            ctx.actual,
-            job.requested,
-            job.uv_max,
-            job.version,
-            quality,
-        );
+        self.seed_horizontal(&job.uniforms, ctx.actual, job.requested, job.uv_max);
         true
     }
 
@@ -93,14 +75,15 @@ impl ProgressiveState {
             yinhe_wgpu::ProgressivePhase::Both
         };
         let job = RenderJob::from_ctx(ctx, layer);
-        let horizontal_preview_ok = self.horizontal.as_ref().is_some_and(|c| {
-            c.version.data == ctx.version.data
-                && c.version.content == ctx.version.content
-                && c.layout_compatible(&ctx.uniforms, ctx.actual)
-        });
+        let (horizontal_preview_ok, has_preview_canvas) =
+            self.front.as_ref().map_or((false, false), |front| {
+                let preview_ok =
+                    front.active_canvas().is_some() && front.horizontal_invalidation(ctx).is_none();
+                (preview_ok, front.preview_canvas().is_some())
+            });
         // 旧前缓冲即使数据已过期也可作为渐进重建期间的重投影预览；
         // 只有布局身份不兼容或完全没有前缓冲时才显示空白。
-        let front_preview_ok = self.preview_horizontal.as_ref().is_some()
+        let front_preview_ok = has_preview_canvas
             || horizontal_preview_ok
             || matches!(
                 self.paint_for_current(&job.scene, ctx),
@@ -118,11 +101,17 @@ impl ProgressiveState {
             }
         });
         if let Some(back_view) = back_view {
-            if self.preview_horizontal.is_none() && horizontal_preview_ok {
-                self.preview_horizontal = self.horizontal.take();
+            if let Some(front) = self.front.as_mut()
+                && let Some(slot) = front.horizontal.as_mut()
+                && slot.active
+            {
+                if horizontal_preview_ok {
+                    slot.active = false;
+                } else {
+                    front.horizontal = None;
+                }
             }
-            self.horizontal = None;
-            self.detail = Some(DetailFill {
+            self.task = Some(RenderTask::Detail(DetailFill {
                 job,
                 target: back_view,
                 visible: false,
@@ -130,19 +119,18 @@ impl ProgressiveState {
                 cursor: yinhe_wgpu::ProgressiveCursor::default(),
                 selected_phase,
                 phase,
-            });
+            }));
             self.note_progressive_start();
             return self.render_detail_batch(renderer, ctx, true, budget);
         }
         if let Some(rc) = render_ctx {
             rc.release_back();
         }
-        self.preview_horizontal = None;
-        let mut partial_front = job.front();
+        self.clear_horizontal();
+        let mut partial_front = job.into_frame();
         partial_front.quality = RenderedQuality::Partial;
         self.front = Some(partial_front);
-        self.horizontal = None;
-        self.detail = Some(DetailFill {
+        self.task = Some(RenderTask::Detail(DetailFill {
             job,
             target: ctx.target.clone(),
             visible: true,
@@ -150,7 +138,7 @@ impl ProgressiveState {
             cursor: yinhe_wgpu::ProgressiveCursor::default(),
             selected_phase,
             phase,
-        });
+        }));
         self.front_changed_at = Some(Instant::now());
         self.note_progressive_start();
         self.render_detail_batch(renderer, ctx, true, budget)
@@ -177,8 +165,12 @@ impl ProgressiveState {
         #[cfg(feature = "tracy")]
         let _draw_detail_span = tracy_client::span!("PR::DrawDetail");
         let (width, height) = ctx.actual;
-        let Some(mut detail) = self.detail.take() else {
-            return false;
+        let mut detail = match self.task.take() {
+            Some(RenderTask::Detail(detail)) => detail,
+            other => {
+                self.task = other;
+                return false;
+            }
         };
         let selected_phase = detail.selected_phase;
         let visible = detail.visible;
@@ -218,8 +210,7 @@ impl ProgressiveState {
             )
         };
         if !ok {
-            self.detail = None;
-            self.front = None;
+            self.clear_frame();
             self.legacy_fallback = true;
             return false;
         }
@@ -233,28 +224,19 @@ impl ProgressiveState {
         // 不参与 EWMA，避免固定完成延迟把小批次算成高每 chunk 成本。
         let update_budget = !segments.is_empty() && chunks >= self.budget_chunks();
         if finish {
-            self.detail = None;
             if !visible {
                 // 隐藏渐进完成：先等最后一批 GPU 完成，再由 UI 线程校验并
                 // 交换 front/back；本帧继续显示旧前缓冲，不提前宣告完成。
-                self.swap_pending = Some(SwapPending {
+                self.task = Some(RenderTask::WaitingSwap(SwapPending {
                     job,
                     target_generation: ctx.generation,
-                });
+                }));
                 self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
                 return true;
             }
-            let front = job.front();
-            self.front = Some(front);
+            self.front = Some(job.into_frame());
             self.front_changed_at = Some(Instant::now());
-            self.seed_horizontal(
-                &uniforms,
-                (width, height),
-                job.requested,
-                job.uv_max,
-                job.version,
-                front.quality,
-            );
+            self.seed_horizontal(&uniforms, (width, height), job.requested, job.uv_max);
             self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
             if !job.scene.bits_eq(&ViewParams::from_uniforms(&ctx.uniforms)) {
                 self.placed_after_detail = true;
@@ -265,7 +247,7 @@ impl ProgressiveState {
             detail.phase = yinhe_wgpu::ProgressivePhase::SelectedOnly;
             detail.cursor = yinhe_wgpu::ProgressiveCursor::default();
         }
-        self.detail = Some(detail);
+        self.task = Some(RenderTask::Detail(detail));
         self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
         true
     }

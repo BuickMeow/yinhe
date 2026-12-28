@@ -10,7 +10,7 @@ fn custom_frame(
     budget: &mut crate::paint_budget::SharedFrameBudget,
     uniforms: &Uniforms,
     viewport: (u32, u32),
-    content_sig: u64,
+    _content_sig: u64,
     data_sig: u64,
     style_sig: u64,
     dirty: Option<&[super::super::DirtyKeyRange]>,
@@ -21,7 +21,7 @@ fn custom_frame(
         render_ctx,
         renderer,
         uniforms,
-        version: ContentVersion::new(content_sig, data_sig, style_sig),
+        version: ContentVersion::new(data_sig, style_sig),
         doc_id: 1,
         dirty_ranges: dirty,
         requested_physical: viewport,
@@ -195,7 +195,7 @@ fn note_edit_redraws_only_dirty_rect_and_matches_full_render() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    assert!(state.horizontal.is_some(), "初始整帧后应建立横向画布");
+    assert!(state.horizontal().is_some(), "初始整帧后应建立横向画布");
     let full_redraws_before = state.perf_snapshot().full_redraws;
     let updates_before = state.perf_snapshot().texture_updates;
 
@@ -381,7 +381,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    let old_front_sig = state.front.expect("初始前缓冲").version.data;
+    let old_front_sig = state.front.as_ref().expect("初始前缓冲").version.data;
     state.force_chunk_budget(1);
     let out = custom_frame(
         &mut state,
@@ -401,10 +401,10 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
         "数据变化超预算时应继续显示旧画面预览，实际 {:?}",
         out.paint
     );
-    let detail = state.detail.as_ref().expect("应启动隐藏渐进重建");
+    let detail = state.detail().expect("应启动隐藏渐进重建");
     assert!(!detail.visible, "旧画面可预览时必须在后缓冲隐藏重建");
     assert_eq!(
-        state.front.expect("保留旧前缓冲").version.data,
+        state.front.as_ref().expect("保留旧前缓冲").version.data,
         old_front_sig,
         "交换前的前缓冲仍是旧数据版本"
     );
@@ -428,7 +428,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
         if state
             .front
             .as_ref()
-            .is_some_and(|f| f.version.data == 20 && f.version.content == 20)
+            .is_some_and(|f| f.version == ContentVersion::new(20, 11))
         {
             swapped = true;
             break;
@@ -446,7 +446,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
             render_ctx: &mut render_ctx,
             renderer: &mut renderer,
             uniforms: &base,
-            version: ContentVersion::new(30, 30, 11),
+            version: ContentVersion::new(30, 11),
             doc_id: 2,
             dirty_ranges: None,
             requested_physical: viewport,
@@ -456,7 +456,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
     };
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     assert!(
-        state.detail.as_ref().is_some_and(|d| d.visible),
+        state.detail().is_some_and(|d| d.visible),
         "文档切换后应在可见前缓冲重建，不能隐藏复用旧文档画面"
     );
     assert!(
@@ -522,26 +522,24 @@ fn horizontal_diag_records_seed_reject_and_style_invalidation() {
     );
 
     // Partial 未完成质量不允许建立横向画布，原因计入 PartialQuality。
-    let mut fresh = ProgressiveState::default();
-    fresh.seed_horizontal(
-        &base,
-        viewport,
-        viewport,
-        (1.0, 1.0),
-        ContentVersion {
-            content: 2,
-            data: 2,
-            style: 2,
-        },
-        super::super::RenderedQuality::Partial,
-    );
+    let mut fresh = ProgressiveState {
+        front: Some(DisplayedFrame {
+            version: ContentVersion::new(2, 2),
+            scene: ViewParams::from_uniforms(&base),
+            quality: RenderedQuality::Partial,
+            uv_max: (1.0, 1.0),
+            horizontal: None,
+        }),
+        ..Default::default()
+    };
+    fresh.seed_horizontal(&base, viewport, viewport, (1.0, 1.0));
     let (ok, rejects, _) = fresh.horizontal_diag_stats();
     assert_eq!(ok, 0);
     assert_eq!(
         rejects[super::super::horizontal::SeedReject::PartialQuality as usize],
         1
     );
-    assert!(fresh.horizontal.is_none());
+    assert!(fresh.horizontal().is_none());
 }
 
 /// 横向画布已平移且覆盖区发生环偏移后，局部重绘必须按环地址写入并
@@ -607,7 +605,7 @@ fn partial_refresh_on_panned_ring_canvas_matches_reference() {
             break;
         }
     }
-    assert!(state.horizontal.is_some(), "平移后应保持横向画布");
+    assert!(state.horizontal().is_some(), "平移后应保持横向画布");
 
     // tick 460..470 在平移后的可见区内，且规范列回绕跨越物理纹理边界。
     let mut notes = key48_notes();
@@ -654,22 +652,22 @@ fn partial_refresh_on_panned_ring_canvas_matches_reference() {
     assert_eq!(mismatches, 0, "平移后局部刷新必须与完整重绘逐像素一致");
 }
 
-/// LOD Summary 同样使用横向循环画布局部补列，并与强制摘要整帧逐像素一致。
-#[test]
-fn summary_lod_horizontal_pan_matches_full_render() {
-    use crate::paint_budget::SharedFrameBudget;
-
-    let viewport = (320u32, 200u32);
-    let Some(wgpu_state) = headless_render_state() else {
-        return;
-    };
+fn summary_fixture(
+    viewport: (u32, u32),
+) -> Option<(
+    std::sync::Arc<eframe::egui_wgpu::RenderState>,
+    yinhe_wgpu::InstanceRenderer,
+    crate::render_context::RenderContext,
+    Uniforms,
+)> {
+    let wgpu_state = headless_render_state()?;
     let mut renderer = yinhe_wgpu::InstanceRenderer::new(
         wgpu_state.device.clone(),
         wgpu_state.queue.clone(),
         wgpu_state.target_format,
     );
     if !renderer.supports_progressive_batches() {
-        return;
+        return None;
     }
     renderer.set_lod_enabled(true);
     renderer.begin_streaming_cull_upload();
@@ -693,7 +691,7 @@ fn summary_lod_horizontal_pan_matches_full_render() {
     ));
     renderer.ensure_layers(1);
     renderer.upload_note_layer(0, 0, |_| {});
-    let mut render_ctx = crate::render_context::RenderContext::from_render_state(
+    let render_ctx = crate::render_context::RenderContext::from_render_state(
         std::sync::Arc::clone(&wgpu_state),
         viewport.0,
         viewport.1,
@@ -701,6 +699,18 @@ fn summary_lod_horizontal_pan_matches_full_render() {
     let mut base = uniforms(0, 0.0005, 0.0, 620.0, 10.0, 0);
     base.width = viewport.0 as f32;
     base.keyboard_width = 60.0;
+    Some((wgpu_state, renderer, render_ctx, base))
+}
+
+/// LOD Summary 同样使用横向循环画布局部补列，并与强制摘要整帧逐像素一致。
+#[test]
+fn summary_lod_horizontal_pan_matches_full_render() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some((wgpu_state, mut renderer, mut render_ctx, base)) = summary_fixture(viewport) else {
+        return;
+    };
     let mut state = ProgressiveState::default();
     let mut budget = SharedFrameBudget::default();
     let frame_sigs = |state: &mut ProgressiveState,
@@ -714,7 +724,7 @@ fn summary_lod_horizontal_pan_matches_full_render() {
             render_ctx,
             renderer,
             uniforms: u,
-            version: ContentVersion::new(11, 11, 11),
+            version: ContentVersion::new(11, 11),
             doc_id: 1,
             dirty_ranges: None,
             requested_physical: viewport,
@@ -730,9 +740,9 @@ fn summary_lod_horizontal_pan_matches_full_render() {
         &base,
     );
     let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
-    let front = state.front.expect("摘要整帧应完成");
+    let front = state.front.as_ref().expect("摘要整帧应完成");
     assert!(matches!(front.quality, RenderedQuality::Summary(0)));
-    assert!(state.horizontal.is_some(), "摘要层应建立横向画布");
+    assert!(state.horizontal().is_some(), "摘要层应建立横向画布");
     let _ = first;
     state.force_chunk_budget(1);
     let mut u = base;
@@ -787,6 +797,94 @@ fn summary_lod_horizontal_pan_matches_full_render() {
         }
     }
     assert_eq!(mismatches, 0, "摘要横向平移必须与强制摘要整帧逐像素一致");
+}
+
+/// 回归 a929825c：摘要横向画布缩放失效后，pump_horizontal 以 None 请求整帧
+/// 重绘，前缓冲质量必须来自绘制端实际返回层（Summary），不能误记为 Raw。
+#[test]
+fn summary_horizontal_zoom_fallback_records_actual_summary_quality() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some((wgpu_state, mut renderer, mut render_ctx, base)) = summary_fixture(viewport) else {
+        return;
+    };
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let frame = |state: &mut ProgressiveState,
+                 renderer: &mut yinhe_wgpu::InstanceRenderer,
+                 render_ctx: &mut crate::render_context::RenderContext,
+                 budget: &mut SharedFrameBudget,
+                 u: &Uniforms| {
+        budget.begin_frame();
+        renderer.upload_uniforms(*u);
+        state.frame(FrameRequest {
+            render_ctx,
+            renderer,
+            uniforms: u,
+            version: ContentVersion::new(11, 11),
+            doc_id: 1,
+            dirty_ranges: None,
+            requested_physical: viewport,
+            lod_enabled: true,
+            selected_has_notes: true,
+        })
+    };
+    let _ = frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+    );
+    let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        matches!(
+            state.front.as_ref().expect("摘要整帧应完成").quality,
+            RenderedQuality::Summary(0)
+        ),
+        "初始摘要画布应记录 Summary(0)"
+    );
+    assert!(state.horizontal().is_some());
+    // 让首帧在途完成并清空（同一基础视口不产生新工作）。
+    for _ in 0..8 {
+        let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+        );
+        if !state.has_in_flight() {
+            break;
+        }
+    }
+    assert!(!state.has_in_flight());
+    state.force_chunk_budget(1);
+    state.gpu_ms_per_chunk = 0.0;
+
+    let mut zoomed = base;
+    zoomed.pixels_per_tick *= 1.5;
+    let _ = frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &zoomed,
+    );
+    let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+    let front = state.front.as_ref().expect("缩放回退整帧后应保留前缓冲");
+    assert!(
+        matches!(front.quality, RenderedQuality::Summary(0)),
+        "实际按摘要层绘制时不得误记为 Raw，实际 {:?}",
+        front.quality
+    );
+    assert_eq!(
+        renderer.lod_block(),
+        Some(yinhe_wgpu::SUMMARY_BLOCK_TICKS[0])
+    );
+    assert!(state.horizontal().is_some(), "整帧后应重新建立横向画布");
 }
 
 /// `plan_style_dirty` 只在选区/轨道配色变化时给出受影响 key 行；
@@ -915,7 +1013,7 @@ fn selection_style_partial_refresh_matches_full_render() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    assert!(state.horizontal.is_some(), "初始整帧后应有横向环画布");
+    assert!(state.horizontal().is_some(), "初始整帧后应有横向环画布");
     let before = read_rgba(
         &device,
         &queue,
@@ -1063,7 +1161,10 @@ fn selection_style_partial_refresh_fixed_front_matches_full_render() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    assert!(state.horizontal.is_none(), "键盘列未对齐时不应建立横向画布");
+    assert!(
+        state.horizontal().is_none(),
+        "键盘列未对齐时不应建立横向画布"
+    );
     let full_before = state.perf_snapshot().full_redraws;
     let mut sel = yinhe_core::Selection::default();
     sel.add_rect(100, 200, 48, 48);
@@ -1143,7 +1244,7 @@ fn partial_refresh_after_vertical_pan_matches_full_render() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    assert!(state.horizontal.is_some());
+    assert!(state.horizontal().is_some());
     let sx = f64::from(viewport.0) / f64::from(base.width);
     let sy = f64::from(viewport.1) / f64::from(base.height);
     let mut panned = base;
@@ -1162,7 +1263,7 @@ fn partial_refresh_after_vertical_pan_matches_full_render() {
         None,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert!(state.horizontal.is_some(), "纵向平移后应保留环画布");
+    assert!(state.horizontal().is_some(), "纵向平移后应保留环画布");
     assert_eq!(
         state.horizontal_test_status_2d().map(|s| (s.0, s.1)),
         state

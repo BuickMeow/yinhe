@@ -1116,13 +1116,15 @@ impl InstanceRenderer {
     /// Draw all layers into the given render target.
     /// Uses GPU compute cull for note layers if available, otherwise falls back
     /// to CPU-built layer data.
+    /// 绘制完整画面，并返回本次实际采用的管线层（Raw / Summary）；
+    /// 非 GPU cull 的 legacy/CPU 绘制路径返回 None。
     pub fn draw(
         &mut self,
         encoder: &mut CommandEncoder,
         target: &TextureView,
         width: u32,
         height: u32,
-    ) {
+    ) -> Option<ProgressiveLayer> {
         log::debug!(
             "[draw] enter cull_ready={} layers={}",
             self.cull.is_ready(),
@@ -1143,7 +1145,7 @@ impl InstanceRenderer {
         if self.cull.is_ready() {
             let query = self.gpu_timer.as_mut().and_then(|t| t.start(0));
             self.last_submit_gpu_timed = query.is_some();
-            self.draw_with_cull_mode(target, width, height, true, true, query);
+            Some(self.draw_with_cull_mode(target, width, height, true, true, query))
         } else {
             let base = self.cached_uniforms.unwrap_or_default();
             self.scaled_viewport_uniforms(&base, width, height);
@@ -1156,6 +1158,7 @@ impl InstanceRenderer {
             }
             self.last_draw_calls = calls;
             self.last_draw_entries = entries;
+            None
         }
     }
 
@@ -1385,23 +1388,21 @@ impl InstanceRenderer {
 
     /// 强制按指定摘要档位完成一次完整绘制：清目标 + 静态层 + 摘要 cull/
     /// 音符 + ghost Note 层。档位未就绪、设备不支持 indirect 或 dispatch
-    /// 失败时返回 false 且不提交半成品。
+    /// 失败时返回 None 且不提交半成品。
     pub fn draw_summary_forced(
         &mut self,
         target: &TextureView,
         width: u32,
         height: u32,
         level: usize,
-    ) -> bool {
+    ) -> Option<ProgressiveLayer> {
         if width == 0 || height == 0 {
-            return false;
+            return None;
         }
         if !self.cull.use_indirect() || !self.cull.summary_level_ready(level) {
-            return false;
+            return None;
         }
-        let Some(lod_block) = self.cull.summary_blocks().get(level).copied() else {
-            return false;
-        };
+        let lod_block = self.cull.summary_blocks().get(level).copied()?;
         let (key_lo, key_hi) = self.visible_key_range();
         let base = self.cached_uniforms.unwrap_or_default();
         let uniforms = self.scaled_viewport_uniforms(&base, width, height);
@@ -1421,7 +1422,7 @@ impl InstanceRenderer {
         );
         if !executed {
             self.cancel_gpu_timing();
-            return false;
+            return None;
         }
         self.upload_stats.args_bytes += (KEY_COUNT * 64 * 4) as u64;
         self.upload_stats.args_calls += 1;
@@ -1479,7 +1480,7 @@ impl InstanceRenderer {
         self.last_lod_block = Some(lod_block);
         self.last_draw_calls = calls;
         self.last_draw_entries = entries;
-        true
+        Some(ProgressiveLayer::Summary(level))
     }
 
     /// 渐进收尾是否会实际提交 ghost Note 层绘制。
@@ -2249,7 +2250,7 @@ impl InstanceRenderer {
         clear: bool,
         draw_static: bool,
         query: Option<QuerySet>,
-    ) {
+    ) -> ProgressiveLayer {
         tracing::debug!(
             "[cull-draw] is_ready={} cached_scroll_x={:?} cached_ppu={:?} cached_mode={:?}",
             self.cull.is_ready(),
@@ -2350,7 +2351,7 @@ impl InstanceRenderer {
                 self.cull.workspace().frame_submitted(&self.queue);
                 self.last_draw_calls = calls;
                 self.last_draw_entries = entries;
-                return;
+                return ProgressiveLayer::Summary(level);
             }
             self.last_lod_block = None;
             // 单 encoder：compute cull → render pass，GPU 内 barrier，无 CPU 同步
@@ -2419,7 +2420,7 @@ impl InstanceRenderer {
             self.cull.workspace().frame_submitted(&self.queue);
             self.last_draw_calls = calls;
             self.last_draw_entries = entries;
-            return;
+            return ProgressiveLayer::Raw;
         }
         // Adreno 分支：compute 单独提交后同步读回，再渲染
         let mut calls = 0u32;
@@ -2501,6 +2502,7 @@ impl InstanceRenderer {
         self.cull.workspace().frame_submitted(&self.queue);
         self.last_draw_calls = calls;
         self.last_draw_entries = entries;
+        ProgressiveLayer::Raw
     }
 
     /// 当前 GPU 主题（从全局读取，随用户主题切换自动更新）。

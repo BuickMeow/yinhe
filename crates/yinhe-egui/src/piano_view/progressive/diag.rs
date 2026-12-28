@@ -15,8 +15,7 @@ impl ProgressiveState {
             return;
         }
         let (total, remaining, layer, phase) = self
-            .detail
-            .as_ref()
+            .detail()
             .map(|d| {
                 (
                     d.work.total_chunks,

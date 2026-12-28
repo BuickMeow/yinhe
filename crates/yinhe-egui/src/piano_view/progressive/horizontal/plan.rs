@@ -186,6 +186,7 @@ pub(super) fn plan_diagonal_batch(
     canvas: &HorizontalCanvas,
     renderer: &yinhe_wgpu::InstanceRenderer,
     base: &Uniforms,
+    layer: yinhe_wgpu::ProgressiveLayer,
     selected_has_notes: bool,
     target_x: i64,
     target_y: i64,
@@ -224,7 +225,7 @@ pub(super) fn plan_diagonal_batch(
         let (t, chunks, co, any) = canvas.plan_region_tasks(
             renderer,
             base,
-            canvas.layer,
+            layer,
             c0,
             c1,
             r0,
@@ -259,10 +260,12 @@ pub(super) fn plan_diagonal_batch(
 /// 在预算内连续规划横向新增切片：完成一段后立即以推进后的覆盖区起点规划
 /// 下一段，直到追平目标或预算耗尽；因此单次提交可包含多个切片，不再受
 /// 单个键盘宽度/单切片每帧的限制。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_horizontal_batch(
     canvas: &HorizontalCanvas,
     renderer: &yinhe_wgpu::InstanceRenderer,
     base: &Uniforms,
+    layer: yinhe_wgpu::ProgressiveLayer,
     selected_has_notes: bool,
     has_ghost_layer: bool,
     target_floor: i64,
@@ -292,6 +295,7 @@ pub(super) fn plan_horizontal_batch(
                 target_floor,
                 renderer,
                 base,
+                layer,
                 selected_has_notes,
             )?;
             canvas.pending = Some(pending);
@@ -329,7 +333,7 @@ pub(super) fn plan_horizontal_batch(
                     rect: pending.rect,
                     clear_rect,
                     uniforms: pending.render_uniforms,
-                    layer: canvas.layer,
+                    layer,
                     segments,
                     phase: pending.phase,
                     finish: finish_slice,

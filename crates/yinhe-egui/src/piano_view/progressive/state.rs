@@ -19,11 +19,7 @@ impl ProgressiveState {
 
     /// 纹理被其它渲染路径（CPU/render_thread）改写后调用，丢弃旧快照。
     pub(crate) fn invalidate_texture(&mut self) {
-        self.front = None;
-        self.detail = None;
-        self.horizontal = None;
-        self.preview_horizontal = None;
-        self.swap_pending = None;
+        self.clear_frame();
         self.in_flight = None;
         self.pending_timing.clear();
         self.ctx = None;
@@ -82,11 +78,7 @@ impl ProgressiveState {
         }
         if self.doc_id.is_some_and(|d| d != ctx.doc_id) {
             req.render_ctx.release_back();
-            self.front = None;
-            self.detail = None;
-            self.horizontal = None;
-            self.preview_horizontal = None;
-            self.swap_pending = None;
+            self.clear_frame();
         }
         self.doc_id = Some(ctx.doc_id);
 
@@ -96,7 +88,6 @@ impl ProgressiveState {
             && self.try_partial_note_refresh(&mut *req.renderer, &ctx, dirty)
         {
             self.ctx = Some(ctx.clone());
-            self.last_content_sig = ctx.version.content;
             let scene = ViewParams::from_uniforms(&ctx.uniforms);
             self.prev_scene = Some(scene);
             self.projection_changed = false;
@@ -105,7 +96,6 @@ impl ProgressiveState {
         }
 
         self.ctx = Some(ctx.clone());
-        self.last_content_sig = ctx.version.content;
         let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let prev_scene = self.prev_scene;
         self.projection_changed = prev_scene.is_some_and(|prev| {
@@ -132,41 +122,42 @@ impl ProgressiveState {
         uniforms: &Uniforms,
         version: ContentVersion,
     ) {
-        let Some(pending) = self.swap_pending.take() else {
-            return;
+        let pending = match self.task.take() {
+            Some(RenderTask::WaitingSwap(pending)) => pending,
+            Some(other) => {
+                self.task = Some(other);
+                return;
+            }
+            None => return,
         };
         let job = pending.job;
         let current_view = ViewParams::from_uniforms(uniforms);
         let generation_ok = pending.target_generation == render_ctx.target_generation();
-        let content_ok = job.version == version;
-        let transform_ok = job.scene.transform_compatible(&current_view);
-        let scale_ok = job.scene.same_projection_scale(&current_view);
-        let tick_ok = tick_spans_overlap(&job.uniforms, uniforms);
+        let status = job.status(version, uniforms);
         if std::env::var_os("YIN_VC_DEBUG").is_some() {
             eprintln!(
-                "[swap] gen={generation_ok} content={content_ok} transform={transform_ok} scale={scale_ok} tick={tick_ok} back={} pending_ppu={} cur_ppu={}",
+                "[swap] gen={generation_ok} content={} transform={} scale={} tick={} back={} pending_ppu={} cur_ppu={}",
+                status.content,
+                status.transform,
+                status.projection,
+                status.coverage,
                 render_ctx.back_buffer_stats_dbg(),
                 job.scene.pixels_per_tick,
                 current_view.pixels_per_tick
             );
         }
-        if generation_ok && content_ok && transform_ok && scale_ok && tick_ok {
+        if generation_ok && status.exact() {
             if render_ctx.swap_and_release_back() {
                 if std::env::var_os("YIN_VC_DEBUG").is_some() {
                     eprintln!("[swap] SWAPPED");
                 }
-                let front = job.front();
-                self.front = Some(front);
+                self.front = Some(job.into_frame());
                 self.front_changed_at = Some(Instant::now());
-                self.horizontal = None;
-                self.preview_horizontal = None;
                 self.seed_horizontal(
                     &job.uniforms,
                     render_ctx.actual_size(),
                     job.requested,
                     job.uv_max,
-                    job.version,
-                    front.quality,
                 );
                 if !job.scene.bits_eq(&ViewParams::from_uniforms(uniforms)) {
                     self.placed_after_detail = true;
@@ -174,58 +165,51 @@ impl ProgressiveState {
             }
             return;
         }
-        if generation_ok && content_ok && transform_ok && (!scale_ok || !tick_ok) {
+        if generation_ok && status.stale_view_only() {
             // 视图又缩放/移出旧任务范围：结果已过时，保留 back 给最新任务
             // 复用，避免连续缩放时反复申请释放纹理；旧前缓冲预览继续显示。
             return;
         }
         // 数据/样式/布局或目标代次已失效：丢弃过时后缓冲，绝不交换。
         render_ctx.release_back();
-        self.preview_horizontal = None;
+        if let Some(front) = self.front.as_mut() {
+            front.horizontal = None;
+        }
     }
 
     /// 校验/失效旧任务（只在 UI 帧参数变化或后台推进前调用）。
     fn prepare(&mut self, ctx: &FrameCtx) {
         if self.target_generation != ctx.generation {
             self.target_generation = ctx.generation;
-            self.front = None;
-            self.detail = None;
-            self.horizontal = None;
-            self.preview_horizontal = None;
-            self.swap_pending = None;
+            self.clear_frame();
             self.prev_scene = None;
             self.front_changed_at = None;
         }
         // 数据层变化：旧音符几何不再精确，但保留前缓冲作为旧画面预览，
         // 由后续隐藏渐进在预算内重建并原子交换；不要清成空白或可见撕裂。
         // 文档切换已在 frame 入口显式清空，不会跨文档显示旧内容。
-        if self.detail.as_ref().is_some_and(|d| {
-            d.job.version.content != ctx.version.content || d.job.version.data != ctx.version.data
-        }) {
-            self.detail = None;
-        }
-        let current_view = ViewParams::from_uniforms(&ctx.uniforms);
-        if let Some(d) = &self.detail
-            && (!d.job.scene.transform_compatible(&current_view)
-                || !d.job.scene.same_projection_scale(&current_view)
-                || !tick_spans_overlap(&d.job.uniforms, &ctx.uniforms))
+        if let Some(RenderTask::Detail(detail)) = &self.task
+            && !detail.job.status(ctx.version, &ctx.uniforms).exact()
         {
             // Latest Request Wins：缩放/布局变化后旧锚定任务不可能再产出当前
             // 视口的精确像素，立即丢弃未提交的旧工作；已提交的一批仍由
             // in_flight 正常完成，不再排队等待旧全曲扫描。
-            self.detail = None;
+            self.task = None;
         }
-        if let Some(c) = &self.horizontal
-            && let Some(reason) = c.invalidation(ctx)
-        {
-            self.drop_horizontal(reason);
-        }
-        if self
-            .preview_horizontal
-            .as_ref()
-            .is_some_and(|c| c.invalidation(ctx).is_some())
-        {
-            self.preview_horizontal = None;
+        let horizontal_invalidation = self.front.as_ref().and_then(|front| {
+            front.horizontal_invalidation(ctx).map(|reason| {
+                (
+                    reason,
+                    front.horizontal.as_ref().is_some_and(|slot| slot.active),
+                )
+            })
+        });
+        if let Some((reason, active)) = horizontal_invalidation {
+            if active {
+                self.drop_horizontal(reason);
+            } else if let Some(front) = self.front.as_mut() {
+                front.horizontal = None;
+            }
         }
     }
 
@@ -241,10 +225,12 @@ impl ProgressiveState {
             return false;
         }
         let budget = self.budget_chunks_capped(cap);
-        if self.detail.is_some() {
-            return self.pump_detail(renderer, ctx, budget);
+        match &self.task {
+            Some(RenderTask::Detail(_)) => return self.pump_detail(renderer, ctx, budget),
+            Some(RenderTask::WaitingSwap(_)) => return false,
+            None => {}
         }
-        if self.horizontal.is_some()
+        if self.horizontal().is_some()
             && let Some(progressed) = self.pump_horizontal(
                 renderer,
                 ctx,
@@ -271,18 +257,16 @@ impl ProgressiveState {
         mut render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         let scene = ViewParams::from_uniforms(&ctx.uniforms);
-        let summary_level = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
-        let layer = match summary_level {
-            Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
-            None => yinhe_wgpu::ProgressiveLayer::Raw,
+        let layer = desired_layer(renderer, &ctx.uniforms, ctx.lod_enabled);
+        let summary_level = match layer {
+            yinhe_wgpu::ProgressiveLayer::Summary(level) => Some(level),
+            yinhe_wgpu::ProgressiveLayer::Raw => None,
         };
-        let target_quality = RenderedQuality::from_layer(layer);
-        let front_exact = self.front.as_ref().is_some_and(|f| {
-            f.version.content == ctx.version.content
-                && f.version.data == ctx.version.data
-                && f.scene.bits_eq(&scene)
-        });
-        if front_exact && self.front.is_some_and(|f| f.quality == target_quality) {
+        if self
+            .front
+            .as_ref()
+            .is_some_and(|front| front.is_current(ctx.version, &scene, layer))
+        {
             return false;
         }
         let work = {
@@ -327,12 +311,14 @@ impl ProgressiveState {
         let Some(last) = self.last_frame_at else {
             return false;
         };
-        let has_active = self.detail.is_some()
-            || (self.swap_pending.is_none()
-                && self
-                    .horizontal
-                    .as_ref()
-                    .is_some_and(|c| self.horizontal_pending(c, &ctx.uniforms, ctx.actual)));
+        let has_active = match &self.task {
+            Some(RenderTask::Detail(_)) => true,
+            Some(RenderTask::WaitingSwap(_)) => false,
+            None => self
+                .front
+                .as_ref()
+                .is_some_and(|front| front.active_horizontal_pending(&ctx.uniforms, ctx.actual)),
+        };
         if !has_active {
             return false;
         }
@@ -358,25 +344,27 @@ impl ProgressiveState {
         }
         let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let placed_after_detail = std::mem::take(&mut self.placed_after_detail);
-        if placed_after_detail && self.horizontal.is_some() {
+        if placed_after_detail && self.horizontal().is_some() {
             let paint = self.paint_for_current(&scene, ctx);
             return self.output(paint, true);
         }
-        if self.detail.is_some() {
-            let visible = self.detail.as_ref().is_some_and(|d| d.visible);
-            let paint = if visible {
-                self.paint_for_current(&scene, ctx)
-            } else {
-                self.preview_paint(ctx, &scene)
-            };
-            return self.output(paint, true);
+        match &self.task {
+            Some(RenderTask::Detail(detail)) => {
+                let paint = if detail.visible {
+                    self.paint_for_current(&scene, ctx)
+                } else {
+                    self.preview_paint(ctx, &scene)
+                };
+                return self.output(paint, true);
+            }
+            Some(RenderTask::WaitingSwap(_)) => {
+                let paint = self.preview_paint(ctx, &scene);
+                return self.output(paint, true);
+            }
+            None => {}
         }
-        if self.swap_pending.is_some() {
-            let paint = self.preview_paint(ctx, &scene);
-            return self.output(paint, true);
-        }
-        if self.horizontal.is_some()
-            && let Some(out) = self.compose_horizontal(renderer, ctx, &scene)
+        if self.horizontal().is_some()
+            && let Some(out) = self.compose_horizontal(ctx, &scene)
         {
             return out;
         }
@@ -388,50 +376,33 @@ impl ProgressiveState {
     /// 隐藏渐进/等待交换期间显示的旧完整画面：旧横向环画布优先，
     /// 否则按旧前缓冲的 placement 重投影到最新视口。
     fn preview_paint(&self, ctx: &FrameCtx, scene: &ViewParams) -> PaintPlan {
-        if let Some(canvas) = &self.preview_horizontal
-            && let Some(display) = canvas.display(&ctx.uniforms, ctx.actual)
+        if let Some(front) = self.front.as_ref()
+            && let Some(display) = front.preview_horizontal_display(&ctx.uniforms, ctx.actual)
         {
             return PaintPlan::Horizontal(display);
         }
         self.paint_for_current(scene, ctx)
     }
 
-    fn compose_horizontal(
-        &mut self,
-        renderer: &mut yinhe_wgpu::InstanceRenderer,
-        ctx: &FrameCtx,
-        scene: &ViewParams,
-    ) -> Option<FrameOutput> {
-        let canvas = self.horizontal.as_ref()?.clone();
-        if let Some(reason) = canvas.invalidation(ctx) {
-            self.drop_horizontal(reason);
-            return None;
-        }
-        let display = canvas.display(&ctx.uniforms, ctx.actual)?;
-        if self.frame_full_draw
-            && self.front.as_ref().is_some_and(|f| {
-                f.version.content == ctx.version.content
-                    && f.version.data == ctx.version.data
-                    && f.scene.bits_eq(scene)
-            })
-        {
-            let uv_max = self.front.map(|f| f.uv_max).unwrap_or(ctx.uv_max);
+    /// 横向显示合成：画布有效性已由 `prepare` 统一校验，这里只负责取显示与
+    /// 后续补画计划。
+    fn compose_horizontal(&mut self, ctx: &FrameCtx, scene: &ViewParams) -> Option<FrameOutput> {
+        let (display, frame_matches, more, uv_max) = {
+            let front = self.front.as_ref()?;
+            let canvas = front.active_canvas()?;
+            (
+                canvas.display(&front.scene, &ctx.uniforms, ctx.actual)?,
+                front.matches(ctx.version, scene),
+                front.active_horizontal_pending(&ctx.uniforms, ctx.actual),
+                front.uv_max,
+            )
+        };
+        if self.frame_full_draw && frame_matches {
             let placement =
                 TexturePlacement::identity(&ViewParams::from_uniforms(&ctx.uniforms), uv_max);
             return Some(self.output(PaintPlan::Preview(placement), false));
         }
-        let more = self.horizontal_pending(&canvas, &ctx.uniforms, ctx.actual);
-        let _ = renderer;
         Some(self.horizontal_output(ctx, display, more))
-    }
-
-    pub(super) fn horizontal_pending(
-        &self,
-        canvas: &horizontal::HorizontalCanvas,
-        uniforms: &Uniforms,
-        actual: (u32, u32),
-    ) -> bool {
-        canvas.has_pending() || canvas.pending_for(uniforms, actual)
     }
 
     fn more_work_pending(
@@ -440,26 +411,17 @@ impl ProgressiveState {
         ctx: &FrameCtx,
         scene: &ViewParams,
     ) -> bool {
-        if self.detail.is_some() || self.swap_pending.is_some() {
+        if self.task.is_some() {
             return true;
         }
-        if let Some(canvas) = &self.horizontal {
-            return self.horizontal_pending(canvas, &ctx.uniforms, ctx.actual);
-        }
-        let desired = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
-        let Some(front) = self.front else {
+        let Some(front) = self.front.as_ref() else {
             return true;
         };
-        if front.version.data != ctx.version.data
-            || front.version.content != ctx.version.content
-            || !front.scene.bits_eq(scene)
-        {
-            return true;
+        if front.active_canvas().is_some() {
+            return front.active_horizontal_pending(&ctx.uniforms, ctx.actual);
         }
-        match desired {
-            Some(level) => !matches!(front.quality, RenderedQuality::Summary(q) if q == level),
-            None => front.quality != RenderedQuality::Raw,
-        }
+        let layer = desired_layer(renderer, &ctx.uniforms, ctx.lod_enabled);
+        !front.is_current(ctx.version, scene, layer)
     }
 
     pub(super) fn budget_chunks(&self) -> u64 {
@@ -497,7 +459,7 @@ impl ProgressiveState {
     }
 
     pub(super) fn paint_for_current(&self, scene: &ViewParams, ctx: &FrameCtx) -> PaintPlan {
-        let Some(front) = self.front else {
+        let Some(front) = self.front.as_ref() else {
             return PaintPlan::Blank;
         };
         let current = ViewParams::from_uniforms(&ctx.uniforms);
@@ -519,17 +481,21 @@ impl ProgressiveState {
             self.diag.clamp_right_px = self.diag.clamp_right_px.max(right);
             self.diag.clamp_ratio = self.diag.clamp_ratio.max(ratio);
         }
+        let has_front = self.front.is_some();
+        let has_detail = matches!(self.task, Some(RenderTask::Detail(_)));
+        let has_swap = matches!(self.task, Some(RenderTask::WaitingSwap(_)));
+        let has_horizontal = self.horizontal().is_some();
         let mut mask = 0u32;
-        if self.front.is_some() {
+        if has_front {
             mask |= 1;
         }
-        if self.detail.is_some() {
+        if has_detail {
             mask |= 2;
         }
-        if self.horizontal.is_some() {
+        if has_horizontal {
             mask |= 4;
         }
-        if self.swap_pending.is_some() {
+        if has_swap {
             mask |= 8;
         }
         if self.in_flight.is_some() {
@@ -542,29 +508,43 @@ impl ProgressiveState {
             self.metrics.record_content_age(age);
             self.diag.content_age_ms_max = self.diag.content_age_ms_max.max(age);
         }
-        self.last_frame_had_pending = self.detail.is_some()
-            || self.swap_pending.is_some()
-            || self.horizontal.as_ref().is_some_and(|c| c.has_pending());
-        if let PaintPlan::Preview(_) | PaintPlan::Horizontal(_) = paint
-            && let Some(front) = self.front
-        {
-            let scene_exact = self
-                .prev_scene
-                .is_some_and(|scene| front.scene.bits_eq(&scene));
-            let content_exact = front.version.content == self.last_content_sig;
-            let horizontal_partial =
-                is_horizontal && self.horizontal.as_ref().is_some_and(|c| c.has_pending());
-            let partial = self.detail.is_some()
-                || self.swap_pending.is_some()
-                || horizontal_partial
-                || front.quality == RenderedQuality::Partial
-                || (!is_horizontal && (!scene_exact || !content_exact));
-            if partial {
-                self.note_partial_frame();
-                if let Some(at) = self.front_changed_at {
-                    let age_ms =
-                        Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
-                    self.note_preview_age(age_ms);
+        let horizontal_pending_canvas = self
+            .front
+            .as_ref()
+            .and_then(|front| front.active_canvas())
+            .is_some_and(|canvas| canvas.has_pending());
+        self.last_frame_had_pending = has_detail || has_swap || horizontal_pending_canvas;
+        if matches!(paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_)) {
+            let partial_info = self.front.as_ref().map(|front| {
+                (
+                    front.scene,
+                    front.version,
+                    front.quality,
+                    front.active_canvas().is_some_and(|c| c.has_pending()),
+                )
+            });
+            if let Some((front_scene, front_version, front_quality, active_pending)) = partial_info
+            {
+                let scene_exact = self
+                    .prev_scene
+                    .is_some_and(|scene| front_scene.bits_eq(&scene));
+                let content_exact = self
+                    .ctx
+                    .as_ref()
+                    .is_some_and(|ctx| front_version == ctx.version);
+                let horizontal_partial = is_horizontal && active_pending;
+                let partial = has_detail
+                    || has_swap
+                    || horizontal_partial
+                    || front_quality == RenderedQuality::Partial
+                    || (!is_horizontal && (!scene_exact || !content_exact));
+                if partial {
+                    self.note_partial_frame();
+                    if let Some(at) = self.front_changed_at {
+                        let age_ms =
+                            Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
+                        self.note_preview_age(age_ms);
+                    }
                 }
             }
         }
