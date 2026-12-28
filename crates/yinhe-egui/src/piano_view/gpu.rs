@@ -24,6 +24,9 @@ pub(crate) struct GpuPrepared {
     pub repaint: bool,
     /// 最终合成阶段即时叠加的 Ghost/擦除/悬停快照（与底图缓存解耦）。
     pub ghost_overlay: Option<yinhe_wgpu::ImmediateNoteOverlay>,
+    /// 本帧底图内容版本（仅 GPU cull 路径生成；供基准/回归校验精确显示）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub version: Option<crate::piano_view::progressive::ContentVersion>,
 }
 
 /// 构建 PR ghost 层实例：拖拽/铅笔预览 + 右键擦除预览 + 力度悬停高亮。
@@ -280,6 +283,7 @@ pub(crate) fn upload_and_prepare(
 
     let mut paint = PaintPlan::LegacyDraw;
     let mut repaint = false;
+    let mut version = None;
     let mut job = yinhe_wgpu::build_render_job(
         w,
         h,
@@ -404,11 +408,14 @@ pub(crate) fn upload_and_prepare(
             style_dirty.as_deref()
         };
         let selected_has_notes = selected_tracks_have_notes(midi_arc, &z_selected, track_visible);
+        version = Some(crate::piano_view::progressive::ContentVersion::new(
+            data_sig, style_sig,
+        ));
         let out = progressive.frame(FrameRequest {
             render_ctx,
             renderer: pianoroll,
             uniforms: &job.uniforms,
-            version: crate::piano_view::progressive::ContentVersion::new(data_sig, style_sig),
+            version: version.unwrap_or_default(),
             doc_id,
             dirty_ranges,
             requested_physical: (pw, ph),
@@ -483,6 +490,7 @@ pub(crate) fn upload_and_prepare(
         paint,
         repaint,
         ghost_overlay,
+        version,
     }
 }
 

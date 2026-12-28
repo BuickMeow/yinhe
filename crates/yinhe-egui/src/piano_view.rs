@@ -16,7 +16,7 @@ mod brush;
 pub(crate) mod context_menu;
 pub(crate) mod drag;
 mod follow;
-mod gpu;
+pub(crate) mod gpu;
 pub(crate) mod gpu_upload;
 mod immediate_overlay;
 mod interaction;

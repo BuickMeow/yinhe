@@ -10,7 +10,10 @@
 //! 注意：这些是 headless 生产调度测量，不等同于真实桌面前台 UI/触控板 FPS；
 //! 桌面 Tracy 采集见 `docs/2026-12/desktop-tracy-collection.md`。
 
+mod ghost;
+
 use std::collections::{HashMap, HashSet};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -34,6 +37,36 @@ fn env_u64(name: &str, default: u64) -> u64 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+fn current_rss_mb() -> f64 {
+    let Ok(output) = Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+    else {
+        return 0.0;
+    };
+    let kb = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<f64>()
+        .unwrap_or(0.0);
+    kb / 1024.0
+}
+
+fn gpu_resource_mb() -> f64 {
+    yinhe_memtrace::gpu_resource_bytes().max(0) as f64 / 1_048_576.0
+}
+
+fn memory_fields() -> String {
+    format!(
+        "rss_mb={:.1} gpu_res_mb={:.1}",
+        current_rss_mb(),
+        gpu_resource_mb()
+    )
+}
+
+fn log_memory(scope: &str) {
+    eprintln!("[bench][mem] scope={scope} {}", memory_fields());
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
@@ -242,13 +275,13 @@ impl BenchDriver {
         }
     }
 
-    fn settle_exact(
+    fn settle_exact_since(
         &mut self,
         uniforms: &Uniforms,
         max_frames: usize,
         wait: bool,
-    ) -> (usize, f64, bool) {
-        let started = Instant::now();
+        started: Instant,
+    ) -> (usize, Option<f64>, f64, bool) {
         for frame in 1..=max_frames {
             let sample = self.frame(uniforms, true);
             if wait {
@@ -259,12 +292,60 @@ impl BenchDriver {
                 uniforms,
                 self.viewport,
             ) {
-                return (frame, started.elapsed().as_secs_f64() * 1000.0, true);
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                return (frame, Some(elapsed), elapsed, true);
             }
-            let _ = frame;
         }
-        (max_frames, started.elapsed().as_secs_f64() * 1000.0, false)
+        (
+            max_frames,
+            None,
+            started.elapsed().as_secs_f64() * 1000.0,
+            false,
+        )
     }
+
+    fn settle_exact(
+        &mut self,
+        uniforms: &Uniforms,
+        max_frames: usize,
+        wait: bool,
+    ) -> (usize, f64, bool) {
+        let started = Instant::now();
+        let (frames, _, elapsed, ok) = self.settle_exact_since(uniforms, max_frames, wait, started);
+        (frames, elapsed, ok)
+    }
+
+    /// 从操作发起前开始计时：命令执行、渲染提交、等待与首次/最终正确显示。
+    fn timed_operation(
+        &mut self,
+        uniforms: &Uniforms,
+        label: &str,
+        op: impl FnOnce(&mut Self),
+    ) -> OperationMetrics {
+        self.state.reset_perf_window();
+        let started = Instant::now();
+        op(self);
+        let command_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (frames, first_exact_ms, converge_ms, exact) =
+            self.settle_exact_since(uniforms, 600, true, started);
+        let _ = label;
+        OperationMetrics {
+            command_ms,
+            frames,
+            first_exact_ms,
+            converge_ms,
+            exact,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct OperationMetrics {
+    command_ms: f64,
+    frames: usize,
+    first_exact_ms: Option<f64>,
+    converge_ms: f64,
+    exact: bool,
 }
 
 fn scanned_notes_for_tracks(model: &YinModel, tracks: &[bool]) -> (u64, usize) {
@@ -315,6 +396,7 @@ fn single_track_ab_bench() {
         eprintln!("[ab][single] no wgpu adapter; skipped");
         return;
     };
+    log_memory("single_after_parse");
     let device = wgpu_state.device.clone();
     let queue = wgpu_state.queue.clone();
     let vp = (scene.pr_w as u32, scene.pr_h as u32);
@@ -376,92 +458,108 @@ fn single_track_ab_bench() {
     assert!(exact_ok, "单轨首帧应最终精确显示");
 
     // 2) 单轨编辑 / Undo / Redo / 隐藏 / 恢复。
-    let run_op =
-        |driver: &mut BenchDriver,
-         u: &Uniforms,
-         label: &str,
-         mut op: Box<dyn FnMut(&mut yinhe_editor_core::Document) -> UploadOutcome>| {
-            let started = Instant::now();
-            let outcome = op(&mut driver.doc);
-            let _ = outcome;
-            let sample = driver.frame(u, true);
-            wait_gpu(driver.ctx.device());
-            let (frames, exact_ms, ok) = driver.settle_exact(u, 600, true);
-            let total_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let before = driver.renderer.gpu_upload_stats();
-            let _ = before;
-            eprintln!(
-                "[ab][single] {label}: total_ms={total_ms:.2} upload_ms={:.2} frame_ms={:.2} action={:?} bytes={} copy_bytes={} exact_ok={ok} settle_frames={frames} settle_ms={exact_ms:.2}",
-                sample.upload_ms,
-                sample.frame_ms,
-                sample.upload.action,
-                sample.note_bytes,
-                sample.copy_bytes,
-            );
-        };
+    let run_op = |driver: &mut BenchDriver,
+                  u: &Uniforms,
+                  label: &str,
+                  op: Box<dyn FnOnce(&mut BenchDriver)>| {
+        let upload_before = driver.renderer.gpu_upload_stats();
+        let perf_before = driver.state.perf_snapshot();
+        let m = driver.timed_operation(u, label, |d| op(d));
+        let upload_after = driver.renderer.gpu_upload_stats();
+        let perf_after = driver.state.perf_snapshot();
+        eprintln!(
+            "[ab][single] {label}: total_ms={:.2} command_ms={:.2} first_exact_ms={:?} exact_ok={} frames={} bytes={} copy_bytes={} calls={}->{} full_redraws={} tex_updates={} partial_frames={}",
+            m.converge_ms,
+            m.command_ms,
+            m.first_exact_ms.map(|v| (v * 100.0).round() / 100.0),
+            m.exact,
+            m.frames,
+            upload_after
+                .note_bytes
+                .saturating_sub(upload_before.note_bytes),
+            upload_after
+                .copy_bytes
+                .saturating_sub(upload_before.copy_bytes),
+            upload_before.note_calls,
+            upload_after.note_calls,
+            perf_after
+                .full_redraws
+                .saturating_sub(perf_before.full_redraws),
+            perf_after
+                .texture_updates
+                .saturating_sub(perf_before.texture_updates),
+            perf_after
+                .partial_frames
+                .saturating_sub(perf_before.partial_frames),
+        );
+    };
     let note_now = *single.doc.data.model.notes[edit_key as usize]
         .iter()
         .find(|n| n.id == edit_note.id)
         .expect("note");
-    let before = single.doc.capture_snapshot();
-    let action = single
-        .doc
-        .set_note_end_tick(
-            edit_key,
-            note_now.start_tick,
-            note_now.track,
-            note_now.id,
-            note_now.end_tick.saturating_add(20),
-        )
-        .expect("edit");
-    single.doc.push_undo(action, "bench-edit", before);
     run_op(
         &mut single,
         &single_u,
         "edit",
-        Box::new(|_| UploadOutcome::default()),
+        Box::new(move |d| {
+            let before = d.doc.capture_snapshot();
+            if let Some(action) = d.doc.set_note_end_tick(
+                edit_key,
+                note_now.start_tick,
+                note_now.track,
+                note_now.id,
+                note_now.end_tick.saturating_add(20),
+            ) {
+                d.doc.push_undo(action, "bench-edit", before);
+            }
+        }),
     );
-    single.doc.undo_with_sync();
     run_op(
         &mut single,
         &single_u,
         "undo",
-        Box::new(|_| UploadOutcome::default()),
+        Box::new(|d| {
+            d.doc.undo_with_sync();
+        }),
     );
-    single.doc.redo_with_sync();
     run_op(
         &mut single,
         &single_u,
         "redo",
-        Box::new(|_| UploadOutcome::default()),
+        Box::new(|d| {
+            d.doc.redo_with_sync();
+        }),
     );
 
     let target = *single.doc.data.model.notes[edit_key as usize]
         .iter()
         .find(|n| n.id == edit_note.id)
         .expect("note for hide");
-    single.hidden.insert_entry(HiddenNoteEntry::from_note(
+    let hide_entry = HiddenNoteEntry::from_note(
         target.id,
         edit_key,
         target.start_tick,
         target.end_tick,
         target.track,
         target.velocity,
-    ));
-    single.hidden_hash = HiddenFilter::hidden_hash(&single.hidden);
+    );
     run_op(
         &mut single,
         &single_u,
         "hide",
-        Box::new(|_| UploadOutcome::default()),
+        Box::new(move |d| {
+            d.hidden.insert_entry(hide_entry);
+            d.hidden_hash = HiddenFilter::hidden_hash(&d.hidden);
+        }),
     );
-    single.hidden.clear();
-    single.hidden_hash = HiddenFilter::hidden_hash(&single.hidden);
     run_op(
         &mut single,
         &single_u,
         "unhide",
-        Box::new(|_| UploadOutcome::default()),
+        Box::new(|d| {
+            d.hidden.clear();
+            d.hidden_hash = HiddenFilter::hidden_hash(&d.hidden);
+        }),
     );
 
     // 3) 全轨初始加载；再只显示单轨，对比首次单轨加载与先全轨再隐藏。
@@ -508,6 +606,8 @@ fn single_track_ab_bench() {
         .iter()
         .find(|n| n.id == edit_note.id)
         .expect("full note");
+    let edit_before = full.renderer.gpu_upload_stats();
+    let started = Instant::now();
     let before = full.doc.capture_snapshot();
     let action = full
         .doc
@@ -520,15 +620,15 @@ fn single_track_ab_bench() {
         )
         .expect("full edit");
     full.doc.push_undo(action, "bench-full-edit", before);
-    let edit_before = full.renderer.gpu_upload_stats();
-    let t = Instant::now();
+    let command_ms = started.elapsed().as_secs_f64() * 1000.0;
     let s = full.frame(&full_u, true);
     wait_gpu(&device);
-    let (ef, em, _) = full.settle_exact(&full_u, 600, true);
+    let (ef, first_exact_ms, settle_ms, ok) = full.settle_exact_since(&full_u, 600, true, started);
+    let total_ms = started.elapsed().as_secs_f64() * 1000.0;
     let edit_after = full.renderer.gpu_upload_stats();
     eprintln!(
-        "[ab][single] full_edit: total_ms={:.2} upload_ms={:.2} action={:?} bytes={} copy_bytes={} settle_frames={ef} settle_ms={em:.2} (edit_before calls={} after={})",
-        t.elapsed().as_secs_f64() * 1000.0,
+        "[ab][single] full_edit: total_ms={total_ms:.2} command_ms={command_ms:.2} first_exact_ms={:?} upload_ms={:.2} action={:?} bytes={} copy_bytes={} settle_frames={ef} settle_ms={settle_ms:.2} exact_ok={ok} (edit_before calls={} after={})",
+        first_exact_ms.map(|v| (v * 100.0).round() / 100.0),
         s.upload_ms,
         s.upload.action,
         edit_after.note_bytes - edit_before.note_bytes,
@@ -536,6 +636,8 @@ fn single_track_ab_bench() {
         edit_before.note_calls,
         edit_after.note_calls,
     );
+    assert!(ok, "全轨单音符编辑应精确收敛");
+    log_memory("single_end");
     let _ = queue;
 }
 
@@ -546,6 +648,7 @@ struct ScrollMetrics {
     first_exact_frame: Option<usize>,
     first_exact_ms: Option<f64>,
     converged_exact: bool,
+    command_ms: f64,
     input_ms: f64,
     settle_ms: f64,
     converge_ms: f64,
@@ -562,6 +665,7 @@ fn summarize_metrics(
     frames: &[f64],
     first_exact: Option<(usize, f64)>,
     converged: bool,
+    command_ms: f64,
     input_ms: f64,
     settle_ms: f64,
     converge_ms: f64,
@@ -582,6 +686,7 @@ fn summarize_metrics(
         first_exact_frame: first_exact.map(|x| x.0),
         first_exact_ms: first_exact.map(|x| x.1),
         converged_exact: converged,
+        command_ms,
         input_ms,
         settle_ms,
         converge_ms,
@@ -601,13 +706,14 @@ fn summarize_metrics(
 impl ScrollMetrics {
     fn print(&self, case: &str, phase: &str) {
         eprintln!(
-            "[ab][interaction] case={case} phase={phase} frames={} cpu_med_ms={:.3} cpu_max_ms={:.3} first_exact_frame={:?} first_exact_ms={:?} converged={} input_ms={:.1} settle_ms={:.1} converge_ms={:.1} full_redraws={} tex_updates={} partial_refreshes={} max_clamp={:.3} max_preview_age_ms={:.1} gpu_ms_sum={:.2}",
+            "[ab][interaction] case={case} phase={phase} frames={} cpu_med_ms={:.3} cpu_max_ms={:.3} first_exact_frame={:?} first_exact_ms={:?} converged={} command_ms={:.2} input_ms={:.1} settle_ms={:.1} converge_ms={:.1} full_redraws={} tex_updates={} partial_refreshes={} max_clamp={:.3} max_preview_age_ms={:.1} gpu_ms_sum={:.2}",
             self.frames,
             self.cpu_med_ms,
             self.cpu_max_ms,
             self.first_exact_frame,
             self.first_exact_ms.map(|v| (v * 100.0).round() / 100.0),
             self.converged_exact,
+            self.command_ms,
             self.input_ms,
             self.settle_ms,
             self.converge_ms,
@@ -621,14 +727,21 @@ impl ScrollMetrics {
     }
 }
 
-/// 固定输入轨迹：8 帧横向移动回到起点（屏幕像素偏移），可选同时缩放。
-fn run_scroll_trajectory(
+/// 固定输入轨迹：10 帧横向移动回到起点（屏幕像素偏移），可选同时缩放。
+///
+/// `command_started` 指向触发本轨迹的编辑/Undo/Redo 命令发起时刻，因此
+/// `first_exact_ms` 与 `converge_ms` 覆盖「命令执行 → 首次正确显示 → 停稳精确收敛」
+/// 全链路；`command_ms` 单独记录命令自身耗时。
+#[allow(clippy::too_many_arguments)]
+fn run_scroll_trajectory_timed(
     driver: &mut BenchDriver,
     base_scroll: f64,
     base_ppu: f64,
     zoom: bool,
     frames: usize,
     pace_ms: u64,
+    command_started: Instant,
+    command_ms: f64,
 ) -> ScrollMetrics {
     let main_w = f64::from(driver.viewport.0 as f32) - f64::from(PR_KW);
     let center_tick = (base_scroll + main_w * 0.5) / base_ppu;
@@ -672,7 +785,7 @@ fn run_scroll_trajectory(
                 driver.viewport,
             )
         {
-            first_exact = Some((i + 1, start.elapsed().as_secs_f64() * 1000.0));
+            first_exact = Some((i + 1, command_started.elapsed().as_secs_f64() * 1000.0));
         }
     }
     let input_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -687,13 +800,14 @@ fn run_scroll_trajectory(
     );
     let (_, _, converged) = driver.settle_exact(&base_u, 600, true);
     let settle_ms = settle_started.elapsed().as_secs_f64() * 1000.0;
-    let converge_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let converge_ms = command_started.elapsed().as_secs_f64() * 1000.0;
     let perf_after = driver.state.perf_snapshot();
     let partial_after = driver.state.partial_refresh_stats();
     summarize_metrics(
         &cpu_frames,
         first_exact,
         converged,
+        command_ms,
         input_ms,
         settle_ms,
         converge_ms,
@@ -702,6 +816,27 @@ fn run_scroll_trajectory(
         partial_before,
         partial_after,
         max_clamp,
+    )
+}
+
+fn run_scroll_trajectory(
+    driver: &mut BenchDriver,
+    base_scroll: f64,
+    base_ppu: f64,
+    zoom: bool,
+    frames: usize,
+    pace_ms: u64,
+) -> ScrollMetrics {
+    let started = Instant::now();
+    run_scroll_trajectory_timed(
+        driver,
+        base_scroll,
+        base_ppu,
+        zoom,
+        frames,
+        pace_ms,
+        started,
+        0.0,
     )
 }
 
@@ -754,15 +889,18 @@ fn operation_latency(
     driver: &mut BenchDriver,
     uniforms: &Uniforms,
     label: &str,
-) -> (f64, usize, f64, bool) {
-    driver.state.reset_perf_window();
-    let t = Instant::now();
-    let (frames, exact_ms, ok) = driver.settle_exact(uniforms, 600, true);
-    let total = t.elapsed().as_secs_f64() * 1000.0;
+    op: Box<dyn FnOnce(&mut BenchDriver)>,
+) -> OperationMetrics {
+    let metrics = driver.timed_operation(uniforms, label, |d| op(d));
     eprintln!(
-        "[ab][interaction] op={label} latency_ms={total:.2} frames={frames} settle_ms={exact_ms:.2} exact_ok={ok}"
+        "[ab][interaction] op={label} command_ms={:.2} first_exact_ms={:?} converge_ms={:.2} frames={} exact_ok={}",
+        metrics.command_ms,
+        metrics.first_exact_ms.map(|v| (v * 100.0).round() / 100.0),
+        metrics.converge_ms,
+        metrics.frames,
+        metrics.exact,
     );
-    (total, frames, exact_ms, ok)
+    metrics
 }
 
 #[test]
@@ -775,6 +913,7 @@ fn interaction_ab_bench() {
         eprintln!("[ab][interaction] no wgpu adapter; skipped");
         return;
     };
+    log_memory("interaction_after_parse");
     let device = wgpu_state.device.clone();
     let vp = (scene.pr_w as u32, scene.pr_h as u32);
     let ppu = scene.ppu;
@@ -818,13 +957,21 @@ fn interaction_ab_bench() {
     let run_case = |driver: &mut BenchDriver, case: &str, op: Box<dyn FnOnce(&mut BenchDriver)>| {
         let baseline = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
         baseline.print(case, "before_edit_scroll");
-        op(driver);
-        let (_, frames, _, ok) = operation_latency(driver, &base_u, &format!("{case}_settle"));
-        assert!(ok, "{case}: 编辑后应精确收敛");
-        let _ = frames;
+        let edit_metrics = operation_latency(driver, &base_u, &format!("{case}_edit_settle"), op);
+        assert!(edit_metrics.exact, "{case}: 编辑后应精确收敛");
+        let undo_started = Instant::now();
         driver.doc.undo_with_sync();
-        let immediate =
-            run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        let undo_command_ms = undo_started.elapsed().as_secs_f64() * 1000.0;
+        let immediate = run_scroll_trajectory_timed(
+            driver,
+            base_scroll,
+            ppu,
+            false,
+            traj_frames,
+            pace_ms,
+            undo_started,
+            undo_command_ms,
+        );
         immediate.print(case, "undo_immediate_scroll");
         let _ = driver.settle_exact(&base_u, 600, true);
         let settled = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
@@ -832,17 +979,46 @@ fn interaction_ab_bench() {
         driver.doc.edit.selected.clear();
         let cleared = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
         cleared.print(case, "undo_clear_selection_scroll");
+        let redo_started = Instant::now();
         driver.doc.redo_with_sync();
-        let redo = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        let redo_command_ms = redo_started.elapsed().as_secs_f64() * 1000.0;
+        let redo = run_scroll_trajectory_timed(
+            driver,
+            base_scroll,
+            ppu,
+            false,
+            traj_frames,
+            pace_ms,
+            redo_started,
+            redo_command_ms,
+        );
         redo.print(case, "redo_immediate_scroll");
+        let repeat_started = Instant::now();
         for _ in 0..2 {
             driver.doc.undo_with_sync();
             driver.doc.redo_with_sync();
         }
-        let repeat = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        let repeat_command_ms = repeat_started.elapsed().as_secs_f64() * 1000.0;
+        let repeat = run_scroll_trajectory_timed(
+            driver,
+            base_scroll,
+            ppu,
+            false,
+            traj_frames,
+            pace_ms,
+            repeat_started,
+            repeat_command_ms,
+        );
         repeat.print(case, "repeated_undo_redo_scroll");
-        driver.doc.undo_with_sync();
-        let _ = driver.settle_exact(&base_u, 600, true);
+        let final_undo = operation_latency(
+            driver,
+            &base_u,
+            &format!("{case}_final_undo_settle"),
+            Box::new(|d| {
+                d.doc.undo_with_sync();
+            }),
+        );
+        assert!(final_undo.exact, "{case}: 最终 Undo 后应精确收敛");
         driver.doc.edit.selected.clear();
     };
     let note = *driver.doc.data.model.notes[base_key as usize]
@@ -940,7 +1116,7 @@ fn interaction_ab_bench() {
     );
     driver.doc.edit.allow_overlapping_notes = false;
 
-    // ── 缩放轨迹 ──
+    // ── 缩放轨迹：编辑后 Undo 立即缩放、Redo 立即缩放 ──
     driver.doc.edit.selected.clear();
     let zoom_baseline =
         run_scroll_trajectory(&mut driver, base_scroll, ppu, true, traj_frames, pace_ms);
@@ -949,21 +1125,61 @@ fn interaction_ab_bench() {
         .iter()
         .find(|n| n.id == base_note.id)
         .unwrap();
-    let before = driver.doc.capture_snapshot();
-    if let Some(a) = driver.doc.set_note_end_tick(
-        base_key,
-        zoom_note.start_tick,
-        zoom_note.track,
-        zoom_note.id,
-        zoom_note.end_tick.saturating_add(20),
-    ) {
-        driver.doc.push_undo(a, "ab-zoom-edit", before);
-    }
-    let _ = driver.settle_exact(&base_u, 600, true);
+    let zoom_edit = operation_latency(
+        &mut driver,
+        &base_u,
+        "zoom_edit_settle",
+        Box::new(move |d| {
+            let before = d.doc.capture_snapshot();
+            if let Some(a) = d.doc.set_note_end_tick(
+                base_key,
+                zoom_note.start_tick,
+                zoom_note.track,
+                zoom_note.id,
+                zoom_note.end_tick.saturating_add(20),
+            ) {
+                d.doc.push_undo(a, "ab-zoom-edit", before);
+            }
+        }),
+    );
+    assert!(zoom_edit.exact, "zoom: 编辑后应精确收敛");
+    let undo_started = Instant::now();
     driver.doc.undo_with_sync();
-    let zoom_after =
-        run_scroll_trajectory(&mut driver, base_scroll, ppu, true, traj_frames, pace_ms);
+    let undo_command_ms = undo_started.elapsed().as_secs_f64() * 1000.0;
+    let zoom_after = run_scroll_trajectory_timed(
+        &mut driver,
+        base_scroll,
+        ppu,
+        true,
+        traj_frames,
+        pace_ms,
+        undo_started,
+        undo_command_ms,
+    );
     zoom_after.print("zoom", "undo_immediate_zoom_scroll");
+    let redo_started = Instant::now();
+    driver.doc.redo_with_sync();
+    let redo_command_ms = redo_started.elapsed().as_secs_f64() * 1000.0;
+    let zoom_redo = run_scroll_trajectory_timed(
+        &mut driver,
+        base_scroll,
+        ppu,
+        true,
+        traj_frames,
+        pace_ms,
+        redo_started,
+        redo_command_ms,
+    );
+    zoom_redo.print("zoom", "redo_immediate_zoom_scroll");
+    let zoom_restore = operation_latency(
+        &mut driver,
+        &base_u,
+        "zoom_restore_undo_settle",
+        Box::new(|d| {
+            d.doc.undo_with_sync();
+        }),
+    );
+    assert!(zoom_restore.exact, "zoom: 恢复 Undo 后应精确收敛");
 
     // ── 删除/恢复 ──
     let del_note = *driver.doc.data.model.notes[base_key as usize]
@@ -983,4 +1199,159 @@ fn interaction_ab_bench() {
             }
         }),
     );
+
+    // ── 连续 Undo/Redo 期间逐帧绘制 + 视口持续变化 ──
+    driver.doc.edit.selected.clear();
+    let cont_note = *driver.doc.data.model.notes[base_key as usize]
+        .iter()
+        .find(|n| n.id == base_note.id)
+        .unwrap();
+    let before = driver.doc.capture_snapshot();
+    if let Some(a) = driver.doc.set_note_end_tick(
+        base_key,
+        cont_note.start_tick,
+        cont_note.track,
+        cont_note.id,
+        cont_note.end_tick.saturating_add(30),
+    ) {
+        driver.doc.push_undo(a, "ab-continuous", before);
+    }
+    let _ = driver.settle_exact(&base_u, 600, true);
+    driver.state.reset_perf_window();
+    let perf_before = driver.state.perf_snapshot();
+    let partial_before = driver.state.partial_refresh_stats();
+    let command_total_start = Instant::now();
+    let mut command_ms = Vec::new();
+    let mut command_total_ms = 0.0;
+    let mut frame_wall_ms = Vec::new();
+    let mut frame_draw_wait_ms = Vec::new();
+    let mut exact_in_flight = 0usize;
+    let mut non_exact_in_flight = 0usize;
+    let mut last_command_started = command_total_start;
+    let cont_frames = env_usize("YIN_AB_CONT_FRAMES", 24);
+    for i in 0..cont_frames {
+        let cmd_start = Instant::now();
+        last_command_started = cmd_start;
+        if i % 2 == 0 {
+            driver.doc.undo_with_sync();
+        } else {
+            driver.doc.redo_with_sync();
+        }
+        let cmd_ms = cmd_start.elapsed().as_secs_f64() * 1000.0;
+        command_ms.push(cmd_ms);
+        command_total_ms += cmd_ms;
+        let zoom_factor = 1.0 + 0.03 * ((i as f32 * 0.7).sin());
+        let scroll = (base_scroll + ((i as f64 % 5.0) - 2.0) * 80.0 + i as f64 * 2.0).max(0.0);
+        let u = make_pr_uniforms(
+            driver.doc.data.model.as_ref(),
+            scroll,
+            ppu * f64::from(zoom_factor),
+            scene.pr_w,
+            scene.pr_h,
+        );
+        let f_start = Instant::now();
+        let sample = driver.frame(&u, true);
+        wait_gpu(&device);
+        frame_draw_wait_ms.push(f_start.elapsed().as_secs_f64() * 1000.0);
+        frame_wall_ms.push(cmd_start.elapsed().as_secs_f64() * 1000.0);
+        if driver.state.current_display_exact(
+            ContentVersion::new(sample.data_sig, sample.style_sig),
+            &u,
+            driver.viewport,
+        ) {
+            exact_in_flight += 1;
+        } else {
+            non_exact_in_flight += 1;
+        }
+    }
+    let command_total_wall = command_total_start.elapsed().as_secs_f64() * 1000.0;
+    let settle_started = Instant::now();
+    let (settle_frames, _, settle_ok) = driver.settle_exact(&base_u, 600, true);
+    let settle_ms = settle_started.elapsed().as_secs_f64() * 1000.0;
+    let last_command_converge_ms = last_command_started.elapsed().as_secs_f64() * 1000.0;
+    let perf_after = driver.state.perf_snapshot();
+    let partial_after = driver.state.partial_refresh_stats();
+    let pct = |doc: &[f64], q: f64| percentile_ms(doc.to_vec(), q);
+    let max_of = |doc: &[f64]| doc.iter().copied().fold(0.0, f64::max);
+    eprintln!(
+        "[ab][interaction] case=continuous_undo_redo frames={cont_frames} command_med_ms={:.2} command_max_ms={:.2} command_total_ms={command_total_ms:.2} wall_ms={command_total_wall:.2} frame_med_ms={:.2} frame_p95_ms={:.2} frame_p99_ms={:.2} frame_max_ms={:.2} draw_wait_p95_ms={:.2} draw_wait_max_ms={:.2} exact_frames={exact_in_flight} non_exact_frames={non_exact_in_flight} last_command_to_converge_ms={:.2} settle_frames={settle_frames} settle_ms={settle_ms:.2} settle_ok={settle_ok} full_redraws={} tex_updates={} partial_refreshes={} task_cancellations={} progressive_starts={}",
+        pct(&command_ms, 0.5),
+        max_of(&command_ms),
+        pct(&frame_wall_ms, 0.5),
+        pct(&frame_wall_ms, 0.95),
+        pct(&frame_wall_ms, 0.99),
+        max_of(&frame_wall_ms),
+        pct(&frame_draw_wait_ms, 0.95),
+        max_of(&frame_draw_wait_ms),
+        last_command_converge_ms,
+        perf_after
+            .full_redraws
+            .saturating_sub(perf_before.full_redraws),
+        perf_after
+            .texture_updates
+            .saturating_sub(perf_before.texture_updates),
+        partial_after.0.saturating_sub(partial_before.0),
+        perf_after
+            .task_cancellations
+            .saturating_sub(perf_before.task_cancellations),
+        perf_after
+            .progressive_starts
+            .saturating_sub(perf_before.progressive_starts),
+    );
+    assert!(settle_ok, "连续 Undo/Redo 后最终必须收敛到当前内容");
+
+    // 命令级端到端：每条 Undo/Redo 从命令发起计时，直到首次正确显示与收敛。
+    let static_commands = env_usize("YIN_AB_STATIC_COMMANDS", 12);
+    let mut first_exact_ms = Vec::with_capacity(static_commands);
+    let mut converge_ms = Vec::with_capacity(static_commands);
+    for i in 0..static_commands {
+        let label = format!(
+            "continuous_undo_redo_static_{}_{}",
+            if i % 2 == 0 { "undo" } else { "redo" },
+            i + 1
+        );
+        let metrics = operation_latency(
+            &mut driver,
+            &base_u,
+            &label,
+            Box::new(move |d| {
+                if i % 2 == 0 {
+                    d.doc.undo_with_sync();
+                } else {
+                    d.doc.redo_with_sync();
+                }
+            }),
+        );
+        assert!(metrics.exact, "{label}: 应精确收敛");
+        first_exact_ms.push(metrics.first_exact_ms.unwrap_or(metrics.converge_ms));
+        converge_ms.push(metrics.converge_ms);
+    }
+    eprintln!(
+        "[ab][interaction] case=continuous_undo_redo_static commands={static_commands} first_exact_med_ms={:.2} first_exact_p95_ms={:.2} first_exact_max_ms={:.2} converge_med_ms={:.2} converge_p95_ms={:.2} converge_p99_ms={:.2} converge_max_ms={:.2}",
+        pct(&first_exact_ms, 0.5),
+        pct(&first_exact_ms, 0.95),
+        max_of(&first_exact_ms),
+        pct(&converge_ms, 0.5),
+        pct(&converge_ms, 0.95),
+        pct(&converge_ms, 0.99),
+        max_of(&converge_ms),
+    );
+    log_memory("interaction_end");
+}
+
+fn percentile_ms(mut samples: Vec<f64>, q: f64) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    samples.sort_by(|a, b| a.total_cmp(b));
+    let idx = ((samples.len() - 1) as f64 * q).round() as usize;
+    samples[idx.min(samples.len() - 1)]
+}
+
+fn percentile_of(samples: &[f64], q: f64) -> f64 {
+    percentile_ms(samples.to_vec(), q)
+}
+
+fn max_of(samples: &[f64]) -> f64 {
+    samples.iter().copied().fold(0.0, f64::max)
 }
