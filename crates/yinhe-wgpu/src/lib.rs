@@ -61,7 +61,7 @@ pub use automation::{
     build_selected_velocity_bars, prepare_arr_automation, prepare_arr_automation_with_stats,
     prepare_arr_automation_with_stats_and_wake, prepare_automation, prepare_automation_with_stats,
     prepare_automation_with_stats_and_wake, prepare_folded_automation,
-    prepare_folded_automation_ghost,
+    prepare_folded_automation_ghost, velocity_data_key,
 };
 pub use pianoroll::{
     PianorollRenderJob, SUMMARY_BLOCK_TICKS, SUMMARY_LEVEL_COUNT, SUMMARY_MAX_PX, build_all_notes,

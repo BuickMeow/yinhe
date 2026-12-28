@@ -57,6 +57,8 @@ pub(crate) struct PanelsCfg<'a> {
     pub pianoroll_ppt: f64,
     pub min_border_width: f32,
     pub revision: u64,
+    /// 当前力度摘要的数据键（PR 同帧入口统一构造，AM 消费端按它校验快照）。
+    pub velocity_data_key: u64,
     /// 成员态选中高亮的排除表（与 PR 共用）。
     pub exclude_table: &'a [[u32; 2]],
     pub exclude_mask: u32,

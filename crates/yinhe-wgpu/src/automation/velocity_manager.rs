@@ -10,6 +10,15 @@ use yinhe_core::YinModel;
 
 use super::velocity_summary::{VelocitySummary, VelocityViewWindow};
 
+/// 力度摘要数据键的唯一构造入口：文档身份 + 音符内容指纹 + 可见轨道哈希。
+///
+/// 摘要生产端与消费端必须共用本函数；显隐哈希只在键内混入一次。
+/// 桌面端内容指纹用 `note_geometry_signature`（不受轨名/颜色/混音影响），
+/// 切文档时 `doc_id` 隔离旧文档实例；移动端暂沿用 revision 作为内容指纹。
+pub fn velocity_data_key(doc_id: u64, content_sig: u64, track_visible_hash: u64) -> u64 {
+    crate::layer::layer_cache_key(&[doc_id, content_sig, track_visible_hash])
+}
+
 /// 一次摘要请求的完整身份：文档/可见轨数据键 + 对齐页窗口。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VelocityRequest {
@@ -220,6 +229,54 @@ mod tests {
 
     fn window_with_span(ppu: f32, lo: u32, hi: u32) -> VelocityViewWindow {
         VelocitySummary::view_window(ppu, lo, hi).expect("摘要档")
+    }
+
+    #[test]
+    fn velocity_data_key_isolates_doc_content_and_visibility() {
+        let base = velocity_data_key(1, 0x1111, 0b1);
+        assert_eq!(base, velocity_data_key(1, 0x1111, 0b1));
+        assert_ne!(base, velocity_data_key(2, 0x1111, 0b1), "切文档必须隔离");
+        assert_ne!(base, velocity_data_key(1, 0x2222, 0b1), "内容变化必须换键");
+        assert_ne!(base, velocity_data_key(1, 0x1111, 0b10), "显隐变化必须换键");
+        // 旧实现消费端用 revision 拼键，与内容指纹形态不同。
+        let legacy = 0x1111u64 ^ crate::hash_bools(&[true]).rotate_left(32);
+        assert_ne!(base, legacy);
+    }
+
+    #[test]
+    fn stale_summary_completion_does_not_replace_current_or_block_next_request() {
+        let model = Arc::new(YinModel::default());
+        let visible = [true; 4];
+        let mut manager = VelocitySummaryManager::new();
+        let old_window = window();
+        let new_window = window_with_span(0.001, 10_000, 20_000);
+        let old_req = VelocityRequest {
+            data_key: 1,
+            window: old_window,
+        };
+        let new_req = VelocityRequest {
+            data_key: 2,
+            window: new_window,
+        };
+        manager.poll(Some(&model), &visible, Some(old_req));
+        // 旧任务尚未完成时请求切换；旧结果返回必须被拒收，随后启动新任务。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "等待新摘要超时");
+            manager.poll(Some(&model), &visible, Some(new_req));
+            if let Some(snapshot) = manager.snapshot()
+                && snapshot.matches_request(new_req.data_key, new_req.window)
+            {
+                break;
+            }
+            if let Some(snapshot) = manager.snapshot() {
+                assert_ne!(snapshot.data_key(), old_req.data_key);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        manager.poll(Some(&model), &visible, Some(new_req));
+        let current = manager.snapshot().expect("新摘要应已生效");
+        assert!(current.matches_request(new_req.data_key, new_req.window));
     }
 
     #[test]

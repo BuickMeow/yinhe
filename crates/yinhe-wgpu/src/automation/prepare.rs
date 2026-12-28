@@ -151,6 +151,7 @@ pub fn prepare(
     max_val: f32,
     ghost: Option<AutomationGhost>,
     revision: u64,
+    velocity_data_key: u64,
     anchor_selection: AnchorSelection<'_>,
     selection: Option<&yinhe_core::Selection>,
     exclude_table: &[[u32; 2]],
@@ -175,6 +176,7 @@ pub fn prepare(
         max_val,
         ghost,
         revision,
+        velocity_data_key,
         anchor_selection,
         selection,
         exclude_table,
@@ -203,6 +205,7 @@ pub fn prepare_with_stats(
     max_val: f32,
     ghost: Option<AutomationGhost>,
     revision: u64,
+    velocity_data_key: u64,
     anchor_selection: AnchorSelection<'_>,
     selection: Option<&yinhe_core::Selection>,
     exclude_table: &[[u32; 2]],
@@ -227,6 +230,7 @@ pub fn prepare_with_stats(
         max_val,
         ghost,
         revision,
+        velocity_data_key,
         anchor_selection,
         selection,
         exclude_table,
@@ -258,6 +262,9 @@ pub fn prepare_with_stats_and_wake(
     max_val: f32,
     ghost: Option<AutomationGhost>,
     revision: u64,
+    // 力度摘要的当前预期数据键（由调用方用 `velocity_data_key` 统一构造）。
+    // 只用于力度分支校验快照；CC/Tempo/PB/RPN 仍由 `revision` 判断失效。
+    velocity_data_key: u64,
     anchor_selection: AnchorSelection<'_>,
     selection: Option<&yinhe_core::Selection>,
     exclude_table: &[[u32; 2]],
@@ -339,10 +346,13 @@ pub fn prepare_with_stats_and_wake(
         None
     };
     let tv_hash = crate::hash_bools(track_visible);
-    let velocity_data_key = revision ^ tv_hash.rotate_left(32);
     let (vis_lo, vis_hi) = view.base.visible_tick_range(w);
+    let vis_lo_u = vis_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+    let vis_hi_u =
+        (vis_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32).max(vis_lo_u.saturating_add(1));
+    // +1 让轨道 0 的置顶集合与空集合区分开（否则选中 0 号轨不触发置顶重建）。
     let sel_hash = track_selected.iter().fold(0u64, |acc, &t| {
-        acc ^ (t as u64).wrapping_mul(0x9e3779b97f4a7c15)
+        acc ^ (u64::from(t) + 1).wrapping_mul(0x9e3779b97f4a7c15)
     });
     let velocity_data_identity = layer_cache_key(&[velocity_data_key, sel_hash]);
 
@@ -351,12 +361,10 @@ pub fn prepare_with_stats_and_wake(
     // 传入 `conductor.tempo` lane。
     let is_velocity = view.show_velocity;
     let velocity_view_window = is_velocity.then(|| {
-        let lo = vis_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
-        let hi = vis_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
         crate::automation::VelocitySummary::view_window(
             view.base.pixels_per_tick as f32,
-            lo,
-            hi.max(lo.saturating_add(1)),
+            vis_lo_u,
+            vis_hi_u,
         )
     });
     let summary_level = snapshot_arc
@@ -366,9 +374,11 @@ pub fn prepare_with_stats_and_wake(
             s.summary()
                 .level_for_view_or_fallback(view.base.pixels_per_tick as f32, vis_lo, vis_hi)
         });
+    // 只有同数据身份且实例真实覆盖当前视口的旧层才可复用；清空后的
+    // `tick_start == tick_end == 0` 不再被当作有效覆盖。
     let geometry_current = renderer
         .velocity_layer_geometry()
-        .is_some_and(|g| g.data_identity == velocity_data_identity);
+        .is_some_and(|g| g.data_identity == velocity_data_identity && g.covers(vis_lo_u, vis_hi_u));
     let velocity_source = if !is_velocity {
         velocity_bars::VelocityDrawSource::Empty
     } else if let Some((snapshot, level)) = snapshot_arc
@@ -413,6 +423,13 @@ pub fn prepare_with_stats_and_wake(
     // 之前这里有 O(全事件数) 的 fixed_lanes_hash，与 revision 双重检测，纯冗余，已删除。
     // 选中轨道集合的序无关 hash：影响力度条/曲线的绘制顺序（选中置顶），
     // 选区变化时必须使该层缓存失效。
+    // 力度层只跟内容数据键（含显隐）与摘要世代失效，不被轨名等非音符
+    // revision 触发；CC/Tempo/PB/RPN 曲线继续由文档 revision 判断。
+    let bars_data_key = if is_velocity {
+        velocity_data_key
+    } else {
+        revision
+    };
     let bars_key = layer_cache_key(&[
         summary_geom_key,
         tv_hash,
@@ -423,12 +440,15 @@ pub fn prepare_with_stats_and_wake(
         crate::hash_f32s(&[anchor_scale]),
         view.show_velocity as u64,
         ghost_lane_hash,
-        revision,
-        // 摘要世代：后台摘要重建完成时 revision 不一定变化，必须靠它触发
+        bars_data_key,
+        // 摘要世代：后台摘要重建完成时具体数据键不一定变化，必须靠它触发
         // 力度条层重建，否则停在旧摘要（滞后一拍，直到视口移动才刷新）。
         renderer.velocity_summary_gen(),
         anchor_selection.state_hash(),
     ]);
+    // 清空后的固定缓存键按数据身份隔离：同一身份重复 Empty 命中缓存不重建，
+    // 身份变化后的第一次 Empty 会真正清掉上一份实例。
+    let empty_velocity_key = layer_cache_key(&[0x5645_4C45_4D50_5459, velocity_data_identity]);
     let ghost_base_lane = ghost
         .as_ref()
         .and_then(|g| lanes.iter().copied().find(|l| g.matches_lane(l)));
@@ -447,13 +467,11 @@ pub fn prepare_with_stats_and_wake(
                 false
             }
             velocity_bars::VelocityDrawSource::Empty => {
-                renderer.upload_velocity_layer(layer_base, 0, |_| {});
-                renderer.set_velocity_layer_geometry(Some(VelocityGeometry {
-                    data_identity: velocity_data_identity,
-                    tick_start: 0,
-                    tick_end: 0,
-                }));
-                true
+                // 还没有可用的摘要/旧实例：清空当前层，但不写入可复用的假覆盖。
+                let rebuilt =
+                    renderer.upload_velocity_layer(layer_base, empty_velocity_key, |_| {});
+                renderer.set_velocity_layer_geometry(None);
+                rebuilt
             }
             velocity_bars::VelocityDrawSource::Raw => {
                 if let Some(midi) = midi {
@@ -470,14 +488,15 @@ pub fn prepare_with_stats_and_wake(
                     });
                     renderer.set_velocity_layer_geometry(Some(VelocityGeometry {
                         data_identity: velocity_data_identity,
-                        tick_start: vis_lo.max(0.0) as u32,
-                        tick_end: vis_hi.max(0.0) as u32,
+                        tick_start: vis_lo_u,
+                        tick_end: vis_hi_u,
                     }));
                     rebuilt
                 } else {
-                    renderer.upload_velocity_layer(layer_base, 0, |_| {});
+                    let rebuilt =
+                        renderer.upload_velocity_layer(layer_base, empty_velocity_key, |_| {});
                     renderer.set_velocity_layer_geometry(None);
-                    true
+                    rebuilt
                 }
             }
             velocity_bars::VelocityDrawSource::Summary { snapshot, level } => {
@@ -502,9 +521,10 @@ pub fn prepare_with_stats_and_wake(
                     }));
                     rebuilt
                 } else {
-                    renderer.upload_velocity_layer(layer_base, 0, |_| {});
+                    let rebuilt =
+                        renderer.upload_velocity_layer(layer_base, empty_velocity_key, |_| {});
                     renderer.set_velocity_layer_geometry(None);
-                    true
+                    rebuilt
                 }
             }
         }
@@ -1215,6 +1235,7 @@ pub fn prepare_arr_automation_with_stats_and_wake(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::automation::{VelocitySummary, VelocityViewWindow};
     use yinhe_types::{AutomationEvent, SegmentShape};
 
     /// 回归：切换主题后 Conductor 曲线颜色变化必须使 layer cache 失效
@@ -1546,6 +1567,7 @@ mod tests {
                 1.0,
                 None,
                 1,
+                1,
                 AnchorSelection::None,
                 None,
                 &[],
@@ -1866,6 +1888,7 @@ mod tests {
                 1.0,
                 None,
                 revision,
+                revision,
                 AnchorSelection::None,
                 None,
                 &[],
@@ -1979,5 +2002,523 @@ mod tests {
         // revision 变化（cache key 变化）必须同步重建。
         let fourth = call(&mut renderer, &moved, 78);
         assert!(fourth.sync_build && fourth.layers_rebuilt >= 1);
+    }
+
+    fn velocity_test_view(ppu: f64) -> AutomationPanelView {
+        AutomationPanelView {
+            base: TimelineViewBase {
+                pixels_per_tick: ppu,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                left_panel_width: 20.0,
+                dirty: false,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            panel_height: 100.0,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            show_velocity: true,
+            dirty: false,
+            value_zoom: 1.0,
+            value_scroll: 0.0,
+            y_offset: 0.0,
+            anchor_sel_rects: Vec::new(),
+            anchor_members: None,
+            materialized_anchor_rects: 0,
+        }
+    }
+
+    fn velocity_test_model() -> yinhe_core::YinModel {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, TrackData};
+        let mut model = yinhe_core::YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 400,
+                key: 60,
+                velocity: 100,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 500,
+                end_tick: 900,
+                key: 64,
+                velocity: 40,
+            },
+        ]]);
+        model.rebuild();
+        model
+    }
+
+    fn velocity_key_for(doc_id: u64, model: &yinhe_core::YinModel, visible: &[bool]) -> u64 {
+        let note_sig = yinhe_core::note_geometry_signature(
+            &model.note_revisions,
+            Some(&model.region_revisions),
+        );
+        crate::velocity_data_key(doc_id, note_sig, crate::hash_bools(visible))
+    }
+
+    fn wait_velocity_summary(
+        renderer: &mut InstanceRenderer,
+        model: &std::sync::Arc<yinhe_core::YinModel>,
+        visible: &[bool],
+        key: u64,
+        window: VelocityViewWindow,
+    ) -> std::sync::Arc<crate::VelocitySnapshot> {
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            renderer.poll_velocity_summary(Some(model), visible, key, window);
+            if let Some(snapshot) = renderer.velocity_snapshot()
+                && snapshot.matches_request(key, window)
+            {
+                return snapshot;
+            }
+            assert!(Instant::now() < deadline, "等待力度摘要超时");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_velocity_frame(
+        renderer: &mut InstanceRenderer,
+        view: &AutomationPanelView,
+        model: &yinhe_core::YinModel,
+        visible: &[bool],
+        revision: u64,
+        key: u64,
+    ) -> (bool, AutomationPrepStats) {
+        let mut stats = AutomationPrepStats::default();
+        let rebuilt = prepare_with_stats(
+            renderer,
+            0,
+            240,
+            100,
+            view,
+            &[],
+            Some(model),
+            visible,
+            &std::collections::HashSet::new(),
+            &[[0.8, 0.4, 0.2, 1.0]],
+            1.0,
+            3.0,
+            false,
+            crate::automation::ANCHOR_SCALE_DESKTOP,
+            127.0,
+            None,
+            revision,
+            key,
+            AnchorSelection::None,
+            None,
+            &[],
+            0,
+            &mut stats,
+        );
+        (rebuilt, stats)
+    }
+
+    fn read_rgba(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) -> Vec<[u8; 4]> {
+        use wgpu::*;
+        let bytes_per_row = width * 4;
+        let aligned_row = bytes_per_row.div_ceil(256) * 256;
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("am_velocity_readback"),
+            size: u64::from(aligned_row) * u64::from(height),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(aligned_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([enc.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        device.poll(PollType::wait_indefinitely()).expect("poll");
+        rx.recv().expect("map").expect("readback");
+        let data = slice.get_mapped_range().expect("mapped range");
+        let mut out = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * aligned_row + x * 4) as usize;
+                out.push([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+            }
+        }
+        drop(data);
+        buffer.unmap();
+        out
+    }
+
+    /// 24 回归：PR 生产端与 AM 消费端使用同一个数据键构造入口，
+    /// 刻意让文档 revision 与音符内容键不同，摘要仍必须被接受并画出。
+    #[test]
+    fn velocity_summary_key_shared_by_pr_producer_and_am_consumer() {
+        use std::sync::Arc;
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let model = Arc::new(velocity_test_model());
+        let visible = [true];
+        let doc_id = 17u64;
+        let revision = 9001u64;
+        let key = velocity_key_for(doc_id, &model, &visible);
+        let tv_hash = crate::hash_bools(&visible);
+        assert_ne!(
+            key,
+            revision ^ tv_hash.rotate_left(32),
+            "测试必须让旧消费端键（revision）与当前预期键不同"
+        );
+        let window = VelocitySummary::view_window(0.1, 0, 2200).expect("0.1 应走摘要");
+        let mut producer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let snapshot = wait_velocity_summary(&mut producer, &model, &visible, key, window);
+        assert_eq!(snapshot.data_key(), key);
+        println!(
+            "[velocity24] expected_key={key} snapshot_key={} source=Summary window={:?}",
+            snapshot.data_key(),
+            snapshot.window()
+        );
+
+        let mut am = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        am.set_velocity_summary_shared(Some(snapshot.clone()));
+        let mut view = velocity_test_view(0.1);
+        // 旧缺陷复现：消费端按 revision 拼键时，正确的摘要被拒收且没有实例。
+        let legacy_key = revision ^ tv_hash.rotate_left(32);
+        let (_, legacy_stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision, legacy_key);
+        assert_eq!(legacy_stats.instances, 0, "旧键不一致正是力度条消失的复现");
+        // 重置后按同一构造函数给出的当前预期键消费。
+        am = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        am.set_velocity_summary_shared(Some(snapshot));
+        let (rebuilt, stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision, key);
+        assert!(rebuilt && stats.layers_rebuilt >= 1, "摘要必须被 AM 接受");
+        assert!(stats.instances > 0, "AM 力度实例不能为空");
+        let geometry = am.velocity_layer_geometry().expect("摘要覆盖区间");
+        assert_eq!(geometry.data_identity, layer_cache_key(&[key, 0]));
+        assert!(geometry.covers(0, 2200));
+        println!(
+            "[velocity24] source=Summary instances={} cover=({}, {})",
+            stats.instances, geometry.tick_start, geometry.tick_end
+        );
+
+        // 仅改轨名等非音符编辑：revision 变但数据键不变，复用实例不重建。
+        let (rebuilt_same, stats_same) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 1, key);
+        assert!(!rebuilt_same && stats_same.layers_rebuilt == 0);
+        assert_eq!(stats_same.instances, stats.instances);
+
+        // 0.125 px/tick 仍走摘要；0.2 px/tick 走 Raw。
+        assert!(VelocitySummary::view_window(0.125, 0, 1760).is_some());
+        assert!(VelocitySummary::view_window(0.2, 0, 1100).is_none());
+
+        view.base.pixels_per_tick = 0.2;
+        let (raw_rebuilt, raw_stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 2, key);
+        assert!(raw_rebuilt, "0.2 首帧应构建 Raw 实例");
+        assert!(raw_stats.instances > 0);
+        let raw_geometry = am.velocity_layer_geometry().expect("Raw 覆盖区间");
+        assert_eq!(raw_geometry.data_identity, layer_cache_key(&[key, 0]));
+        assert!(raw_geometry.covers(0, 1100));
+        println!(
+            "[velocity24] source=Raw instances={} cover=({}, {})",
+            raw_stats.instances, raw_geometry.tick_start, raw_geometry.tick_end
+        );
+
+        // 从 Raw 缩回摘要：旧摘要仍覆盖当前视口，应直接恢复摘要。
+        view.base.pixels_per_tick = 0.1;
+        let (summary_again, stats_again) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 3, key);
+        assert!(summary_again && stats_again.instances > 0);
+        assert!(
+            am.velocity_layer_geometry()
+                .is_some_and(|g| g.covers(0, 2200))
+        );
+
+        // 反复跨摘要/Raw 档位，实例不消失。
+        for (i, ppu) in [0.2f64, 0.1, 0.125, 0.2, 0.1].into_iter().enumerate() {
+            view.base.pixels_per_tick = ppu;
+            let (_, bracket_stats) = prepare_velocity_frame(
+                &mut am,
+                &view,
+                &model,
+                &visible,
+                revision + 10 + i as u64,
+                key,
+            );
+            assert!(bracket_stats.instances > 0, "ppu={ppu} 跨档后实例丢失");
+        }
+
+        // 切轨（选中置顶集合变化）改变几何身份，必须重建实例。
+        let mut selected_tracks = std::collections::HashSet::new();
+        selected_tracks.insert(0u16);
+        let mut track_stats = AutomationPrepStats::default();
+        let track_rebuilt = prepare_with_stats(
+            &mut am,
+            0,
+            240,
+            100,
+            &view,
+            &[],
+            Some(model.as_ref()),
+            &visible,
+            &selected_tracks,
+            &[[0.8, 0.4, 0.2, 1.0]],
+            1.0,
+            3.0,
+            false,
+            crate::automation::ANCHOR_SCALE_DESKTOP,
+            127.0,
+            None,
+            revision + 20,
+            key,
+            AnchorSelection::None,
+            None,
+            &[],
+            0,
+            &mut track_stats,
+        );
+        assert!(track_rebuilt && track_stats.instances > 0, "切轨后应重建");
+
+        // CC 曲线继续由 revision 决定刷新。
+        let cc_lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 10,
+                    value: 0.8,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 100,
+                    value: 0.2,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let mut cc_view = velocity_test_view(1.0);
+        cc_view.show_velocity = false;
+        let prepare_cc = |renderer: &mut InstanceRenderer, revision: u64| {
+            let mut stats = AutomationPrepStats::default();
+            let rebuilt = prepare_with_stats(
+                renderer,
+                0,
+                240,
+                100,
+                &cc_view,
+                &[&cc_lane],
+                Some(model.as_ref()),
+                &visible,
+                &std::collections::HashSet::new(),
+                &[[0.8, 0.4, 0.2, 1.0]],
+                1.0,
+                3.0,
+                false,
+                crate::automation::ANCHOR_SCALE_DESKTOP,
+                1.0,
+                None,
+                revision,
+                key,
+                AnchorSelection::None,
+                None,
+                &[],
+                0,
+                &mut stats,
+            );
+            (rebuilt, stats)
+        };
+        let (cc_a, cc_stats_a) = prepare_cc(&mut am, 10);
+        assert!(cc_a && cc_stats_a.instances > 0);
+        let (cc_b, _) = prepare_cc(&mut am, 10);
+        assert!(!cc_b, "同 revision 命中缓存");
+        let (cc_c, _) = prepare_cc(&mut am, 11);
+        assert!(cc_c, "CC revision 变化必须重建");
+    }
+
+    /// 24 回归：数据键变化后旧摘要被拒收，等待期间不把清空层当成可复用覆盖，
+    /// 也只清空一次；新摘要到达后恢复实例。
+    #[test]
+    fn velocity_waits_for_matching_key_without_fake_coverage() {
+        use std::sync::Arc;
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let mut model = Arc::new(velocity_test_model());
+        let visible = [true];
+        let doc_id = 17u64;
+        let revision = 42u64;
+        let key_old = velocity_key_for(doc_id, &model, &visible);
+        let window = VelocitySummary::view_window(0.1, 0, 2200).expect("摘要档");
+        let mut producer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let old_snapshot = wait_velocity_summary(&mut producer, &model, &visible, key_old, window);
+
+        let mut am = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        am.set_velocity_summary_shared(Some(old_snapshot));
+        let view = velocity_test_view(0.1);
+        let (first, first_stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision, key_old);
+        assert!(first && first_stats.instances > 0);
+
+        // 编辑力度：内容指纹变化，但 AM 尚未收到新摘要。
+        let target = *model.notes[60].range(100, 101).next().expect("音符");
+        Arc::make_mut(&mut model).update_note_at(
+            60,
+            target.start_tick,
+            target.track,
+            target.id,
+            |n| n.velocity = 30,
+        );
+        let key_new = velocity_key_for(doc_id, &model, &visible);
+        assert_ne!(key_new, key_old, "力度编辑必须改变数据键");
+        let (empty, empty_stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 1, key_new);
+        assert!(empty, "新身份首帧应清掉旧身份实例");
+        assert_eq!(empty_stats.instances, 0);
+        assert!(
+            am.velocity_layer_geometry().is_none(),
+            "清空后不得写入假覆盖"
+        );
+        let (empty_again, _) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 1, key_new);
+        assert!(!empty_again, "同状态清空后不得每帧重复清空");
+
+        let new_snapshot = wait_velocity_summary(&mut producer, &model, &visible, key_new, window);
+        assert_eq!(new_snapshot.data_key(), key_new);
+        am.set_velocity_summary_shared(Some(new_snapshot));
+        let (restored, restored_stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 1, key_new);
+        assert!(restored && restored_stats.instances > 0, "新摘要到达应恢复");
+        assert!(
+            am.velocity_layer_geometry()
+                .is_some_and(|g| g.covers(0, 2200))
+        );
+    }
+
+    /// 24 像素回读：摘要（0.1/0.125）与 Raw（0.2）都要在音符处出像素，
+    /// 且空白区域保持透明。
+    #[test]
+    fn velocity_layers_paint_pixels_for_summary_and_raw() {
+        use std::sync::Arc;
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (width, height) = (240u32, 100u32);
+        let model = Arc::new(velocity_test_model());
+        let visible = [true];
+        let key = velocity_key_for(17, &model, &visible);
+        let mut producer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let snapshot = wait_velocity_summary(
+            &mut producer,
+            &model,
+            &visible,
+            key,
+            VelocitySummary::view_window(0.1, 0, 2200).expect("摘要档"),
+        );
+        let mut am = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        am.set_velocity_summary_shared(Some(snapshot));
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("am_velocity_target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&Default::default());
+
+        for ppu in [0.1f64, 0.125, 0.2] {
+            let view = velocity_test_view(ppu);
+            let (_, stats) = prepare_velocity_frame(&mut am, &view, &model, &visible, 7, key);
+            assert!(stats.instances > 0, "ppu={ppu} 实例数应为正");
+            let mut enc = device.create_command_encoder(&Default::default());
+            am.draw(&mut enc, &target_view, width, height);
+            queue.submit([enc.finish()]);
+            let px = read_rgba(&device, &queue, &target, width, height);
+            // 第一颗音符 tick=100, velocity=100：简化按横坐标聚类判断有像素。
+            let x_marker = 20 + (100.0 * ppu) as u32;
+            let mut near = 0usize;
+            let mut far = 0usize;
+            for y in 0..height {
+                for x in 0..width {
+                    let a = px[(y * width + x) as usize][3];
+                    if a == 0 {
+                        continue;
+                    }
+                    if x.abs_diff(x_marker) <= 6 {
+                        near += 1;
+                    }
+                    // 两颗音符的门控横线最右只到 x≈200（0.2 px/tick）。
+                    if x >= 215 {
+                        far += 1;
+                    }
+                }
+            }
+            println!("[velocity24] ppu={ppu} non_zero_near_marker={near} far_background={far}");
+            assert!(near > 0, "ppu={ppu} 未画出力度 marker 像素");
+            assert_eq!(far, 0, "ppu={ppu} 空白区域不应有像素");
+        }
     }
 }

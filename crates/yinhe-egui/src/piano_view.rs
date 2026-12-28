@@ -427,6 +427,14 @@ pub fn show(
         None
     };
 
+    // 音符几何内容指纹与可见轨哈希本帧只算一次：选中排除表、力度摘要生产端
+    // 与 AM 消费端共用同一个数据键（显隐哈希只混入一次）。
+    let note_sig = yinhe_core::note_geometry_signature(
+        note_revisions,
+        midi.and_then(|source| source.region_revisions()),
+    );
+    let tv_hash = yinhe_wgpu::hash_bools(track_visible);
+    let velocity_data_key = yinhe_wgpu::velocity_data_key(doc_id, note_sig, tv_hash);
     // 选中高亮排除表（成员态精确高亮）：按 (音符几何指纹, 选区指纹) 缓存，
     // 非音符编辑（轨道名/颜色/混音参数）不再触发重算；拖动中选区不变 →
     // 命中缓存，不重复遍历。表本体用 Arc 共享，命中时只增引用计数，
@@ -437,10 +445,6 @@ pub fn show(
             d.get_persisted::<(u64, u64, std::sync::Arc<Vec<[u32; 2]>>, u32, u64)>(cache_id)
         });
         let sel_hash = selected.state_hash();
-        let note_sig = yinhe_core::note_geometry_signature(
-            note_revisions,
-            midi.and_then(|source| source.region_revisions()),
-        );
         match cached {
             Some((r, h, table, mask, hash)) if r == note_sig && h == sel_hash => {
                 (table, mask, hash)
@@ -507,6 +511,9 @@ pub fn show(
             track_colors,
             revision,
             doc_id,
+            note_sig,
+            tv_hash,
+            velocity_data_key,
             note_revisions,
             pending_note_deltas,
             upload_sync,
@@ -700,6 +707,7 @@ pub fn show(
         sel_hint,
         min_border_width,
         revision,
+        velocity_data_key,
         feedback,
         &theme,
         selected,

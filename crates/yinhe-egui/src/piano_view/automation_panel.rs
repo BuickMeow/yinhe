@@ -301,6 +301,7 @@ pub fn show_panels(
                 max_val_f,
                 panel_ghost,
                 cfg.revision,
+                cfg.velocity_data_key,
                 i,
                 lay.combo_width,
                 Some(&*edit.selected),

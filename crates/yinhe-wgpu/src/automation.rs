@@ -16,7 +16,9 @@ pub use prepare::{
     prepare_with_stats_and_wake as prepare_automation_with_stats_and_wake,
 };
 pub use velocity_bars::build_selected_velocity_bars;
-pub use velocity_manager::{VelocityRequest, VelocitySnapshot, VelocitySummaryManager};
+pub use velocity_manager::{
+    VelocityRequest, VelocitySnapshot, VelocitySummaryManager, velocity_data_key,
+};
 pub use velocity_summary::{VelocityBlock, VelocityLine, VelocitySummary, VelocityViewWindow};
 pub use world::{
     AUTOMATION_LOD_BLOCKS, AUTOMATION_LOD_MAX_PX, AutomationCurveBuildStats, AutomationCurveEvent,

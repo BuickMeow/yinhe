@@ -133,6 +133,9 @@ pub(crate) fn upload_and_prepare(
     track_colors: &[[f32; 4]],
     revision: u64,
     doc_id: u64,
+    note_sig: u64,
+    tv_hash: u64,
+    velocity_data_key: u64,
     note_revisions: &[u64; KEY_COUNT],
     pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
     upload_sync: &mut gpu_upload::UploadSyncState,
@@ -175,15 +178,9 @@ pub(crate) fn upload_and_prepare(
     pianoroll.set_lod_enabled(lod_enabled);
     // ── AM 力度条 LOD 摘要：编辑/切轨后后台防抖重建 ──
     // 与 GPU cull 无关（AM 面板无论哪条路径都可能走摘要），放在 cull 分支外。
-    // track_visible hash 每帧只算一次，AM 摘要与下方 GPU 上传共用。
-    let tv_hash = yinhe_wgpu::hash_bools(track_visible);
+    // tv_hash 与力度数据键在 PR 同帧入口统一计算，生产端与 AM 消费端共用，
+    // 不能在两侧各自拼一套输入。
     let hidden_hash = yinhe_wgpu::hash_hidden(hidden_notes);
-    // 音符几何内容指纹：不随轨道名/颜色/混音等非音符编辑变化，供 PR/AM/AR
-    // 数据层缓存失效判断。
-    let note_sig = yinhe_core::note_geometry_signature(
-        note_revisions,
-        midi.and_then(|src| src.region_revisions()),
-    );
     if need_velocity_summary && midi_arc.is_some() {
         let ppu = view.base.pixels_per_tick;
         let (tick_lo, tick_hi) = view.visible_tick_range(w as f32);
@@ -192,8 +189,7 @@ pub(crate) fn upload_and_prepare(
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
         if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu as f32, tick_lo, tick_hi)
         {
-            let data_key = note_sig ^ tv_hash.rotate_left(32);
-            pianoroll.poll_velocity_summary(midi_arc, track_visible, data_key, window);
+            pianoroll.poll_velocity_summary(midi_arc, track_visible, velocity_data_key, window);
         }
         // 高倍率原始层期间保留上一份摘要：放大后再缩小时可立即作为兜底，
         // 不必等后台重建，避免缩放阈值处力度层闪空。

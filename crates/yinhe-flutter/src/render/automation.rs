@@ -209,6 +209,8 @@ pub fn render_automation_frame(
             if is_velocity { 127.0 } else { value_max },
             ghost,
             revision,
+            // 移动端 Dart 侧仍按 revision 构造力度键，这里保持同值（安卓本轮未改）。
+            revision ^ yinhe_wgpu::hash_bools(&visible).rotate_left(32),
             yinhe_types::AnchorSelection::Ticks(&state.selected_ticks),
             None,
             &[],

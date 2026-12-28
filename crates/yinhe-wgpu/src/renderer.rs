@@ -115,6 +115,11 @@ impl VelocityGeometry {
     pub fn intersects(&self, tick_lo: u32, tick_hi: u32) -> bool {
         self.tick_end > tick_lo && self.tick_start < tick_hi
     }
+
+    /// 实例覆盖的 tick 范围是否完整包含 `[tick_lo, tick_hi]`。
+    pub fn covers(&self, tick_lo: u32, tick_hi: u32) -> bool {
+        self.tick_start <= tick_lo && self.tick_end >= tick_hi
+    }
 }
 
 pub struct InstanceRenderer {
