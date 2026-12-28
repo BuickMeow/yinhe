@@ -19,6 +19,10 @@
 | 单轨显示仍准备全轨 raw | `upload_all_with_summaries` 原始层固定 `&[]` 全轨上传，`track_visible` 只影响摘要 | 初始 raw 仅包含当前可见轨；首次可见轨按 `tracks_key_presence` 只重建其有音符的 key；已上传轨道保留在 raw 中由 mask 屏蔽，来回切轨零重传；raw 不完整时增量路径安全回退脏 key |
 | AR 音符层被屏外编辑取消/重建 | AR 缓存键/`data_sig` 使用全局 `note_sig` | 改用当前预取窗口的 `window_note_signature`：NoteBucket 按 65536 音符块维护内容修订，只哈希与窗口相交的块；屏外编辑不再推翻当前 AR 层 |
 | 选区/配色变化整视口重着色 | `style_sig` 变化无局部范围，只能整帧渐进 | 选区高亮/轨道配色变化按受影响 key 整行局部重绘；选区取新旧矩形键域与排除表并集，配色用 `tracks_key_presence` 定位；仍受 chunk 预算约束，其它样式继续整帧渐进 |
+| 斜向/纵向滚动退出横向环复用 | `HorizontalKey` 绑定 `scroll_y`，纵向行没有 spare 容量 | 二维环（列 `(c+K) mod P`、行 `r mod H`）：纵向/斜向按新旧覆盖差集同步补写新行/列，控制预算内完成覆盖，超预算回退渐进；补跨接缝逐像素回归 |
+| 单轨编辑因 raw 不完整回退整键重建 | `raw_tracks_complete=false` 禁用增量/隐藏快速路径 | `RawLayer` 局部轨道 shadow 直接二分旧/新下标，编辑/Undo/Redo/跨键/隐藏/恢复均 12B~局部写入，不扫描模型音高桶 |
+| 大隐藏集合每帧复制 Vec | `done_hidden_entries` 每帧 clone + Skip 帧先做轨道/隐藏准备 | 改为 Arc 快照 + 切片零拷贝；Skip 帧提前返回，不构造轨道过滤表与新轨集合 |
+| 环画布文件过长、规划重复 | 横向 pending 与局部刷新各写 wrap/uniform 计算 | 拆出 `horizontal/display.rs` 与 `horizontal/plan.rs`；`plan_region_tasks` 共用二维平移/局部刷新 |
 
 ## 二、改动明细
 
@@ -50,7 +54,7 @@
 | 屏外编辑零 GPU 工作、超预算旧画面预览、文档切换隔离 | 通过 | `partial_refresh` 对应断言 |
 | 上传结果摘要与 Undo 范围 | 通过 | `piano_view::gpu_upload::tests::incremental_note_edit_reports_partial_ranges_and_undo` |
 | 摘要增量分散脏区间语义 | 通过 | `yinhe-wgpu` `summary_plan_scattered_dirty_ranges_match_reference` 及既有 `cull::state::edit` 测试 |
-| 既有 PR 渐进/低负载/缩放/横向像素回归 | 通过 | `cargo test -p yinhe-egui --release piano_view`（256 passed，10 ignored） |
+| 既有 PR 渐进/低负载/缩放/横向像素回归 | 通过 | `cargo test -p yinhe-egui --release piano_view`（262 passed，10 ignored） |
 | Clippy（受影响 crate，含 tracer feature 检查） | 通过 | `cargo clippy -p yinhe-egui --tests --release`、`cargo clippy -p yinhe-wgpu --tests --release`、`cargo check -p yinhe-egui --features tracy` |
 | 核心快速性能回归 | 通过 | `cargo xtask bench quick --no-history --rounds 3`：全部 `correctness=true` / `workload_ok=true`，`undo_single` 中位 0.0156ms、`redo_single` 0.0136ms、`undo_3000` 0.0828ms、`redo_3000` 0.2943ms |
 | 44M Raw 工程 Tracy 调度基线（滚动/翻页/播放跟随/编辑/Undo/Redo） | 通过 | `target/perf/tracy/*.tracy` + `tracy-csvexport` CSV（见三点五节） |
@@ -113,10 +117,21 @@
 - 其它样式变化（主题/描边/轨道置顶/幽灵/力度悬停等）仍走整帧渐进。
 - 回归：`plan_style_dirty_tracks_selection_and_track_colors`、`selection_style_partial_refresh_matches_full_render`、`selection_style_partial_refresh_fixed_front_matches_full_render`、`selection_key_mask_unions_rects_and_exclude_entries`。
 
+### 第四轮补充（二维环、单轨局部编辑、验收基准与收敛）
+
+- 二维/斜向环：`4395f19a`；跨接缝/预算回退/纵向局部刷新逐像素回归通过。
+- 单轨局部 raw：`16a814d7`；编辑/Undo/Redo/隐藏恢复 12B 增量，局部 shadow 不扫描模型桶；全轨路径保持不变。
+- 隐藏快照：`HiddenFilter::hidden_entries_slice` + `Option<Arc<[HiddenNoteEntry]>>` + Skip 提前返回。
+- 重构：`6b629056` 将 `horizontal.rs` 拆为调度/显示/规划三文件；`plan_region_tasks` 统一二维平移与局部刷新规划。
+- 验收基准：`3e03c0c4` 新增 `perf_audit_bench`（单轨/全轨实测、严格 Undo 前后滚动 A/B、操作到首精确帧/收敛/预览年龄/Clamp/GPU 时间）；Tracy 应用与流程见 `docs/2026-12/desktop-tracy-collection.md`、`2d5ac3ea`。
+- 实测与前后对照详见 `docs/2026-12/architecture-regression-audit.md`。
+
 ## 四、尚未解决的问题（下一轮优先）
 
-1. **斜向/纵向滚动仍不进入横向环复用**：`HorizontalCanvas` 的物理行直接对应固定 `scroll_y` 下的可见 key 行，`HorizontalKey` 含 `scroll_y`/投影身份；斜向触控板同时改变 `scroll_x`/`scroll_y` 时仍回退整帧投影/渐进重建。需要二维环（含垂直 spare 容量）或分层条带复用设计并补逐像素回归，不能靠忽略纵向坐标换取假性能。
-2. **其它样式变化仍整视口重着色**：主题/描边/轨道置顶/幽灵/力度悬停等非选区/配色样式变化仍走整帧渐进（受预算，不再阻塞主线程）。长期可做独立叠加层。
-3. **真实桌面 UI 交互 Tracy 基线**：已采集 44M Broken World MIDI、关闭 LOD Raw 模式的生产 `ProgressiveState`/GPU 调度 Tracy 轨迹（滚动、翻页、播放跟随、编辑/Undo/Redo），但尚未在真实桌面窗口用手势/快捷键执行同一矩阵；需要前台交互会话由用户或自动化 UI 采集。
-4. **亿级工程端到端手感**：当前实测为 44,444,444 音符真实 MIDI；1 亿音符完整工程与桌面输入延迟未测（`start.mid` 1.64 亿音符也未纳入本轮 GPU 窗口基准）。
-5. **持续 GPU 回归矩阵**：已有 headless 逐像素回归与 44M Tracy 场景，但尚未收编为统一的持续 GPU 回归入口/矩阵报告。
+1. **单轨加载 CPU 扫描仍遍历整个音高桶**：44M 实测单轨/全轨 `build_key_notes_cull` 都扫描 44,444,444 音符；GPU 上传字节约 1/80、加载总耗时约 1/5.2、编辑已走 shadow 12B 增量，但 CPU 扫描收益仍需模型侧 per-track 索引/分轨存储才能成立，不能以 GPU 字节减少冒充扫描已优化。
+2. **复杂隐藏集合变化帧的 diff 仍 O(H)**：隐藏 hash 变化帧 `hidden_toggles_from_diff` 仍构造两个 HashMap 做全量 diff，连续改变成员的大隐藏集合仍有每帧按集合大小拷贝 Arc 快照的成本。
+3. **真实桌面 UI 交互 Tracy 基线**：已构建 Tracy 版应用与完整操作流程（`desktop-tracy-collection.md`），但本会话无前台触控板/鼠标会话，需要用户采集；headless 结果不能当作桌面 FPS。
+4. **亿级工程端到端手感**：当前实测 44.4M 真实 MIDI；1 亿及 1.64 亿完整工程未测。
+5. **持续 GPU 回归矩阵**：已有 headless 逐像素测试、`perf_audit_bench` 与 Tracy 流程，尚未接入 CI/统一矩阵入口。
+6. **残留重复逻辑**：纯横向多帧 `HorizontalPending` 与纵向/斜向同步 `plan_diagonal_batch` 仍并列（横向有 keyboard 列 spare 可跨帧、纵向无 spare 行必须同步覆盖）；`partial.rs` 固定前缓冲分支与环画布分支仍分开。
+7. **其它样式变化**（主题/描边/轨道置顶/幽灵/力度悬停等）仍整帧渐进。
