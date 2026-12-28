@@ -15,13 +15,9 @@ mod util;
 pub mod vertex;
 
 #[cfg(test)]
-mod occlusion_bench;
-#[cfg(test)]
 mod render_pixel_tests;
 #[cfg(test)]
 mod shader_tests;
-#[cfg(test)]
-mod summary_bench;
 
 pub use cull::{
     KeyChunkRange, ProgressiveCursor, ProgressiveLayer, ProgressivePhase, ProgressiveWork,

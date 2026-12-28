@@ -15,12 +15,6 @@ pub(crate) use stream::StreamingLoadStats;
 use crate::piano_view::progressive::DirtyKeyRange;
 
 #[cfg(test)]
-mod architecture_bench;
-#[cfg(test)]
-mod retirement_bench;
-#[cfg(test)]
-mod retirement_synth;
-#[cfg(test)]
 mod test_util;
 
 use std::collections::HashSet;

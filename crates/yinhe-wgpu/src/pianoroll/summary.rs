@@ -59,43 +59,8 @@ pub(crate) struct SummaryScratch {
     best_votes: u32,
 }
 
-#[cfg(test)]
-pub(crate) mod scratch_stats {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static LIVE: AtomicUsize = AtomicUsize::new(0);
-    static PEAK_LIVE: AtomicUsize = AtomicUsize::new(0);
-    static MAX_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-    pub(crate) fn reset() {
-        LIVE.store(0, Ordering::SeqCst);
-        PEAK_LIVE.store(0, Ordering::SeqCst);
-        MAX_BYTES.store(0, Ordering::SeqCst);
-    }
-
-    pub(crate) fn on_new() {
-        let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
-        PEAK_LIVE.fetch_max(live, Ordering::SeqCst);
-    }
-
-    pub(crate) fn on_drop(bytes: usize) {
-        LIVE.fetch_sub(1, Ordering::SeqCst);
-        MAX_BYTES.fetch_max(bytes, Ordering::SeqCst);
-    }
-
-    pub(crate) fn peak_live() -> usize {
-        PEAK_LIVE.load(Ordering::SeqCst)
-    }
-
-    pub(crate) fn max_workspace_bytes() -> usize {
-        MAX_BYTES.load(Ordering::SeqCst)
-    }
-}
-
 impl SummaryScratch {
     pub(crate) fn new() -> Self {
-        #[cfg(test)]
-        scratch_stats::on_new();
         Self {
             counts: Vec::new(),
             touched: Vec::new(),
@@ -131,54 +96,6 @@ impl SummaryScratch {
         self.best_track = u16::MAX;
         self.best_votes = 0;
     }
-}
-
-#[cfg(test)]
-impl Drop for SummaryScratch {
-    fn drop(&mut self) {
-        let bytes = self.counts.capacity() * std::mem::size_of::<u32>()
-            + self.touched.capacity() * std::mem::size_of::<u16>();
-        scratch_stats::on_drop(bytes);
-    }
-}
-
-/// 实验专用对照：直接遍历完整音高桶（跳过范围查询、隐藏集合与边界检查）。
-/// 仅用于复用文档实验口径与基准对照，不能用于通用路径（窗口/显隐语义会丢）。
-#[cfg(test)]
-pub(crate) fn build_key_summaries_full_bucket_specialized(
-    midi: &dyn NoteSource,
-    keys: &[u8],
-    block_ticks: u32,
-    track_visible: &[bool],
-) -> Vec<Vec<NoteInstance>> {
-    keys.par_iter()
-        .map_init(SummaryScratch::new, |scratch, &key| {
-            let block_ticks = block_ticks.max(1);
-            let mut out = Vec::new();
-            let mut builder = SummaryBuilder::new(scratch);
-            for note in midi.key_notes_all(key) {
-                if !track_visible
-                    .get(note.track as usize)
-                    .copied()
-                    .unwrap_or(true)
-                {
-                    continue;
-                }
-                let block = note.start_tick / block_ticks;
-                builder.push(
-                    key,
-                    &mut out,
-                    block,
-                    note.start_tick,
-                    note.end_tick,
-                    note.track,
-                    note.velocity,
-                );
-            }
-            builder.finish(key, &mut out);
-            out
-        })
-        .collect()
 }
 
 /// 全量切片与范围查询共用的按块聚合器。

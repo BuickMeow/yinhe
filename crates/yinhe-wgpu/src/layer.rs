@@ -334,10 +334,6 @@ impl AnyLayer {
     }
 }
 
-#[cfg(test)]
-#[path = "layer_probe.rs"]
-mod probe;
-
 // 比较整块，保留单次写入。块长同时对齐 12 字节音符和 wgpu 的 4 字节写入。
 fn dirty_bytes(old: &[u8], new: &[u8]) -> std::ops::Range<usize> {
     const BLOCK: usize = 3072;
