@@ -36,10 +36,10 @@ use crate::render_context::RenderContext;
 
 const TARGET_VISIBLE_NOTES: usize = 689_725;
 const FRAME_MS: f64 = 16.667;
-const PR_KW: f32 = 60.0;
+pub(crate) const PR_KW: f32 = 60.0;
 /// AR 左侧轨道标题面板宽度（非零，覆盖固定面板排除与左侧 Clamp 约束）。
 const AR_LEFT_PANEL: f32 = 200.0;
-const KEY_HEIGHT: f32 = 10.0;
+pub(crate) const KEY_HEIGHT: f32 = 10.0;
 const LANE_HEIGHT: f32 = 40.0;
 const VIEWPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -96,18 +96,18 @@ fn count_notes_in(model: &YinModel, lo: f64, hi: f64) -> usize {
     count
 }
 
-struct Scene {
-    model: Arc<YinModel>,
-    center_tick: f64,
-    ppu: f64,
-    ticks_per_frame: f64,
-    visible_notes_est: usize,
-    pr_w: f32,
-    pr_h: f32,
-    ar_h: f32,
+pub(crate) struct Scene {
+    pub(crate) model: Arc<YinModel>,
+    pub(crate) center_tick: f64,
+    pub(crate) ppu: f64,
+    pub(crate) ticks_per_frame: f64,
+    pub(crate) visible_notes_est: usize,
+    pub(crate) pr_w: f32,
+    pub(crate) pr_h: f32,
+    pub(crate) ar_h: f32,
 }
 
-fn load_scene() -> Scene {
+pub(crate) fn load_scene() -> Scene {
     let path = std::env::var("YIN_BENCH_MIDI").unwrap_or_else(|_| {
         "/Users/jieneng/Music/MIDIs/[LC](Original)Broken World 44,444,444 Notes =)/[LC] (Original) Broken World 44,444,444 Notes =).mid".to_string()
     });
@@ -179,7 +179,7 @@ fn load_scene() -> Scene {
     }
 }
 
-fn gpu_device() -> Option<Arc<eframe::egui_wgpu::RenderState>> {
+pub(crate) fn gpu_device() -> Option<Arc<eframe::egui_wgpu::RenderState>> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.flags = wgpu::InstanceFlags::from_build_config()
         .difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
@@ -229,7 +229,7 @@ fn gpu_device() -> Option<Arc<eframe::egui_wgpu::RenderState>> {
     }))
 }
 
-fn track_colors(model: &YinModel) -> Vec<[f32; 4]> {
+pub(crate) fn track_colors(model: &YinModel) -> Vec<[f32; 4]> {
     model
         .tracks
         .iter()
@@ -298,7 +298,13 @@ fn setup_ar_renderer(
     r
 }
 
-fn make_pr_uniforms(model: &YinModel, scroll_x: f64, ppu: f64, w: f32, h: f32) -> Uniforms {
+pub(crate) fn make_pr_uniforms(
+    model: &YinModel,
+    scroll_x: f64,
+    ppu: f64,
+    w: f32,
+    h: f32,
+) -> Uniforms {
     let (tick_origin, rel_scroll) = yinhe_types::split_time_scroll(scroll_x, ppu);
     let total = 128.0 * KEY_HEIGHT;
     let scroll_y = (total - 61.0 * KEY_HEIGHT - h * 0.5).max(0.0);
@@ -632,7 +638,7 @@ fn diff_arr(a: ArrPerfSnapshot, b: ArrPerfSnapshot) -> ArDiff {
     }
 }
 
-fn wait_gpu(device: &wgpu::Device) {
+pub(crate) fn wait_gpu(device: &wgpu::Device) {
     if !env_bool("YIN_BENCH_NO_GPU_WAIT") {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }

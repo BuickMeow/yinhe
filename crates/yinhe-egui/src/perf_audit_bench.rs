@@ -1,0 +1,998 @@
+//! 专项验收用实际场景基准（ignored，release 运行）。
+//!
+//! 与优化机制单测不同，这里直接加载 44M Broken World 真实工程，驱动生产
+//! `gpu_upload` / `ProgressiveState` / `InstanceRenderer`，输出：
+//! 1. `single_track_ab_bench`：单轨优先加载、首次可见/精确、首次编辑、
+//!    Undo/Redo、隐藏/恢复以及全轨对照的耗时、GPU 字节/拷贝与实际扫描音符数。
+//! 2. `interaction_ab_bench`：编辑前与 Undo 后相同视口/相同滚动轨迹的严格 A/B，
+//!    覆盖单音符、3000 音符、复杂显式成员选区、跨键移动、缩放、删除恢复。
+//!
+//! 注意：这些是 headless 生产调度测量，不等同于真实桌面前台 UI/触控板 FPS；
+//! 桌面 Tracy 采集见 `docs/2026-12/desktop-tracy-collection.md`。
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
+
+use yinhe_core::Selection;
+use yinhe_core::YinModel;
+use yinhe_types::{HiddenFilter, HiddenNoteEntry, HiddenNotes, KEY_COUNT, NoteSource};
+use yinhe_wgpu::{InstanceRenderer, Uniforms};
+
+use crate::broken_world_bench::{
+    PR_KW, gpu_device, load_scene, make_pr_uniforms, track_colors, wait_gpu,
+};
+use crate::paint_budget::SharedFrameBudget;
+use crate::piano_view::gpu_upload::{GpuUploadState, UploadOutcome, UploadSyncState, upload};
+use crate::piano_view::progressive::{ContentSignature, FrameRequest, PaintPlan, ProgressiveState};
+use crate::render_context::RenderContext;
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+struct BenchDriver {
+    renderer: InstanceRenderer,
+    ctx: RenderContext,
+    state: ProgressiveState,
+    budget: SharedFrameBudget,
+    viewport: (u32, u32),
+    doc: yinhe_editor_core::Document,
+    sync: UploadSyncState,
+    tv: Vec<bool>,
+    hidden: HiddenNotes,
+    tv_hash: u64,
+    hidden_hash: u64,
+    exclude_key: (u64, u64),
+    exclude_table: Vec<[u32; 2]>,
+    exclude_mask: u32,
+    exclude_hash: u64,
+}
+
+#[allow(dead_code)]
+struct FrameSample {
+    upload: UploadOutcome,
+    upload_ms: f64,
+    frame_ms: f64,
+    paint_clamp_ratio: f32,
+    paint_preview: bool,
+    exact: bool,
+    data_sig: u64,
+    content_sig: u64,
+    style_sig: u64,
+    note_bytes: u64,
+    copy_bytes: u64,
+    note_calls: u32,
+    copy_calls: u32,
+}
+
+impl BenchDriver {
+    fn new(
+        wgpu_state: &Arc<eframe::egui_wgpu::RenderState>,
+        viewport: (u32, u32),
+        model: Arc<YinModel>,
+        single_track: Option<u16>,
+    ) -> Self {
+        let mut renderer = InstanceRenderer::new(
+            wgpu_state.device.clone(),
+            wgpu_state.queue.clone(),
+            wgpu_state.target_format,
+        );
+        renderer.set_lod_enabled(false);
+        renderer.upload_track_colors(&track_colors(&model));
+        renderer.upload_track_selected(&HashSet::new());
+        renderer.ensure_layers(1);
+        renderer.upload_note_layer(0, 0x5a17_0001, |_| {});
+        let ctx = RenderContext::from_render_state(Arc::clone(wgpu_state), viewport.0, viewport.1);
+        let mut doc = yinhe_editor_core::Document::empty();
+        doc.data.model = model;
+        let tv = match single_track {
+            Some(t) => (0..doc.data.model.tracks.len())
+                .map(|i| i as u16 == t)
+                .collect::<Vec<_>>(),
+            None => vec![true; doc.data.model.tracks.len()],
+        };
+        let hidden = HiddenNotes::default();
+        let tv_hash = yinhe_wgpu::hash_bools(&tv);
+        let hidden_hash = HiddenFilter::hidden_hash(&hidden);
+        Self {
+            renderer,
+            ctx,
+            state: ProgressiveState::default(),
+            budget: SharedFrameBudget::default(),
+            viewport,
+            doc,
+            sync: UploadSyncState::default(),
+            tv,
+            hidden,
+            tv_hash,
+            hidden_hash,
+            exclude_key: (u64::MAX, u64::MAX),
+            exclude_table: Vec::new(),
+            exclude_mask: 0,
+            exclude_hash: 0,
+        }
+    }
+
+    fn refresh_exclude(&mut self) {
+        let key = (self.doc.data.revision, self.doc.edit.selected.state_hash());
+        if self.exclude_key == key {
+            return;
+        }
+        let set = yinhe_core::build_selection_exclude_set(
+            self.doc.data.model.as_ref(),
+            &self.doc.edit.selected,
+        );
+        let (table, mask) = yinhe_core::build_exclude_table_gpu(&set);
+        self.exclude_hash = yinhe_core::exclude_table_signature(&table);
+        self.exclude_table = table;
+        self.exclude_mask = mask;
+        self.exclude_key = key;
+    }
+
+    fn signatures(&mut self) -> (u64, u64, u64) {
+        self.refresh_exclude();
+        let note_sig = yinhe_core::note_geometry_signature(
+            &self.doc.data.model.note_revisions,
+            Some(&self.doc.data.model.region_revisions),
+        );
+        let mut data = ContentSignature::new();
+        data.u64(1);
+        data.u64(note_sig);
+        data.u64(self.tv_hash);
+        data.u64(self.hidden_hash);
+        data.bool(false);
+        let data_sig = data.finish();
+        let mut style = ContentSignature::new();
+        style.u64(self.doc.edit.selected.state_hash());
+        style.u32(self.exclude_mask);
+        style.u64(self.exclude_hash);
+        style.u64(track_colors(self.doc.data.model.as_ref()).len() as u64);
+        let style_sig = style.finish();
+        let mut content = ContentSignature::new();
+        content.u64(data_sig);
+        content.u64(style_sig);
+        (data_sig, style_sig, content.finish())
+    }
+
+    fn frame(&mut self, uniforms: &Uniforms, diagnostics: bool) -> FrameSample {
+        self.budget.begin_frame();
+        let (data_sig, style_sig, content_sig) = self.signatures();
+        let upload_started = Instant::now();
+        let before = self.renderer.gpu_upload_stats();
+        let outcome = upload(GpuUploadState {
+            pianoroll: &mut self.renderer,
+            midi: Some(self.doc.data.model.as_ref()),
+            revision: self.doc.data.revision,
+            note_revisions: &self.doc.data.model.note_revisions,
+            lod_enabled: false,
+            track_visible: &self.tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: &self.hidden,
+            tv_hash: self.tv_hash,
+            hidden_hash: self.hidden_hash,
+            sync: &mut self.sync,
+            cancel: None,
+            pending_note_deltas: Some(&mut self.doc.data.pending_gpu_note_deltas),
+        });
+        let upload_ms = upload_started.elapsed().as_secs_f64() * 1000.0;
+        let after = self.renderer.gpu_upload_stats();
+        let note_bytes = after.note_bytes - before.note_bytes;
+        let copy_bytes = after.copy_bytes - before.copy_bytes;
+        let note_calls = after.note_calls - before.note_calls;
+        let copy_calls = after.copy_calls - before.copy_calls;
+        self.renderer.upload_uniforms(*uniforms);
+        self.renderer
+            .upload_selection(&yinhe_wgpu::build_selection_uniform(
+                &self.doc.edit.selected,
+            ));
+        self.renderer
+            .upload_selection_exclude_hashed(&self.exclude_table, self.exclude_hash);
+        let frame_started = Instant::now();
+        let out = self.state.frame(FrameRequest {
+            render_ctx: &mut self.ctx,
+            renderer: &mut self.renderer,
+            uniforms,
+            content_sig,
+            data_sig,
+            style_sig,
+            doc_id: 1,
+            dirty_ranges: if outcome.partial_eligible {
+                Some(outcome.note_edits.as_slice())
+            } else {
+                None
+            },
+            requested_physical: self.viewport,
+            lod_enabled: false,
+            selected_has_notes: false,
+        });
+        let frame_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
+        let paint_clamp_ratio = match &out.paint {
+            PaintPlan::Preview(p) => p.clamp_ratio(),
+            PaintPlan::Horizontal(d) => d.clamp_metrics().2,
+            _ => 1.0,
+        };
+        let paint_preview = matches!(out.paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_));
+        if diagnostics {
+            let _ = self.ctx.device().poll(wgpu::PollType::Poll);
+        }
+        let exact = self.state.current_display_exact(
+            content_sig,
+            data_sig,
+            style_sig,
+            uniforms,
+            self.viewport,
+        );
+        FrameSample {
+            upload: outcome,
+            upload_ms,
+            frame_ms,
+            paint_clamp_ratio,
+            paint_preview,
+            exact,
+            data_sig,
+            content_sig,
+            style_sig,
+            note_bytes,
+            copy_bytes,
+            note_calls,
+            copy_calls,
+        }
+    }
+
+    fn settle_exact(
+        &mut self,
+        uniforms: &Uniforms,
+        max_frames: usize,
+        wait: bool,
+    ) -> (usize, f64, bool) {
+        let started = Instant::now();
+        for frame in 1..=max_frames {
+            let sample = self.frame(uniforms, true);
+            if wait {
+                wait_gpu(self.ctx.device());
+            }
+            if self.state.current_display_exact(
+                sample.content_sig,
+                sample.data_sig,
+                sample.style_sig,
+                uniforms,
+                self.viewport,
+            ) {
+                return (frame, started.elapsed().as_secs_f64() * 1000.0, true);
+            }
+            let _ = frame;
+        }
+        (max_frames, started.elapsed().as_secs_f64() * 1000.0, false)
+    }
+}
+
+fn scanned_notes_for_tracks(model: &YinModel, tracks: &[bool]) -> (u64, usize) {
+    let mut keys_present = [false; KEY_COUNT];
+    let ids: Vec<u16> = tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| v.then_some(i as u16))
+        .collect();
+    model.tracks_key_presence(&ids, &mut keys_present);
+    let mut scanned = 0u64;
+    let mut key_count = 0usize;
+    for (key, present) in keys_present.iter().enumerate() {
+        if !present {
+            continue;
+        }
+        key_count += 1;
+        scanned += model.notes[key].len() as u64;
+        scanned += model.region_note_count(key as u8) as u64;
+    }
+    (scanned, key_count)
+}
+
+fn find_visible_note(
+    model: &YinModel,
+    tick_lo: u32,
+    tick_hi: u32,
+    track: Option<u16>,
+) -> Option<(u8, yinhe_types::Note)> {
+    for key in 32..96u8 {
+        if let Some(note) = model.notes[key as usize]
+            .range(tick_lo, tick_hi)
+            .find(|n| n.start_tick >= tick_lo && track.is_none_or(|t| n.track == t))
+        {
+            return Some((key, *note));
+        }
+    }
+    None
+}
+
+#[test]
+#[ignore = "需要本地 Broken World 44M MIDI 与真实 GPU（release 运行，可能较长）"]
+fn single_track_ab_bench() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
+    let scene = load_scene();
+    let Some(wgpu_state) = gpu_device() else {
+        eprintln!("[ab][single] no wgpu adapter; skipped");
+        return;
+    };
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let vp = (scene.pr_w as u32, scene.pr_h as u32);
+    let ppu = scene.ppu;
+    let main_w = f64::from(scene.pr_w) - f64::from(PR_KW);
+    let center_scroll = (scene.center_tick * ppu - main_w * 0.5).max(0.0);
+    let tick_lo = (center_scroll / ppu).floor().max(0.0) as u32;
+    let tick_hi = ((center_scroll + main_w) / ppu).ceil().max(0.0) as u32;
+    let Some((edit_key, edit_note)) = find_visible_note(&scene.model, tick_lo, tick_hi, None)
+    else {
+        eprintln!("[ab][single] no visible note");
+        return;
+    };
+    let target_track = edit_note.track;
+    let single_tv: Vec<bool> = (0..scene.model.tracks.len())
+        .map(|i| i as u16 == target_track)
+        .collect();
+    let full_tv = vec![true; scene.model.tracks.len()];
+    let (single_scanned, single_keys) = scanned_notes_for_tracks(&scene.model, &single_tv);
+    let (full_scanned, full_keys) = scanned_notes_for_tracks(&scene.model, &full_tv);
+    eprintln!(
+        "[ab][single] target_track={target_track} track_notes={} total_notes={} scanned_single={single_scanned} keys_single={single_keys} scanned_full={full_scanned} keys_full={full_keys} (build_key_notes_cull 当前按 key 扫描后过滤轨道)",
+        scene
+            .model
+            .track_note_count
+            .get(target_track as usize)
+            .copied()
+            .unwrap_or(0),
+        scene.model.note_count
+    );
+
+    // 1) 单轨初始加载与首次精确显示。
+    let mut single = BenchDriver::new(
+        &wgpu_state,
+        vp,
+        Arc::clone(&scene.model),
+        Some(target_track),
+    );
+    let single_u = make_pr_uniforms(
+        single.doc.data.model.as_ref(),
+        center_scroll,
+        ppu,
+        scene.pr_w,
+        scene.pr_h,
+    );
+    let load_started = Instant::now();
+    let first = single.frame(&single_u, true);
+    let upload_ms = first.upload_ms;
+    wait_gpu(&device);
+    let gpu_wait_ms = load_started.elapsed().as_secs_f64() * 1000.0 - upload_ms;
+    let (frames_to_exact, exact_ms, exact_ok) = single.settle_exact(&single_u, 600, true);
+    let load_total_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "[ab][single] load_single total_ms={load_total_ms:.2} upload_ms={upload_ms:.2} gpu_wait_ms={gpu_wait_ms:.2} first_frame_ms={:.2} first_action={:?} first_exact_ok={exact_ok} exact_frames={frames_to_exact} later_settle_ms={exact_ms:.2} load_bytes={}",
+        first.frame_ms,
+        first.upload.action,
+        first.note_bytes + first.copy_bytes,
+    );
+    assert!(exact_ok, "单轨首帧应最终精确显示");
+
+    // 2) 单轨编辑 / Undo / Redo / 隐藏 / 恢复。
+    let run_op =
+        |driver: &mut BenchDriver,
+         u: &Uniforms,
+         label: &str,
+         mut op: Box<dyn FnMut(&mut yinhe_editor_core::Document) -> UploadOutcome>| {
+            let started = Instant::now();
+            let outcome = op(&mut driver.doc);
+            let _ = outcome;
+            let sample = driver.frame(u, true);
+            wait_gpu(driver.ctx.device());
+            let (frames, exact_ms, ok) = driver.settle_exact(u, 600, true);
+            let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let before = driver.renderer.gpu_upload_stats();
+            let _ = before;
+            eprintln!(
+                "[ab][single] {label}: total_ms={total_ms:.2} upload_ms={:.2} frame_ms={:.2} action={:?} bytes={} copy_bytes={} exact_ok={ok} settle_frames={frames} settle_ms={exact_ms:.2}",
+                sample.upload_ms,
+                sample.frame_ms,
+                sample.upload.action,
+                sample.note_bytes,
+                sample.copy_bytes,
+            );
+        };
+    let note_now = *single.doc.data.model.notes[edit_key as usize]
+        .iter()
+        .find(|n| n.id == edit_note.id)
+        .expect("note");
+    let before = single.doc.capture_snapshot();
+    let action = single
+        .doc
+        .set_note_end_tick(
+            edit_key,
+            note_now.start_tick,
+            note_now.track,
+            note_now.id,
+            note_now.end_tick.saturating_add(20),
+        )
+        .expect("edit");
+    single.doc.push_undo(action, "bench-edit", before);
+    run_op(
+        &mut single,
+        &single_u,
+        "edit",
+        Box::new(|_| UploadOutcome::default()),
+    );
+    single.doc.undo_with_sync();
+    run_op(
+        &mut single,
+        &single_u,
+        "undo",
+        Box::new(|_| UploadOutcome::default()),
+    );
+    single.doc.redo_with_sync();
+    run_op(
+        &mut single,
+        &single_u,
+        "redo",
+        Box::new(|_| UploadOutcome::default()),
+    );
+
+    let target = *single.doc.data.model.notes[edit_key as usize]
+        .iter()
+        .find(|n| n.id == edit_note.id)
+        .expect("note for hide");
+    single.hidden.insert_entry(HiddenNoteEntry::from_note(
+        target.id,
+        edit_key,
+        target.start_tick,
+        target.end_tick,
+        target.track,
+        target.velocity,
+    ));
+    single.hidden_hash = HiddenFilter::hidden_hash(&single.hidden);
+    run_op(
+        &mut single,
+        &single_u,
+        "hide",
+        Box::new(|_| UploadOutcome::default()),
+    );
+    single.hidden.clear();
+    single.hidden_hash = HiddenFilter::hidden_hash(&single.hidden);
+    run_op(
+        &mut single,
+        &single_u,
+        "unhide",
+        Box::new(|_| UploadOutcome::default()),
+    );
+
+    // 3) 全轨初始加载；再只显示单轨，对比首次单轨加载与先全轨再隐藏。
+    let mut full = BenchDriver::new(&wgpu_state, vp, Arc::clone(&scene.model), None);
+    let full_u = make_pr_uniforms(
+        full.doc.data.model.as_ref(),
+        center_scroll,
+        ppu,
+        scene.pr_w,
+        scene.pr_h,
+    );
+    let full_start = Instant::now();
+    let first_full = full.frame(&full_u, true);
+    wait_gpu(&device);
+    let (full_frames, full_exact_ms, full_ok) = full.settle_exact(&full_u, 600, true);
+    eprintln!(
+        "[ab][single] load_full total_ms={:.2} upload_ms={:.2} exact_ok={full_ok} exact_frames={full_frames} later_settle_ms={full_exact_ms:.2} bytes={} action={:?}",
+        full_start.elapsed().as_secs_f64() * 1000.0,
+        first_full.upload_ms,
+        first_full.note_bytes + first_full.copy_bytes,
+        first_full.upload.action,
+    );
+    // 先全轨加载再隐藏到单轨
+    full.tv = single_tv.clone();
+    full.tv_hash = yinhe_wgpu::hash_bools(&full.tv);
+    let t = Instant::now();
+    let hide_sample = full.frame(&full_u, true);
+    wait_gpu(&device);
+    let (h_frames, h_exact_ms, h_ok) = full.settle_exact(&full_u, 600, true);
+    eprintln!(
+        "[ab][single] hide_from_full: total_ms={:.2} upload_ms={:.2} action={:?} bytes={} copy_bytes={} exact_ok={h_ok} settle_frames={h_frames} settle_ms={h_exact_ms:.2}",
+        t.elapsed().as_secs_f64() * 1000.0,
+        hide_sample.upload_ms,
+        hide_sample.upload.action,
+        hide_sample.note_bytes,
+        hide_sample.copy_bytes
+    );
+
+    // 4) 全轨加载后做相同单音符编辑/Undo/Redo，对比编辑增量路径。
+    full.tv = full_tv;
+    full.tv_hash = yinhe_wgpu::hash_bools(&full.tv);
+    let _ = full.settle_exact(&full_u, 600, true);
+    let full_target = *full.doc.data.model.notes[edit_key as usize]
+        .iter()
+        .find(|n| n.id == edit_note.id)
+        .expect("full note");
+    let before = full.doc.capture_snapshot();
+    let action = full
+        .doc
+        .set_note_end_tick(
+            edit_key,
+            full_target.start_tick,
+            full_target.track,
+            full_target.id,
+            full_target.end_tick.saturating_add(20),
+        )
+        .expect("full edit");
+    full.doc.push_undo(action, "bench-full-edit", before);
+    let edit_before = full.renderer.gpu_upload_stats();
+    let t = Instant::now();
+    let s = full.frame(&full_u, true);
+    wait_gpu(&device);
+    let (ef, em, _) = full.settle_exact(&full_u, 600, true);
+    let edit_after = full.renderer.gpu_upload_stats();
+    eprintln!(
+        "[ab][single] full_edit: total_ms={:.2} upload_ms={:.2} action={:?} bytes={} copy_bytes={} settle_frames={ef} settle_ms={em:.2} (edit_before calls={} after={})",
+        t.elapsed().as_secs_f64() * 1000.0,
+        s.upload_ms,
+        s.upload.action,
+        edit_after.note_bytes - edit_before.note_bytes,
+        edit_after.copy_bytes - edit_before.copy_bytes,
+        edit_before.note_calls,
+        edit_after.note_calls,
+    );
+    let _ = queue;
+}
+
+struct ScrollMetrics {
+    frames: usize,
+    cpu_med_ms: f64,
+    cpu_max_ms: f64,
+    first_exact_frame: Option<usize>,
+    first_exact_ms: Option<f64>,
+    converged_exact: bool,
+    input_ms: f64,
+    settle_ms: f64,
+    converge_ms: f64,
+    full_redraws: u32,
+    tex_updates: u64,
+    partial_refreshes: u64,
+    max_clamp: f32,
+    max_preview_age_ms: f32,
+    gpu_ms_sum: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn summarize_metrics(
+    frames: &[f64],
+    first_exact: Option<(usize, f64)>,
+    converged: bool,
+    input_ms: f64,
+    settle_ms: f64,
+    converge_ms: f64,
+    perf_before: &crate::piano_view::progressive::ProgressivePerfSnapshot,
+    perf_after: &crate::piano_view::progressive::ProgressivePerfSnapshot,
+    partial_before: (u64, u64, u64, u64),
+    partial_after: (u64, u64, u64, u64),
+    max_clamp: f32,
+) -> ScrollMetrics {
+    let mut sorted = frames.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let med = sorted[sorted.len() / 2];
+    let max = sorted.last().copied().unwrap_or(0.0);
+    ScrollMetrics {
+        frames: frames.len(),
+        cpu_med_ms: med,
+        cpu_max_ms: max,
+        first_exact_frame: first_exact.map(|x| x.0),
+        first_exact_ms: first_exact.map(|x| x.1),
+        converged_exact: converged,
+        input_ms,
+        settle_ms,
+        converge_ms,
+        full_redraws: perf_after
+            .full_redraws
+            .saturating_sub(perf_before.full_redraws),
+        tex_updates: perf_after
+            .texture_updates
+            .saturating_sub(perf_before.texture_updates),
+        partial_refreshes: partial_after.0.saturating_sub(partial_before.0),
+        max_clamp,
+        max_preview_age_ms: perf_after.preview_age_ms_max.max(0.0) as f32,
+        gpu_ms_sum: perf_after.gpu_total_ms_sum - perf_before.gpu_total_ms_sum,
+    }
+}
+
+impl ScrollMetrics {
+    fn print(&self, case: &str, phase: &str) {
+        eprintln!(
+            "[ab][interaction] case={case} phase={phase} frames={} cpu_med_ms={:.3} cpu_max_ms={:.3} first_exact_frame={:?} first_exact_ms={:?} converged={} input_ms={:.1} settle_ms={:.1} converge_ms={:.1} full_redraws={} tex_updates={} partial_refreshes={} max_clamp={:.3} max_preview_age_ms={:.1} gpu_ms_sum={:.2}",
+            self.frames,
+            self.cpu_med_ms,
+            self.cpu_max_ms,
+            self.first_exact_frame,
+            self.first_exact_ms.map(|v| (v * 100.0).round() / 100.0),
+            self.converged_exact,
+            self.input_ms,
+            self.settle_ms,
+            self.converge_ms,
+            self.full_redraws,
+            self.tex_updates,
+            self.partial_refreshes,
+            self.max_clamp,
+            self.max_preview_age_ms,
+            self.gpu_ms_sum,
+        );
+    }
+}
+
+/// 固定输入轨迹：8 帧横向移动回到起点（屏幕像素偏移），可选同时缩放。
+fn run_scroll_trajectory(
+    driver: &mut BenchDriver,
+    base_scroll: f64,
+    base_ppu: f64,
+    zoom: bool,
+    frames: usize,
+    pace_ms: u64,
+) -> ScrollMetrics {
+    let main_w = f64::from(driver.viewport.0 as f32) - f64::from(PR_KW);
+    let center_tick = (base_scroll + main_w * 0.5) / base_ppu;
+    let offsets_px = [0.0f64, 3.0, 6.0, 9.0, 6.0, 3.0, 0.0, -3.0, -6.0, -3.0];
+    driver.state.reset_perf_window();
+    let perf_before = driver.state.perf_snapshot();
+    let partial_before = driver.state.partial_refresh_stats();
+    let start = Instant::now();
+    let mut cpu_frames = Vec::new();
+    let mut first_exact = None;
+    let mut max_clamp = 0.0f32;
+    for i in 0..frames {
+        let offset = offsets_px[i % offsets_px.len()];
+        let zoom_factor = if zoom {
+            1.0 + 0.04 * ((i as f32 / frames.max(1) as f32) * std::f32::consts::TAU).sin()
+        } else {
+            1.0
+        };
+        let ppu = base_ppu * f64::from(zoom_factor);
+        let scroll_x = (center_tick * ppu - main_w * 0.5 + offset).max(0.0);
+        let last_u = make_pr_uniforms(
+            driver.doc.data.model.as_ref(),
+            scroll_x,
+            ppu,
+            driver.viewport.0 as f32,
+            driver.viewport.1 as f32,
+        );
+        let frame_started = Instant::now();
+        let sample = driver.frame(&last_u, true);
+        let elapsed_ms = frame_started.elapsed().as_secs_f64() * 1000.0;
+        cpu_frames.push(elapsed_ms);
+        max_clamp = max_clamp.max(sample.paint_clamp_ratio);
+        if pace_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pace_ms));
+        }
+        let _ = driver.ctx.device().poll(wgpu::PollType::Poll);
+        if first_exact.is_none()
+            && driver.state.current_display_exact(
+                sample.content_sig,
+                sample.data_sig,
+                sample.style_sig,
+                &last_u,
+                driver.viewport,
+            )
+        {
+            first_exact = Some((i + 1, start.elapsed().as_secs_f64() * 1000.0));
+        }
+    }
+    let input_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let settle_started = Instant::now();
+    // 回到同一基础视口停稳收敛，保证下一阶段从相同视口出发。
+    let base_u = make_pr_uniforms(
+        driver.doc.data.model.as_ref(),
+        base_scroll,
+        base_ppu,
+        driver.viewport.0 as f32,
+        driver.viewport.1 as f32,
+    );
+    let (_, _, converged) = driver.settle_exact(&base_u, 600, true);
+    let settle_ms = settle_started.elapsed().as_secs_f64() * 1000.0;
+    let converge_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let perf_after = driver.state.perf_snapshot();
+    let partial_after = driver.state.partial_refresh_stats();
+    summarize_metrics(
+        &cpu_frames,
+        first_exact,
+        converged,
+        input_ms,
+        settle_ms,
+        converge_ms,
+        &perf_before,
+        &perf_after,
+        partial_before,
+        partial_after,
+        max_clamp,
+    )
+}
+
+fn select_range_notes(
+    model: &YinModel,
+    keys: std::ops::RangeInclusive<u8>,
+    tick_lo: u32,
+    tick_hi: u32,
+    limit: usize,
+) -> Vec<(u8, yinhe_types::Note)> {
+    let mut out = Vec::new();
+    for key in keys {
+        for note in model.notes[key as usize].range(tick_lo, tick_hi) {
+            if note.start_tick < tick_lo || note.start_tick >= tick_hi {
+                continue;
+            }
+            out.push((key, *note));
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+fn selection_for_notes(notes: &[(u8, yinhe_types::Note)], include_all_rects: bool) -> Selection {
+    let mut sel = Selection::default();
+    let mut by_key: HashMap<u8, (u32, u32)> = HashMap::new();
+    for &(key, n) in notes {
+        let e = by_key.entry(key).or_insert((n.start_tick, n.end_tick));
+        e.0 = e.0.min(n.start_tick);
+        e.1 = e.1.max(n.end_tick.saturating_add(1));
+    }
+    for (key, (lo, hi)) in by_key {
+        sel.add_scan_rect((lo, hi, key, key, 0, u16::MAX));
+    }
+    let ids = notes.iter().map(|(_, n)| n.id);
+    sel.set_members(ids);
+    let _ = include_all_rects;
+    sel
+}
+
+fn pick_explicit_members(mut selection: Selection, notes: &[(u8, yinhe_types::Note)]) -> Selection {
+    let ids = notes.iter().step_by(2).map(|(_, n)| n.id);
+    selection.set_members(ids);
+    selection
+}
+
+fn operation_latency(
+    driver: &mut BenchDriver,
+    uniforms: &Uniforms,
+    label: &str,
+) -> (f64, usize, f64, bool) {
+    driver.state.reset_perf_window();
+    let t = Instant::now();
+    let (frames, exact_ms, ok) = driver.settle_exact(uniforms, 600, true);
+    let total = t.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "[ab][interaction] op={label} latency_ms={total:.2} frames={frames} settle_ms={exact_ms:.2} exact_ok={ok}"
+    );
+    (total, frames, exact_ms, ok)
+}
+
+#[test]
+#[ignore = "需要本地 Broken World 44M MIDI 与真实 GPU（release 运行，可能较长）"]
+fn interaction_ab_bench() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
+    let scene = load_scene();
+    let Some(wgpu_state) = gpu_device() else {
+        eprintln!("[ab][interaction] no wgpu adapter; skipped");
+        return;
+    };
+    let device = wgpu_state.device.clone();
+    let vp = (scene.pr_w as u32, scene.pr_h as u32);
+    let ppu = scene.ppu;
+    let main_w = f64::from(scene.pr_w) - f64::from(PR_KW);
+    let base_scroll = (scene.center_tick * ppu - main_w * 0.5).max(0.0);
+    let tick_lo = (base_scroll / ppu).floor().max(0.0) as u32;
+    let tick_hi = ((base_scroll + main_w) / ppu).ceil().max(0.0) as u32;
+    let visible = select_range_notes(&scene.model, 32..=96, tick_lo, tick_hi, 3000);
+    let Some((base_key, base_note)) = visible.first().copied() else {
+        eprintln!("[ab][interaction] no visible notes");
+        return;
+    };
+    eprintln!(
+        "[ab][interaction] visible_candidates={} base_note_key={base_key} tick_lo={tick_lo} tick_hi={tick_hi}",
+        visible.len()
+    );
+    let mut driver = BenchDriver::new(&wgpu_state, vp, Arc::clone(&scene.model), None);
+    let base_u = make_pr_uniforms(
+        driver.doc.data.model.as_ref(),
+        base_scroll,
+        ppu,
+        scene.pr_w,
+        scene.pr_h,
+    );
+    let first = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (_, _, ok) = driver.settle_exact(&base_u, 600, true);
+    assert!(ok, "初始全轨应精确显示");
+    let _ = first;
+    let traj_frames = env_usize("YIN_AB_FRAMES", 12);
+    let pace_ms = env_u64("YIN_AB_PACE_MS", 16);
+
+    // ── 单音符 gate 编辑 + 严格 A/B ──
+    let note = *driver.doc.data.model.notes[base_key as usize]
+        .iter()
+        .find(|n| n.id == base_note.id)
+        .unwrap();
+    let mut single_sel = selection_for_notes(&[(base_key, note)], false);
+    single_sel.set_members([note.id]);
+    driver.doc.edit.selected = single_sel;
+    let run_case = |driver: &mut BenchDriver, case: &str, op: Box<dyn FnOnce(&mut BenchDriver)>| {
+        let baseline = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        baseline.print(case, "before_edit_scroll");
+        op(driver);
+        let (_, frames, _, ok) = operation_latency(driver, &base_u, &format!("{case}_settle"));
+        assert!(ok, "{case}: 编辑后应精确收敛");
+        let _ = frames;
+        driver.doc.undo_with_sync();
+        let immediate =
+            run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        immediate.print(case, "undo_immediate_scroll");
+        let _ = driver.settle_exact(&base_u, 600, true);
+        let settled = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        settled.print(case, "undo_settled_scroll");
+        driver.doc.edit.selected.clear();
+        let cleared = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        cleared.print(case, "undo_clear_selection_scroll");
+        driver.doc.redo_with_sync();
+        let redo = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        redo.print(case, "redo_immediate_scroll");
+        for _ in 0..2 {
+            driver.doc.undo_with_sync();
+            driver.doc.redo_with_sync();
+        }
+        let repeat = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        repeat.print(case, "repeated_undo_redo_scroll");
+        driver.doc.undo_with_sync();
+        let _ = driver.settle_exact(&base_u, 600, true);
+        driver.doc.edit.selected.clear();
+    };
+    let note = *driver.doc.data.model.notes[base_key as usize]
+        .iter()
+        .find(|n| n.id == base_note.id)
+        .unwrap();
+    run_case(
+        &mut driver,
+        "single_note",
+        Box::new(move |d| {
+            let before = d.doc.capture_snapshot();
+            if let Some(a) = d.doc.set_note_end_tick(
+                base_key,
+                note.start_tick,
+                note.track,
+                note.id,
+                note.end_tick.saturating_add(20),
+            ) {
+                d.doc.push_undo(a, "ab-single", before);
+            }
+        }),
+    );
+
+    // ── 3000 音符选区编辑 ──
+    let selected_3000: Vec<(u8, yinhe_types::Note)> = visible
+        .iter()
+        .filter_map(|(key, n)| {
+            let current = driver.doc.data.model.notes[*key as usize]
+                .iter()
+                .find(|x| x.id == n.id)
+                .copied()?;
+            Some((*key, current))
+        })
+        .collect();
+    driver.doc.edit.selected = selection_for_notes(&selected_3000, true);
+    eprintln!(
+        "[ab][interaction] selected_3000_count={}",
+        selected_3000.len()
+    );
+    let explicit_notes = selected_3000.clone();
+    run_case(
+        &mut driver,
+        "notes_3000",
+        Box::new(move |d| {
+            let before = d.doc.capture_snapshot();
+            if let Some(a) = d.doc.adjust_selected_velocity(10) {
+                d.doc.push_undo(a, "ab-3000", before);
+            }
+        }),
+    );
+
+    // ── 复杂显式成员选区（矩形覆盖 3000，成员只选一半）─
+    let current_sel_notes: Vec<(u8, yinhe_types::Note)> = explicit_notes
+        .iter()
+        .filter_map(|(key, n)| {
+            let current = driver.doc.data.model.notes[*key as usize]
+                .iter()
+                .find(|x| x.id == n.id)
+                .copied()?;
+            Some((*key, current))
+        })
+        .collect();
+    let mut complex_sel = selection_for_notes(&current_sel_notes, true);
+    complex_sel = pick_explicit_members(complex_sel, &current_sel_notes);
+    driver.doc.edit.selected = complex_sel;
+    run_case(
+        &mut driver,
+        "explicit_members",
+        Box::new(move |d| {
+            let before = d.doc.capture_snapshot();
+            if let Some(a) = d.doc.adjust_selected_velocity(-10) {
+                d.doc.push_undo(a, "ab-explicit", before);
+            }
+        }),
+    );
+
+    // ── 跨键移动 ──
+    let move_note = *driver.doc.data.model.notes[base_key as usize]
+        .iter()
+        .find(|n| n.id == base_note.id)
+        .unwrap();
+    let mut move_sel = selection_for_notes(&[(base_key, move_note)], true);
+    move_sel.set_members([move_note.id]);
+    driver.doc.edit.selected = move_sel;
+    driver.doc.edit.allow_overlapping_notes = true;
+    run_case(
+        &mut driver,
+        "cross_key_move",
+        Box::new(move |d| {
+            let before = d.doc.capture_snapshot();
+            if let Some(a) = d.doc.move_selected_notes(0, 1) {
+                d.doc.push_undo(a, "ab-move", before);
+            }
+        }),
+    );
+    driver.doc.edit.allow_overlapping_notes = false;
+
+    // ── 缩放轨迹 ──
+    driver.doc.edit.selected.clear();
+    let zoom_baseline =
+        run_scroll_trajectory(&mut driver, base_scroll, ppu, true, traj_frames, pace_ms);
+    zoom_baseline.print("zoom", "before_edit_zoom_scroll");
+    let zoom_note = *driver.doc.data.model.notes[base_key as usize]
+        .iter()
+        .find(|n| n.id == base_note.id)
+        .unwrap();
+    let before = driver.doc.capture_snapshot();
+    if let Some(a) = driver.doc.set_note_end_tick(
+        base_key,
+        zoom_note.start_tick,
+        zoom_note.track,
+        zoom_note.id,
+        zoom_note.end_tick.saturating_add(20),
+    ) {
+        driver.doc.push_undo(a, "ab-zoom-edit", before);
+    }
+    let _ = driver.settle_exact(&base_u, 600, true);
+    driver.doc.undo_with_sync();
+    let zoom_after =
+        run_scroll_trajectory(&mut driver, base_scroll, ppu, true, traj_frames, pace_ms);
+    zoom_after.print("zoom", "undo_immediate_zoom_scroll");
+
+    // ── 删除/恢复 ──
+    let del_note = *driver.doc.data.model.notes[base_key as usize]
+        .iter()
+        .find(|n| n.id == base_note.id)
+        .unwrap();
+    let mut del_sel = selection_for_notes(&[(base_key, del_note)], true);
+    del_sel.set_members([del_note.id]);
+    driver.doc.edit.selected = del_sel;
+    run_case(
+        &mut driver,
+        "delete_restore",
+        Box::new(move |d| {
+            let before = d.doc.capture_snapshot();
+            if let Some(a) = d.doc.delete_selected() {
+                d.doc.push_undo(a, "ab-delete", before);
+            }
+        }),
+    );
+}

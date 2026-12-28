@@ -577,6 +577,46 @@ impl ProgressiveState {
         }
     }
 
+    /// 当前是否已把指定内容版本准确显示在当前视口（供延迟/正确性回归使用）。
+    ///
+    /// 要求前缓冲签名/场景匹配、处于 Raw 完整质量、无隐藏渐进或交换挂起、
+    /// 无未完成环平移，并且最近提交的 GPU 工作已完成。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn current_display_exact(
+        &self,
+        content_sig: u64,
+        data_sig: u64,
+        style_sig: u64,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> bool {
+        let in_flight_done = self
+            .in_flight
+            .as_ref()
+            .is_none_or(|f| f.done.load(std::sync::atomic::Ordering::Acquire));
+        if !in_flight_done || self.detail.is_some() || self.swap_pending.is_some() {
+            return false;
+        }
+        let Some(front) = self.front else {
+            return false;
+        };
+        let scene = SceneKey::new(uniforms);
+        if front.content_sig != content_sig
+            || front.data_sig != data_sig
+            || front.style_sig != style_sig
+            || !matches!(front.quality, RenderedQuality::Raw)
+            || !front.scene.eq_bits(&scene)
+        {
+            return false;
+        }
+        if let Some(canvas) = &self.horizontal
+            && (canvas.has_pending() || canvas.pending_for(uniforms, actual))
+        {
+            return false;
+        }
+        true
+    }
+
     /// 基准在预热结束后重置测量窗口（不影响预算/调度状态）。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn reset_perf_window(&mut self) {

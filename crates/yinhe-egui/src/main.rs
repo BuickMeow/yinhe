@@ -24,6 +24,8 @@ mod i18n_tests;
 mod isolated_insert;
 mod mix;
 mod paint_budget;
+#[cfg(test)]
+mod perf_audit_bench;
 mod perf_present;
 mod piano_view;
 mod platform;
