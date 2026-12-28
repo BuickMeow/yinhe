@@ -525,7 +525,7 @@ fn horizontal_diag_records_seed_reject_and_style_invalidation() {
         "仅样式变化失效应计入 Style 原因，实际 {invalidations:?}"
     );
 
-    // 非 Raw 质量不允许建立横向画布，原因计入 NonRaw。
+    // Partial 未完成质量不允许建立横向画布，原因计入 PartialQuality。
     let mut fresh = ProgressiveState::default();
     fresh.seed_horizontal(
         &base,
@@ -535,12 +535,12 @@ fn horizontal_diag_records_seed_reject_and_style_invalidation() {
         2,
         2,
         2,
-        super::super::RenderedQuality::Summary(0),
+        super::super::RenderedQuality::Partial,
     );
     let (ok, rejects, _) = fresh.horizontal_diag_stats();
     assert_eq!(ok, 0);
     assert_eq!(
-        rejects[super::super::horizontal::SeedReject::NonRaw as usize],
+        rejects[super::super::horizontal::SeedReject::PartialQuality as usize],
         1
     );
     assert!(fresh.horizontal.is_none());
@@ -654,4 +654,141 @@ fn partial_refresh_on_panned_ring_canvas_matches_reference() {
     let (mismatches, _keyboard_cols) =
         compare_plan_with_reference(&out.paint, &panned, viewport, &raw, &reference);
     assert_eq!(mismatches, 0, "平移后局部刷新必须与完整重绘逐像素一致");
+}
+
+/// LOD Summary 同样使用横向循环画布局部补列，并与强制摘要整帧逐像素一致。
+#[test]
+fn summary_lod_horizontal_pan_matches_full_render() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(wgpu_state) = headless_render_state() else {
+        return;
+    };
+    let mut renderer = yinhe_wgpu::InstanceRenderer::new(
+        wgpu_state.device.clone(),
+        wgpu_state.queue.clone(),
+        wgpu_state.target_format,
+    );
+    if !renderer.supports_progressive_batches() {
+        return;
+    }
+    renderer.set_lod_enabled(true);
+    renderer.begin_streaming_cull_upload();
+    for idx in 0..3 {
+        let notes = rich_key_notes(idx);
+        let key = (48 + idx * 4) as u8;
+        assert!(renderer.stream_upload_key_raw(key, &notes, 1));
+        let summary =
+            yinhe_wgpu::build_key_summary(key, &notes, yinhe_wgpu::SUMMARY_BLOCK_TICKS[0]);
+        assert!(renderer.stream_upload_key_summary(0, key, &summary));
+    }
+    renderer.upload_track_colors(&[
+        [0.85, 0.25, 0.2, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.9, 1.0],
+    ]);
+    renderer.upload_track_mask(&[true, true, true]);
+    renderer.upload_track_selected(&[1u16].into_iter().collect());
+    renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
+        &yinhe_core::Selection::default(),
+    ));
+    renderer.ensure_layers(1);
+    renderer.upload_note_layer(0, 0, |_| {});
+    let mut render_ctx = crate::render_context::RenderContext::from_render_state(
+        std::sync::Arc::clone(&wgpu_state),
+        viewport.0,
+        viewport.1,
+    );
+    let mut base = uniforms(0, 0.0005, 0.0, 620.0, 10.0, 0);
+    base.width = viewport.0 as f32;
+    base.keyboard_width = 60.0;
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    let frame_sigs = |state: &mut ProgressiveState,
+                      renderer: &mut yinhe_wgpu::InstanceRenderer,
+                      render_ctx: &mut crate::render_context::RenderContext,
+                      budget: &mut SharedFrameBudget,
+                      u: &Uniforms| {
+        budget.begin_frame();
+        renderer.upload_uniforms(*u);
+        state.frame(FrameRequest {
+            render_ctx,
+            renderer,
+            uniforms: u,
+            content_sig: 11,
+            data_sig: 11,
+            style_sig: 11,
+            doc_id: 1,
+            dirty_note_edits: None,
+            requested_physical: viewport,
+            lod_enabled: true,
+            selected_has_notes: true,
+        })
+    };
+    let first = frame_sigs(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+    );
+    let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+    let front = state.front.expect("摘要整帧应完成");
+    assert!(matches!(front.quality, RenderedQuality::Summary(0)));
+    assert!(state.horizontal.is_some(), "摘要层应建立横向画布");
+    let _ = first;
+    state.force_chunk_budget(1);
+    let mut u = base;
+    for _ in 0..80 {
+        let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+        let out = frame_sigs(&mut state, &mut renderer, &mut render_ctx, &mut budget, &u);
+        if state.has_in_flight() {
+            continue;
+        }
+        if matches!(out.paint, PaintPlan::Horizontal(_)) {
+            break;
+        }
+    }
+    // 横向平移一小段并追平所有摘要补列。
+    u.scroll_x += 30.0;
+    let mut last_paint = None;
+    for _ in 0..200 {
+        let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+        let out = frame_sigs(&mut state, &mut renderer, &mut render_ctx, &mut budget, &u);
+        last_paint = Some(out.paint);
+        if let Some(target) = state.horizontal_test_shift_floor(&u, viewport)
+            && state
+                .horizontal_test_status()
+                .is_some_and(|(covered, pending)| covered == target && !pending)
+            && !state.has_in_flight()
+        {
+            break;
+        }
+    }
+    let Some(PaintPlan::Horizontal(display)) = last_paint else {
+        panic!("摘要平移应保持循环画布: {last_paint:?}");
+    };
+    let raw = read_rgba(
+        &wgpu_state.device,
+        &wgpu_state.queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &u);
+    let (sampled, uncovered) = sample_horizontal_display(&display, &u, viewport, &raw);
+    assert_eq!(uncovered, 0);
+    let sx = f64::from(viewport.0) / f64::from(u.width);
+    let px0 = (f64::from(u.keyboard_width) * sx).ceil() as u32;
+    let mut mismatches = 0usize;
+    for py in 0..viewport.1 {
+        for px in px0..viewport.0 {
+            let idx = (py * viewport.0 + px) as usize;
+            if sampled[idx] != reference[idx] {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "摘要横向平移必须与强制摘要整帧逐像素一致");
 }

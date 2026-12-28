@@ -17,7 +17,7 @@ use super::*;
 /// 横向增量画布建立被拒的结构化原因（诊断/Tracy 与回归统计用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SeedReject {
-    NonRaw = 0,
+    PartialQuality = 0,
     SizeClipped = 1,
     PartialUv = 2,
     UnsupportedView = 3,
@@ -33,7 +33,7 @@ impl SeedReject {
     #[allow(dead_code)]
     pub(super) fn label(self) -> &'static str {
         match self {
-            SeedReject::NonRaw => "non_raw",
+            SeedReject::PartialQuality => "partial_quality",
             SeedReject::SizeClipped => "size_clipped",
             SeedReject::PartialUv => "partial_uv",
             SeedReject::UnsupportedView => "unsupported_view",
@@ -191,7 +191,7 @@ impl HorizontalPending {
         let work = {
             #[cfg(feature = "tracy")]
             let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-            renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &work_uniforms)
+            renderer.progressive_visible_work(canvas.layer, &work_uniforms)
         };
         // 绘制使用完整视口坐标系 + 整数物理像素平移，保持与整帧绘制相同的
         // NDC 量级与插值精度；矩形只通过 scissor 限制写入。
@@ -247,6 +247,8 @@ pub(super) struct HorizontalCanvas {
     pub(super) content_sig: u64,
     pub(super) data_sig: u64,
     pub(super) style_sig: u64,
+    pub(super) quality: RenderedQuality,
+    pub(super) layer: yinhe_wgpu::ProgressiveLayer,
     pending: Option<HorizontalPending>,
 }
 
@@ -266,9 +268,11 @@ impl HorizontalCanvas {
         style_sig: u64,
         quality: RenderedQuality,
     ) -> Result<Self, SeedReject> {
-        if quality != RenderedQuality::Raw {
-            return Err(SeedReject::NonRaw);
-        }
+        let layer = match quality {
+            RenderedQuality::Raw => yinhe_wgpu::ProgressiveLayer::Raw,
+            RenderedQuality::Summary(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
+            RenderedQuality::Partial => return Err(SeedReject::PartialQuality),
+        };
         if actual != requested {
             return Err(SeedReject::SizeClipped);
         }
@@ -315,6 +319,8 @@ impl HorizontalCanvas {
             content_sig,
             data_sig,
             style_sig,
+            quality,
+            layer,
             pending: None,
         })
     }
@@ -708,7 +714,7 @@ pub(super) fn plan_horizontal_batch(
                     rect: pending.rect,
                     clear_rect,
                     uniforms: pending.render_uniforms,
-                    layer: yinhe_wgpu::ProgressiveLayer::Raw,
+                    layer: canvas.layer,
                     segments,
                     phase: pending.phase,
                     finish: finish_slice,
@@ -827,17 +833,18 @@ impl ProgressiveState {
     ) -> FrameOutput {
         // 缩放期间横向画布只用于拉伸旧画面预览：纹理内容仍是旧锚定比例，
         // 不能把 front.scene 记成当前视口，否则停稳后整帧重绘判断会误判已是最新。
-        let pan_compatible = self
+        let pan_quality = self
             .horizontal
             .as_ref()
-            .is_some_and(|c| c.pan_compatible(&ctx.uniforms, ctx.actual));
-        if pan_compatible {
+            .filter(|c| c.pan_compatible(&ctx.uniforms, ctx.actual))
+            .map(|c| c.quality);
+        if let Some(quality) = pan_quality {
             self.front = Some(FrontInfo {
                 content_sig: ctx.content_sig,
                 data_sig: ctx.data_sig,
                 style_sig: ctx.style_sig,
                 scene: SceneKey::new(&ctx.uniforms),
-                quality: RenderedQuality::Raw,
+                quality,
                 uv_max: (1.0, 1.0),
             });
         }
@@ -912,7 +919,7 @@ impl ProgressiveState {
                 #[cfg(feature = "tracy")]
                 let _visible_work_span = tracy_client::span!("PR::VisibleWork");
                 renderer
-                    .progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms)
+                    .progressive_visible_work(canvas.layer, &ctx.uniforms)
                     .total_chunks
             };
             let fits = self.zoom_full_render_fits(full_chunks);
@@ -972,7 +979,7 @@ impl ProgressiveState {
             let raw_work = {
                 #[cfg(feature = "tracy")]
                 let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-                renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms)
+                renderer.progressive_visible_work(canvas.layer, &ctx.uniforms)
             };
             if self.full_render_fits(raw_work.total_chunks) {
                 self.horizontal = None;
