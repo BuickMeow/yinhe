@@ -22,6 +22,7 @@ impl ProgressiveState {
         if let Some(rc) = render_ctx {
             rc.release_back();
         }
+        let mut drawn_quality = summary_level.map(RenderedQuality::Summary);
         let ok = if let Some(level) = summary_level {
             renderer.draw_summary_forced(&ctx.target, width, height, level)
         } else {
@@ -33,6 +34,13 @@ impl ProgressiveState {
                 });
             // 间接路径在 draw 内部提交命令；legacy 路径把命令写入 enc。
             renderer.draw(&mut enc, &ctx.target, width, height);
+            drawn_quality = Some(match renderer.lod_block() {
+                Some(block) => match SUMMARY_BLOCK_TICKS.iter().position(|&b| b == block) {
+                    Some(level) => RenderedQuality::Summary(level),
+                    None => RenderedQuality::Raw,
+                },
+                None => RenderedQuality::Raw,
+            });
             true
         };
         if !ok {
@@ -45,10 +53,8 @@ impl ProgressiveState {
         self.frame_full_draw = true;
         self.metrics.full_redraws = self.metrics.full_redraws.saturating_add(1);
         self.note_texture_update();
-        let layer = match summary_level {
-            Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
-            None => yinhe_wgpu::ProgressiveLayer::Raw,
-        };
+        let quality = drawn_quality.unwrap_or(RenderedQuality::Raw);
+        let layer = quality.layer().unwrap_or(yinhe_wgpu::ProgressiveLayer::Raw);
         let job = RenderJob::from_ctx(ctx, layer);
         self.front = Some(job.front());
         self.front_changed_at = Some(Instant::now());
@@ -66,7 +72,7 @@ impl ProgressiveState {
             job.requested,
             job.uv_max,
             job.version,
-            RenderedQuality::from_layer(layer),
+            quality,
         );
         true
     }
