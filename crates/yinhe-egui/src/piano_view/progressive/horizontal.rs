@@ -14,6 +14,60 @@ use eframe::egui;
 use super::placement::{ContentInsets, content_insets_parts};
 use super::*;
 
+/// 横向增量画布建立被拒的结构化原因（诊断/Tracy 与回归统计用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SeedReject {
+    NonRaw = 0,
+    SizeClipped = 1,
+    PartialUv = 2,
+    UnsupportedView = 3,
+    InvalidViewport = 4,
+    InvalidScale = 5,
+    KeyboardNotAligned = 6,
+    EmptyContent = 7,
+}
+
+pub(super) const SEED_REJECT_COUNT: usize = 8;
+
+impl SeedReject {
+    #[allow(dead_code)]
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            SeedReject::NonRaw => "non_raw",
+            SeedReject::SizeClipped => "size_clipped",
+            SeedReject::PartialUv => "partial_uv",
+            SeedReject::UnsupportedView => "unsupported_view",
+            SeedReject::InvalidViewport => "invalid_viewport",
+            SeedReject::InvalidScale => "invalid_scale",
+            SeedReject::KeyboardNotAligned => "keyboard_not_aligned",
+            SeedReject::EmptyContent => "empty_content",
+        }
+    }
+}
+
+/// 已建立横向画布被丢弃的结构化原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InvalidateReason {
+    Data = 0,
+    Style = 1,
+    Layout = 2,
+    PanMiss = 3,
+}
+
+pub(super) const INVALIDATE_REASON_COUNT: usize = 4;
+
+impl InvalidateReason {
+    #[allow(dead_code)]
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            InvalidateReason::Data => "data",
+            InvalidateReason::Style => "style",
+            InvalidateReason::Layout => "layout",
+            InvalidateReason::PanMiss => "pan_miss",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HorizontalKey {
     actual_w: u32,
@@ -211,17 +265,20 @@ impl HorizontalCanvas {
         data_sig: u64,
         style_sig: u64,
         quality: RenderedQuality,
-    ) -> Option<Self> {
-        if quality != RenderedQuality::Raw
-            || actual != requested
-            || uv_max.0 < 1.0 - 1e-4
-            || uv_max.1 < 1.0 - 1e-4
-        {
-            return None;
+    ) -> Result<Self, SeedReject> {
+        if quality != RenderedQuality::Raw {
+            return Err(SeedReject::NonRaw);
         }
-        if uniforms.mode != 1
-            || uniforms.orientation != 0
-            || uniforms.width <= 0.0
+        if actual != requested {
+            return Err(SeedReject::SizeClipped);
+        }
+        if uv_max.0 < 1.0 - 1e-4 || uv_max.1 < 1.0 - 1e-4 {
+            return Err(SeedReject::PartialUv);
+        }
+        if uniforms.mode != 1 || uniforms.orientation != 0 {
+            return Err(SeedReject::UnsupportedView);
+        }
+        if uniforms.width <= 0.0
             || uniforms.height <= 0.0
             || uniforms.key_height <= 0.0
             || !uniforms.pixels_per_tick.is_finite()
@@ -229,24 +286,24 @@ impl HorizontalCanvas {
             || actual.0 == 0
             || actual.1 == 0
         {
-            return None;
+            return Err(SeedReject::InvalidViewport);
         }
         let sx = f64::from(actual.0) / f64::from(uniforms.width);
         if !sx.is_finite() || sx <= 0.0 {
-            return None;
+            return Err(SeedReject::InvalidScale);
         }
         let kb = f64::from(uniforms.keyboard_width) * sx;
         if !kb.is_finite() || (kb - kb.round()).abs() > 1e-3 {
-            return None;
+            return Err(SeedReject::KeyboardNotAligned);
         }
         let kb_phys = kb.round() as i64;
         let p_px = i64::from(actual.0);
         let m_px = p_px - kb_phys;
         if kb_phys <= 0 || m_px <= 0 {
-            return None;
+            return Err(SeedReject::EmptyContent);
         }
-        let anchor_o = world_physical_time(uniforms, sx)?;
-        Some(Self {
+        let anchor_o = world_physical_time(uniforms, sx).ok_or(SeedReject::InvalidScale)?;
+        Ok(Self {
             key: HorizontalKey::from_uniforms(uniforms, actual),
             anchor_o,
             anchor_ppu: uniforms.pixels_per_tick,
@@ -710,7 +767,7 @@ impl ProgressiveState {
         style_sig: u64,
         quality: RenderedQuality,
     ) {
-        self.horizontal = HorizontalCanvas::seed(
+        match HorizontalCanvas::seed(
             uniforms,
             actual,
             requested,
@@ -719,7 +776,28 @@ impl ProgressiveState {
             data_sig,
             style_sig,
             quality,
-        );
+        ) {
+            Ok(canvas) => {
+                self.horizontal = Some(canvas);
+                self.perf_horizontal_seed_ok = self.perf_horizontal_seed_ok.saturating_add(1);
+            }
+            Err(reason) => {
+                self.horizontal = None;
+                self.perf_horizontal_seed_rejects[reason as usize] =
+                    self.perf_horizontal_seed_rejects[reason as usize].saturating_add(1);
+                #[cfg(feature = "tracy")]
+                tracy_client::plot!("PR horizontal seed reject code", reason as usize as f64);
+            }
+        }
+    }
+
+    /// 记录横向画布失效原因并清空（诊断/Tracy 用）。
+    pub(super) fn drop_horizontal(&mut self, reason: InvalidateReason) {
+        self.perf_horizontal_invalidations[reason as usize] =
+            self.perf_horizontal_invalidations[reason as usize].saturating_add(1);
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!("PR horizontal invalidated code", reason as usize as f64);
+        self.horizontal = None;
     }
 
     #[cfg(test)]
@@ -810,7 +888,14 @@ impl ProgressiveState {
             || canvas.content_sig != ctx.content_sig
             || !canvas.layout_compatible(&ctx.uniforms, ctx.actual)
         {
-            self.horizontal = None;
+            let reason = if canvas.data_sig != ctx.data_sig {
+                horizontal::InvalidateReason::Data
+            } else if canvas.content_sig != ctx.content_sig {
+                horizontal::InvalidateReason::Style
+            } else {
+                horizontal::InvalidateReason::Layout
+            };
+            self.drop_horizontal(reason);
             return None;
         }
         if !canvas.pan_compatible(&ctx.uniforms, ctx.actual) {
@@ -855,7 +940,7 @@ impl ProgressiveState {
         let shift = match canvas.shift(&ctx.uniforms, ctx.actual) {
             Some(s) => s,
             None => {
-                self.horizontal = None;
+                self.drop_horizontal(horizontal::InvalidateReason::PanMiss);
                 self.front = None;
                 return None;
             }
@@ -864,7 +949,7 @@ impl ProgressiveState {
         let covered_end = covered_start + canvas.m_px as f64;
         // 当前可见规范区间与已有覆盖区完全无交集：旧像素已无参考价值，回退重绘。
         if !(shift < covered_end && shift + canvas.m_px as f64 > covered_start) {
-            self.horizontal = None;
+            self.drop_horizontal(horizontal::InvalidateReason::PanMiss);
             self.front = None;
             return None;
         }
@@ -878,7 +963,7 @@ impl ProgressiveState {
             target_floor,
             budget,
         ) else {
-            self.horizontal = None;
+            self.drop_horizontal(horizontal::InvalidateReason::PanMiss);
             self.front = None;
             return None;
         };

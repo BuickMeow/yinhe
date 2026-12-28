@@ -364,3 +364,80 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
         "文档切换不得继续使用上一文档的横向画布"
     );
 }
+
+/// 横向画布建立/失效的结构化原因计数：非 Raw 建立被拒可定位；样式变化
+/// 令横向画布失效时计入样式原因而不是笼统丢弃。
+#[test]
+fn horizontal_diag_records_seed_reject_and_style_invalidation() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    let (ok, _rejects, _invalidations) = state.horizontal_diag_stats();
+    assert!(ok >= 1, "Raw 整帧后应成功建立横向画布");
+
+    state.force_chunk_budget(1);
+    let _ = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        12,
+        11,
+        12,
+        None,
+    );
+    let (_, _, invalidations) = state.horizontal_diag_stats();
+    assert!(
+        invalidations[super::super::horizontal::InvalidateReason::Style as usize] >= 1,
+        "仅样式变化失效应计入 Style 原因，实际 {invalidations:?}"
+    );
+
+    // 非 Raw 质量不允许建立横向画布，原因计入 NonRaw。
+    let mut fresh = ProgressiveState::default();
+    fresh.seed_horizontal(
+        &base,
+        viewport,
+        viewport,
+        (1.0, 1.0),
+        2,
+        2,
+        2,
+        super::super::RenderedQuality::Summary(0),
+    );
+    let (ok, rejects, _) = fresh.horizontal_diag_stats();
+    assert_eq!(ok, 0);
+    assert_eq!(
+        rejects[super::super::horizontal::SeedReject::NonRaw as usize],
+        1
+    );
+    assert!(fresh.horizontal.is_none());
+}

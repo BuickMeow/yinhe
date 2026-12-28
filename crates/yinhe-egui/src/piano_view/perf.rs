@@ -46,11 +46,14 @@ pub fn submit(ctx: PerfCtx) {
     let paint = t3.saturating_duration_since(t2);
     let misc = t_end.saturating_duration_since(t3);
 
+    // 只读取分桶长度与区域计数，不逐音符遍历：旧实现每帧在 4400 万音符
+    // 工程上仅统计总数就额外消耗约 78ms，会污染 YIN_PERF 自身读数。
     let total_notes = midi
         .map(|m| {
             let mut sum = 0u64;
             for k in 0..128u8 {
-                sum += m.key_notes_all(k).count() as u64;
+                sum += m.key_notes(k).len() as u64;
+                sum += m.region_note_count(k) as u64;
             }
             sum
         })

@@ -17,6 +17,8 @@ impl ProgressiveState {
         ctx: &FrameCtx,
         dirty: &[DirtyKeyRange],
     ) -> bool {
+        #[cfg(feature = "tracy")]
+        let _partial_span = tracy_client::span!("PR::PartialRefresh");
         if dirty.is_empty() {
             self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
             return false;
@@ -100,6 +102,11 @@ impl ProgressiveState {
             self.perf_partial_refresh_chunks = self
                 .perf_partial_refresh_chunks
                 .saturating_add(total_chunks);
+            #[cfg(feature = "tracy")]
+            {
+                tracy_client::plot!("PR partial rects", batches.len() as f64);
+                tracy_client::plot!("PR partial chunks", total_chunks as f64);
+            }
         } else {
             // 变化完全在当前纹理覆盖范围之外：旧像素仍然有效，只更新版本。
             self.perf_partial_refreshes = self.perf_partial_refreshes.saturating_add(1);

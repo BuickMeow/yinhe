@@ -332,6 +332,10 @@ pub(crate) struct ProgressiveState {
     perf_partial_refresh_rects: u64,
     perf_partial_refresh_chunks: u64,
     perf_partial_refresh_skipped: u64,
+    // ── 横向画布建立/失效结构化计数 ──
+    perf_horizontal_seed_ok: u64,
+    perf_horizontal_seed_rejects: [u64; horizontal::SEED_REJECT_COUNT],
+    perf_horizontal_invalidations: [u64; horizontal::INVALIDATE_REASON_COUNT],
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_progressive_starts: u64,
     diag_clear_only_frames: u64,
@@ -420,6 +424,9 @@ impl Default for ProgressiveState {
             perf_partial_refresh_rects: 0,
             perf_partial_refresh_chunks: 0,
             perf_partial_refresh_skipped: 0,
+            perf_horizontal_seed_ok: 0,
+            perf_horizontal_seed_rejects: [0; horizontal::SEED_REJECT_COUNT],
+            perf_horizontal_invalidations: [0; horizontal::INVALIDATE_REASON_COUNT],
             diag_progressive_starts: 0,
             diag_clear_only_frames: 0,
             diag_partial_frames: 0,
@@ -597,6 +604,9 @@ impl ProgressiveState {
         self.perf_partial_refresh_rects = 0;
         self.perf_partial_refresh_chunks = 0;
         self.perf_partial_refresh_skipped = 0;
+        self.perf_horizontal_seed_ok = 0;
+        self.perf_horizontal_seed_rejects = [0; horizontal::SEED_REJECT_COUNT];
+        self.perf_horizontal_invalidations = [0; horizontal::INVALIDATE_REASON_COUNT];
         self.diag_gpu_submit_interval_ms = 0.0;
         self.last_submit_at = None;
         self.last_frame_had_pending = false;
@@ -612,6 +622,22 @@ impl ProgressiveState {
             self.perf_partial_refresh_rects,
             self.perf_partial_refresh_chunks,
             self.perf_partial_refresh_skipped,
+        )
+    }
+
+    /// 横向画布结构化统计：(建立成功, 各拒绝原因计数, 各失效原因计数)。
+    #[allow(dead_code)]
+    pub(crate) fn horizontal_diag_stats(
+        &self,
+    ) -> (
+        u64,
+        [u64; horizontal::SEED_REJECT_COUNT],
+        [u64; horizontal::INVALIDATE_REASON_COUNT],
+    ) {
+        (
+            self.perf_horizontal_seed_ok,
+            self.perf_horizontal_seed_rejects,
+            self.perf_horizontal_invalidations,
         )
     }
 

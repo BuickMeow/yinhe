@@ -197,6 +197,29 @@ pub(crate) fn upload_and_prepare(
         pending_note_deltas.clear();
     }
 
+    // 上传决策原因与回退次数可视化（Tracy 时间线）。
+    #[cfg(feature = "tracy")]
+    if use_gpu_cull {
+        tracy_client::plot!("PR upload action", upload_outcome.action_code() as f64);
+        tracy_client::plot!(
+            "PR upload hidden changed",
+            f64::from(upload_outcome.hidden_changed)
+        );
+        tracy_client::plot!("PR upload tv changed", f64::from(upload_outcome.tv_changed));
+        tracy_client::plot!(
+            "PR upload region changed",
+            f64::from(upload_outcome.region_changed)
+        );
+        tracy_client::plot!(
+            "PR upload incremental fallback",
+            f64::from(upload_outcome.incremental_fallback)
+        );
+        tracy_client::plot!(
+            "PR upload partial eligible",
+            f64::from(upload_outcome.partial_eligible)
+        );
+    }
+
     // Prepare GPU data (ghost notes are handled separately as a transient overlay)
     let theme = pianoroll.theme().clone();
     let cull_ready = use_gpu_cull && pianoroll.cull_ready();

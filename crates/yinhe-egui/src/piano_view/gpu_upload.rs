@@ -174,8 +174,13 @@ pub struct GpuUploadState<'a> {
 
 /// 一次 GPU 上传的结果摘要：除完成状态外，向渲染调度层报告本轮变化是否
 /// 仅为可局部重绘的普通音符增量，以及是否发生全量回退（诊断/性能用）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct UploadOutcome {
+    /// 本轮决策动作（诊断/Tracy 用）。
+    pub action: UploadAction,
+    pub tv_changed: bool,
+    pub hidden_changed: bool,
+    pub region_changed: bool,
     /// `true` 表示本轮数据版本变化仅来自普通音符编辑且增量上传成功，
     /// 且没有显隐/轨道/LOD 等会改变整个画面的变化；此时 `note_edits`
     /// 给出受影响的世界范围，可尝试只重绘这些矩形。
@@ -185,7 +190,32 @@ pub(crate) struct UploadOutcome {
     pub incremental_fallback: bool,
 }
 
+impl Default for UploadOutcome {
+    fn default() -> Self {
+        Self {
+            action: UploadAction::Skip,
+            tv_changed: false,
+            hidden_changed: false,
+            region_changed: false,
+            partial_eligible: false,
+            note_edits: Vec::new(),
+            incremental_fallback: false,
+        }
+    }
+}
+
 impl UploadOutcome {
+    #[cfg_attr(not(feature = "tracy"), allow(dead_code))]
+    pub(crate) fn action_code(&self) -> u32 {
+        match self.action {
+            UploadAction::Skip => 0,
+            UploadAction::MarkOnly => 1,
+            UploadAction::Full => 2,
+            UploadAction::DirtyKeys(_) => 3,
+            UploadAction::Incremental => 4,
+        }
+    }
+
     fn full_fallback(mut self) -> Self {
         self.partial_eligible = false;
         self.note_edits.clear();
@@ -335,6 +365,10 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         sync.done_key = 0;
     }
     let hidden_mask = hidden_key_mask(hidden_notes);
+    let region_changed = midi.is_some_and(|src| {
+        let revs = src.region_revisions();
+        revs.is_some_and(|revs| revs != &sync.done_region_revisions)
+    });
     let plan = {
         let uploaded_revisions = pianoroll.uploaded_key_revisions();
         let pending = pending_note_deltas
@@ -357,6 +391,10 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             sync,
         })
     };
+    outcome.action = plan.action;
+    outcome.tv_changed = plan.tv_changed;
+    outcome.hidden_changed = plan.hidden_changed;
+    outcome.region_changed = region_changed;
 
     // mask 同步始终先做（即使数据帧跳过）；mask 已写入与数据已完成分开记账。
     if plan.write_track_mask {

@@ -240,12 +240,19 @@ impl ProgressiveState {
             // in_flight 正常完成，不再排队等待旧全曲扫描。
             self.detail = None;
         }
-        if self.horizontal.as_ref().is_some_and(|c| {
-            c.data_sig != ctx.data_sig
-                || c.content_sig != ctx.content_sig
-                || !c.layout_compatible(&ctx.uniforms, ctx.actual)
-        }) {
-            self.horizontal = None;
+        if let Some(c) = &self.horizontal {
+            let reason = if c.data_sig != ctx.data_sig {
+                Some(horizontal::InvalidateReason::Data)
+            } else if c.content_sig != ctx.content_sig {
+                Some(horizontal::InvalidateReason::Style)
+            } else if !c.layout_compatible(&ctx.uniforms, ctx.actual) {
+                Some(horizontal::InvalidateReason::Layout)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.drop_horizontal(reason);
+            }
         }
         if self.preview_horizontal.as_ref().is_some_and(|c| {
             c.data_sig != ctx.data_sig
@@ -479,7 +486,14 @@ impl ProgressiveState {
             || canvas.content_sig != ctx.content_sig
             || !canvas.layout_compatible(&ctx.uniforms, ctx.actual)
         {
-            self.horizontal = None;
+            let reason = if canvas.data_sig != ctx.data_sig {
+                horizontal::InvalidateReason::Data
+            } else if canvas.content_sig != ctx.content_sig {
+                horizontal::InvalidateReason::Style
+            } else {
+                horizontal::InvalidateReason::Layout
+            };
+            self.drop_horizontal(reason);
             return None;
         }
         let display = canvas.display(&ctx.uniforms, ctx.actual)?;
