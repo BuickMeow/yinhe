@@ -1127,6 +1127,50 @@ mod tests {
     }
 
     #[test]
+    fn ar_lane_height_zoom_previews_with_vertical_reprojection_while_busy() {
+        let Some((_wgpu_state, mut renderer, mut ctx, mut base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let first = run_ar_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            7,
+            false,
+        );
+        assert!(matches!(first.paint, PaintPlan::Preview(_)));
+
+        // GPU 忙时仅放大行高并保持同一滚动锚点：用 ay=新/旧、by=旧scroll*ay-新scroll
+        // 重投影旧画面，不得 Blank。
+        scheduler.in_flight = Some(ArrInFlight {
+            done: Arc::new(AtomicBool::new(false)),
+        });
+        base.lane_height = 80.0;
+        base.scroll_y = 80.0;
+        let out = run_ar_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            7,
+            false,
+        );
+        assert!(
+            matches!(out.paint, PaintPlan::Preview(_)),
+            "行高缩放 GPU 忙时应返回预览而非 Blank"
+        );
+    }
+
+    #[test]
     fn overlap_detects_when_old_view_no_longer_covers_any_current_content() {
         let old = ViewParams::from_uniforms(&ar_uniforms(0.0, 0.0, 1.0, 1000.0));
         let same = texture_placement(&old, &old, (1.0, 1.0)).unwrap();

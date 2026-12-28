@@ -196,6 +196,63 @@ fn vertical_axes_swap_roles() {
 }
 
 #[test]
+fn ar_vertical_lane_height_zoom_reprojects_with_scroll_anchor() {
+    let old = Uniforms {
+        width: 800.0,
+        height: 600.0,
+        scroll_x: 0.0,
+        scroll_y: 40.0,
+        pixels_per_tick: 0.1,
+        keyboard_width: 60.0,
+        mode: 2,
+        lane_height: 40.0,
+        key_count: 128,
+        row_count: 128,
+        layout_hash: 0,
+        ..Default::default()
+    };
+    let mut zoom_in = old;
+    zoom_in.lane_height = 80.0;
+    zoom_in.scroll_y = 80.0;
+    let p = placement(&old, &zoom_in);
+    // 局部坐标 ay = 80/40 = 2；by = 旧 scroll_y*ay - 新 scroll_y = 40*2 - 80 = 0。
+    assert!((p.min_y - 0.0).abs() < 1e-3, "min_y={}", p.min_y);
+    assert!((p.size_y - 1200.0).abs() < 1e-2, "size_y={}", p.size_y);
+    // 旧局部 y=40（第 2 行顶部在旧 scroll=40 时）映射到新局部 80。
+    assert!((40.0 * 2.0 + p.min_y - 80.0).abs() < 1e-3);
+
+    // 缩小 + 非零滚动：ay=0.5，by=旧 scroll*ay - 新 scroll。
+    let mut zoom_out = old;
+    zoom_out.lane_height = 20.0;
+    zoom_out.scroll_y = 15.0;
+    let p2 = placement(&old, &zoom_out);
+    assert!((p2.min_y - (40.0 * 0.5 - 15.0)).abs() < 1e-3);
+    assert!((p2.size_y - 300.0).abs() < 1e-2);
+
+    // 非等比/无效行高、行重排（layout_hash 变化）继续失效。
+    let mut bad = zoom_in;
+    bad.lane_height = 0.0;
+    assert!(
+        texture_placement(
+            &ViewParams::from_uniforms(&old),
+            &ViewParams::from_uniforms(&bad),
+            (1.0, 1.0),
+        )
+        .is_none()
+    );
+    let mut reordered = zoom_in;
+    reordered.layout_hash ^= 1;
+    assert!(
+        texture_placement(
+            &ViewParams::from_uniforms(&old),
+            &ViewParams::from_uniforms(&reordered),
+            (1.0, 1.0),
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn incompatible_layout_or_orientation_is_rejected() {
     let old = uniforms(0, 0.1, 0.0, 0.0, 12.0, 0);
     let mut vertical = old;

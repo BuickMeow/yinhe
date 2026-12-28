@@ -432,6 +432,8 @@ pub(crate) struct ViewParams {
     pub(super) scroll_y: f32,
     pub(super) pixels_per_tick: f32,
     pub(super) key_height: f32,
+    /// AR 每行行高（mode==2；PR 为 0）。
+    pub(super) lane_height: f32,
     pub(super) keyboard_width: f32,
     pub(super) tick_origin: u32,
     pub(super) orientation: u32,
@@ -451,6 +453,7 @@ impl ViewParams {
             scroll_y: u.scroll_y,
             pixels_per_tick: u.pixels_per_tick,
             key_height: u.key_height,
+            lane_height: u.lane_height,
             keyboard_width: u.keyboard_width,
             tick_origin: u.tick_origin,
             orientation: u.orientation,
@@ -469,6 +472,7 @@ impl ViewParams {
             && self.scroll_y.to_bits() == o.scroll_y.to_bits()
             && self.pixels_per_tick.to_bits() == o.pixels_per_tick.to_bits()
             && self.key_height.to_bits() == o.key_height.to_bits()
+            && self.lane_height.to_bits() == o.lane_height.to_bits()
             && self.keyboard_width.to_bits() == o.keyboard_width.to_bits()
             && self.tick_origin == o.tick_origin
             && self.orientation == o.orientation
@@ -496,6 +500,13 @@ impl ViewParams {
                 && o.key_height.is_finite()
                 && self.key_height > 0.0
                 && o.key_height > 0.0
+        } else if self.mode == 2 {
+            // AR 行高按比例缩放：逻辑行映射由 row_count/layout_hash 保证，
+            // 旧/新行高必须有效才可按 ay = 新行高/旧行高 重投影。
+            self.lane_height.is_finite()
+                && o.lane_height.is_finite()
+                && self.lane_height > 0.0
+                && o.lane_height > 0.0
         } else {
             true
         };
@@ -553,19 +564,17 @@ pub(crate) fn texture_placement(
         if old.orientation != 0 {
             return None;
         }
-        // AR：时间轴 X 按 ppu 缩放，轨道纵向是轨道像素坐标，只受 scroll_y 平移。
+        // AR：时间轴 X 按 ppu 缩放；纵向行高等比缩放时按局部坐标
+        // ay = 新行高/旧行高 重投影，再按旧 scroll_y 锚点换算位移。
         let ax = f64::from(new.pixels_per_tick) / f64::from(old.pixels_per_tick);
         let bx = f64::from(new.keyboard_width) * (1.0 - ax)
             + (f64::from(old.tick_origin) - f64::from(new.tick_origin))
                 * f64::from(new.pixels_per_tick)
             + f64::from(old.scroll_x) * ax
             - f64::from(new.scroll_x);
-        (
-            ax,
-            bx,
-            1.0,
-            f64::from(old.scroll_y) - f64::from(new.scroll_y),
-        )
+        let ay = f64::from(new.lane_height) / f64::from(old.lane_height);
+        let by = f64::from(old.scroll_y) * ay - f64::from(new.scroll_y);
+        (ax, bx, ay, by)
     } else if old.orientation == 0 {
         // 横向：时间沿 X，音高沿 Y。
         let ax = f64::from(new.pixels_per_tick) / f64::from(old.pixels_per_tick);
