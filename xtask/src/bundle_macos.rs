@@ -105,7 +105,9 @@ fn run_app_inner(tracy: bool) -> Result<(), ExitCode> {
     );
     println!("控制台运行: {app}/Contents/MacOS/{EXEC_NAME}");
     if tracy {
-        println!("Tracy 采集: 先启动 tracy-capture，再运行上述可执行文件");
+        println!(
+            "Tracy 采集: 先运行上述可执行文件并等待 127.0.0.1:8086 监听，再启动 tracy-capture"
+        );
     }
     Ok(())
 }
