@@ -256,6 +256,27 @@ impl ArRowLayout {
         self.total_h_units * lane_height
     }
 
+    /// 与行高无关的逻辑行布局身份：包含行号、行数以及每行单位高度
+    /// （展开动画期间行高非等比，身份会随之变化）。
+    ///
+    /// 等比行高缩放不改变该身份，可安全做纵向纹理重投影；折叠、重排、
+    /// 展开进度变化都会改变它并让旧画面失效。
+    pub fn layout_identity(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: u64| {
+            h = (h ^ v).wrapping_mul(0x0000_0100_0000_01B3);
+        };
+        mix(self.total_rows as u64);
+        for (y, height) in self.row_y_units.iter().zip(&self.row_h_units) {
+            mix(y.to_bits() as u64);
+            mix(height.to_bits() as u64);
+        }
+        for &count in &self.row_counts {
+            mix(u64::from(count));
+        }
+        h
+    }
+
     /// 可视行范围 [first, last)（含部分可见的行）。
     pub fn visible_row_range(
         &self,
@@ -512,6 +533,22 @@ mod tests {
         let (pf_first, pf_last) = l.prefetch_track_range(scroll, height, lh);
         assert_eq!(pf_last, 40);
         assert!(pf_first <= vis_first && pf_last >= vis_last);
+    }
+
+    #[test]
+    fn layout_identity_is_stable_for_lane_height_but_changes_for_layout() {
+        let expanded = ArRowLayout::new([1, 0]);
+        let base = expanded.layout_identity();
+        // 同一布局在不同 lane_height 下身份相同（方法不接收 lane_height）。
+        assert_eq!(base, ArRowLayout::new([1, 0]).layout_identity());
+        // 折叠/展开改变每轨行数。
+        assert_ne!(base, ArRowLayout::new([0, 0]).layout_identity());
+        // 行重排（展开的轨从 0 换到 1）改变行映射。
+        assert_ne!(base, ArRowLayout::new([0, 1]).layout_identity());
+        // 展开进度造成非等比行高，身份必须变化。
+        let partial =
+            ArRowLayout::new_with_visible_and_progress(&[1, 0], &[true, true], &[0.5, 1.0]);
+        assert_ne!(base, partial.layout_identity());
     }
 
     #[test]

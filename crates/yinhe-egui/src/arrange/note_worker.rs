@@ -204,7 +204,21 @@ impl<T: NoteBuildTask> NoteWorker<T> {
         self.shared.builds_completed.load(Ordering::Relaxed)
     }
 
+    /// 仅当当前真正在执行的任务 key 等于 `key` 时请求协作取消并返回 true。
+    ///
+    /// pending 会被新请求覆盖，调度器的“最近提交”未必仍是 running；
+    /// 取消前必须在这里原子核对真实 running 的 key 与当前代次。
+    pub(crate) fn cancel_running_if_key(&self, key: u64) -> bool {
+        let state = lock(&self.shared);
+        let matches = matches!(state.running, Some((g, k)) if g == state.generation && k == key);
+        if matches && let Some(flag) = state.running_cancel.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        matches
+    }
+
     /// 请求当前正在执行的构建协作取消（仅对实现了取消标志的任务有效）。
+    #[cfg(test)]
     pub(crate) fn cancel_running(&self) {
         let cancel = lock(&self.shared).running_cancel.clone();
         if let Some(flag) = cancel {

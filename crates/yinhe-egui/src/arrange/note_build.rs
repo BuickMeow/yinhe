@@ -36,10 +36,13 @@ pub(crate) struct ArrNoteBuildMeta {
 }
 
 impl ArrNoteBuildMeta {
-    /// 文档数据身份与硬失效条件（文档/音符几何版本/显隐/隐藏音符身份）。
-    pub(crate) fn same_document_data(&self, other: &Self) -> bool {
+    /// 文档与显隐身份：不含随预取窗口变化的 `note_sig`。
+    ///
+    /// `note_sig` 是各候选在自己窗口上的内容指纹，不同窗口的哈希不可直接
+    /// 当作文档版本比较；内容是否仍有效由 [`candidate_still_valid`] 在候选
+    /// 自己的窗口上用当前模型重算判断。
+    pub(crate) fn same_document_identity(&self, other: &Self) -> bool {
         self.doc_id == other.doc_id
-            && self.note_sig == other.note_sig
             && self.tv_hash == other.tv_hash
             && self.hidden_hash == other.hidden_hash
     }
@@ -128,15 +131,56 @@ pub(crate) fn arr_note_layer_key(
     ])
 }
 
-/// 当前 AR 预取窗口内的音符内容指纹。
+/// 按明确窗口边界计算 AR 音符内容指纹（统一 tick 取整）。
 ///
-/// 直接使用模型按块修订汇总的窗口指纹，窗口外音符编辑不会改变它，
-/// 因此不会推翻/重建当前 AR 音符层或前缓冲。
-pub(crate) fn arr_window_note_signature(model: &YinModel, view: &ArrangementView, w: f32) -> u64 {
-    let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(view, w);
+/// 直接使用模型按块修订汇总的窗口指纹，窗口外音符编辑不会改变它。
+/// 候选保存的 `note_sig` 必须在候选自己当时的 `[win_lo, win_hi]` 上重算比较。
+pub(crate) fn arr_window_note_signature_at(model: &YinModel, win_lo: f64, win_hi: f64) -> u64 {
     let tick_start = win_lo.max(0.0) as u32;
     let tick_end = win_hi.max(win_lo + 1.0) as u32;
     model.window_note_signature(tick_start, tick_end)
+}
+
+/// 当前 AR 预取窗口内的音符内容指纹。
+pub(crate) fn arr_window_note_signature(model: &YinModel, view: &ArrangementView, w: f32) -> u64 {
+    let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(view, w);
+    arr_window_note_signature_at(model, win_lo, win_hi)
+}
+
+/// 候选保存的窗口内容指纹在当前模型上是否仍然成立。
+///
+/// 同窗口直接复用本帧当前请求已算出的 `current.note_sig`；不同窗口按候选
+/// 自己的窗口边界重算（按块取候选修订，不扫全曲、不复制模型）。
+pub(crate) fn content_still_valid(
+    meta: &ArrNoteBuildMeta,
+    current: &ArrNoteBuildMeta,
+    model: &YinModel,
+) -> bool {
+    if meta.win_lo == current.win_lo && meta.win_hi == current.win_hi {
+        meta.note_sig == current.note_sig
+    } else {
+        arr_window_note_signature_at(model, meta.win_lo, meta.win_hi) == meta.note_sig
+    }
+}
+
+/// 候选（GPU 层/后台结果/运行任务/前纹理）的统一有效性判定：
+/// 文档与显隐身份一致，且候选窗口内容在当前模型上未变。
+pub(crate) fn candidate_still_valid(
+    meta: &ArrNoteBuildMeta,
+    current: &ArrNoteBuildMeta,
+    model: Option<&YinModel>,
+) -> bool {
+    if !meta.same_document_identity(current) {
+        return false;
+    }
+    if meta.win_lo == current.win_lo && meta.win_hi == current.win_hi {
+        return meta.note_sig == current.note_sig;
+    }
+    match model {
+        Some(model) => content_still_valid(meta, current, model),
+        // 生产路径只要有当前请求就必带模型；无模型的窗口变化不作为失效依据。
+        None => true,
+    }
 }
 
 /// 为当前 AR 视图生成一个后台音符构建请求（只做 O(track 数) 浅拷贝）。
@@ -346,7 +390,8 @@ mod tests {
         let (sig_out, meta_out) = make_req(&outside);
         assert_eq!(sig_out, sig0, "窗口外编辑不应改变窗口指纹");
         assert_eq!(meta_out.key, meta0.key, "窗口外编辑不应使音符层键失效");
-        assert!(meta0.same_document_data(&meta_out));
+        assert!(meta0.same_document_identity(&meta_out));
+        assert!(candidate_still_valid(&meta0, &meta_out, Some(&outside)));
 
         // 编辑窗口内音符：窗口指纹与缓存键必须变化，旧结果会被拒绝。
         let mut inside = (*model).clone();
@@ -360,6 +405,84 @@ mod tests {
         let (sig_in, meta_in) = make_req(&inside);
         assert_ne!(sig_in, sig0);
         assert_ne!(meta_in.key, meta0.key);
-        assert!(!meta0.same_document_data(&meta_in));
+        assert!(!candidate_still_valid(&meta0, &meta_in, Some(&inside)));
+    }
+
+    /// 23 最小反例：缩放改变预取窗口会让窗口指纹变化，但文档未编辑时
+    /// 旧候选在其自己的窗口上仍然有效，不得据此取消/拒收或清除前纹理。
+    #[test]
+    fn window_zoom_changes_signature_but_old_candidate_stays_valid() {
+        use yinhe_core::{NoteEvent, TrackData, YinModel};
+        let mut model = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 1,
+                start_tick: 100,
+                end_tick: 160,
+                key: 60,
+                velocity: 100,
+            },
+            NoteEvent {
+                id: 2,
+                start_tick: 1800,
+                end_tick: 1860,
+                key: 61,
+                velocity: 100,
+            },
+        ]]);
+        let model = Arc::new(model);
+        let hidden = HiddenNotes::default();
+        let make = |view: &ArrangementView, w: f32| {
+            let sig = arr_window_note_signature(&model, view, w);
+            plan_arr_note_build_request(
+                Arc::clone(&model),
+                view,
+                w,
+                (0, 1),
+                (0, 1),
+                &[true],
+                &hidden,
+                17,
+                1,
+                sig,
+            )
+            .meta
+        };
+
+        let mut zoomed_in = ArrangementView::default();
+        zoomed_in.base.pixels_per_tick = 1.0;
+        zoomed_in.base.left_panel_width = 0.0;
+        let old = make(&zoomed_in, 800.0);
+
+        let mut zoomed_out = ArrangementView::default();
+        zoomed_out.base.pixels_per_tick = 0.8;
+        zoomed_out.base.left_panel_width = 0.0;
+        let new = make(&zoomed_out, 1000.0);
+
+        assert_ne!(old.note_sig, new.note_sig, "窗口变化导致窗口指纹不同");
+        assert!(
+            candidate_still_valid(&old, &new, Some(&model)),
+            "文档未编辑时旧候选必须仍有效"
+        );
+
+        // 编辑旧窗口内的 tick 100：旧候选必须失效；新窗口内容也变了。
+        let mut edited = (*model).clone();
+        let note = edited.notes[60].first().copied().expect("tick 100 note");
+        edited
+            .update_note_at(60, note.start_tick, note.track, note.id, |n| {
+                n.end_tick += 30;
+            })
+            .expect("edit tick 100");
+        assert!(!candidate_still_valid(&old, &new, Some(&edited)));
+
+        // 隐藏轨道：身份变化，候选立即失效。
+        let mut hidden_notes = HiddenNotes::default();
+        hidden_notes.insert(1, 60);
+        let mut hidden_meta = new;
+        hidden_meta.hidden_hash = hidden_notes.hidden_hash();
+        assert!(!candidate_still_valid(&new, &hidden_meta, Some(&model)));
     }
 }

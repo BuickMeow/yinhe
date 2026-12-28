@@ -241,26 +241,26 @@ pub fn show(
     #[cfg(feature = "tracy")]
     let _sig_data_span = tracy_client::span!("AR::Signatures");
     let hidden_hash = yinhe_types::HiddenFilter::hidden_hash(&hidden_notes);
-    // 音符内容用当前预取窗口内的窗口指纹：只随窗口内音符/区域变化，
-    // 屏外编辑不改变 data_sig、不会取消或重建当前 AR 窗口。
+    // 音符内容属于“候选窗口是否仍有效”，由调度器按候选自己的窗口重算
+    // 校验；这里不把随窗口变化的指纹混进文档/布局身份，避免缩放时误清前纹理。
     let window_note_sig = data.model_arc.map_or(0, |model_arc| {
         super::note_build::arr_window_note_signature(model_arc, view, w as f32)
     });
+    // 逻辑行布局身份与行高解耦：等比行高缩放可重投影旧纹理；
+    // 折叠/重排/非等比展开动画会改变身份并触发失效。
+    let layout_identity = row_layout.layout_identity();
     let mut data_sig = crate::piano_view::progressive::ContentSignature::new();
     // 文档身份用会话内稳定 doc_id；不再使用模型 Arc 指针或全局 revision，
     // 避免写时复制/样式/混音参数变化让 AR 音符层失效。
     data_sig.u64(cfg.doc_id);
-    data_sig.u64(window_note_sig);
     data_sig.u64(tv_hash);
-    data_sig.u64(offsets_hash);
-    data_sig.u64(row_layout.total_rows() as u64);
+    data_sig.u64(layout_identity);
     data_sig.u64(hidden_hash);
     data_sig.u64(yinhe_wgpu::hash_bools(data.track_visible));
     data_sig.u32(uniforms.mode);
     data_sig.u32(uniforms.key_count);
     data_sig.u32(uniforms.row_count);
     data_sig.u32(uniforms.layout_hash);
-    data_sig.f32(uniforms.lane_height);
     let data_sig = data_sig.finish();
 
     let note_sync_started = std::time::Instant::now();
