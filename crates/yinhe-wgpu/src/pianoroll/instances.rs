@@ -110,8 +110,8 @@ fn track_of(n: &NoteInstance) -> u16 {
 #[inline]
 fn sort_by_end_desc(insts: &mut [NoteInstance]) {
     insts.sort_unstable_by(|a, b| {
-        b.end_tick
-            .cmp(&a.end_tick)
+        b.end_tick()
+            .cmp(&a.end_tick())
             .then(a.velocity().cmp(&b.velocity()))
             .then(track_of(a).cmp(&track_of(b)))
     });
@@ -532,6 +532,41 @@ pub fn build_key_notes(
         None,
         None,
     );
+    local
+}
+
+/// Build the GPU cull raw key: **retain hidden notes** in the buffer and mark
+/// them with `HIDDEN_BIT` instead of filtering them out. This keeps the raw
+/// layer count/order identical to the model, so a hidden toggle only patches
+/// the affected instances in place instead of rebuilding the whole key.
+pub fn build_key_notes_cull(
+    midi: &dyn NoteSource,
+    key: u8,
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    track_visible: &[bool],
+) -> Vec<NoteInstance> {
+    let mut local = Vec::new();
+    let start = local.len();
+    let has_hidden = !hidden_notes.is_empty_hidden();
+    for_each_key_note(midi, key, None, |note| {
+        if !track_visible
+            .get(note.track as usize)
+            .copied()
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let mut inst = NoteInstance {
+            start_tick: note.start_tick,
+            end_tick: note.end_tick,
+            packed: NoteInstance::pack(key, note.track, note.velocity),
+        };
+        if has_hidden && hidden_notes.is_hidden(note, key) {
+            inst.set_hidden(true);
+        }
+        local.push(inst);
+    });
+    sort_key_z_order(&mut local[start..]);
     local
 }
 

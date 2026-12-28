@@ -76,7 +76,16 @@ fn rebuild_scale_ghost(
             .ghost_notes
             .push((new_start, new_end, info.key, info.track, info.velocity));
         if f64::from(info.start_tick) < tick_hi && f64::from(info.end_tick) > tick_lo {
-            state.hidden_notes.push((info.id, info.key));
+            state
+                .hidden_notes
+                .push(yinhe_types::HiddenNoteEntry::from_note(
+                    info.id,
+                    info.key,
+                    info.start_tick,
+                    info.end_tick,
+                    info.track,
+                    info.velocity,
+                ));
         }
     }
 }

@@ -201,8 +201,10 @@ fn main(
         // 双重过滤无害——这是「后台重建期间显示不闪错」的保证。
         let track_visible = (track_mask[track >> 5u] & (1u << (track & 31u))) != 0u;
 
+        // Raw-layer hidden flag (bit31 of end_tick): skip without moving/copying.
+        let hidden = (inst.end_tick & 0x80000000u) != 0u;
         // Skip zero-length notes (deleted/placeholder)
-        if track_visible && end_tick > start_tick {
+        if !hidden && track_visible && end_tick > start_tick {
             if u.orientation == 1u {
                 // 纵向瀑布流：音高沿 X（折叠后的行位置），时间沿 Y。
                 let kpx = pr_key_px(key);
@@ -339,6 +341,9 @@ fn note_classify(inst: NoteInstance) -> u32 {
     // bit0 = visible，bit1 = selected track（仅 visible 时有效）
     let start_tick = inst.start_tick & 0x7FFFFFFFu;
     let end_tick = inst.end_tick & 0x7FFFFFFFu;
+    if (inst.end_tick & 0x80000000u) != 0u {
+        return 0u;
+    }
     let packed = inst.packed;
     let key = packed & 0x1FFu;
     let track = (packed >> 9u) & 0xFFFFu;

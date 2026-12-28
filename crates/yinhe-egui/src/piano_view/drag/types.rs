@@ -11,8 +11,8 @@ pub(crate) type SelDragNoteInfo = CollectedNote;
 /// 拖拽预览的幽灵音符：(start_tick, end_tick, key, track, velocity)。
 /// velocity 保留源音符力度，让 ghost 沿用当前力度显示样式。
 pub(crate) type GhostNote = (u32, u32, u8, u16, u8);
-/// 拖拽时隐藏的原音符：(note id, key)。按身份隐藏，同位置重音只藏被拖的那条。
-pub(crate) type HiddenNote = (u32, u8);
+/// 拖拽时隐藏的原音符：按 id 精确隐藏，同时携带几何供 GPU 原始层局部切换隐藏位。
+pub(crate) type HiddenNote = yinhe_types::HiddenNoteEntry;
 
 /// 单音符移动拖拽状态：
 /// (track, orig_start, orig_key, orig_end, press_tick, last_dk, alt, note_id)。

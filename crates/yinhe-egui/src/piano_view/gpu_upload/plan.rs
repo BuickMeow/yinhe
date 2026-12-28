@@ -31,6 +31,9 @@ pub(crate) struct UploadSyncState {
     /// 最近一次完整提交时各 key 的区域派生版本；用于区分区域变化与普通
     /// 音符增量日志，区域参与变化的 key 不能只应用普通音符增量。
     pub done_region_revisions: [u64; KEY_COUNT],
+    /// 已写入 GPU 原始层隐藏标记的条目（支持枚举的 HiddenFilter 才记录）。
+    /// None = 来源不支持枚举，隐藏变化回退整键重建。
+    pub done_hidden_entries: Option<Vec<yinhe_types::HiddenNoteEntry>>,
 }
 
 impl Default for UploadSyncState {
@@ -42,6 +45,7 @@ impl Default for UploadSyncState {
             done_hidden_hash: 0,
             done_hidden_keys: [0; KEY_COUNT / 64],
             done_region_revisions: [0; KEY_COUNT],
+            done_hidden_entries: None,
         }
     }
 }
@@ -54,11 +58,13 @@ impl UploadSyncState {
         revision: u64,
         hidden_hash: u64,
         hidden_mask: HiddenKeyMask,
+        hidden_entries: Option<Vec<yinhe_types::HiddenNoteEntry>>,
     ) {
         self.done_key = note_key;
         self.done_revision = revision;
         self.done_hidden_hash = hidden_hash;
         self.done_hidden_keys = hidden_mask;
+        self.done_hidden_entries = hidden_entries;
     }
 }
 
@@ -114,7 +120,7 @@ pub(crate) fn hidden_key_mask(hidden_notes: &dyn yinhe_types::HiddenFilter) -> H
     hidden_notes.key_mask()
 }
 
-fn mask_union(a: &HiddenKeyMask, b: &HiddenKeyMask) -> HiddenKeyMask {
+pub(crate) fn mask_union(a: &HiddenKeyMask, b: &HiddenKeyMask) -> HiddenKeyMask {
     core::array::from_fn(|i| a[i] | b[i])
 }
 
@@ -166,10 +172,12 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
         // 纯音符编辑且日志完整覆盖脏 key 才走增量；显隐变化、同时切轨或
         // 区域内容变化时必须整键重建：普通音符增量日志不包含区域音符，
         // 混合编辑同一 key 若只套增量会把区域留在旧位置。
-        let try_incremental = !hidden_changed
-            && !(tv_changed && input.lod_enabled)
+        // 隐藏变化 + 编辑同帧：纯隐藏（无增量日志或日志不完整）会在下面退回
+        // DirtyKeys；有关闭 LOD 且日志覆盖时由 upload 层校验隐藏清空覆盖后
+        // 走增量，避免手势提交帧整键重建。
+        let try_incremental = !(tv_changed && input.lod_enabled)
             && !region_dirty_any
-            && revision_changed;
+            && (revision_changed || hidden_changed);
         let mut incremental_done = false;
         if try_incremental {
             let coalesced = edit_delta::coalesce(input.pending_deltas);
@@ -256,6 +264,7 @@ mod tests {
             done_hidden_hash: 9,
             done_hidden_keys: [0; KEY_COUNT / 64],
             done_region_revisions: [0; KEY_COUNT],
+            done_hidden_entries: None,
         }
     }
 

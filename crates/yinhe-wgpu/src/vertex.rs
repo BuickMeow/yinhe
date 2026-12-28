@@ -210,6 +210,9 @@ impl NoteInstance {
     pub const SELECTED_BIT: u32 = 1 << 31;
     /// `end_tick` 的 bit31：ghost 层标记，顶点着色器据此叠加动画偏移。
     pub const GHOST_BIT: u32 = 1 << 31;
+    /// GPU cull 原始层用同一个 bit31 表示「本轮派发隐藏」：cull compute 直接
+    /// 跳过该实例（ghost 层不经过 cull）；顶点着色器不会收到被跳过的实例。
+    pub const HIDDEN_BIT: u32 = Self::GHOST_BIT;
     /// tick 真值掩码（去掉标志位）。
     pub const TICK_MASK: u32 = 0x7FFF_FFFF;
 
@@ -254,6 +257,19 @@ impl NoteInstance {
     /// 是否带 ghost 预览位（`end_tick` bit31）。
     pub fn is_ghost(&self) -> bool {
         self.end_tick & Self::GHOST_BIT != 0
+    }
+
+    /// 设置 GPU cull 原始层的隐藏标记（`end_tick` bit31）。
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if hidden {
+            self.end_tick |= Self::HIDDEN_BIT;
+        } else {
+            self.end_tick &= !Self::HIDDEN_BIT;
+        }
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.end_tick & Self::HIDDEN_BIT != 0
     }
 
     /// 真实 start tick（去掉标志位）。

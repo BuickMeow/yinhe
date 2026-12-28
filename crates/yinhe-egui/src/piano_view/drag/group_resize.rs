@@ -37,7 +37,16 @@ fn push_resize_ghost(
                 .push((new_start, new_end, info.key, info.track, info.velocity));
         }
         if (info.start_tick as f64) < tick_hi && (info.end_tick as f64) > tick_lo {
-            state.hidden_notes.push((info.id, info.key));
+            state
+                .hidden_notes
+                .push(yinhe_types::HiddenNoteEntry::from_note(
+                    info.id,
+                    info.key,
+                    info.start_tick,
+                    info.end_tick,
+                    info.track,
+                    info.velocity,
+                ));
         }
     }
 }

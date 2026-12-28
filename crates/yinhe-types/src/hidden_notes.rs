@@ -16,6 +16,53 @@ use crate::note_bitset::{NoteBitset, NoteBitsetBuilder};
 const KEY_COUNT: usize = crate::KEY_COUNT;
 const KEY_WORDS: usize = KEY_COUNT.div_ceil(64);
 
+/// 隐藏集合中单条带几何信息的音符（供 GPU 原始层局部切换隐藏位）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenNoteEntry {
+    pub id: u32,
+    pub key: u8,
+    pub start_tick: u32,
+    pub end_tick: u32,
+    pub track: u16,
+    pub velocity: u8,
+    /// 调用方是否提供了完整几何（仅 id+key 的来源为 false）。
+    pub geometry_valid: bool,
+}
+
+impl HiddenNoteEntry {
+    /// 只有身份没有几何（通用 `insert(id, key)` 路径）。
+    pub fn identity(id: u32, key: u8) -> Self {
+        Self {
+            id,
+            key,
+            start_tick: 0,
+            end_tick: 0,
+            track: 0,
+            velocity: 0,
+            geometry_valid: false,
+        }
+    }
+
+    pub fn from_note(
+        id: u32,
+        key: u8,
+        start_tick: u32,
+        end_tick: u32,
+        track: u16,
+        velocity: u8,
+    ) -> Self {
+        Self {
+            id,
+            key,
+            start_tick,
+            end_tick,
+            track,
+            velocity,
+            geometry_valid: true,
+        }
+    }
+}
+
 /// 渲染层判断“这个音符当前是否被拖动 ghost 替代”。
 pub trait HiddenFilter: Send + Sync {
     /// `key` 是音符所在音高桶（位置集合需要它定位；id 位图忽略）。
@@ -31,6 +78,13 @@ pub trait HiddenFilter: Send + Sync {
     }
     fn is_empty_hidden(&self) -> bool {
         self.hidden_count() == 0
+    }
+
+    /// 枚举隐藏条目的 id+key(+几何) 供 GPU 原始层局部更新。
+    /// 返回 false 表示该来源不支持枚举（安全回退为整键重建）。
+    fn hidden_entries(&self, out: &mut Vec<HiddenNoteEntry>) -> bool {
+        let _ = out;
+        false
     }
 }
 
@@ -78,6 +132,7 @@ pub struct HiddenNotes {
     keys: [u64; KEY_WORDS],
     hash: u64,
     count: u64,
+    entries: Vec<HiddenNoteEntry>,
 }
 
 impl HiddenNotes {
@@ -90,14 +145,31 @@ impl HiddenNotes {
 
     /// 加入一个隐藏音符；重复 id 不会重复计数（id 0 忽略）。
     pub fn insert(&mut self, id: u32, key: u8) {
-        if id == 0 {
+        self.insert_entry(HiddenNoteEntry::identity(id, key));
+    }
+
+    /// 带完整音符几何的隐藏条目（GPU 局部切换隐藏位用）。
+    pub fn insert_entry(&mut self, entry: HiddenNoteEntry) {
+        if entry.id == 0 {
             return;
         }
-        if self.bits.insert(id) {
+        if self.bits.insert(entry.id) {
             self.count += 1;
-            self.hash = self.hash.wrapping_add(mix_id(id));
+            self.hash = self.hash.wrapping_add(mix_id(entry.id));
+            self.entries.push(entry);
+        } else if entry.geometry_valid {
+            // 已存在但之前只有身份：补全几何，仍只保留一条。
+            if let Some(slot) = self.entries.iter_mut().find(|e| e.id == entry.id)
+                && !slot.geometry_valid
+            {
+                *slot = entry;
+            }
         }
-        self.keys[key as usize / 64] |= 1u64 << (key % 64);
+        self.keys[entry.key as usize / 64] |= 1u64 << (entry.key % 64);
+    }
+
+    pub fn entries(&self) -> &[HiddenNoteEntry] {
+        &self.entries
     }
 
     /// 含隐藏音符的音高桶掩码（GPU 增量上传判定用）。
@@ -118,6 +190,7 @@ impl HiddenNotes {
         self.keys = [0u64; KEY_WORDS];
         self.hash = 0;
         self.count = 0;
+        self.entries.clear();
     }
 
     /// 合并另一个按身份隐藏的集合（用于多个预览来源合并）。
@@ -125,12 +198,9 @@ impl HiddenNotes {
         if other.count == 0 {
             return;
         }
-        other.bits.for_each_id(|id| {
-            if self.bits.insert(id) {
-                self.count += 1;
-                self.hash = self.hash.wrapping_add(mix_id(id));
-            }
-        });
+        for &entry in &other.entries {
+            self.insert_entry(entry);
+        }
         for (dst, src) in self.keys.iter_mut().zip(other.keys) {
             *dst |= src;
         }
@@ -153,6 +223,11 @@ impl HiddenFilter for HiddenNotes {
     fn key_mask(&self) -> [u64; KEY_WORDS] {
         self.keys
     }
+
+    fn hidden_entries(&self, out: &mut Vec<HiddenNoteEntry>) -> bool {
+        out.extend_from_slice(&self.entries);
+        true
+    }
 }
 
 /// 流式构建位图（百万级插入不需要逐次 BTreeMap 查找）。
@@ -162,6 +237,7 @@ pub struct HiddenNotesBuilder {
     keys: [u64; KEY_WORDS],
     hash: u64,
     count: u64,
+    entries: Vec<HiddenNoteEntry>,
 }
 
 impl HiddenNotesBuilder {
@@ -170,14 +246,19 @@ impl HiddenNotesBuilder {
     }
 
     pub fn insert(&mut self, id: u32, key: u8) {
-        if id == 0 {
+        self.insert_entry(HiddenNoteEntry::identity(id, key));
+    }
+
+    pub fn insert_entry(&mut self, entry: HiddenNoteEntry) {
+        if entry.id == 0 {
             return;
         }
-        if self.bits.insert(id) {
+        if self.bits.insert(entry.id) {
             self.count += 1;
-            self.hash = self.hash.wrapping_add(mix_id(id));
+            self.hash = self.hash.wrapping_add(mix_id(entry.id));
+            self.entries.push(entry);
         }
-        self.keys[key as usize / 64] |= 1u64 << (key % 64);
+        self.keys[entry.key as usize / 64] |= 1u64 << (entry.key % 64);
     }
 
     pub fn build(self) -> HiddenNotes {
@@ -186,6 +267,7 @@ impl HiddenNotesBuilder {
             keys: self.keys,
             hash: self.hash,
             count: self.count,
+            entries: self.entries,
         }
     }
 }

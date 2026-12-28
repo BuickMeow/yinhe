@@ -45,7 +45,7 @@ pub use automation_panel_view::{
 };
 pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
 pub use hash::*;
-pub use hidden_notes::{HiddenFilter, HiddenNotes, HiddenNotesBuilder};
+pub use hidden_notes::{HiddenFilter, HiddenNoteEntry, HiddenNotes, HiddenNotesBuilder};
 pub use metadata::{ChordEvent, KeySigEvent, LyricsEvent, MarkerEvent, ScaleType, from_midi_sf_mi};
 pub use mirinae::{
     MIRINAE_GENERATOR_VERSION, MirinaeRegion, RegionGrid, RegionGridAlign, RegionId, RegionNote,

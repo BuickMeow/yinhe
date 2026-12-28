@@ -85,7 +85,11 @@ fn push_single_move_ghost(
         note_vel,
     ));
     if hide_original {
-        state.hidden_notes.push((orig_id, orig_key));
+        state
+            .hidden_notes
+            .push(yinhe_types::HiddenNoteEntry::from_note(
+                orig_id, orig_key, orig_start, orig_end, trk, note_vel,
+            ));
     }
 }
 

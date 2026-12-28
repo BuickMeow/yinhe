@@ -40,7 +40,11 @@ fn push_single_resize_ghost(
     state
         .ghost_notes
         .push((new_start, new_end, orig_key, trk, note_vel));
-    state.hidden_notes.push((orig_id, orig_key));
+    state
+        .hidden_notes
+        .push(yinhe_types::HiddenNoteEntry::from_note(
+            orig_id, orig_key, orig_start, orig_end, trk, note_vel,
+        ));
     (new_start, new_end)
 }
 

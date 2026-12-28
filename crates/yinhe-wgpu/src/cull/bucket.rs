@@ -54,7 +54,7 @@ impl KeyBucketIndex {
         let chunk_total = notes.len().div_ceil(256);
         // chunk_start: 每 chunk 首音符的 start_tick（顺序，O(chunk_total) 很快）。
         let mut chunk_start = Vec::with_capacity(chunk_total);
-        chunk_start.extend(notes.chunks(256).map(|c| c[0].start_tick));
+        chunk_start.extend(notes.chunks(256).map(|c| c[0].start_tick()));
         // chunk_max_end: 并行（大头）。
         let mut chunk_max_end = vec![0u32; chunk_total];
         chunk_max_end
@@ -65,7 +65,7 @@ impl KeyBucketIndex {
                 let end = (start + 256).min(notes.len());
                 *m = notes[start..end]
                     .iter()
-                    .map(|n| n.end_tick)
+                    .map(|n| n.end_tick())
                     .max()
                     .unwrap_or(0);
             });

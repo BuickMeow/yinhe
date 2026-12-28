@@ -4482,15 +4482,13 @@ fn moving_one_of_stacked_notes_hides_only_that_note_id() {
     );
     assert!(!out.hidden.is_empty(), "拖动帧应隐藏被拖音符");
     assert!(
-        out.hidden
-            .iter()
-            .all(|&(id, key)| id == target.id && key == 90),
+        out.hidden.iter().all(|e| e.id == target.id && e.key == 90),
         "hidden 必须按 id 只隐藏目标音符，实际 {:?}",
         out.hidden
     );
     let mut hidden = yinhe_types::HiddenNotes::default();
-    for (id, key) in out.hidden {
-        hidden.insert(id, key);
+    for entry in out.hidden {
+        hidden.insert_entry(entry);
     }
     assert!(hidden.is_hidden(target, 90), "被拖音符应隐藏");
     assert!(!hidden.is_hidden(other, 90), "同位置旁观重音不得隐藏");

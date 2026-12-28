@@ -152,8 +152,8 @@ pub(crate) fn dispatch(
             );
         ghost_notes = sel_ghosts;
         ghost_selected = true;
-        for (id, key) in sel_hidden {
-            hidden_builder.insert(id, key);
+        for entry in sel_hidden {
+            hidden_builder.insert_entry(entry);
         }
         feedback.preview_reqs.extend(sel_previews);
         if let Some((track, start_tick, key)) = sel_quick {
@@ -187,8 +187,8 @@ pub(crate) fn dispatch(
                 default_gate,
             );
         ghost_notes = ghost;
-        for (id, key) in hidden {
-            hidden_builder.insert(id, key);
+        for entry in hidden {
+            hidden_builder.insert_entry(entry);
         }
         *feedback.pencil_note_drag = pencil_drag;
         if let Some(p) = preview {

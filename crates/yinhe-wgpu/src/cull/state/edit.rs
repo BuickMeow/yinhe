@@ -17,7 +17,7 @@ use super::CullState;
 use crate::cull::summary::PatchError;
 
 pub(crate) use plan::RawEditPlan;
-use plan::{RawPlanError, plan_raw_key_edit, plan_summary_key_edit};
+use plan::{RawPlanError, plan_hidden_key_edit, plan_raw_key_edit, plan_summary_key_edit};
 
 /// 单个 key 相对 GPU 当前内容的净变化音符。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -126,6 +126,45 @@ impl CullState {
                 &edit.new_notes,
             )?;
             total.add_assign(summary);
+        }
+        self.notes_dirty = true;
+        Some(total)
+    }
+
+    /// 隐藏位局部更新：只写受影响音符的 12B 实例，不重建整 key 缓冲。
+    /// 前置条件：GPU raw 已包含全量模型音符（隐藏也保留并带位标记）。
+    pub(crate) fn apply_hidden_toggles(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uniform_buffer: &Buffer,
+        midi_src: &dyn NoteSource,
+        toggles: &[(u8, Note, bool)],
+    ) -> Option<GpuEditStats> {
+        let mut by_key: [Vec<(Note, bool)>; yinhe_types::KEY_COUNT] =
+            std::array::from_fn(|_| Vec::new());
+        for &(key, note, hidden) in toggles {
+            by_key[key as usize].push((note, hidden));
+        }
+        let mut total = GpuEditStats::default();
+        for (ki, key_toggles) in by_key.iter().enumerate() {
+            if key_toggles.is_empty() {
+                continue;
+            }
+            let key = ki as u8;
+            let count = self.raw.count(key);
+            let plan = match plan_hidden_key_edit(midi_src, key, count, key_toggles) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    tracing::error!("[cull-hidden] key {key} 隐藏位计划失败：{e:?}");
+                    return None;
+                }
+            };
+            let shared = self.shared.bindings(uniform_buffer);
+            let stats = self
+                .raw
+                .apply_edit_plan(device, queue, &shared, key, plan)?;
+            total.add_assign(stats);
         }
         self.notes_dirty = true;
         Some(total)

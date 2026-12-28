@@ -779,6 +779,32 @@ impl InstanceRenderer {
         true
     }
 
+    /// 仅隐藏位变化的局部原始层更新（不重建整 key 缓冲）。
+    /// 返回 false 表示前置条件不满足，调用方应回退整键重建。
+    pub fn try_incremental_hidden_upload(
+        &mut self,
+        midi_src: &dyn yinhe_types::NoteSource,
+        toggles: &[(u8, yinhe_types::Note, bool)],
+    ) -> bool {
+        if !self.cull.is_ready() || toggles.is_empty() {
+            return false;
+        }
+        let Some(stats) = self.cull.apply_hidden_toggles(
+            &self.device,
+            &self.queue,
+            &self.render.uniform_buffer,
+            midi_src,
+            toggles,
+        ) else {
+            return false;
+        };
+        self.upload_stats.note_bytes += stats.note_write_bytes;
+        self.upload_stats.note_calls += stats.note_write_calls;
+        self.upload_stats.copy_bytes += stats.note_copy_bytes;
+        self.upload_stats.copy_calls += stats.note_copy_calls;
+        true
+    }
+
     /// Incrementally upload a single key's notes. Grows the key's buffer and
     /// recreates its bind group on demand, so this handles count changes too.
     ///

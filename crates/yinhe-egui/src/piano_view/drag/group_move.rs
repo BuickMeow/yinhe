@@ -69,7 +69,7 @@ struct DragCollect<'a> {
 /// 可见 ghost / hidden / 试听候选批次。
 type VisibleDragBatch = (
     Vec<(u32, u32, u8, u16, u8)>,
-    Vec<(u32, u8)>,
+    Vec<yinhe_types::HiddenNoteEntry>,
     Vec<(u8, u16, u32, u32, u8)>,
 );
 
@@ -114,7 +114,14 @@ fn collect_visible_drag(
         );
         for info in originals {
             if (info.start_tick as f64) < tick_hi_f && (info.end_tick as f64) > tick_lo_f {
-                hidden.push((info.id, info.key));
+                hidden.push(yinhe_types::HiddenNoteEntry::from_note(
+                    info.id,
+                    info.key,
+                    info.start_tick,
+                    info.end_tick,
+                    info.track,
+                    info.velocity,
+                ));
             }
         }
     }

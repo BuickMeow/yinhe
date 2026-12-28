@@ -29,7 +29,7 @@ use std::sync::atomic::AtomicBool;
 use yinhe_types::{HiddenFilter, KEY_COUNT, NoteSource};
 use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_LEVEL_COUNT};
 
-use plan::{PlanInput, UploadAction, plan_upload};
+use plan::{PlanInput, UploadAction, mask_union, plan_upload};
 pub(crate) use plan::{UploadSyncState, hidden_key_mask};
 
 /// 全量上传：原始音符保留所有轨道（仅过滤 hidden_notes），摘要按当前显隐从源构建。
@@ -74,7 +74,7 @@ pub(crate) fn upload_all_with_summaries(
         pianoroll,
         cancel,
         |key| {
-            let raw = yinhe_wgpu::build_key_notes(midi_src, key, hidden_notes, &[]);
+            let raw = yinhe_wgpu::build_key_notes_cull(midi_src, key, hidden_notes, &[]);
             let summaries: Vec<(usize, Vec<NoteInstance>)> = if lod_enabled {
                 yinhe_wgpu::build_key_summaries_from_source(
                     midi_src,
@@ -130,7 +130,7 @@ pub(crate) fn upload_key_with_summaries(
     revision: u64,
     lod_enabled: bool,
 ) -> bool {
-    let raw_notes = yinhe_wgpu::build_key_notes(midi_src, key, hidden_notes, &[]);
+    let raw_notes = yinhe_wgpu::build_key_notes_cull(midi_src, key, hidden_notes, &[]);
     if !pianoroll.try_incremental_key_upload(key, &raw_notes, revision) {
         return false;
     }
@@ -336,6 +336,72 @@ fn dirty_ranges_from_edits(edits: &[yinhe_wgpu::IncrementalKeyEdit]) -> Vec<Dirt
     out
 }
 
+fn collect_hidden_entries(
+    hidden_notes: &dyn HiddenFilter,
+) -> Option<Vec<yinhe_types::HiddenNoteEntry>> {
+    let mut entries = Vec::new();
+    hidden_notes.hidden_entries(&mut entries).then_some(entries)
+}
+
+/// 计算隐藏集合的净变化条目：(key, Note, 新隐藏状态)。
+/// 任一变化条目缺几何时返回 None，回退整键重建。
+fn hidden_toggles_from_diff(
+    old: &[yinhe_types::HiddenNoteEntry],
+    new: &[yinhe_types::HiddenNoteEntry],
+) -> Option<Vec<(u8, yinhe_types::Note, bool)>> {
+    use std::collections::HashMap;
+    let old_by_id: HashMap<u32, &yinhe_types::HiddenNoteEntry> =
+        old.iter().map(|e| (e.id, e)).collect();
+    let new_by_id: HashMap<u32, &yinhe_types::HiddenNoteEntry> =
+        new.iter().map(|e| (e.id, e)).collect();
+    let note_of = |e: &yinhe_types::HiddenNoteEntry| -> Option<yinhe_types::Note> {
+        e.geometry_valid.then_some(yinhe_types::Note {
+            id: e.id,
+            start_tick: e.start_tick,
+            end_tick: e.end_tick,
+            velocity: e.velocity,
+            track: e.track,
+        })
+    };
+    let mut out = Vec::new();
+    for e in new {
+        if !old_by_id.contains_key(&e.id) {
+            out.push((e.key, note_of(e)?, true));
+        }
+    }
+    for e in old {
+        if !new_by_id.contains_key(&e.id) {
+            out.push((e.key, note_of(e)?, false));
+        }
+    }
+    Some(out)
+}
+
+/// 判断「隐藏集合清空 + 普通音符增量」能否只靠增量日志完成：
+/// 新隐藏为空，且所有旧隐藏条目都以旧版本出现在增量 before 里（移动/缩放/
+/// 力度等提交帧），增量计划会移除这些旧实例并写入新实例，隐藏位自然清除。
+fn hidden_clear_covered_by_edits(
+    old: &[yinhe_types::HiddenNoteEntry],
+    new: &[yinhe_types::HiddenNoteEntry],
+    edits: &[yinhe_wgpu::IncrementalKeyEdit],
+) -> bool {
+    if !new.is_empty() {
+        return false;
+    }
+    old.iter().all(|entry| {
+        edits.iter().any(|edit| {
+            edit.key == entry.key
+                && edit.old_notes.iter().any(|n| {
+                    n.id == entry.id
+                        && n.start_tick == entry.start_tick
+                        && n.end_tick == entry.end_tick
+                        && n.track == entry.track
+                        && n.velocity == entry.velocity
+                })
+        })
+    })
+}
+
 /// 执行 GPU cull buffer 上传（仅 `use_gpu_cull = true` 时调用）。
 ///
 /// 决策由纯函数 `plan::plan_upload` 给出；这里只负责按计划同步 mask、执行
@@ -365,6 +431,12 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         sync.done_key = 0;
     }
     let hidden_mask = hidden_key_mask(hidden_notes);
+    let hidden_changed_now = hidden_hash != sync.done_hidden_hash;
+    let new_hidden_entries = if hidden_changed_now || sync.done_hidden_entries.is_none() {
+        collect_hidden_entries(hidden_notes)
+    } else {
+        sync.done_hidden_entries.clone()
+    };
     let region_changed = midi.is_some_and(|src| {
         let revs = src.region_revisions();
         revs.is_some_and(|revs| revs != &sync.done_region_revisions)
@@ -411,7 +483,13 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         pending.clear();
     }
     let Some(midi_src) = midi else {
-        sync.commit(note_key_value, revision, hidden_hash, hidden_mask);
+        sync.commit(
+            note_key_value,
+            revision,
+            hidden_hash,
+            hidden_mask,
+            new_hidden_entries,
+        );
         return outcome;
     };
     let region_snapshot = midi_src.region_revisions().copied();
@@ -435,19 +513,40 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             full_done = true;
         }
         UploadAction::DirtyKeys(affected) => {
+            // 仅隐藏集合变化（关闭 LOD、无音符/区域/轨道变化）：原始层保留
+            // 全部实例，只把受影响实例的隐藏位写回原位置，避免整键重建。
+            let hidden_toggles = if plan.hidden_changed
+                && !plan.tv_changed
+                && !plan.revision_changed
+                && !region_changed
+                && !lod_enabled
+                && !pianoroll.summary_ready()
+            {
+                sync.done_hidden_entries
+                    .as_deref()
+                    .zip(new_hidden_entries.as_deref())
+                    .and_then(|(old, new)| hidden_toggles_from_diff(old, new))
+            } else {
+                None
+            };
+            let hidden_handled = hidden_toggles.is_some_and(|toggles| {
+                toggles.is_empty() || pianoroll.try_incremental_hidden_upload(midi_src, &toggles)
+            });
             let keys = (0..KEY_COUNT).filter_map(|i| {
                 let bit = affected[i / 64] & (1u64 << (i % 64)) != 0;
                 bit.then_some(i as u8)
             });
-            if !upload_dirty_keys(
-                pianoroll,
-                midi_src,
-                hidden_notes,
-                track_visible,
-                note_revisions,
-                lod_enabled,
-                keys,
-            ) {
+            if !hidden_handled
+                && !upload_dirty_keys(
+                    pianoroll,
+                    midi_src,
+                    hidden_notes,
+                    track_visible,
+                    note_revisions,
+                    lod_enabled,
+                    keys,
+                )
+            {
                 if !full_upload(
                     pianoroll,
                     midi_src,
@@ -464,11 +563,59 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         }
         UploadAction::Incremental => {
             let note_edits = dirty_ranges_from_edits(&plan.edits);
+            // 隐藏集合清空 + 提交编辑同帧到达：关闭 LOD 且所有旧隐藏实例都在
+            // 增量 before 中时，增量计划会移除/替换它们，隐藏位自然清除。
+            let combined_hidden_ok = if plan.hidden_changed
+                && !plan.tv_changed
+                && !region_changed
+                && !lod_enabled
+                && !pianoroll.summary_ready()
+            {
+                match (
+                    sync.done_hidden_entries.as_deref(),
+                    new_hidden_entries.as_deref(),
+                ) {
+                    (Some(old), Some(new)) => hidden_clear_covered_by_edits(old, new, &plan.edits),
+                    _ => false,
+                }
+            } else {
+                !plan.hidden_changed
+            };
             let only_note_edits = !plan.tv_changed
-                && !plan.hidden_changed
                 && !plan.rebuild_all_summaries
-                && !note_edits.is_empty();
-            if !pianoroll.try_incremental_edit_upload(
+                && !note_edits.is_empty()
+                && (!plan.hidden_changed || combined_hidden_ok);
+            if !combined_hidden_ok {
+                // 无法仅靠增量覆盖隐藏变化：整键重建受影响 key（含旧/新隐藏 key）。
+                let mut affected = mask_union(&hidden_mask, &sync.done_hidden_keys);
+                for edit in &plan.edits {
+                    let k = edit.key as usize;
+                    affected[k / 64] |= 1u64 << (k % 64);
+                }
+                let keys = (0..KEY_COUNT).filter_map(|i| {
+                    let bit = affected[i / 64] & (1u64 << (i % 64)) != 0;
+                    bit.then_some(i as u8)
+                });
+                if !upload_dirty_keys(
+                    pianoroll,
+                    midi_src,
+                    hidden_notes,
+                    track_visible,
+                    note_revisions,
+                    lod_enabled,
+                    keys,
+                ) && !full_upload(
+                    pianoroll,
+                    midi_src,
+                    hidden_notes,
+                    track_visible,
+                    note_revisions,
+                    lod_enabled,
+                    cancel,
+                ) {
+                    return outcome;
+                }
+            } else if !pianoroll.try_incremental_edit_upload(
                 midi_src,
                 track_visible,
                 &plan.edits,
@@ -517,7 +664,13 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         }
     }
 
-    sync.commit(note_key_value, revision, hidden_hash, hidden_mask);
+    sync.commit(
+        note_key_value,
+        revision,
+        hidden_hash,
+        hidden_mask,
+        new_hidden_entries,
+    );
     if let Some(region_revisions) = region_snapshot {
         sync.done_region_revisions = region_revisions;
     }

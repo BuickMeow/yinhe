@@ -4,7 +4,7 @@
 //! 执行写入/拷贝。可在无 GPU 环境下单测。
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use yinhe_types::{Note, NoteBucket, NoteSource};
 
@@ -442,6 +442,88 @@ pub(crate) fn plan_raw_key_edit(
         new_size,
         inserted,
         copy_plan,
+        bucket_index: view.conservative_index(),
+    })
+}
+
+/// 仅切换隐藏位（几何/数量不变）的原始层编辑计划。
+///
+/// GPU 原始层现在保留全部音符并用 `end_tick` bit31 作为隐藏标记；隐藏集合
+/// 变化只需按模型排序定位受影响音符下标，把带新标记的实例写回原位置，不再
+/// 重建整 key 缓冲。找不到精确几何/计数不一致返回错误由调用方回退。
+pub(crate) fn plan_hidden_key_edit(
+    midi_src: &dyn NoteSource,
+    key: u8,
+    current_count: u32,
+    toggles: &[(Note, bool)],
+) -> Result<RawEditPlan, RawPlanError> {
+    if toggles.is_empty() {
+        return Ok(RawEditPlan::Unchanged);
+    }
+    let view = KeyView {
+        midi: midi_src,
+        key,
+    };
+    if view.total_len() != current_count as usize {
+        return Err(RawPlanError::OutOfBounds);
+    }
+    let mut by_start: BTreeMap<u32, Vec<(Note, bool)>> = BTreeMap::new();
+    for &(note, hidden) in toggles {
+        by_start
+            .entry(note.start_tick)
+            .or_default()
+            .push((note, hidden));
+    }
+    let mut inserted: Vec<(u32, NoteInstance)> = Vec::with_capacity(toggles.len());
+    for (start, items) in by_start {
+        let mut run: Vec<NoteInstance> = Vec::new();
+        view.for_each_starting_at(start, |note| run.push(inst_from_note(note, key)));
+        run.sort_by(|a, b| {
+            b.end_tick()
+                .cmp(&a.end_tick())
+                .then(a.velocity().cmp(&b.velocity()))
+                .then(a.track().cmp(&b.track()))
+        });
+        let before = view.count_before_tick(start) as u32;
+        // 同一几何的多个重音共享连续槽位；每个被切换条目依次占用一个槽位。
+        let mut seen: Vec<(NoteInstance, u32)> = Vec::new();
+        for (note, hidden) in items {
+            let probe = inst_from_note(&note, key);
+            let same = |inst: &NoteInstance| {
+                inst.start_tick() == probe.start_tick()
+                    && inst.end_tick() == probe.end_tick()
+                    && inst.velocity() == probe.velocity()
+                    && inst.track() == probe.track()
+            };
+            let Some(base) = run.iter().position(same) else {
+                return Err(RawPlanError::OutOfBounds);
+            };
+            let occ = seen
+                .iter()
+                .find(|(x, _)| same(x))
+                .map(|(_, n)| *n)
+                .unwrap_or(0);
+            let pos = base as u32 + occ;
+            if pos as usize >= run.len() || !same(&run[pos as usize]) {
+                return Err(RawPlanError::OutOfBounds);
+            }
+            let mut inst = probe;
+            inst.set_hidden(hidden);
+            inserted.push((before + pos, inst));
+            if let Some(slot) = seen.iter_mut().find(|(x, _)| same(x)) {
+                slot.1 += 1;
+            } else {
+                seen.push((probe, 1));
+            }
+        }
+    }
+    inserted.sort_by_key(|(rank, _)| *rank);
+    // 同一槽位不允许重复写入（调用方 diff 去重后不会发生）。
+    if inserted.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(RawPlanError::OutOfBounds);
+    }
+    Ok(RawEditPlan::Direct {
+        inserted,
         bucket_index: view.conservative_index(),
     })
 }

@@ -1597,3 +1597,199 @@ fn incremental_note_edit_reports_partial_ranges_and_undo() {
     let hidden_out = upload_doc(&mut renderer, &mut doc, &mut cache, &hidden_block);
     assert!(!hidden_out.partial_eligible, "显隐变化不得局部刷新");
 }
+
+/// 生产 HiddenNotes（带完整几何条目）隐藏切换：只写受影响实例的 12B，
+/// 不重建整 key 缓冲；画面与全新全量上传逐像素一致；恢复后同样只写差异。
+#[test]
+fn hidden_toggle_with_note_entries_patches_only_changed_instances() {
+    let Some((device, queue)) = headless_components() else {
+        return;
+    };
+    let pw = 800u32;
+    let ph = 600u32;
+    let colors = [[0.2, 0.7, 1.0, 1.0], [1.0, 0.3, 0.2, 1.0]];
+    let (_, mut view) = render_job_view(pw, ph, 0.5, 0.0, &colors);
+    view.base.scroll_y = 900.0;
+    let job = yinhe_wgpu::build_render_job(
+        pw,
+        ph,
+        &view,
+        &yinhe_core::Selection::default(),
+        &colors,
+        0.0,
+        false,
+        0,
+    );
+    let mut doc = Document::empty();
+    let tv = vec![true; 16];
+    let mut add = |key: u8, start: u32, end: u32, vel: u8| {
+        let before = doc.capture_snapshot();
+        let ev = NoteEvent {
+            id: 0,
+            start_tick: start,
+            end_tick: end,
+            key,
+            velocity: vel,
+        };
+        let action = doc.add_note(1, ev).expect("add_note");
+        doc.push_undo(action, "add", before);
+    };
+    for i in 0..32u32 {
+        add(60, i * 20, i * 20 + 15, 70 + (i % 40) as u8);
+    }
+    add(62, 40, 120, 90);
+    doc.data.pending_gpu_note_deltas.clear();
+    let empty_hidden = yinhe_types::HiddenNotes::default();
+    let mut hidden_builder = yinhe_types::HiddenNotesBuilder::new();
+    for note in doc.data.model.notes[60].iter().take(5) {
+        hidden_builder.insert_entry(yinhe_types::HiddenNoteEntry::from_note(
+            note.id,
+            60,
+            note.start_tick,
+            note.end_tick,
+            note.track,
+            note.velocity,
+        ));
+    }
+    let hidden = hidden_builder.build();
+
+    let mut renderer = setup_renderer(&device, &queue, &job);
+    let mut reference = setup_renderer(&device, &queue, &job);
+    let mut cache = UploadSyncState::default();
+    let mut ref_cache = UploadSyncState::default();
+    let upload_hidden = |r: &mut InstanceRenderer,
+                         doc: &Document,
+                         cache: &mut UploadSyncState,
+                         hidden: &yinhe_types::HiddenNotes|
+     -> UploadOutcome {
+        upload(GpuUploadState {
+            pianoroll: r,
+            midi: Some(doc.data.model.as_ref()),
+            revision: doc.data.revision,
+            note_revisions: &doc.data.model.note_revisions,
+            lod_enabled: false,
+            track_visible: &tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: hidden,
+            tv_hash: yinhe_wgpu::hash_bools(&tv),
+            hidden_hash: yinhe_wgpu::hash_hidden(hidden),
+            sync: cache,
+            cancel: None,
+            pending_note_deltas: None,
+        })
+    };
+    let _ = upload_hidden(&mut renderer, &doc, &mut cache, &empty_hidden);
+    assert!(
+        cache
+            .done_hidden_entries
+            .as_deref()
+            .is_some_and(|e| e.is_empty()),
+        "初始上传应记录支持枚举的空隐藏表"
+    );
+    let (target, view_tex) = make_target(&device, pw, ph);
+    let (ref_target, ref_view) = make_target(&device, pw, ph);
+
+    // 隐藏 5 个音符：只能写入 5×12B，不得重建整 key（32×12B+）。
+    let before = renderer.gpu_upload_stats();
+    let out = upload_hidden(&mut renderer, &doc, &mut cache, &hidden);
+    let after = renderer.gpu_upload_stats();
+    assert_eq!(
+        after.note_bytes - before.note_bytes,
+        5 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64,
+        "隐藏 5 个音符只应写 5 个实例（不能整键重建），实际 {} bytes",
+        after.note_bytes - before.note_bytes
+    );
+    assert_eq!(after.note_calls - before.note_calls, 1);
+    assert!(!out.partial_eligible, "纯显隐变化不走音符增量局部刷新路径");
+    assert_eq!(cache.done_hidden_entries.as_ref().map(Vec::len), Some(5));
+    let _ = upload_hidden(&mut reference, &doc, &mut ref_cache, &hidden);
+    draw_to(&device, &queue, &mut renderer, &view_tex, pw, ph);
+    draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+    let a = read_rgba(&device, &queue, &target, pw, ph);
+    let b = read_rgba(&device, &queue, &ref_target, pw, ph);
+    assert_eq!(diff_px(&a, &b), 0, "局部隐藏后画面必须与全量上传逐像素一致");
+
+    // 恢复：同样只写原被隐藏的 5 个实例，画面回到全显。
+    let before = renderer.gpu_upload_stats();
+    let _ = upload_hidden(&mut renderer, &doc, &mut cache, &empty_hidden);
+    let after = renderer.gpu_upload_stats();
+    assert_eq!(
+        after.note_bytes - before.note_bytes,
+        5 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64,
+        "恢复隐藏也应只写差异实例"
+    );
+    let _ = upload_hidden(&mut reference, &doc, &mut ref_cache, &empty_hidden);
+    draw_to(&device, &queue, &mut renderer, &view_tex, pw, ph);
+    draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+    let a = read_rgba(&device, &queue, &target, pw, ph);
+    let b = read_rgba(&device, &queue, &ref_target, pw, ph);
+    assert_eq!(diff_px(&a, &b), 0, "恢复后画面必须与全量上传逐像素一致");
+    assert!(
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
+    );
+
+    // 手势提交帧：旧隐藏 5 个音符尚未恢复，同时 5 个隐藏原音符都被编辑。
+    // 关闭 LOD 时增量日志覆盖全部旧隐藏实例，隐藏位随旧实例移除自然清除，
+    // 仍只写 5 个新实例而非整 key 重建。
+    let _ = upload_hidden(&mut renderer, &doc, &mut cache, &hidden);
+    let hidden_notes: Vec<_> = doc.data.model.notes[60].iter().take(5).copied().collect();
+    for note in hidden_notes {
+        let before = doc.capture_snapshot();
+        let action = doc
+            .set_note_end_tick(60, note.start_tick, note.track, note.id, note.end_tick + 5)
+            .expect("set end");
+        doc.push_undo(action, "set-end", before);
+    }
+    let before = renderer.gpu_upload_stats();
+    let out = upload(GpuUploadState {
+        pianoroll: &mut renderer,
+        midi: Some(doc.data.model.as_ref()),
+        revision: doc.data.revision,
+        note_revisions: &doc.data.model.note_revisions,
+        lod_enabled: false,
+        track_visible: &tv,
+        track_selected: &HashSet::new(),
+        hidden_notes: &empty_hidden,
+        tv_hash: yinhe_wgpu::hash_bools(&tv),
+        hidden_hash: yinhe_wgpu::hash_hidden(&empty_hidden),
+        sync: &mut cache,
+        cancel: None,
+        pending_note_deltas: Some(&mut doc.data.pending_gpu_note_deltas),
+    });
+    let after = renderer.gpu_upload_stats();
+    assert!(
+        doc.data.pending_gpu_note_deltas.is_empty(),
+        "提交帧增量日志应被消费"
+    );
+    assert_eq!(
+        after.note_bytes - before.note_bytes,
+        5 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64,
+        "隐藏清空 + 5 个编辑应只写 5 个实例，不能整键重建"
+    );
+    assert_eq!(
+        after.copy_calls, before.copy_calls,
+        "排序不变不应分配拷贝缓冲"
+    );
+    assert!(
+        out.partial_eligible,
+        "隐藏清空且编辑覆盖旧隐藏实例时可局部刷新"
+    );
+    assert_eq!(
+        cache.done_hidden_entries.as_ref().map(Vec::len),
+        Some(0),
+        "提交后同步状态应记录空隐藏表"
+    );
+    let _ = upload_hidden(&mut reference, &doc, &mut ref_cache, &empty_hidden);
+    draw_to(&device, &queue, &mut renderer, &view_tex, pw, ph);
+    draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+    let a = read_rgba(&device, &queue, &target, pw, ph);
+    let b = read_rgba(&device, &queue, &ref_target, pw, ph);
+    assert_eq!(
+        diff_px(&a, &b),
+        0,
+        "隐藏清空 + 编辑提交后画面必须与全量上传逐像素一致"
+    );
+}

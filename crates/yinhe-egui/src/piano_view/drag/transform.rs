@@ -226,7 +226,16 @@ fn fill_transform_ghost(
             && info.key >= vis_k0
             && info.key <= vis_k1
         {
-            state.hidden_notes.push((info.id, info.key));
+            state
+                .hidden_notes
+                .push(yinhe_types::HiddenNoteEntry::from_note(
+                    info.id,
+                    info.key,
+                    info.start_tick,
+                    info.end_tick,
+                    info.track,
+                    info.velocity,
+                ));
         }
     }
 

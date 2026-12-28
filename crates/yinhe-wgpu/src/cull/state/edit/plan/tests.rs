@@ -406,3 +406,53 @@ fn summary_plan_scattered_dirty_ranges_match_reference() {
         );
     }
 }
+
+/// 同几何重音隐藏：两个完全相同的实例依次占用相邻槽位，局部隐藏计划
+/// 必须写到正确下标，结果与全量 cull 构建一致。
+#[test]
+fn hidden_plan_patches_duplicate_geometry_instances() {
+    let key = 60u8;
+    let model = make_midi(vec![
+        (key, 10, 20, 0, 80),
+        (key, 10, 20, 0, 80),
+        (key, 10, 30, 0, 90),
+        (key, 40, 60, 0, 100),
+    ]);
+    let notes: Vec<yinhe_types::Note> = model.notes[key as usize].iter().copied().collect();
+    let dups: Vec<_> = notes.iter().copied().filter(|n| n.end_tick == 20).collect();
+    assert_eq!(dups.len(), 2);
+    let mut builder = yinhe_types::HiddenNotesBuilder::new();
+    let mut toggles = Vec::new();
+    for n in &dups {
+        let entry = yinhe_types::HiddenNoteEntry::from_note(
+            n.id,
+            key,
+            n.start_tick,
+            n.end_tick,
+            n.track,
+            n.velocity,
+        );
+        builder.insert_entry(entry);
+        toggles.push((*n, true));
+    }
+    let hidden = builder.build();
+    let fresh = crate::pianoroll::build_key_notes_cull(&model, key, &hidden, &[]);
+    let fresh_hidden_ranks: Vec<u32> = fresh
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.is_hidden())
+        .map(|(i, _)| i as u32)
+        .collect();
+    assert_eq!(fresh_hidden_ranks.len(), 2);
+    let plan =
+        plan_hidden_key_edit(&model, key, fresh.len() as u32, &toggles).expect("hidden plan");
+    match plan {
+        RawEditPlan::Direct { inserted, .. } => {
+            assert_eq!(inserted.len(), 2);
+            let ranks: Vec<u32> = inserted.iter().map(|(r, _)| *r).collect();
+            assert_eq!(ranks, fresh_hidden_ranks, "隐藏槽位应与全量构建一致");
+            assert!(inserted.iter().all(|(_, n)| n.is_hidden()));
+        }
+        other => panic!("期望 Direct，实际 {other:?}"),
+    }
+}

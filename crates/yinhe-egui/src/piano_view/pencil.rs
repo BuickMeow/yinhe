@@ -507,7 +507,14 @@ pub(crate) fn pencil_frame(
                     *trk,
                     note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
                 ));
-                hidden_notes.push((*note_id, *orig_key));
+                hidden_notes.push(yinhe_types::HiddenNoteEntry::from_note(
+                    *note_id,
+                    *orig_key,
+                    *orig_tick,
+                    *orig_end,
+                    *trk,
+                    note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
+                ));
 
                 // ── Tooltip：显示有效 ±key / ±tick（已按量化 snap 与边界约束）──
                 let lines = vec![
@@ -572,7 +579,14 @@ pub(crate) fn pencil_frame(
                     *trk,
                     note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
                 ));
-                hidden_notes.push((*note_id, *orig_key));
+                hidden_notes.push(yinhe_types::HiddenNoteEntry::from_note(
+                    *note_id,
+                    *orig_key,
+                    *orig_tick,
+                    *orig_end,
+                    *trk,
+                    note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
+                ));
 
                 // ── Tooltip：显示 ±gate（新长度 - 原长度）──
                 let orig_gate = *orig_end as i64 - *orig_tick as i64;
@@ -636,7 +650,14 @@ pub(crate) fn pencil_frame(
                     *trk,
                     note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
                 ));
-                hidden_notes.push((*note_id, *orig_key));
+                hidden_notes.push(yinhe_types::HiddenNoteEntry::from_note(
+                    *note_id,
+                    *orig_key,
+                    *orig_tick,
+                    *orig_end,
+                    *trk,
+                    note_velocity(midi, *trk, *orig_tick, *orig_key).unwrap_or(100),
+                ));
 
                 // ── Tooltip：显示 ±tick / ±gate（左端变化量 + 长度变化量）──
                 let dt = new_start as i64 - *orig_tick as i64;
