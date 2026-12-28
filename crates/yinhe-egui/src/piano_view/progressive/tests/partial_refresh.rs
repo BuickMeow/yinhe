@@ -32,15 +32,15 @@ fn custom_frame(
     })
 }
 
-fn key48_notes() -> Vec<yinhe_wgpu::NoteInstance> {
-    let key = 48u8;
+fn rich_key_notes(idx: usize) -> Vec<yinhe_wgpu::NoteInstance> {
+    let key = (48 + idx * 4) as u8;
     let mut notes = Vec::new();
     notes.push(yinhe_wgpu::NoteInstance {
         start_tick: 0,
         end_tick: 900,
         packed: yinhe_wgpu::NoteInstance::pack(key, 0, 84),
     });
-    let mut t = 11u32;
+    let mut t = 11 + idx as u32 * 7;
     while t < 850 {
         let len = if (t / 31).is_multiple_of(3) {
             1
@@ -57,6 +57,110 @@ fn key48_notes() -> Vec<yinhe_wgpu::NoteInstance> {
     }
     notes.sort_by_key(|n| n.start_tick);
     notes
+}
+
+fn key48_notes() -> Vec<yinhe_wgpu::NoteInstance> {
+    rich_key_notes(0)
+}
+
+#[test]
+fn cross_key_move_and_delete_redraws_dirty_rects_exactly() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    // 从 key48 删除一个可见音符（清掉旧像素），在 key52 新增一个音符。
+    let mut old_notes = key48_notes();
+    let removed_start = old_notes
+        .iter()
+        .copied()
+        .find(|n| n.start_tick == 166)
+        .map(|n| n.start_tick)
+        .expect("fixture note at 166");
+    old_notes.retain(|n| n.start_tick != removed_start);
+    let mut new_notes = rich_key_notes(1);
+    new_notes.push(yinhe_wgpu::NoteInstance {
+        start_tick: 150,
+        end_tick: 190,
+        packed: yinhe_wgpu::NoteInstance::pack(52, 0, 120),
+    });
+    new_notes.sort_by_key(|n| n.start_tick);
+    assert!(renderer.try_incremental_key_upload(48, &old_notes, 2));
+    assert!(renderer.try_incremental_key_upload(52, &new_notes, 2));
+
+    let dirty = [
+        super::super::DirtyKeyRange {
+            key: 48,
+            tick_lo: 166,
+            tick_hi: 180,
+        },
+        super::super::DirtyKeyRange {
+            key: 52,
+            tick_lo: 150,
+            tick_hi: 190,
+        },
+    ];
+    let out = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        12,
+        12,
+        11,
+        Some(&dirty),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let (refreshes, rects, _, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0);
+    assert_eq!(refreshes, 1);
+    assert_eq!(rects, 2, "跨 key 删除+新增应产生两个局部矩形");
+    assert!(matches!(
+        out.paint,
+        PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
+    ));
+    let partial = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &base);
+    assert_eq!(
+        partial, reference,
+        "跨 key 局部刷新必须与完整重绘逐像素一致"
+    );
 }
 
 #[test]
