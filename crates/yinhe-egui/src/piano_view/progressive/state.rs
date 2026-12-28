@@ -43,7 +43,7 @@ impl ProgressiveState {
         self.last_frame_start = Some(now);
         self.last_frame_at = Some(now);
         if let Some(gap) = frame_gap {
-            self.diag_last_gap_ms = gap.as_secs_f64() * 1000.0;
+            self.diag.last_gap_ms = gap.as_secs_f64() * 1000.0;
         }
         self.frame_full_draw = false;
         self.legacy_fallback = false;
@@ -57,8 +57,7 @@ impl ProgressiveState {
         self.finish_in_flight(frame_gap);
         if self.last_frame_had_pending && self.in_flight.is_none() {
             let gap_ms = frame_gap.map(|g| g.as_secs_f64() * 1000.0).unwrap_or(0.0);
-            self.perf_idle_with_pending_ms += gap_ms;
-            self.diag_idle_with_pending_ms += gap_ms;
+            self.metrics.idle_with_pending_ms += gap_ms;
         }
 
         if !req.renderer.supports_progressive_batches() {
@@ -75,9 +74,7 @@ impl ProgressiveState {
             self.try_finish_pending_swap(
                 req.render_ctx,
                 req.uniforms,
-                req.content_sig,
-                req.data_sig,
-                req.style_sig,
+                ContentVersion::from_request(&req),
             );
         }
         let ctx = FrameCtx::from_request(&req);
@@ -103,7 +100,7 @@ impl ProgressiveState {
             && self.try_partial_note_refresh(&mut *req.renderer, &ctx, dirty)
         {
             self.ctx = Some(ctx.clone());
-            self.last_content_sig = ctx.content_sig;
+            self.last_content_sig = ctx.version.content;
             let scene = SceneKey::new(&ctx.uniforms);
             self.prev_scene = Some(scene);
             self.projection_changed = false;
@@ -112,7 +109,7 @@ impl ProgressiveState {
         }
 
         self.ctx = Some(ctx.clone());
-        self.last_content_sig = ctx.content_sig;
+        self.last_content_sig = ctx.version.content;
         let scene = SceneKey::new(&ctx.uniforms);
         let prev_scene = self.prev_scene;
         self.projection_changed = prev_scene.is_some_and(|prev| {
@@ -138,18 +135,14 @@ impl ProgressiveState {
         &mut self,
         render_ctx: &mut RenderContext,
         uniforms: &Uniforms,
-        content_sig: u64,
-        data_sig: u64,
-        style_sig: u64,
+        version: ContentVersion,
     ) {
         let Some(pending) = self.swap_pending.take() else {
             return;
         };
         let current_view = ViewParams::from_uniforms(uniforms);
         let generation_ok = pending.target_generation == render_ctx.target_generation();
-        let content_ok = pending.content_sig == content_sig
-            && pending.data_sig == data_sig
-            && pending.style_sig == style_sig;
+        let content_ok = pending.version == version;
         let transform_ok = pending.scene.view.transform_compatible(&current_view);
         let scale_ok = pending.scene.view.same_projection_scale(&current_view);
         let tick_ok = tick_spans_overlap(&pending.uniforms, uniforms);
@@ -166,14 +159,9 @@ impl ProgressiveState {
                 if std::env::var_os("YIN_VC_DEBUG").is_some() {
                     eprintln!("[swap] SWAPPED");
                 }
-                let quality = match pending.layer {
-                    yinhe_wgpu::ProgressiveLayer::Raw => RenderedQuality::Raw,
-                    yinhe_wgpu::ProgressiveLayer::Summary(level) => RenderedQuality::Summary(level),
-                };
+                let quality = RenderedQuality::from_layer(pending.layer);
                 self.front = Some(FrontInfo {
-                    content_sig: pending.content_sig,
-                    data_sig: pending.data_sig,
-                    style_sig: pending.style_sig,
+                    version: pending.version,
                     scene: pending.scene,
                     quality,
                     uv_max: pending.uv_max,
@@ -186,9 +174,7 @@ impl ProgressiveState {
                     render_ctx.actual_size(),
                     pending.requested,
                     pending.uv_max,
-                    pending.content_sig,
-                    pending.data_sig,
-                    pending.style_sig,
+                    pending.version,
                     quality,
                 );
                 if !pending.scene.eq_bits(&SceneKey::new(uniforms)) {
@@ -222,11 +208,9 @@ impl ProgressiveState {
         // 数据层变化：旧音符几何不再精确，但保留前缓冲作为旧画面预览，
         // 由后续隐藏渐进在预算内重建并原子交换；不要清成空白或可见撕裂。
         // 文档切换已在 frame 入口显式清空，不会跨文档显示旧内容。
-        if self
-            .detail
-            .as_ref()
-            .is_some_and(|d| d.content_sig != ctx.content_sig || d.data_sig != ctx.data_sig)
-        {
+        if self.detail.as_ref().is_some_and(|d| {
+            d.version.content != ctx.version.content || d.version.data != ctx.version.data
+        }) {
             self.detail = None;
         }
         let current_view = ViewParams::from_uniforms(&ctx.uniforms);
@@ -240,25 +224,16 @@ impl ProgressiveState {
             // in_flight 正常完成，不再排队等待旧全曲扫描。
             self.detail = None;
         }
-        if let Some(c) = &self.horizontal {
-            let reason = if c.data_sig != ctx.data_sig {
-                Some(horizontal::InvalidateReason::Data)
-            } else if c.content_sig != ctx.content_sig {
-                Some(horizontal::InvalidateReason::Style)
-            } else if !c.layout_compatible(&ctx.uniforms, ctx.actual) {
-                Some(horizontal::InvalidateReason::Layout)
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                self.drop_horizontal(reason);
-            }
+        if let Some(c) = &self.horizontal
+            && let Some(reason) = c.invalidation(ctx)
+        {
+            self.drop_horizontal(reason);
         }
-        if self.preview_horizontal.as_ref().is_some_and(|c| {
-            c.data_sig != ctx.data_sig
-                || c.content_sig != ctx.content_sig
-                || !c.layout_compatible(&ctx.uniforms, ctx.actual)
-        }) {
+        if self
+            .preview_horizontal
+            .as_ref()
+            .is_some_and(|c| c.invalidation(ctx).is_some())
+        {
             self.preview_horizontal = None;
         }
     }
@@ -305,86 +280,41 @@ impl ProgressiveState {
         mut render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         let scene = SceneKey::new(&ctx.uniforms);
-        let natural_summary = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
+        let summary_level = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
+        let layer = match summary_level {
+            Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
+            None => yinhe_wgpu::ProgressiveLayer::Raw,
+        };
+        let target_quality = RenderedQuality::from_layer(layer);
         let front_exact = self.front.as_ref().is_some_and(|f| {
-            f.content_sig == ctx.content_sig
-                && f.data_sig == ctx.data_sig
+            f.version.content == ctx.version.content
+                && f.version.data == ctx.version.data
                 && f.scene.eq_bits(&scene)
         });
-
-        if let Some(level) = natural_summary {
-            if front_exact
-                && matches!(
-                    self.front.as_ref().map(|f| f.quality),
-                    Some(RenderedQuality::Summary(l)) if l == level
-                )
-            {
-                return false;
-            }
-            let work = {
-                #[cfg(feature = "tracy")]
-                let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-                renderer.progressive_visible_work(
-                    yinhe_wgpu::ProgressiveLayer::Summary(level),
-                    &ctx.uniforms,
-                )
-            };
-            if self.full_render_fits(work.total_chunks) {
-                return self.draw_full_to_front(
-                    renderer,
-                    ctx,
-                    true,
-                    level,
-                    render_ctx.as_deref_mut(),
-                );
-            }
-            if self.projection_changed {
-                return false;
-            }
-            return self.start_detail(
+        if front_exact && self.front.is_some_and(|f| f.quality == target_quality) {
+            return false;
+        }
+        let work = {
+            #[cfg(feature = "tracy")]
+            let _visible_work_span = tracy_client::span!("PR::VisibleWork");
+            renderer.progressive_visible_work(layer, &ctx.uniforms)
+        };
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!("PR raw chunks", work.total_chunks as f64);
+        if self.full_render_fits(work.total_chunks) {
+            return self.draw_full_to_front(
                 renderer,
                 ctx,
-                yinhe_wgpu::ProgressiveLayer::Summary(level),
-                work,
-                budget,
+                summary_level,
                 render_ctx.as_deref_mut(),
             );
         }
-
-        if front_exact
-            && matches!(
-                self.front.as_ref().map(|f| f.quality),
-                Some(RenderedQuality::Raw)
-            )
-        {
-            return false;
-        }
-        let raw_work = {
-            #[cfg(feature = "tracy")]
-            let _visible_work_span = tracy_client::span!("PR::VisibleWork");
-            renderer.progressive_visible_work(yinhe_wgpu::ProgressiveLayer::Raw, &ctx.uniforms)
-        };
-        #[cfg(feature = "tracy")]
-        tracy_client::plot!("PR raw chunks", raw_work.total_chunks as f64);
-        if self.full_render_fits(raw_work.total_chunks) {
-            return self.draw_full_to_front(renderer, ctx, false, 0, render_ctx.as_deref_mut());
-        }
-        // 样式变化（选区/配色/幽灵等 content_sig 变化但 data_sig 不变）同样
-        // 受统一帧预算约束：超出预算时进入隐藏渐进（旧画面保留为预览），
-        // 不再绕过预算直接整帧阻塞提交。
+        // 样式变化与缩放同样受统一帧预算约束：超出预算时隐藏渐进并保留
+        // 旧画面；投影变化中暂不启动锚定任务，停稳后再重建最新视口。
         if self.projection_changed {
-            // 投影比例/布局仍在变化且整帧超预算：保留旧纹理预览，停稳后
-            // 再启动最新视口；纯平移/滚动不算投影变化，不会无限 Clamp。
             return false;
         }
-        self.start_detail(
-            renderer,
-            ctx,
-            yinhe_wgpu::ProgressiveLayer::Raw,
-            raw_work,
-            budget,
-            render_ctx,
-        )
+        self.start_detail(renderer, ctx, layer, work, budget, render_ctx)
     }
 
     /// 后台推进器：GPU 完成后，在不挤占下一 UI 帧呈现的剩余时间片内继续推进。
@@ -482,25 +412,15 @@ impl ProgressiveState {
         scene: &SceneKey,
     ) -> Option<FrameOutput> {
         let canvas = self.horizontal.as_ref()?.clone();
-        if canvas.data_sig != ctx.data_sig
-            || canvas.content_sig != ctx.content_sig
-            || !canvas.layout_compatible(&ctx.uniforms, ctx.actual)
-        {
-            let reason = if canvas.data_sig != ctx.data_sig {
-                horizontal::InvalidateReason::Data
-            } else if canvas.content_sig != ctx.content_sig {
-                horizontal::InvalidateReason::Style
-            } else {
-                horizontal::InvalidateReason::Layout
-            };
+        if let Some(reason) = canvas.invalidation(ctx) {
             self.drop_horizontal(reason);
             return None;
         }
         let display = canvas.display(&ctx.uniforms, ctx.actual)?;
         if self.frame_full_draw
             && self.front.as_ref().is_some_and(|f| {
-                f.content_sig == ctx.content_sig
-                    && f.data_sig == ctx.data_sig
+                f.version.content == ctx.version.content
+                    && f.version.data == ctx.version.data
                     && f.scene.eq_bits(scene)
             })
         {
@@ -539,8 +459,8 @@ impl ProgressiveState {
         let Some(front) = self.front else {
             return true;
         };
-        if front.data_sig != ctx.data_sig
-            || front.content_sig != ctx.content_sig
+        if front.version.data != ctx.version.data
+            || front.version.content != ctx.version.content
             || !front.scene.eq_bits(scene)
         {
             return true;
@@ -603,12 +523,10 @@ impl ProgressiveState {
         let is_horizontal = matches!(paint, PaintPlan::Horizontal(_));
         if let PaintPlan::Horizontal(display) = &paint {
             let (left, right, ratio) = display.clamp_metrics();
-            self.perf_clamp_left_px = self.perf_clamp_left_px.max(left);
-            self.perf_clamp_right_px = self.perf_clamp_right_px.max(right);
-            self.perf_clamp_ratio = self.perf_clamp_ratio.max(ratio);
-            self.diag_clamp_left_px = self.diag_clamp_left_px.max(left);
-            self.diag_clamp_right_px = self.diag_clamp_right_px.max(right);
-            self.diag_clamp_ratio = self.diag_clamp_ratio.max(ratio);
+            self.metrics.record_clamp_metrics(left, right, ratio);
+            self.diag.clamp_left_px = self.diag.clamp_left_px.max(left);
+            self.diag.clamp_right_px = self.diag.clamp_right_px.max(right);
+            self.diag.clamp_ratio = self.diag.clamp_ratio.max(ratio);
         }
         let mut mask = 0u32;
         if self.front.is_some() {
@@ -626,13 +544,12 @@ impl ProgressiveState {
         if self.in_flight.is_some() {
             mask |= 16;
         }
-        self.perf_active_canvas_mask = mask;
+        self.metrics.active_canvas_mask = mask;
         if let Some(at) = self.front_changed_at {
             let age = Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
             let age = if age.is_finite() { age as f32 } else { 0.0 };
-            self.perf_content_age_ms = age;
-            self.perf_content_age_ms_max = self.perf_content_age_ms_max.max(age);
-            self.diag_content_age_ms_max = self.diag_content_age_ms_max.max(age);
+            self.metrics.record_content_age(age);
+            self.diag.content_age_ms_max = self.diag.content_age_ms_max.max(age);
         }
         self.last_frame_had_pending = self.detail.is_some()
             || self.swap_pending.is_some()
@@ -643,7 +560,7 @@ impl ProgressiveState {
             let scene_exact = self
                 .prev_scene
                 .is_some_and(|scene| front.scene.eq_bits(&scene));
-            let content_exact = front.content_sig == self.last_content_sig;
+            let content_exact = front.version.content == self.last_content_sig;
             let horizontal_partial =
                 is_horizontal && self.horizontal.as_ref().is_some_and(|c| c.has_pending());
             let partial = self.detail.is_some()

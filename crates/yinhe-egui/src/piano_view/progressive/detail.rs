@@ -10,8 +10,7 @@ impl ProgressiveState {
         &mut self,
         renderer: &mut yinhe_wgpu::InstanceRenderer,
         ctx: &FrameCtx,
-        force_summary: bool,
-        level: usize,
+        summary_level: Option<usize>,
         render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         #[cfg(feature = "tracy")]
@@ -23,7 +22,7 @@ impl ProgressiveState {
         if let Some(rc) = render_ctx {
             rc.release_back();
         }
-        let ok = if force_summary {
+        let ok = if let Some(level) = summary_level {
             renderer.draw_summary_forced(&ctx.target, width, height, level)
         } else {
             renderer.upload_uniforms(ctx.uniforms);
@@ -44,34 +43,21 @@ impl ProgressiveState {
             return false;
         }
         self.frame_full_draw = true;
-        self.diag_full_redraws = self.diag_full_redraws.saturating_add(1);
+        self.metrics.full_redraws = self.metrics.full_redraws.saturating_add(1);
         self.note_texture_update();
-        let quality = if force_summary {
-            RenderedQuality::Summary(level)
-        } else {
-            match renderer.lod_block() {
-                Some(block) => match SUMMARY_BLOCK_TICKS.iter().position(|&b| b == block) {
-                    Some(i) => RenderedQuality::Summary(i),
-                    None => RenderedQuality::Raw,
-                },
-                None => RenderedQuality::Raw,
-            }
-        };
+        let quality = summary_level
+            .map(RenderedQuality::Summary)
+            .unwrap_or(RenderedQuality::Raw);
         let scene = SceneKey::new(&ctx.uniforms);
         self.front = Some(FrontInfo {
-            content_sig: ctx.content_sig,
-            data_sig: ctx.data_sig,
-            style_sig: ctx.style_sig,
+            version: ctx.version,
             scene,
             quality,
             uv_max: ctx.uv_max,
         });
         self.front_changed_at = Some(Instant::now());
         self.detail = None;
-        let layer = match quality {
-            RenderedQuality::Raw | RenderedQuality::Partial => yinhe_wgpu::ProgressiveLayer::Raw,
-            RenderedQuality::Summary(i) => yinhe_wgpu::ProgressiveLayer::Summary(i),
-        };
+        let layer = quality.layer().unwrap_or(yinhe_wgpu::ProgressiveLayer::Raw);
         let chunks = renderer
             .progressive_visible_work(layer, &ctx.uniforms)
             .total_chunks;
@@ -84,9 +70,7 @@ impl ProgressiveState {
             ctx.actual,
             ctx.requested_physical,
             ctx.uv_max,
-            ctx.content_sig,
-            ctx.data_sig,
-            ctx.style_sig,
+            ctx.version,
             quality,
         );
         true
@@ -109,8 +93,8 @@ impl ProgressiveState {
         };
         let scene = SceneKey::new(&ctx.uniforms);
         let horizontal_preview_ok = self.horizontal.as_ref().is_some_and(|c| {
-            c.data_sig == ctx.data_sig
-                && c.content_sig == ctx.content_sig
+            c.version.data == ctx.version.data
+                && c.version.content == ctx.version.content
                 && c.layout_compatible(&ctx.uniforms, ctx.actual)
         });
         // 旧前缓冲即使数据已过期也可作为渐进重建期间的重投影预览；
@@ -135,9 +119,7 @@ impl ProgressiveState {
             }
             self.horizontal = None;
             self.detail = Some(DetailFill {
-                content_sig: ctx.content_sig,
-                data_sig: ctx.data_sig,
-                style_sig: ctx.style_sig,
+                version: ctx.version,
                 scene,
                 uniforms: ctx.uniforms,
                 uv_max: ctx.uv_max,
@@ -158,18 +140,14 @@ impl ProgressiveState {
         }
         self.preview_horizontal = None;
         self.front = Some(FrontInfo {
-            content_sig: ctx.content_sig,
-            data_sig: ctx.data_sig,
-            style_sig: ctx.style_sig,
+            version: ctx.version,
             scene,
             quality: RenderedQuality::Partial,
             uv_max: ctx.uv_max,
         });
         self.horizontal = None;
         self.detail = Some(DetailFill {
-            content_sig: ctx.content_sig,
-            data_sig: ctx.data_sig,
-            style_sig: ctx.style_sig,
+            version: ctx.version,
             scene,
             uniforms: ctx.uniforms,
             uv_max: ctx.uv_max,
@@ -219,9 +197,7 @@ impl ProgressiveState {
         let anchor_uv_max = detail.uv_max;
         let uniforms = detail.uniforms;
         let requested = detail.requested;
-        let content_sig = detail.content_sig;
-        let data_sig = detail.data_sig;
-        let style_sig = detail.style_sig;
+        let version = detail.version;
         let segments = detail.work.next_batch(&mut detail.cursor, budget);
         let cursor_done = detail.cursor.is_finished(&detail.work);
         let switch_to_selected =
@@ -269,18 +245,13 @@ impl ProgressiveState {
         // 不参与 EWMA，避免固定完成延迟把小批次算成高每 chunk 成本。
         let update_budget = !segments.is_empty() && chunks >= self.budget_chunks();
         if finish {
-            let quality = match layer {
-                yinhe_wgpu::ProgressiveLayer::Raw => RenderedQuality::Raw,
-                yinhe_wgpu::ProgressiveLayer::Summary(level) => RenderedQuality::Summary(level),
-            };
+            let quality = RenderedQuality::from_layer(layer);
             self.detail = None;
             if !visible {
                 // 隐藏渐进完成：先等最后一批 GPU 完成，再由 UI 线程校验并
                 // 交换 front/back；本帧继续显示旧前缓冲，不提前宣告完成。
                 self.swap_pending = Some(SwapPending {
-                    content_sig,
-                    data_sig,
-                    style_sig,
+                    version,
                     scene: anchor_scene,
                     uniforms,
                     uv_max: anchor_uv_max,
@@ -292,9 +263,7 @@ impl ProgressiveState {
                 return true;
             }
             self.front = Some(FrontInfo {
-                content_sig,
-                data_sig,
-                style_sig,
+                version,
                 scene: anchor_scene,
                 quality,
                 uv_max: anchor_uv_max,
@@ -305,9 +274,7 @@ impl ProgressiveState {
                 (width, height),
                 requested,
                 anchor_uv_max,
-                content_sig,
-                data_sig,
-                style_sig,
+                version,
                 quality,
             );
             self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);

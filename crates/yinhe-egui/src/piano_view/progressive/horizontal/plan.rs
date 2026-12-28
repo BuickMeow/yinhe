@@ -85,7 +85,7 @@ impl HorizontalCanvas {
     ) -> Option<(Vec<yinhe_wgpu::ProgressiveRectBatch>, u64, u64, bool)> {
         let (mut c0, mut c1, mut r0, mut r1) = (c0, c1, r0, r1);
         if clip_to_coverage {
-            let h = i64::from(self.key.actual_h);
+            let h = i64::from(self.actual.1);
             c0 = c0.max(self.covered_floor);
             c1 = c1.min(self.covered_floor.saturating_add(self.m_px));
             r0 = r0.max(self.covered_y_floor);
@@ -98,7 +98,7 @@ impl HorizontalCanvas {
         if c1 <= c0 || r1 <= r0 {
             return Some((tasks, total_chunks, cost, any_segments));
         }
-        let h_tex = i64::from(self.key.actual_h);
+        let h_tex = i64::from(self.actual.1);
         if h_tex <= 0 || self.p_px <= 0 || self.m_px <= 0 {
             return None;
         }
@@ -194,7 +194,7 @@ pub(super) fn plan_diagonal_batch(
     let cx = canvas.covered_floor;
     let cy = canvas.covered_y_floor;
     let m = canvas.m_px;
-    let h = i64::from(canvas.key.actual_h);
+    let h = i64::from(canvas.actual.1);
     if m <= 0 || h <= 0 {
         return None;
     }

@@ -383,7 +383,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    let old_front_sig = state.front.expect("初始前缓冲").data_sig;
+    let old_front_sig = state.front.expect("初始前缓冲").version.data;
     state.force_chunk_budget(1);
     let out = custom_frame(
         &mut state,
@@ -406,7 +406,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
     let detail = state.detail.as_ref().expect("应启动隐藏渐进重建");
     assert!(!detail.visible, "旧画面可预览时必须在后缓冲隐藏重建");
     assert_eq!(
-        state.front.expect("保留旧前缓冲").data_sig,
+        state.front.expect("保留旧前缓冲").version.data,
         old_front_sig,
         "交换前的前缓冲仍是旧数据版本"
     );
@@ -430,7 +430,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
         if state
             .front
             .as_ref()
-            .is_some_and(|f| f.data_sig == 20 && f.content_sig == 20)
+            .is_some_and(|f| f.version.data == 20 && f.version.content == 20)
         {
             swapped = true;
             break;
@@ -532,9 +532,11 @@ fn horizontal_diag_records_seed_reject_and_style_invalidation() {
         viewport,
         viewport,
         (1.0, 1.0),
-        2,
-        2,
-        2,
+        ContentVersion {
+            content: 2,
+            data: 2,
+            style: 2,
+        },
         super::super::RenderedQuality::Partial,
     );
     let (ok, rejects, _) = fresh.horizontal_diag_stats();

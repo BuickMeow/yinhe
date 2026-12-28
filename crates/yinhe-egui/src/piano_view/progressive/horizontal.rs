@@ -72,63 +72,6 @@ impl InvalidateReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct HorizontalKey {
-    actual_w: u32,
-    actual_h: u32,
-    width_bits: u32,
-    height_bits: u32,
-    keyboard_bits: u32,
-    key_height_bits: u32,
-    mode: u32,
-    orientation: u32,
-    key_count: u32,
-    key_offset: u32,
-    row_count: u32,
-    layout_hash: u32,
-    lane_height_bits: u32,
-    dark_theme: u32,
-    note_outline: u32,
-    min_border_width_bits: u32,
-    ghost_dx_bits: u32,
-    ghost_dy_bits: u32,
-    velocity_fill_mode: u32,
-    unfilled_factor_bits: u32,
-    note_label_enabled: u32,
-    value_zoom_bits: u32,
-    value_scroll_bits: u32,
-}
-
-impl HorizontalKey {
-    fn from_uniforms(u: &Uniforms, actual: (u32, u32)) -> Self {
-        Self {
-            actual_w: actual.0,
-            actual_h: actual.1,
-            width_bits: u.width.to_bits(),
-            height_bits: u.height.to_bits(),
-            keyboard_bits: u.keyboard_width.to_bits(),
-            key_height_bits: u.key_height.to_bits(),
-            mode: u.mode,
-            orientation: u.orientation,
-            key_count: u.key_count,
-            key_offset: u.key_offset,
-            row_count: u.row_count,
-            layout_hash: u.layout_hash,
-            lane_height_bits: u.lane_height.to_bits(),
-            dark_theme: u.dark_theme,
-            note_outline: u.note_outline,
-            min_border_width_bits: u.min_border_width.to_bits(),
-            ghost_dx_bits: u.ghost_dx.to_bits(),
-            ghost_dy_bits: u.ghost_dy.to_bits(),
-            velocity_fill_mode: u.velocity_fill_mode,
-            unfilled_factor_bits: u.unfilled_factor.to_bits(),
-            note_label_enabled: u.note_label_enabled,
-            value_zoom_bits: u.value_zoom.to_bits(),
-            value_scroll_bits: u.value_scroll.to_bits(),
-        }
-    }
-}
-
 /// 一段待绘制的横向新增切片（物理目标矩形连续、对应规范列 `[u0, u0+width)`）。
 #[derive(Clone)]
 pub(super) struct HorizontalPending {
@@ -197,7 +140,7 @@ impl HorizontalPending {
         };
         // 绘制使用完整视口坐标系 + 整数物理像素平移，保持与整帧绘制相同的
         // NDC 量级与插值精度；矩形只通过 scissor 限制写入。
-        let mut render_uniforms = canvas.slice_render_uniforms(base, u0, physical_x)?;
+        let mut render_uniforms = canvas.slice_render_uniforms_2d(base, u0, 0, physical_x, 0)?;
         if !render_uniforms.width.is_finite()
             || render_uniforms.width <= 0.0
             || !render_uniforms.scroll_x.is_finite()
@@ -225,7 +168,7 @@ impl HorizontalPending {
         Some(Self {
             directions_sign: direction,
             width,
-            rect: (physical_x as u32, 0, width, canvas.key.actual_h),
+            rect: (physical_x as u32, 0, width, canvas.actual.1),
             render_uniforms,
             work,
             cursor: yinhe_wgpu::ProgressiveCursor::default(),
@@ -238,7 +181,8 @@ impl HorizontalPending {
 
 #[derive(Clone)]
 pub(super) struct HorizontalCanvas {
-    key: HorizontalKey,
+    layout: ViewParams,
+    actual: (u32, u32),
     pub(super) anchor_o: f64,
     pub(super) anchor_ppu: f32,
     pub(super) anchor_sx: f64,
@@ -251,9 +195,7 @@ pub(super) struct HorizontalCanvas {
     pub(super) covered_floor: i64,
     /// 垂直环覆盖区规范起点（物理行坐标 mod 纹理高）。
     pub(super) covered_y_floor: i64,
-    pub(super) content_sig: u64,
-    pub(super) data_sig: u64,
-    pub(super) style_sig: u64,
+    pub(super) version: ContentVersion,
     pub(super) quality: RenderedQuality,
     pub(super) layer: yinhe_wgpu::ProgressiveLayer,
     pending: Option<HorizontalPending>,
@@ -270,16 +212,10 @@ impl HorizontalCanvas {
         actual: (u32, u32),
         requested: (u32, u32),
         uv_max: (f32, f32),
-        content_sig: u64,
-        data_sig: u64,
-        style_sig: u64,
+        version: ContentVersion,
         quality: RenderedQuality,
     ) -> Result<Self, SeedReject> {
-        let layer = match quality {
-            RenderedQuality::Raw => yinhe_wgpu::ProgressiveLayer::Raw,
-            RenderedQuality::Summary(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
-            RenderedQuality::Partial => return Err(SeedReject::PartialQuality),
-        };
+        let layer = quality.layer().ok_or(SeedReject::PartialQuality)?;
         if actual != requested {
             return Err(SeedReject::SizeClipped);
         }
@@ -319,7 +255,8 @@ impl HorizontalCanvas {
             return Err(SeedReject::InvalidScale);
         }
         Ok(Self {
-            key: HorizontalKey::from_uniforms(uniforms, actual),
+            layout: ViewParams::from_uniforms(uniforms),
+            actual,
             anchor_o,
             anchor_ppu: uniforms.pixels_per_tick,
             anchor_sx: sx,
@@ -330,23 +267,35 @@ impl HorizontalCanvas {
             m_px,
             covered_floor: 0,
             covered_y_floor: 0,
-            content_sig,
-            data_sig,
-            style_sig,
+            version,
             quality,
             layer,
             pending: None,
         })
     }
 
-    pub(super) fn update_signatures(&mut self, content_sig: u64, data_sig: u64, style_sig: u64) {
-        self.content_sig = content_sig;
-        self.data_sig = data_sig;
-        self.style_sig = style_sig;
+    pub(super) fn set_version(&mut self, version: ContentVersion) {
+        self.version = version;
     }
 
     pub(super) fn layout_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
-        self.key == HorizontalKey::from_uniforms(uniforms, actual)
+        self.actual == actual
+            && self
+                .layout
+                .same_layout(&ViewParams::from_uniforms(uniforms))
+    }
+
+    /// 画布失效原因唯一判定：数据变化优先于样式，其次布局。
+    pub(super) fn invalidation(&self, ctx: &FrameCtx) -> Option<InvalidateReason> {
+        if self.version.data != ctx.version.data {
+            Some(InvalidateReason::Data)
+        } else if self.version.content != ctx.version.content {
+            Some(InvalidateReason::Style)
+        } else if !self.layout_compatible(&ctx.uniforms, ctx.actual) {
+            Some(InvalidateReason::Layout)
+        } else {
+            None
+        }
     }
 
     pub(super) fn pan_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
@@ -409,39 +358,6 @@ impl HorizontalCanvas {
         Some(v)
     }
 
-    /// 用于实际绘制：保持完整视口宽度/缩放，使 NDC 量与整帧绘制一致；
-    /// 平移整个世界坐标，使规范列 c 落到目标物理列 `physical_x + (c - u0)`。
-    pub(super) fn slice_render_uniforms(
-        &self,
-        base: &Uniforms,
-        u0: i64,
-        physical_x: i64,
-    ) -> Option<Uniforms> {
-        if self.anchor_sx <= 0.0 {
-            return None;
-        }
-        let sx = self.anchor_sx;
-        let ppu = f64::from(base.pixels_per_tick);
-        let rate = ppu * sx;
-        if !rate.is_finite() || rate <= 0.0 {
-            return None;
-        }
-        let origin = f64::from(base.tick_origin);
-        let k_eff = physical_x as f64 - u0 as f64;
-        let scroll_logical = (self.anchor_o - origin * rate - k_eff) / sx;
-        let mut v = *base;
-        v.keyboard_width = 0.0;
-        v.scroll_x = scroll_logical as f32;
-        if !v.width.is_finite()
-            || v.width <= 0.0
-            || !v.scroll_x.is_finite()
-            || !v.scroll_y.is_finite()
-        {
-            return None;
-        }
-        Some(v)
-    }
-
     /// 当前目标是否仍有等待补画的平移（横向或纵向覆盖区未追平/超出覆盖区）。
     pub(super) fn pending_for(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
         if !self.pan_compatible(uniforms, actual) {
@@ -463,7 +379,7 @@ impl HorizontalCanvas {
         if !(shift < covered_end && shift + self.m_px as f64 > covered_start) {
             return true;
         }
-        let h = i64::from(self.key.actual_h) as f64;
+        let h = i64::from(self.actual.1) as f64;
         let covered_y_start = self.covered_y_floor as f64;
         let covered_y_end = covered_y_start + h;
         !(shift_y < covered_y_end && shift_y + h > covered_y_start)
@@ -569,29 +485,18 @@ impl ProgressiveState {
         actual: (u32, u32),
         requested: (u32, u32),
         uv_max: (f32, f32),
-        content_sig: u64,
-        data_sig: u64,
-        style_sig: u64,
+        version: ContentVersion,
         quality: RenderedQuality,
     ) {
-        match HorizontalCanvas::seed(
-            uniforms,
-            actual,
-            requested,
-            uv_max,
-            content_sig,
-            data_sig,
-            style_sig,
-            quality,
-        ) {
+        match HorizontalCanvas::seed(uniforms, actual, requested, uv_max, version, quality) {
             Ok(canvas) => {
                 self.horizontal = Some(canvas);
-                self.perf_horizontal_seed_ok = self.perf_horizontal_seed_ok.saturating_add(1);
+                self.metrics.horizontal_seed_ok = self.metrics.horizontal_seed_ok.saturating_add(1);
             }
             Err(reason) => {
                 self.horizontal = None;
-                self.perf_horizontal_seed_rejects[reason as usize] =
-                    self.perf_horizontal_seed_rejects[reason as usize].saturating_add(1);
+                self.metrics.horizontal_seed_rejects[reason as usize] =
+                    self.metrics.horizontal_seed_rejects[reason as usize].saturating_add(1);
                 #[cfg(feature = "tracy")]
                 tracy_client::plot!("PR horizontal seed reject code", reason as usize as f64);
             }
@@ -600,8 +505,8 @@ impl ProgressiveState {
 
     /// 记录横向画布失效原因并清空（诊断/Tracy 用）。
     pub(super) fn drop_horizontal(&mut self, reason: InvalidateReason) {
-        self.perf_horizontal_invalidations[reason as usize] =
-            self.perf_horizontal_invalidations[reason as usize].saturating_add(1);
+        self.metrics.horizontal_invalidations[reason as usize] =
+            self.metrics.horizontal_invalidations[reason as usize].saturating_add(1);
         #[cfg(feature = "tracy")]
         tracy_client::plot!("PR horizontal invalidated code", reason as usize as f64);
         self.horizontal = None;
@@ -656,9 +561,7 @@ impl ProgressiveState {
             .map(|c| c.quality);
         if let Some(quality) = pan_quality {
             self.front = Some(FrontInfo {
-                content_sig: ctx.content_sig,
-                data_sig: ctx.data_sig,
-                style_sig: ctx.style_sig,
+                version: ctx.version,
                 scene: SceneKey::new(&ctx.uniforms),
                 quality,
                 uv_max: (1.0, 1.0),
@@ -667,8 +570,8 @@ impl ProgressiveState {
         self.output(PaintPlan::Horizontal(display), repaint)
     }
 
-    /// 执行一帧内的一个或多个局部矩形渐进批次（单次提交）。
-    pub(super) fn execute_horizontal_rect_tasks(
+    /// 局部矩形批次唯一提交入口：局部编辑刷新、环形画布平移/二维补齐共用。
+    pub(super) fn submit_rect_batches(
         &mut self,
         renderer: &mut yinhe_wgpu::InstanceRenderer,
         ctx: &FrameCtx,
@@ -707,17 +610,7 @@ impl ProgressiveState {
         mut render_ctx: Option<&mut RenderContext>,
     ) -> Option<bool> {
         let canvas = self.horizontal.as_ref()?.clone();
-        if canvas.data_sig != ctx.data_sig
-            || canvas.content_sig != ctx.content_sig
-            || !canvas.layout_compatible(&ctx.uniforms, ctx.actual)
-        {
-            let reason = if canvas.data_sig != ctx.data_sig {
-                horizontal::InvalidateReason::Data
-            } else if canvas.content_sig != ctx.content_sig {
-                horizontal::InvalidateReason::Style
-            } else {
-                horizontal::InvalidateReason::Layout
-            };
+        if let Some(reason) = canvas.invalidation(ctx) {
             self.drop_horizontal(reason);
             return None;
         }
@@ -757,7 +650,7 @@ impl ProgressiveState {
                 return None;
             }
             self.horizontal = None;
-            let ok = self.draw_full_to_front(renderer, ctx, false, 0, render_ctx.as_deref_mut());
+            let ok = self.draw_full_to_front(renderer, ctx, None, render_ctx.as_deref_mut());
             return Some(ok);
         }
         let shift = match canvas.shift(&ctx.uniforms, ctx.actual) {
@@ -801,13 +694,7 @@ impl ProgressiveState {
             if tasks.is_empty() {
                 return Some(false);
             }
-            let ok = self.execute_horizontal_rect_tasks(
-                renderer,
-                ctx,
-                &tasks,
-                total_chunks,
-                any_segments,
-            );
+            let ok = self.submit_rect_batches(renderer, ctx, &tasks, total_chunks, any_segments);
             if !ok {
                 self.horizontal = None;
                 self.front = None;
@@ -850,7 +737,7 @@ impl ProgressiveState {
             };
             if self.full_render_fits(raw_work.total_chunks) {
                 self.horizontal = None;
-                let ok = self.draw_full_to_front(renderer, ctx, false, 0, render_ctx);
+                let ok = self.draw_full_to_front(renderer, ctx, None, render_ctx);
                 return Some(ok);
             }
         }
@@ -862,8 +749,7 @@ impl ProgressiveState {
         if tasks.is_empty() {
             return Some(false);
         }
-        let ok =
-            self.execute_horizontal_rect_tasks(renderer, ctx, &tasks, total_chunks, any_segments);
+        let ok = self.submit_rect_batches(renderer, ctx, &tasks, total_chunks, any_segments);
         if !ok {
             self.horizontal = None;
             self.front = None;

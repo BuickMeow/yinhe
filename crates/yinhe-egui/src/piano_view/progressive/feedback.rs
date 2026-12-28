@@ -42,11 +42,11 @@ impl ProgressiveState {
             return;
         };
         let observed_ms = f.started.elapsed().as_secs_f64() * 1000.0;
-        self.diag_last_observed_ms = observed_ms;
+        self.diag.last_observed_ms = observed_ms;
         if !f.done.load(Ordering::Acquire) {
             f.waited_frames = f.waited_frames.saturating_add(1);
-            self.diag_last_waited = f.waited_frames;
-            self.perf_in_flight_waits = self.perf_in_flight_waits.saturating_add(1);
+            self.diag.last_waited = f.waited_frames;
+            self.metrics.in_flight_waits = self.metrics.in_flight_waits.saturating_add(1);
             return;
         }
         let waited = f.waited_frames;
@@ -62,7 +62,7 @@ impl ProgressiveState {
             }
             self.last_gpu_done_at = Some(at);
         }
-        self.diag_last_waited = waited;
+        self.diag.last_waited = waited;
         #[cfg(feature = "tracy")]
         tracy_client::plot!("PR submit done ms", observed_ms);
         self.in_flight = None;
@@ -72,15 +72,15 @@ impl ProgressiveState {
     pub(super) fn poll_gpu_feedback(&mut self, renderer: &mut yinhe_wgpu::InstanceRenderer) {
         match renderer.poll_gpu_timing() {
             GpuTimingPoll::Ready(timing) => {
-                self.perf_gpu_ready = self.perf_gpu_ready.saturating_add(1);
-                self.perf_gpu_total_ms_sum += timing.total_ms;
-                self.perf_gpu_compute_ms_sum += timing.compute_ms;
-                self.perf_gpu_render_ms_sum += timing.render_ms;
-                self.diag_last_gpu_ms = Some(timing.total_ms);
+                self.metrics.gpu_ready = self.metrics.gpu_ready.saturating_add(1);
+                self.metrics.gpu_total_ms_sum += timing.total_ms;
+                self.metrics.gpu_compute_ms_sum += timing.compute_ms;
+                self.metrics.gpu_render_ms_sum += timing.render_ms;
+                self.diag.last_gpu_ms = Some(timing.total_ms);
                 if let Some(p) = self.pending_timing.pop_front() {
                     let _chunks = p.chunks.max(timing.chunks);
                     if p.full_frame {
-                        self.record_full_gpu_ms(timing.total_ms);
+                        self.metrics.record_full_gpu_ms(timing.total_ms);
                     }
                     #[cfg(feature = "tracy")]
                     {
@@ -93,7 +93,7 @@ impl ProgressiveState {
                 }
             }
             GpuTimingPoll::Invalid => {
-                self.perf_gpu_invalid = self.perf_gpu_invalid.saturating_add(1);
+                self.metrics.gpu_invalid = self.metrics.gpu_invalid.saturating_add(1);
                 self.pending_timing.pop_front();
             }
             GpuTimingPoll::Pending | GpuTimingPoll::Idle => {}
@@ -126,18 +126,17 @@ impl ProgressiveState {
         if let Some(last) = self.last_submit_at {
             let interval_ms = now.saturating_duration_since(last).as_secs_f64() * 1000.0;
             if interval_ms.is_finite() {
-                self.perf_gpu_submit_interval_ms = interval_ms as f32;
-                self.diag_gpu_submit_interval_ms = interval_ms as f32;
-                self.perf_gpu_submit_interval_sum += interval_ms;
-                self.perf_gpu_submit_interval_count =
-                    self.perf_gpu_submit_interval_count.saturating_add(1);
+                self.metrics.gpu_submit_interval_ms = interval_ms as f32;
+                self.metrics.gpu_submit_interval_sum += interval_ms;
+                self.metrics.gpu_submit_interval_count =
+                    self.metrics.gpu_submit_interval_count.saturating_add(1);
             }
         }
         self.last_submit_at = Some(now);
         if let Some(done) = self.last_gpu_done_at.take() {
             let idle_ms = Instant::now().saturating_duration_since(done).as_secs_f64() * 1000.0;
-            self.diag_gpu_idle_ms_sum += idle_ms;
-            self.diag_gpu_idle_count = self.diag_gpu_idle_count.saturating_add(1);
+            self.metrics.gpu_idle_ms_sum += idle_ms;
+            self.metrics.gpu_idle_count = self.metrics.gpu_idle_count.saturating_add(1);
         }
         let done = Arc::new(AtomicBool::new(false));
         let done2 = Arc::clone(&done);
@@ -149,7 +148,7 @@ impl ProgressiveState {
             }
             done2.store(true, Ordering::Release);
         });
-        self.diag_last_submitted = chunks;
+        self.diag.last_submitted = chunks;
         if gpu_timed {
             self.pending_timing
                 .push_back(PendingTiming { chunks, full_frame });

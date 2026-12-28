@@ -9,6 +9,12 @@
 use super::*;
 
 impl ProgressiveState {
+    fn skip_partial_refresh(&mut self) -> bool {
+        self.metrics.partial_refresh_skipped =
+            self.metrics.partial_refresh_skipped.saturating_add(1);
+        false
+    }
+
     /// 尝试用局部矩形重绘吸收本轮普通音符增量编辑或选区/配色样式变化；
     /// 返回 true 表示新内容已正确落在当前纹理上（含「变化完全在覆盖区外」的
     /// 无需提交情况），调用方不应再整帧失效。返回 false 时不做任何状态修改，
@@ -22,40 +28,34 @@ impl ProgressiveState {
         #[cfg(feature = "tracy")]
         let _partial_span = tracy_client::span!("PR::PartialRefresh");
         if self.in_flight.is_some() || self.detail.is_some() || self.swap_pending.is_some() {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         }
         let Some(front) = self.front else {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         };
-        let data_changed = front.data_sig != ctx.data_sig;
-        let style_changed = front.style_sig != ctx.style_sig;
+        let data_changed = front.version.data != ctx.version.data;
+        let style_changed = front.version.style != ctx.version.style;
         if !data_changed && !style_changed {
-            if front.content_sig == ctx.content_sig {
+            if front.version.content == ctx.version.content {
                 return true;
             }
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         }
         // 同帧同时有几何与样式变化时局部矩形无法同时保证新旧样式/索引，
         // 回退整帧调度；普通编辑与样式变化分帧时均可局部处理。
         if data_changed && style_changed {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         }
         // 数据编辑必须明确受影响范围；样式变化允许空范围（只推进版本指纹，
         // 例如选区变化不涉及任何可见/已上传 key 行）。
         if data_changed && dirty.is_empty() {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         }
         if !matches!(front.quality, RenderedQuality::Raw)
             || front.uv_max.0 < 1.0 - 1e-4
             || front.uv_max.1 < 1.0 - 1e-4
         {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         }
 
         let scene = SceneKey::new(&ctx.uniforms);
@@ -63,20 +63,14 @@ impl ProgressiveState {
             let clean = !canvas.has_pending()
                 && canvas.pan_compatible(&ctx.uniforms, ctx.actual)
                 && !self.horizontal_pending(canvas, &ctx.uniforms, ctx.actual)
-                && canvas.style_sig == front.style_sig
-                && canvas.data_sig == front.data_sig
-                && canvas.content_sig == front.content_sig;
+                && canvas.version == front.version;
             if !clean {
-                self.perf_partial_refresh_skipped =
-                    self.perf_partial_refresh_skipped.saturating_add(1);
-                return false;
+                return self.skip_partial_refresh();
             }
             true
         } else {
             if !front.scene.eq_bits(&scene) {
-                self.perf_partial_refresh_skipped =
-                    self.perf_partial_refresh_skipped.saturating_add(1);
-                return false;
+                return self.skip_partial_refresh();
             }
             false
         };
@@ -84,38 +78,27 @@ impl ProgressiveState {
         let Some((batches, total_chunks)) =
             self.plan_partial_batches(renderer, ctx, dirty, use_horizontal)
         else {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         };
         // 清空矩形本身很便宜；每个矩形至少按 1 个 chunk 计，避免预算为 1 时
         // 单音符局部刷新永远退化为整帧。
         let cost = total_chunks.max(batches.len() as u64);
         if cost > self.budget_chunks() {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
+            return self.skip_partial_refresh();
         }
         if !batches.is_empty() {
-            let ok = renderer.render_progressive_rect_batches(
-                &ctx.target,
-                ctx.actual,
-                &ctx.uniforms,
-                &batches,
-            );
-            if !ok {
-                self.perf_partial_refresh_skipped =
-                    self.perf_partial_refresh_skipped.saturating_add(1);
-                return false;
+            if !self.submit_rect_batches(renderer, ctx, &batches, total_chunks, true) {
+                return self.skip_partial_refresh();
             }
-            self.note_texture_update();
             self.front_changed_at = Some(Instant::now());
-            let gpu_timed = renderer.last_submit_gpu_timed();
-            self.watch_submit(ctx, total_chunks, false, gpu_timed, false);
-            self.perf_partial_refreshes = self.perf_partial_refreshes.saturating_add(1);
-            self.perf_partial_refresh_rects = self
-                .perf_partial_refresh_rects
+            self.metrics.partial_refreshes = self.metrics.partial_refreshes.saturating_add(1);
+            self.metrics.partial_refresh_rects = self
+                .metrics
+                .partial_refresh_rects
                 .saturating_add(batches.len() as u64);
-            self.perf_partial_refresh_chunks = self
-                .perf_partial_refresh_chunks
+            self.metrics.partial_refresh_chunks = self
+                .metrics
+                .partial_refresh_chunks
                 .saturating_add(total_chunks);
             #[cfg(feature = "tracy")]
             {
@@ -124,19 +107,17 @@ impl ProgressiveState {
             }
         } else {
             // 变化完全在当前纹理覆盖范围之外：旧像素仍然有效，只更新版本。
-            self.perf_partial_refreshes = self.perf_partial_refreshes.saturating_add(1);
+            self.metrics.partial_refreshes = self.metrics.partial_refreshes.saturating_add(1);
         }
 
         if let Some(front) = self.front.as_mut() {
-            front.content_sig = ctx.content_sig;
-            front.data_sig = ctx.data_sig;
-            front.style_sig = ctx.style_sig;
+            front.version = ctx.version;
             front.scene = scene;
             front.uv_max = (1.0, 1.0);
         }
         if use_horizontal {
             if let Some(canvas) = self.horizontal.as_mut() {
-                canvas.update_signatures(ctx.content_sig, ctx.data_sig, ctx.style_sig);
+                canvas.set_version(ctx.version);
             }
         } else {
             self.seed_horizontal(
@@ -144,9 +125,7 @@ impl ProgressiveState {
                 ctx.actual,
                 ctx.requested_physical,
                 ctx.uv_max,
-                ctx.content_sig,
-                ctx.data_sig,
-                ctx.style_sig,
+                ctx.version,
                 RenderedQuality::Raw,
             );
         }

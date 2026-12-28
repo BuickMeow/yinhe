@@ -465,6 +465,22 @@ impl ViewParams {
         }
     }
 
+    /// 同一布局映射（不含滚动/缩放等投影参数）：宽高、键盘宽、行布局字段
+    /// 完全按位一致，供环形画布判定布局兼容，避免再维护一份字段镜像。
+    pub(crate) fn same_layout(&self, o: &Self) -> bool {
+        self.width.to_bits() == o.width.to_bits()
+            && self.height.to_bits() == o.height.to_bits()
+            && self.keyboard_width.to_bits() == o.keyboard_width.to_bits()
+            && self.key_height.to_bits() == o.key_height.to_bits()
+            && self.lane_height.to_bits() == o.lane_height.to_bits()
+            && self.orientation == o.orientation
+            && self.mode == o.mode
+            && self.key_count == o.key_count
+            && self.key_offset == o.key_offset
+            && self.row_count == o.row_count
+            && self.layout_hash == o.layout_hash
+    }
+
     pub(crate) fn bits_eq(&self, o: &Self) -> bool {
         self.width.to_bits() == o.width.to_bits()
             && self.height.to_bits() == o.height.to_bits()

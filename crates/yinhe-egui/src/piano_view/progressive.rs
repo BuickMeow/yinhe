@@ -1,13 +1,11 @@
-//! PR GPU Cull 单纹理渐进式渲染调度。
+//! PR GPU Cull 渐进式渲染调度。
 //!
-//! 目标：把「实时交互」放在「完整渲染」之前，同时不额外分配离屏缓冲：
-//! - 只用一张离屏纹理原地绘制；视口变化先通过纹理重投影 + 边缘钳制继续显示。
-//! - 低负载整帧一次绘制；平移只补新增列；缩放忙时只拉伸旧画面，空闲时整帧
-//!   原子重绘（单纹理内不做旧/新比例混合，避免扫描带与旧像素污染）。
-//! - 工作量预算只由 GPU Timestamp Query 实测的每 chunk 耗时决定；UI 呈现
-//!   节奏与渲染推进解耦：GPU 完成后后台推进器可在不挤占下一帧呈现的时间窗内
-//!   继续提交下一批。
-//! - 同一时刻最多一个渐进提交在途，队列不无限积压。
+//! - 前缓冲用一张离屏纹理；平移通过纹理重投影/环形覆盖区复用旧画面，缩放或
+//!   数据变化超预算时按需使用后缓冲隐藏重建，完成后原子交换。
+//! - 工作量预算由提交完成耗时实测校准；同一时刻最多一个提交在途。
+//! - 普通音符编辑与样式变化优先局部矩形刷新；横向平移补新增列（无新像素可复用
+//!   切到二维环补齐），其余走整帧/原地渐进。
+//! - UI 帧与后台推进器共用本状态机；性能指标统一记录在 [`metrics::PrMetrics`]。
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,10 +22,14 @@ mod detail;
 mod diag;
 mod feedback;
 mod horizontal;
+mod metrics;
 mod partial;
 mod placement;
 mod pump;
 mod state;
+
+pub(crate) use metrics::ProgressivePerfSnapshot;
+use metrics::{DiagState, PrMetrics};
 
 #[cfg(test)]
 mod tests;
@@ -69,12 +71,45 @@ enum RenderedQuality {
     Summary(usize),
 }
 
+impl RenderedQuality {
+    /// 完整可复用质量对应的 GPU 层；Partial 不能作为缓存种子。
+    fn layer(self) -> Option<yinhe_wgpu::ProgressiveLayer> {
+        match self {
+            RenderedQuality::Raw => Some(yinhe_wgpu::ProgressiveLayer::Raw),
+            RenderedQuality::Partial => None,
+            RenderedQuality::Summary(level) => Some(yinhe_wgpu::ProgressiveLayer::Summary(level)),
+        }
+    }
+
+    fn from_layer(layer: yinhe_wgpu::ProgressiveLayer) -> Self {
+        match layer {
+            yinhe_wgpu::ProgressiveLayer::Raw => RenderedQuality::Raw,
+            yinhe_wgpu::ProgressiveLayer::Summary(level) => RenderedQuality::Summary(level),
+        }
+    }
+}
+
+/// 内容/数据/样式三层内容指纹的单一组合；同时承担局部同帧比较。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ContentVersion {
+    pub content: u64,
+    pub data: u64,
+    pub style: u64,
+}
+
+impl ContentVersion {
+    pub(super) fn from_request(req: &FrameRequest<'_>) -> Self {
+        Self {
+            content: req.content_sig,
+            data: req.data_sig,
+            style: req.style_sig,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FrontInfo {
-    content_sig: u64,
-    data_sig: u64,
-    /// 不含音符几何/显隐数据的纯样式指纹；用于局部重绘时确认只有几何变化。
-    style_sig: u64,
+    version: ContentVersion,
     scene: SceneKey,
     quality: RenderedQuality,
     uv_max: (f32, f32),
@@ -105,9 +140,7 @@ impl Default for StyleSyncSnapshot {
 }
 
 struct DetailFill {
-    content_sig: u64,
-    data_sig: u64,
-    style_sig: u64,
+    version: ContentVersion,
     /// 本任务锚定的视口（开始时的 scene/uniforms）；视口移动不清空任务，
     /// 继续按锚定视口分批绘制，完成后通过纹理重投影显示在最新视口。
     scene: SceneKey,
@@ -129,9 +162,7 @@ struct DetailFill {
 
 /// 隐藏渐进已提交最后一批，等待 GPU 完成后在 UI 线程再次校验并交换。
 struct SwapPending {
-    content_sig: u64,
-    data_sig: u64,
-    style_sig: u64,
+    version: ContentVersion,
     scene: SceneKey,
     uniforms: Uniforms,
     uv_max: (f32, f32),
@@ -191,9 +222,7 @@ pub(super) struct FrameCtx {
     pub generation: u64,
     pub uv_max: (f32, f32),
     pub uniforms: Uniforms,
-    pub content_sig: u64,
-    pub data_sig: u64,
-    pub style_sig: u64,
+    pub version: ContentVersion,
     pub doc_id: u64,
     pub requested_physical: (u32, u32),
     pub lod_enabled: bool,
@@ -223,9 +252,7 @@ impl FrameCtx {
             generation: req.render_ctx.target_generation(),
             uv_max,
             uniforms: *req.uniforms,
-            content_sig: req.content_sig,
-            data_sig: req.data_sig,
-            style_sig: req.style_sig,
+            version: ContentVersion::from_request(req),
             doc_id: req.doc_id,
             requested_physical: req.requested_physical,
             lod_enabled: req.lod_enabled,
@@ -240,49 +267,8 @@ pub(crate) struct FrameOutput {
     pub repaint: bool,
 }
 
-/// 生产调度器累计性能快照（基准/诊断读取；不依赖 UI 帧间隔估算 GPU 耗时）。
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ProgressivePerfSnapshot {
-    pub gpu_ready: u64,
-    pub gpu_invalid: u64,
-    pub gpu_total_ms_sum: f64,
-    pub gpu_compute_ms_sum: f64,
-    pub gpu_render_ms_sum: f64,
-    pub full_redraws: u32,
-    pub texture_updates: u64,
-    pub gpu_idle_ms_sum: f64,
-    pub gpu_idle_count: u32,
-    pub in_flight_waits: u32,
-    pub progressive_starts: u64,
-    pub clear_only_frames: u64,
-    pub partial_frames: u64,
-    pub preview_age_ms_sum: f64,
-    pub preview_age_ms_max: f64,
-    pub preview_age_count: u64,
-    pub full_gpu_ms_sum: f64,
-    pub full_gpu_ms_count: u64,
-    pub full_gpu_ms_p50: f32,
-    pub full_gpu_ms_p95: f32,
-    pub full_gpu_ms_p99: f32,
-    pub full_gpu_ms_max: f32,
-    /// 已废弃的整帧预测统计（保留字段以兼容基准输出）。
-    pub estimated_gpu_ms_sum: f64,
-    pub estimated_gpu_count: u64,
-    pub idle_with_pending_ms: f64,
-    pub deferred_by_budget: u64,
-    pub deferred_by_center: u64,
-    pub clamp_left_px: f32,
-    pub clamp_right_px: f32,
-    pub clamp_ratio: f32,
-    pub content_age_ms: f32,
-    pub content_age_ms_max: f32,
-    pub active_canvas_mask: u32,
-    pub gpu_submit_interval_ms: f32,
-    pub gpu_submit_interval_avg_ms: f32,
-}
-
 /// 渐进式 GPU Cull 调度器（随 PR 渲染宿主常驻）。
+#[derive(Default)]
 pub(crate) struct ProgressiveState {
     front: Option<FrontInfo>,
     detail: Option<DetailFill>,
@@ -323,163 +309,8 @@ pub(crate) struct ProgressiveState {
     style_sync: StyleSyncSnapshot,
     /// 原地渐进在锚定视口补完而当前视口已移动：下一 UI 帧先按重投影显示锚定画面。
     placed_after_detail: bool,
-    diag_full_redraws: u32,
-    diag_gpu_idle_ms_sum: f64,
-    diag_gpu_idle_count: u32,
-    perf_gpu_ready: u64,
-    perf_gpu_invalid: u64,
-    perf_gpu_total_ms_sum: f64,
-    perf_gpu_compute_ms_sum: f64,
-    perf_gpu_render_ms_sum: f64,
-    perf_texture_updates: u64,
-    perf_in_flight_waits: u32,
-    perf_progressive_starts: u64,
-    perf_clear_only_frames: u64,
-    perf_partial_frames: u64,
-    perf_preview_age_ms_sum: f64,
-    perf_preview_age_ms_max: f64,
-    perf_preview_age_count: u64,
-    perf_full_gpu_ms_sum: f64,
-    perf_full_gpu_samples: [f32; 64],
-    perf_full_gpu_len: usize,
-    perf_full_gpu_next: usize,
-    perf_full_gpu_count: u64,
-    perf_idle_with_pending_ms: f64,
-    perf_clamp_left_px: f32,
-    perf_clamp_right_px: f32,
-    perf_clamp_ratio: f32,
-    perf_content_age_ms: f32,
-    perf_content_age_ms_max: f32,
-    perf_active_canvas_mask: u32,
-    perf_gpu_submit_interval_ms: f32,
-    perf_gpu_submit_interval_sum: f64,
-    perf_gpu_submit_interval_count: u64,
-    // ── 局部矩形刷新（普通音符增量编辑）统计 ──
-    perf_partial_refreshes: u64,
-    perf_partial_refresh_rects: u64,
-    perf_partial_refresh_chunks: u64,
-    perf_partial_refresh_skipped: u64,
-    // ── 横向画布建立/失效结构化计数 ──
-    perf_horizontal_seed_ok: u64,
-    perf_horizontal_seed_rejects: [u64; horizontal::SEED_REJECT_COUNT],
-    perf_horizontal_invalidations: [u64; horizontal::INVALIDATE_REASON_COUNT],
-    // ── YIN_PERF=1 运行时调度诊断窗口 ──
-    diag_progressive_starts: u64,
-    diag_clear_only_frames: u64,
-    diag_partial_frames: u64,
-    diag_preview_age_ms_sum: f64,
-    diag_preview_age_ms_max: f64,
-    diag_preview_age_count: u64,
-    diag_full_gpu_ms_sum: f64,
-    diag_full_gpu_ms_max: f64,
-    diag_full_gpu_ms_count: u64,
-    diag_frames: u32,
-    diag_budget_sum: f64,
-    diag_budget_min: f64,
-    diag_last_gap_ms: f64,
-    diag_last_submitted: u64,
-    diag_last_observed_ms: f64,
-    diag_last_gpu_ms: Option<f64>,
-    diag_last_waited: u32,
-    diag_idle_with_pending_ms: f64,
-    diag_clamp_left_px: f32,
-    diag_clamp_right_px: f32,
-    diag_clamp_ratio: f32,
-    diag_content_age_ms_max: f32,
-    diag_gpu_submit_interval_ms: f32,
-}
-
-impl Default for ProgressiveState {
-    fn default() -> Self {
-        Self {
-            front: None,
-            detail: None,
-            horizontal: None,
-            preview_horizontal: None,
-            swap_pending: None,
-            in_flight: None,
-            ctx: None,
-            last_frame_at: None,
-            pending_timing: VecDeque::new(),
-            gpu_ms_per_chunk: 0.0,
-            forced_budget_chunks: None,
-            target_generation: 0,
-            doc_id: None,
-            prev_scene: None,
-            projection_changed: false,
-            last_frame_start: None,
-            last_gpu_done_at: None,
-            last_submit_at: None,
-            last_content_sig: 0,
-            front_changed_at: None,
-            last_frame_had_pending: false,
-            frame_full_draw: false,
-            legacy_fallback: false,
-            style_sync: StyleSyncSnapshot::default(),
-            placed_after_detail: false,
-            diag_full_redraws: 0,
-            diag_gpu_idle_ms_sum: 0.0,
-            diag_gpu_idle_count: 0,
-            perf_gpu_ready: 0,
-            perf_gpu_invalid: 0,
-            perf_gpu_total_ms_sum: 0.0,
-            perf_gpu_compute_ms_sum: 0.0,
-            perf_gpu_render_ms_sum: 0.0,
-            perf_texture_updates: 0,
-            perf_in_flight_waits: 0,
-            perf_progressive_starts: 0,
-            perf_clear_only_frames: 0,
-            perf_partial_frames: 0,
-            perf_preview_age_ms_sum: 0.0,
-            perf_preview_age_ms_max: 0.0,
-            perf_preview_age_count: 0,
-            perf_full_gpu_ms_sum: 0.0,
-            perf_full_gpu_samples: [0.0; 64],
-            perf_full_gpu_len: 0,
-            perf_full_gpu_next: 0,
-            perf_full_gpu_count: 0,
-            perf_idle_with_pending_ms: 0.0,
-            perf_clamp_left_px: 0.0,
-            perf_clamp_right_px: 0.0,
-            perf_clamp_ratio: 0.0,
-            perf_content_age_ms: 0.0,
-            perf_content_age_ms_max: 0.0,
-            perf_active_canvas_mask: 0,
-            perf_gpu_submit_interval_ms: 0.0,
-            perf_gpu_submit_interval_sum: 0.0,
-            perf_gpu_submit_interval_count: 0,
-            perf_partial_refreshes: 0,
-            perf_partial_refresh_rects: 0,
-            perf_partial_refresh_chunks: 0,
-            perf_partial_refresh_skipped: 0,
-            perf_horizontal_seed_ok: 0,
-            perf_horizontal_seed_rejects: [0; horizontal::SEED_REJECT_COUNT],
-            perf_horizontal_invalidations: [0; horizontal::INVALIDATE_REASON_COUNT],
-            diag_progressive_starts: 0,
-            diag_clear_only_frames: 0,
-            diag_partial_frames: 0,
-            diag_preview_age_ms_sum: 0.0,
-            diag_preview_age_ms_max: 0.0,
-            diag_preview_age_count: 0,
-            diag_full_gpu_ms_sum: 0.0,
-            diag_full_gpu_ms_max: 0.0,
-            diag_full_gpu_ms_count: 0,
-            diag_frames: 0,
-            diag_budget_sum: 0.0,
-            diag_budget_min: f64::INFINITY,
-            diag_last_gap_ms: 0.0,
-            diag_last_submitted: 0,
-            diag_last_observed_ms: 0.0,
-            diag_last_gpu_ms: None,
-            diag_last_waited: 0,
-            diag_idle_with_pending_ms: 0.0,
-            diag_clamp_left_px: 0.0,
-            diag_clamp_right_px: 0.0,
-            diag_clamp_ratio: 0.0,
-            diag_content_age_ms_max: 0.0,
-            diag_gpu_submit_interval_ms: 0.0,
-        }
-    }
+    metrics: PrMetrics,
+    diag: DiagState,
 }
 
 /// 视口在时间轴的可见 tick 区间（与着色器映射一致）。
@@ -522,59 +353,7 @@ fn tick_spans_overlap(a: &Uniforms, b: &Uniforms) -> bool {
 impl ProgressiveState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn perf_snapshot(&self) -> ProgressivePerfSnapshot {
-        let len = self.perf_full_gpu_len.min(self.perf_full_gpu_samples.len());
-        let mut samples: Vec<f32> = self.perf_full_gpu_samples[..len].to_vec();
-        samples.sort_by(|a, b| a.total_cmp(b));
-        let q = |q: f64| -> f32 {
-            if samples.is_empty() {
-                0.0
-            } else {
-                let idx = ((samples.len() - 1) as f64 * q).round() as usize;
-                samples[idx.min(samples.len() - 1)]
-            }
-        };
-        ProgressivePerfSnapshot {
-            gpu_ready: self.perf_gpu_ready,
-            gpu_invalid: self.perf_gpu_invalid,
-            gpu_total_ms_sum: self.perf_gpu_total_ms_sum,
-            gpu_compute_ms_sum: self.perf_gpu_compute_ms_sum,
-            gpu_render_ms_sum: self.perf_gpu_render_ms_sum,
-            full_redraws: self.diag_full_redraws,
-            texture_updates: self.perf_texture_updates,
-            gpu_idle_ms_sum: self.diag_gpu_idle_ms_sum,
-            gpu_idle_count: self.diag_gpu_idle_count,
-            in_flight_waits: self.perf_in_flight_waits,
-            progressive_starts: self.perf_progressive_starts,
-            clear_only_frames: self.perf_clear_only_frames,
-            partial_frames: self.perf_partial_frames,
-            preview_age_ms_sum: self.perf_preview_age_ms_sum,
-            preview_age_ms_max: self.perf_preview_age_ms_max,
-            preview_age_count: self.perf_preview_age_count,
-            full_gpu_ms_sum: self.perf_full_gpu_ms_sum,
-            full_gpu_ms_count: self.perf_full_gpu_count,
-            full_gpu_ms_p50: q(0.50),
-            full_gpu_ms_p95: q(0.95),
-            full_gpu_ms_p99: q(0.99),
-            full_gpu_ms_max: q(1.0),
-            estimated_gpu_ms_sum: 0.0,
-            estimated_gpu_count: 0,
-            idle_with_pending_ms: self.perf_idle_with_pending_ms,
-            deferred_by_budget: 0,
-            deferred_by_center: 0,
-            clamp_left_px: self.perf_clamp_left_px,
-            clamp_right_px: self.perf_clamp_right_px,
-            clamp_ratio: self.perf_clamp_ratio,
-            content_age_ms: self.perf_content_age_ms,
-            content_age_ms_max: self.perf_content_age_ms_max,
-            active_canvas_mask: self.perf_active_canvas_mask,
-            gpu_submit_interval_ms: self.perf_gpu_submit_interval_ms,
-            gpu_submit_interval_avg_ms: if self.perf_gpu_submit_interval_count > 0 {
-                (self.perf_gpu_submit_interval_sum / self.perf_gpu_submit_interval_count as f64)
-                    as f32
-            } else {
-                0.0
-            },
-        }
+        self.metrics.snapshot()
     }
 
     /// 当前是否已把指定内容版本准确显示在当前视口（供延迟/正确性回归使用）。
@@ -601,9 +380,12 @@ impl ProgressiveState {
             return false;
         };
         let scene = SceneKey::new(uniforms);
-        if front.content_sig != content_sig
-            || front.data_sig != data_sig
-            || front.style_sig != style_sig
+        let version = ContentVersion {
+            content: content_sig,
+            data: data_sig,
+            style: style_sig,
+        };
+        if front.version != version
             || !matches!(front.quality, RenderedQuality::Raw)
             || !front.scene.eq_bits(&scene)
         {
@@ -620,62 +402,8 @@ impl ProgressiveState {
     /// 基准在预热结束后重置测量窗口（不影响预算/调度状态）。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn reset_perf_window(&mut self) {
-        self.perf_gpu_ready = 0;
-        self.perf_gpu_invalid = 0;
-        self.perf_gpu_total_ms_sum = 0.0;
-        self.perf_gpu_compute_ms_sum = 0.0;
-        self.perf_gpu_render_ms_sum = 0.0;
-        self.perf_texture_updates = 0;
-        self.perf_in_flight_waits = 0;
-        self.perf_progressive_starts = 0;
-        self.perf_clear_only_frames = 0;
-        self.perf_partial_frames = 0;
-        self.perf_preview_age_ms_sum = 0.0;
-        self.perf_preview_age_ms_max = 0.0;
-        self.perf_preview_age_count = 0;
-        self.perf_full_gpu_ms_sum = 0.0;
-        self.perf_full_gpu_samples = [0.0; 64];
-        self.perf_full_gpu_len = 0;
-        self.perf_full_gpu_next = 0;
-        self.perf_full_gpu_count = 0;
-        self.diag_full_redraws = 0;
-        self.diag_gpu_idle_ms_sum = 0.0;
-        self.diag_gpu_idle_count = 0;
-        self.diag_progressive_starts = 0;
-        self.diag_clear_only_frames = 0;
-        self.diag_partial_frames = 0;
-        self.diag_preview_age_ms_sum = 0.0;
-        self.diag_preview_age_ms_max = 0.0;
-        self.diag_preview_age_count = 0;
-        self.diag_full_gpu_ms_sum = 0.0;
-        self.diag_full_gpu_ms_max = 0.0;
-        self.diag_full_gpu_ms_count = 0;
-        self.diag_frames = 0;
-        self.diag_budget_sum = 0.0;
-        self.diag_budget_min = f64::INFINITY;
-        self.perf_idle_with_pending_ms = 0.0;
-        self.diag_idle_with_pending_ms = 0.0;
-        self.perf_clamp_left_px = 0.0;
-        self.perf_clamp_right_px = 0.0;
-        self.perf_clamp_ratio = 0.0;
-        self.diag_clamp_left_px = 0.0;
-        self.diag_clamp_right_px = 0.0;
-        self.diag_clamp_ratio = 0.0;
-        self.perf_content_age_ms = 0.0;
-        self.perf_content_age_ms_max = 0.0;
-        self.diag_content_age_ms_max = 0.0;
-        self.perf_active_canvas_mask = 0;
-        self.perf_gpu_submit_interval_ms = 0.0;
-        self.perf_gpu_submit_interval_sum = 0.0;
-        self.perf_gpu_submit_interval_count = 0;
-        self.perf_partial_refreshes = 0;
-        self.perf_partial_refresh_rects = 0;
-        self.perf_partial_refresh_chunks = 0;
-        self.perf_partial_refresh_skipped = 0;
-        self.perf_horizontal_seed_ok = 0;
-        self.perf_horizontal_seed_rejects = [0; horizontal::SEED_REJECT_COUNT];
-        self.perf_horizontal_invalidations = [0; horizontal::INVALIDATE_REASON_COUNT];
-        self.diag_gpu_submit_interval_ms = 0.0;
+        self.metrics = PrMetrics::default();
+        self.diag.reset_window(&self.metrics);
         self.last_submit_at = None;
         self.last_frame_had_pending = false;
         self.front_changed_at = Some(Instant::now());
@@ -686,10 +414,10 @@ impl ProgressiveState {
     #[allow(dead_code)]
     pub(crate) fn partial_refresh_stats(&self) -> (u64, u64, u64, u64) {
         (
-            self.perf_partial_refreshes,
-            self.perf_partial_refresh_rects,
-            self.perf_partial_refresh_chunks,
-            self.perf_partial_refresh_skipped,
+            self.metrics.partial_refreshes,
+            self.metrics.partial_refresh_rects,
+            self.metrics.partial_refresh_chunks,
+            self.metrics.partial_refresh_skipped,
         )
     }
 
@@ -703,9 +431,9 @@ impl ProgressiveState {
         [u64; horizontal::INVALIDATE_REASON_COUNT],
     ) {
         (
-            self.perf_horizontal_seed_ok,
-            self.perf_horizontal_seed_rejects,
-            self.perf_horizontal_invalidations,
+            self.metrics.horizontal_seed_ok,
+            self.metrics.horizontal_seed_rejects,
+            self.metrics.horizontal_invalidations,
         )
     }
 
@@ -806,56 +534,26 @@ impl ProgressiveState {
     }
 
     pub(super) fn note_texture_update(&mut self) {
-        self.perf_texture_updates = self.perf_texture_updates.saturating_add(1);
+        self.metrics.texture_updates = self.metrics.texture_updates.saturating_add(1);
     }
 
     pub(super) fn note_progressive_start(&mut self) {
-        self.perf_progressive_starts = self.perf_progressive_starts.saturating_add(1);
-        self.diag_progressive_starts = self.diag_progressive_starts.saturating_add(1);
+        self.metrics.progressive_starts = self.metrics.progressive_starts.saturating_add(1);
     }
 
     pub(super) fn note_clear_only_frame(&mut self) {
-        self.perf_clear_only_frames = self.perf_clear_only_frames.saturating_add(1);
-        self.diag_clear_only_frames = self.diag_clear_only_frames.saturating_add(1);
+        self.metrics.clear_only_frames = self.metrics.clear_only_frames.saturating_add(1);
     }
 
     pub(super) fn note_partial_frame(&mut self) {
-        self.perf_partial_frames = self.perf_partial_frames.saturating_add(1);
-        self.diag_partial_frames = self.diag_partial_frames.saturating_add(1);
+        self.metrics.partial_frames = self.metrics.partial_frames.saturating_add(1);
     }
 
     pub(super) fn note_preview_age(&mut self, age_ms: f64) {
-        if !age_ms.is_finite() || age_ms < 0.0 {
-            return;
+        self.metrics.record_preview_age(age_ms);
+        if age_ms.is_finite() && age_ms >= 0.0 {
+            self.diag.preview_age_ms_max = self.diag.preview_age_ms_max.max(age_ms);
         }
-        self.perf_preview_age_ms_sum += age_ms;
-        self.perf_preview_age_ms_max = self.perf_preview_age_ms_max.max(age_ms);
-        self.perf_preview_age_count = self.perf_preview_age_count.saturating_add(1);
-        self.diag_preview_age_ms_sum += age_ms;
-        self.diag_preview_age_ms_max = self.diag_preview_age_ms_max.max(age_ms);
-        self.diag_preview_age_count = self.diag_preview_age_count.saturating_add(1);
-    }
-
-    pub(super) fn record_full_gpu_ms(&mut self, ms: f64) {
-        if !ms.is_finite() || ms < 0.0 {
-            return;
-        }
-        let slot = self
-            .perf_full_gpu_samples
-            .get_mut(self.perf_full_gpu_next)
-            .map(|v| {
-                *v = ms as f32;
-            });
-        if slot.is_some() {
-            let cap = self.perf_full_gpu_samples.len();
-            self.perf_full_gpu_next = (self.perf_full_gpu_next + 1) % cap;
-            self.perf_full_gpu_len = (self.perf_full_gpu_len + 1).min(cap);
-        }
-        self.perf_full_gpu_ms_sum += ms;
-        self.perf_full_gpu_count = self.perf_full_gpu_count.saturating_add(1);
-        self.diag_full_gpu_ms_sum += ms;
-        self.diag_full_gpu_ms_max = self.diag_full_gpu_ms_max.max(ms);
-        self.diag_full_gpu_ms_count = self.diag_full_gpu_ms_count.saturating_add(1);
     }
 }
 
