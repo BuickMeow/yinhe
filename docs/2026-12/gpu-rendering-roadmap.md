@@ -2,7 +2,26 @@
 
 本篇是[两阶段 Goal](opencode-quality-gpu-goal.md)的第二阶段。先按[工程质量路线](engineering-quality-roadmap.md)建立自动回归与解耦保障，再依照本篇推进渲染工作。
 
-2026-12-28，源码基点 `26cf43f2`。供后续开发者和 AI 在修改 PR、AR、AM、GPU 上传、编辑反馈和渲染调度前查阅。这里记录长期目标和可推翻的假设。开始工作时先核对当前提交、已有测试和实测记录，勿按历史行数重建已经删除的路径。
+2026-12-28，最新核查基点 `a9f7945f`。供后续开发者和 AI 在修改 PR、AR、AM、GPU 上传、编辑反馈和渲染调度前查阅。这里记录长期目标和可推翻的假设。开始工作时先核对当前提交、已有测试和实测记录，勿按历史行数重建已经删除的路径。
+
+<a id="ghost-viewport"></a>
+
+## 第二阶段首项　桌面 Ghost 消失
+
+**状态**　用户反馈桌面 PR 看不见 Ghost，功能验收失败。此前[离屏报告](pr-ghost-immediate-overlay-and-benchmark.md)证明静态底图重复工作已减少。先恢复可见性，再评价跟手性。下列根因来自源码推断，尚需旧版失败、修后通过和前台复测。
+
+### 优先验证坐标原点
+
+1. `yinhe-egui/src/piano_view/overlay.rs` 在底图之后按 content_rect 注册回调。`piano_view.rs` 传入像素宽高，`piano_view/immediate_overlay.rs` 忽略 PaintCallbackInfo。egui-wgpu 0.38 在回调前用 viewport_in_pixels 的 left_px、top_px、width_px、height_px 设置视口。工具栏、侧栏和停靠位置都可能让原点非零。
+2. `yinhe-wgpu/src/pipeline.rs` 的 immediate_note_pipeline 走 vs_main_note_direct 和 fs_main。`shader.wgsl` 的 note_geometry 输出 PR 局部逻辑坐标 quad_center，片元 position.xy 却是整张颜色附件的物理像素坐标。当前直接乘 scale 后减中心，少了视口偏移。以实际 renderer.rs 的逻辑宽高除以物理宽高为 scale。若顶部偏移 90 个物理像素、2× 缩放，误差为 45 个逻辑像素，足以让整根普通音符的外缘透明度为零。
+3. `piano_view/progressive/tests/immediate_ghost.rs` 与 `perf_audit_bench/ghost.rs` 均固定 viewport 和 scissor 原点为零并直接画 overlay。它们没有验证真实 egui 回调的坐标契约。
+
+### 最小回归和修改边界
+
+- 用 640×480 附件容纳 320×200 物理视口，在 (0,0)、(137,0)、(0,91)、(137,91) 分别画同一根可见短音。对照平移后裁出的像素和无 Ghost 背景，明确断言中心颜色、非空面积、外部不污染。再把 scissor 独立向内缩，检查可见部分不漂移。保留零原点测试。
+- 至少一项集成回归走生产 painter → egui-wgpu → PaintCallback → 最终颜色附件。验证回调确实执行、实例数非零，覆盖 1×、2×、分数 DPI 和非整数逻辑边界。只在模拟 pass 手动写一个正确偏移无法发现生产端漏传。无设备标未测。
+- 若复现，优先验证 `p = (position.xy - viewport_origin_px) * scale - quad_center`。原点和尺寸按真实 viewport 的物理像素舍入规则取得，不能用 scissor、clip_rect 或桌面窗口屏幕坐标代替。确保参数在绘制前可用且属于本次回调，避免共享 uniform 被后续视口覆写。普通离屏路径保持零原点，scissor 局部更新不重复扣偏移。同步核对 Rust/WGSL 布局、绑定和 uniform 去重，特别是只移动面板但尺寸不变时。若反例未复现，逐段检查手势输出、实例、回调执行、裁剪、颜色混合和后续覆盖。
+- 不复活旧底图 Ghost、不加第二套 egui 音符兜底。前台 release 验收主窗与分离 PR，单音移动和拉伸、群组、擦除、力度悬停、滚动缩放、Raw/LOD、取消与松手交接。移动前后都能看见正确预览，旧位置无残影，底图不因纯预览位移重建。记录版本、布局、DPI 与前台证据。没有前台结果时写“自动化通过，桌面待复验”，保留历史失败记录。修复后用非零视口复测延迟，并继续 Undo/Redo 对照。
 
 ## 1. 用户应该感觉到什么
 
