@@ -17,6 +17,8 @@
 | LOD 摘要横向平移不复用 | 横向画布 seed 仅接受 Raw | `HorizontalCanvas` 记录 layer/quality，支持 Summary 档位局部补列，摘要平移逐像素一致 |
 | AR/AM 自动化被无关编辑失效 | 自动化快照键含全局 `revision` | 可见自动化 lane 事件内容指纹 + (模型身份, revision) 缓存；无关音符编辑不再重建自动化曲线 |
 | 单轨显示仍准备全轨 raw | `upload_all_with_summaries` 原始层固定 `&[]` 全轨上传，`track_visible` 只影响摘要 | 初始 raw 仅包含当前可见轨；首次可见轨按 `tracks_key_presence` 只重建其有音符的 key；已上传轨道保留在 raw 中由 mask 屏蔽，来回切轨零重传；raw 不完整时增量路径安全回退脏 key |
+| AR 音符层被屏外编辑取消/重建 | AR 缓存键/`data_sig` 使用全局 `note_sig` | 改用当前预取窗口的 `window_note_signature`：NoteBucket 按 65536 音符块维护内容修订，只哈希与窗口相交的块；屏外编辑不再推翻当前 AR 层 |
+| 选区/配色变化整视口重着色 | `style_sig` 变化无局部范围，只能整帧渐进 | 选区高亮/轨道配色变化按受影响 key 整行局部重绘；选区取新旧矩形键域与排除表并集，配色用 `tracks_key_presence` 定位；仍受 chunk 预算约束，其它样式继续整帧渐进 |
 
 ## 二、改动明细
 
@@ -48,7 +50,7 @@
 | 屏外编辑零 GPU 工作、超预算旧画面预览、文档切换隔离 | 通过 | `partial_refresh` 对应断言 |
 | 上传结果摘要与 Undo 范围 | 通过 | `piano_view::gpu_upload::tests::incremental_note_edit_reports_partial_ranges_and_undo` |
 | 摘要增量分散脏区间语义 | 通过 | `yinhe-wgpu` `summary_plan_scattered_dirty_ranges_match_reference` 及既有 `cull::state::edit` 测试 |
-| 既有 PR 渐进/低负载/缩放/横向像素回归 | 通过 | `cargo test -p yinhe-egui --release piano_view`（252 passed，10 ignored） |
+| 既有 PR 渐进/低负载/缩放/横向像素回归 | 通过 | `cargo test -p yinhe-egui --release piano_view`（256 passed，10 ignored） |
 | Clippy（受影响 crate，含 tracer feature 检查） | 通过 | `cargo clippy -p yinhe-egui --tests --release`、`cargo clippy -p yinhe-wgpu --tests --release`、`cargo check -p yinhe-egui --features tracy` |
 | 核心快速性能回归 | 通过 | `cargo xtask bench quick --no-history --rounds 3`：全部 `correctness=true` / `workload_ok=true`，`undo_single` 中位 0.0156ms、`redo_single` 0.0136ms、`undo_3000` 0.0828ms、`redo_3000` 0.2943ms |
 | 44M Raw 工程 Tracy 调度基线（滚动/翻页/播放跟随/编辑/Undo/Redo） | 通过 | `target/perf/tracy/*.tracy` + `tracy-csvexport` CSV（见三点五节） |
@@ -94,11 +96,27 @@
   - `raw_undo_scroll`：settle 5 帧；`Edit::Undo` 2 次共 0.50ms，`Edit::Redo` 1 次 0.24ms；`PR::Upload` 78 次共 0.97ms；`PR::PartialRefresh` 3 次共 1.09ms（3 矩形/3072 chunks）；`PR::Frame` 78 次共 110.9ms；`full_redraws=0`，`partial_skipped=1`（回退隐藏渐进）。
 - `tracy-csvexport` 可见 span：`PR::Frame`、`PR::Upload`、`PR::PartialRefresh`、`PR::DrawRects`、`PR::DrawDetail`、`PR::PlanHorizontal`、`PR::VisibleWork`、`PR::DevicePoll`、`GPU::Submit`、`Edit::PushUndo`、`Edit::Undo`、`Edit::Redo`。
 
+### 第三轮补充（AR 窗口指纹、选区/配色局部刷新）
+
+#### AR 窗口级音符指纹
+
+- `NoteBucket` 为每个 65536 音符块维护内容修订号，所有写路径（单点/批量/范围删除/retain/iter_mut 等）只在真正改写块时推进修订；`NoteBucket::window_revision` 只哈希与窗口相交的块。
+- `YinModel::window_note_signature(tick_lo, tick_hi)` 汇总普通音符块与区域状态；AR 的 `data_sig`、音符层缓存键与结果校验改用 `arr_window_note_signature`（当前预取窗口），屏外编辑不再取消/重建 AR 当前窗口。
+- 边界：块粒度保守到 65536 音符；区域对象仍使用全局区域修订；隐藏轨道编辑暂未按轨过滤。
+- 回归：`window_revision_only_tracks_chunks_intersecting_window`、`window_note_signature_ignores_out_of_window_note_edits_and_restores_on_snapshot`、`arr_window_signature_and_layer_key_stable_for_out_of_window_edit`。
+
+#### 选区/轨道配色局部刷新
+
+- `ProgressiveState` 记录上一帧选区样式指纹、选区覆盖 key、轨道配色与非局部样式指纹；仅当非局部样式未变且仅选区/配色变化时给出受影响 key 整行范围。
+- 选区影响 key = 旧/新选区矩形键域 ∪ 旧/新排除表键；按整行重绘覆盖跨越选框边界的长音符。配色变化通过 `tracks_key_presence` 定位该轨有音符的 key。
+- 局部样式刷新复用既有 `render_progressive_rect_batches`（含横向环画布与固定前缓冲路径），只接受完整 Raw 且无在途任务，仍检查单帧 chunk 预算；超预算回退隐藏渐进。固定前缓冲会把整行脏 tick 夹到可见时间范围，避免单键工作窗口扩成全曲。
+- 其它样式变化（主题/描边/轨道置顶/幽灵/力度悬停等）仍走整帧渐进。
+- 回归：`plan_style_dirty_tracks_selection_and_track_colors`、`selection_style_partial_refresh_matches_full_render`、`selection_style_partial_refresh_fixed_front_matches_full_render`、`selection_key_mask_unions_rects_and_exclude_entries`。
+
 ## 四、尚未解决的问题（下一轮优先）
 
-1. **隐藏音符手势仍整键重建**：`hidden_changed` 走 `DirtyKeys`，`upload_dirty_keys` 重新构建整 key 原始层（LOD 关闭时不建摘要，但大热点 key 仍然昂贵）。需要让原始层保留全部实例并用 GPU 隐藏标记/局部实例补丁，避免选中 3000 音符在单 key 上触发整键上传。
-3. **选区/配色样式变化仍需整视口重绘**：已不再阻塞主线程（受预算渐变），但视觉内容确实需要全量重新着色；长期方案是把选区高亮做成独立叠加层或局部范围更新。
-4. **斜向/纵向滚动不进入横向环复用**：`HorizontalKey` 含 `scroll_y`/投影身份；斜向触控板移动会回退整帧投影/重绘。需要二维环或分层条带复用设计，不能靠忽略坐标变化换取假性能。
-5. **AR 音符层仍有全局 `note_sig`**：AR 音符构建缓存/取消仍由全局音符几何指纹驱动，屏外音符编辑可能取消在途 AR 窗口构建；需要按时间窗口拆分音符修订依赖。
-6. **真实桌面 UI 交互 Tracy 基线**：已采集 44M Broken World MIDI、关闭 LOD Raw 模式的生产 `ProgressiveState`/GPU 调度 Tracy 轨迹（滚动、翻页、播放跟随、编辑/Undo/Redo），但尚未在真实桌面窗口用手势/快捷键执行同一矩阵；需要前台交互会话由用户或自动化 UI 采集。
-7. **亿级工程端到端手感**：当前实测为 44,444,444 音符真实 MIDI；1 亿音符完整工程与桌面输入延迟未测。
+1. **斜向/纵向滚动仍不进入横向环复用**：`HorizontalCanvas` 的物理行直接对应固定 `scroll_y` 下的可见 key 行，`HorizontalKey` 含 `scroll_y`/投影身份；斜向触控板同时改变 `scroll_x`/`scroll_y` 时仍回退整帧投影/渐进重建。需要二维环（含垂直 spare 容量）或分层条带复用设计并补逐像素回归，不能靠忽略纵向坐标换取假性能。
+2. **其它样式变化仍整视口重着色**：主题/描边/轨道置顶/幽灵/力度悬停等非选区/配色样式变化仍走整帧渐进（受预算，不再阻塞主线程）。长期可做独立叠加层。
+3. **真实桌面 UI 交互 Tracy 基线**：已采集 44M Broken World MIDI、关闭 LOD Raw 模式的生产 `ProgressiveState`/GPU 调度 Tracy 轨迹（滚动、翻页、播放跟随、编辑/Undo/Redo），但尚未在真实桌面窗口用手势/快捷键执行同一矩阵；需要前台交互会话由用户或自动化 UI 采集。
+4. **亿级工程端到端手感**：当前实测为 44,444,444 音符真实 MIDI；1 亿音符完整工程与桌面输入延迟未测（`start.mid` 1.64 亿音符也未纳入本轮 GPU 窗口基准）。
+5. **持续 GPU 回归矩阵**：已有 headless 逐像素回归与 44M Tracy 场景，但尚未收编为统一的持续 GPU 回归入口/矩阵报告。
