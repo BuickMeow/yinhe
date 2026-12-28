@@ -39,7 +39,7 @@ impl KeyWorkspace {
 }
 
 /// 本帧参与布局的 key：`(key, chunk 数, 每 chunk args 字节数)`。
-pub(crate) type FrameKey = (u8, u32, u64);
+type FrameKey = (u8, u32, u64);
 
 struct WorkspaceSlot {
     visible: TrackedBuffer,

@@ -18,14 +18,12 @@ use wgpu::*;
 use yinhe_types::KEY_COUNT;
 
 use crate::automation::{
-    AutomationCurveInput, AutomationCurveManager, AutomationCurvePlan, AutomationCurveSnapshot,
-    AutomationCurveUpdate, AutomationCurveWake, AutomationCurveWindow, VelocityRequest,
-    VelocitySnapshot, VelocitySummaryManager, VelocityViewWindow,
+    AutomationCurveInput, AutomationCurveManager, AutomationCurvePlan, AutomationCurveUpdate,
+    AutomationCurveWake, AutomationCurveWindow, VelocityRequest, VelocitySnapshot,
+    VelocitySummaryManager, VelocityViewWindow,
 };
 use crate::cull::{CullState, KeyChunkRange, ProgressiveLayer, ProgressivePhase, ProgressiveWork};
-use crate::gpu_timer::{
-    GpuPassTimer, GpuPassTiming, GpuTimingPoll, TS_RENDER_BEGIN, TS_RENDER_END,
-};
+use crate::gpu_timer::{GpuPassTimer, GpuTimingPoll, TS_RENDER_BEGIN, TS_RENDER_END};
 use crate::layer::{AnyLayer, LayerKind, LayerSlot};
 use crate::pipeline::RenderPipelineState;
 use crate::resource::{TrackedBuffer, TrackedTexture};
@@ -71,13 +69,6 @@ impl GpuUploadStats {
             + self.args_bytes
             + self.mask_bytes
             + self.uniform_bytes
-    }
-    pub fn total_calls(&self) -> u32 {
-        self.note_calls
-            + self.summary_calls
-            + self.args_calls
-            + self.mask_calls
-            + self.uniform_calls
     }
 }
 
@@ -469,11 +460,6 @@ impl InstanceRenderer {
         self.last_draw_entries
     }
 
-    /// 最近一次 dispatch 的候选 chunk 容量（chunk*256，近似候选槽位）。只在 cull 路径有效。
-    pub fn last_dispatched_candidate_capacity(&self) -> u32 {
-        self.cull.last_dispatched_chunks().saturating_mul(256)
-    }
-
     /// 上传 PR 音名标签图集（R8 覆盖率 + 每 key 度量）。
     ///
     /// 由桌面 UI 用 egui 字体栈栅格化后调用；图集只在启动/DPR 变化时重建，
@@ -729,7 +715,7 @@ impl InstanceRenderer {
 
     /// Ensure layer `index` exists with the given kind.  If the layer already
     /// exists with a different kind, it is replaced (buffer is recreated).
-    pub fn ensure_layer(&mut self, index: usize, kind: LayerKind) {
+    fn ensure_layer(&mut self, index: usize, kind: LayerKind) {
         while self.layers.len() <= index {
             self.layers
                 .push(AnyLayer::new(&self.device, LayerKind::Decor));
@@ -961,11 +947,6 @@ impl InstanceRenderer {
         self.cull.summary_level_ready(level)
     }
 
-    /// 当前渲染器保留的摘要档位块宽（默认 `SUMMARY_BLOCK_TICKS`）。
-    pub fn summary_blocks(&self) -> &[u32] {
-        self.cull.summary_blocks()
-    }
-
     /// 开始一次按 key 流式上传：先释放旧原始/摘要资源，避免新旧两份并存。
     pub fn begin_streaming_cull_upload(&mut self) {
         self.clear_cull();
@@ -1040,6 +1021,7 @@ impl InstanceRenderer {
 
     /// Test/bench 专用：暴露渲染管线状态（draw args 缩放实验用）。
     #[cfg(test)]
+    #[cfg(test)]
     pub(crate) fn render_state(&self) -> &RenderPipelineState {
         &self.render
     }
@@ -1100,11 +1082,6 @@ impl InstanceRenderer {
         self.velocity_layer_geometry = None;
     }
 
-    /// 当前世界坐标自动化曲线快照（含身份/分页窗口/实例）。
-    pub fn current_automation_curve_snapshot(&self) -> Option<Arc<AutomationCurveSnapshot>> {
-        self.automation_curves.current()
-    }
-
     /// 自动化曲线快照世代（快照切换时递增；供上层内容指纹判断重绘）。
     pub fn automation_curve_generation(&self) -> u64 {
         self.automation_curves.generation()
@@ -1130,10 +1107,6 @@ impl InstanceRenderer {
         F: FnOnce(AutomationCurveWindow) -> AutomationCurveInput,
     {
         self.automation_curves.update(plan, build_input, wake)
-    }
-
-    pub fn reset_automation_curves(&mut self) {
-        self.automation_curves.reset();
     }
 
     /// A/B 基准用：关闭/开启世界曲线后台预取（默认开启）。
@@ -1218,7 +1191,7 @@ impl InstanceRenderer {
         if self.cull.is_ready() {
             let query = self.gpu_timer.as_mut().and_then(|t| t.start(0));
             self.last_submit_gpu_timed = query.is_some();
-            Some(self.draw_with_cull_mode(target, width, height, true, true, query))
+            Some(self.draw_with_cull_mode(target, width, height, true, query))
         } else {
             let base = self.cached_uniforms.unwrap_or_default();
             self.scaled_viewport_uniforms(&base, width, height);
@@ -1233,84 +1206,6 @@ impl InstanceRenderer {
             self.last_draw_entries = entries;
             None
         }
-    }
-
-    /// 基准/实验原型专用：只绘制 cull 后的音符层，不画静态层、不强制清屏。
-    /// 允许把多个局部驻留块的 cull 结果叠进同一目标（同一格式、同 pipeline）。
-    /// 生产路径继续只调用 `draw`。
-    pub fn draw_culled_notes_overlay(
-        &mut self,
-        target: &TextureView,
-        width: u32,
-        height: u32,
-        clear: bool,
-    ) {
-        self.last_lod_block = None;
-        self.last_draw_calls = 0;
-        self.last_draw_entries = 0;
-        self.last_submit_gpu_timed = false;
-        if self.cull.is_ready() {
-            self.draw_with_cull_mode(target, width, height, clear, false, None);
-            return;
-        }
-        if !clear {
-            return;
-        }
-        // 空块：仅清屏（无 draw call）。
-        let depth = self.ensure_depth(width, height);
-        let mut enc = self
-            .device
-            .create_command_encoder(&CommandEncoderDescriptor::default());
-        let pass = crate::util::begin_pianoroll_pass_clear(
-            &mut enc,
-            target,
-            Some(&depth),
-            &self.render.pipeline,
-            &self.render.bind_group,
-            width,
-            height,
-            true,
-        );
-        drop(pass);
-        self.queue_submit([enc.finish()]);
-    }
-
-    /// 基准/实验原型专用：直接绘制 Note 层（不含静态层），可选清屏/叠加。
-    /// 与 `draw_culled_notes_overlay` 对称，供局部块直接绘制原型按块顺序组合。
-    pub fn draw_note_layers_overlay(
-        &mut self,
-        target: &TextureView,
-        width: u32,
-        height: u32,
-        clear: bool,
-    ) {
-        let base = self.cached_uniforms.unwrap_or_default();
-        self.scaled_viewport_uniforms(&base, width, height);
-        let depth = self.ensure_depth(width, height);
-        let mut enc = self
-            .device
-            .create_command_encoder(&CommandEncoderDescriptor::default());
-        let mut pass = crate::util::begin_pianoroll_pass_clear(
-            &mut enc,
-            target,
-            Some(&depth),
-            &self.render.pipeline,
-            &self.render.bind_group,
-            width,
-            height,
-            clear,
-        );
-        let mut calls = 0u32;
-        for layer in &self.layers {
-            if layer.kind() == LayerKind::Note {
-                pass.set_pipeline(&self.render.note_direct_pipeline);
-                calls += layer.draw(&mut pass, 0, Some(&self.render.index_buffer));
-            }
-        }
-        drop(pass);
-        self.queue_submit([enc.finish()]);
-        self.last_draw_calls = calls;
-        self.last_draw_entries = calls;
     }
 
     /// Draw decor → velocity → curve layers (shared by both draw paths).
@@ -1435,7 +1330,13 @@ impl InstanceRenderer {
 
     /// 清空 target 并绘制静态层（decor/velocity/curve/curveOverlay），
     /// 不画音符/ghost，不占用或提交 cull 工作区。
-    pub fn clear_progressive_target(&mut self, target: &TextureView, width: u32, height: u32) {
+    #[cfg(test)]
+    pub(crate) fn clear_progressive_target(
+        &mut self,
+        target: &TextureView,
+        width: u32,
+        height: u32,
+    ) {
         if width == 0 || height == 0 {
             return;
         }
@@ -1556,8 +1457,9 @@ impl InstanceRenderer {
     }
 
     /// 向保留内容的 target 叠加一批原始层 cull 结果。默认同时绘制未选中与选中分区。
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-    pub fn render_progressive_batch_raw(
+    pub(crate) fn render_progressive_batch_raw(
         &mut self,
         target: &TextureView,
         width: u32,
@@ -1578,8 +1480,9 @@ impl InstanceRenderer {
     }
 
     /// 同上，但可指定本批只画未选中/只画选中分区，用于跨帧保持选中置顶。
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
-    pub fn render_progressive_batch_raw_phase(
+    pub(crate) fn render_progressive_batch_raw_phase(
         &mut self,
         target: &TextureView,
         width: u32,
@@ -1727,7 +1630,8 @@ impl InstanceRenderer {
     }
 
     /// 兼容旧调用：只取回已就绪的有效耗时；无效/等待中返回 None。
-    pub fn take_gpu_timing(&mut self) -> Option<GpuPassTiming> {
+    #[cfg(test)]
+    pub(crate) fn take_gpu_timing(&mut self) -> Option<crate::gpu_timer::GpuPassTiming> {
         match self.poll_gpu_timing() {
             GpuTimingPoll::Ready(timing) => Some(timing),
             _ => None,
@@ -1904,7 +1808,7 @@ impl InstanceRenderer {
     /// - 后续批次只叠加绘制；
     /// - 使用调用方提供的虚拟 uniforms（局部坐标），结束恢复原 uniforms。
     #[allow(clippy::too_many_arguments)]
-    pub fn render_progressive_rect_batch_phase(
+    fn render_progressive_rect_batch_phase(
         &mut self,
         target: &TextureView,
         viewport: (u32, u32),
@@ -2230,7 +2134,6 @@ impl InstanceRenderer {
     }
 
     /// 指定 key 子树范围的渐进可见工作（用于缩放按音高行分区更新）。
-    #[allow(dead_code)]
     pub fn progressive_visible_work_in_keys(
         &self,
         layer: ProgressiveLayer,
@@ -2253,7 +2156,6 @@ impl InstanceRenderer {
         width: u32,
         height: u32,
         clear: bool,
-        draw_static: bool,
         query: Option<QuerySet>,
     ) -> ProgressiveLayer {
         tracing::debug!(
@@ -2318,11 +2220,9 @@ impl InstanceRenderer {
                     clear,
                     notes_ts,
                 );
-                if draw_static {
-                    let (c, e) = self.draw_static_layers(&mut pass);
-                    calls += c;
-                    entries += e;
-                }
+                let (c, e) = self.draw_static_layers(&mut pass);
+                calls += c;
+                entries += e;
                 let (c, e) = self.cull.draw_summary_indirect(
                     &mut pass,
                     &self.render.note_pipeline,
@@ -2380,11 +2280,9 @@ impl InstanceRenderer {
                 clear,
                 notes_ts,
             );
-            if draw_static {
-                let (c, e) = self.draw_static_layers(&mut pass);
-                calls += c;
-                entries += e;
-            }
+            let (c, e) = self.draw_static_layers(&mut pass);
+            calls += c;
+            entries += e;
             let (c, e) = self.cull.draw_visible_notes_indirect(
                 &mut pass,
                 &self.render.note_pipeline,
@@ -2452,11 +2350,9 @@ impl InstanceRenderer {
             notes_ts,
         );
 
-        if draw_static {
-            let (c, e) = self.draw_static_layers(&mut pass);
-            calls += c;
-            entries += e;
-        }
+        let (c, e) = self.draw_static_layers(&mut pass);
+        calls += c;
+        entries += e;
 
         let (c, e) = self.cull.draw_visible_notes(
             &mut pass,

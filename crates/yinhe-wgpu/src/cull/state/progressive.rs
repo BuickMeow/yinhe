@@ -149,7 +149,6 @@ impl CullState {
         }
         if active_segments == 0 {
             self.workspace.clear_frame();
-            self.last_dispatched_chunks = 0;
             self.last_cull_uniforms = None;
             self.last_cull_level = None;
             return true;
@@ -197,7 +196,6 @@ impl CullState {
         // 清空后任何普通 dispatch 都会重新执行并重建自己的布局。
         self.last_cull_uniforms = None;
         self.last_cull_level = None;
-        self.last_dispatched_chunks = total_chunks.min(u64::from(u32::MAX)) as u32;
 
         let mut info = vec![0u32; KEY_COUNT * 64];
         for seg in segments {

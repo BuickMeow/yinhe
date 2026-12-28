@@ -64,7 +64,6 @@ impl CullState {
                 total_chunks += chunks;
             }
         }
-        self.last_dispatched_chunks = total_chunks;
         tracing::debug!(
             "[cull-dispatch] scroll_x={} ts={} te={} dispatched_keys={dispatched_keys} total_chunks={total_chunks}",
             uniforms.scroll_x,
@@ -304,7 +303,6 @@ impl CullState {
             .filter(|&key| !uniforms.pr_key_hidden(key))
             .map(|key| chunk_counts[key as usize])
             .sum();
-        self.last_dispatched_chunks = active_chunks;
         if self.pipeline.is_none() {
             return false;
         }

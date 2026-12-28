@@ -100,8 +100,6 @@ pub(crate) struct CullState {
     /// 上一次 dispatch 用的是哪一层：`None` = 原始音符层，
     /// `Some(i)` = 摘要档位 i。切层必须重新 dispatch（输出 buffer 不同）。
     last_cull_level: Option<usize>,
-    /// 基准/诊断：最近一次实际 dispatch 的候选 chunk 数。
-    last_dispatched_chunks: u32,
     /// True when note data has been uploaded (full or incremental) since the
     /// last cull dispatch.
     notes_dirty: bool,
@@ -111,19 +109,12 @@ pub(crate) struct CullState {
 }
 
 impl CullState {
-    /// 测试用构造：低层计数/逐字节对照默认关闭同几何压紧（生产 D 始终开启）。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 测试用构造：关闭同几何压紧以与未压紧输出逐字节对照（生产 D 始终开启）。
+    #[cfg(test)]
     pub(crate) fn new(device: &Device) -> Self {
-        #[cfg(test)]
-        {
-            let mut state = Self::new_with_caps(device, crate::GpuCaps::default());
-            state.compact_duplicates = false;
-            state
-        }
-        #[cfg(not(test))]
-        {
-            Self::new_with_caps(device, crate::GpuCaps::default())
-        }
+        let mut state = Self::new_with_caps(device, crate::GpuCaps::default());
+        state.compact_duplicates = false;
+        state
     }
 
     pub(crate) fn new_with_caps(device: &Device, caps: crate::GpuCaps) -> Self {
@@ -144,7 +135,6 @@ impl CullState {
             summary_levels,
             last_cull_uniforms: None,
             last_cull_level: None,
-            last_dispatched_chunks: 0,
             notes_dirty: false,
             #[cfg(test)]
             compact_duplicates: true,
@@ -296,10 +286,6 @@ impl CullState {
         &crate::pianoroll::SUMMARY_BLOCK_TICKS
     }
 
-    pub(crate) fn last_dispatched_chunks(&self) -> u32 {
-        self.last_dispatched_chunks
-    }
-
     pub(crate) fn is_ready(&self) -> bool {
         self.raw.is_ready()
     }
@@ -319,7 +305,6 @@ impl CullState {
         }
         self.last_cull_uniforms = None;
         self.last_cull_level = None;
-        self.last_dispatched_chunks = 0;
         self.notes_dirty = false;
         self.workspace.clear();
     }

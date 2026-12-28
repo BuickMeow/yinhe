@@ -84,6 +84,7 @@ pub(super) fn begin_pianoroll_pass<'a>(
 /// Same pass, optionally loading the existing target content instead of
 /// clearing it (bench/prototype overlay passes draw several block-local cull
 /// states into one target).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn begin_pianoroll_pass_clear<'a>(
     encoder: &'a mut CommandEncoder,

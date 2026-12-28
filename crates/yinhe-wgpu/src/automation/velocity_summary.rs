@@ -51,7 +51,7 @@ pub struct VelocityLine {
 
 /// 力度条摘要：与 `SUMMARY_BLOCK_TICKS` 对齐的每档块列表。
 ///
-/// 生产路径使用 [`VelocitySummary::build_view`] 只构建当前视口/档位，避免为
+/// 生产路径使用 [`VelocitySummary::build_window`] 只构建当前视口/档位，避免为
 /// 1 亿音符保存全曲全档位的二维单元；`build` 保留给测试与离线全量基准。
 pub struct VelocitySummary {
     levels: Vec<Vec<VelocityBlock>>,
@@ -380,7 +380,8 @@ impl VelocitySummary {
         })
     }
 
-    pub fn build_view(
+    #[cfg(test)]
+    fn build_view(
         midi: &dyn NoteSource,
         track_visible: &[bool],
         ppu: f32,

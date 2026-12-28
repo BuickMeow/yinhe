@@ -542,7 +542,8 @@ pub fn unpack_rgba(packed: u32) -> (f32, f32, f32, f32) {
 }
 
 /// Unpack a u32 into corner_radius and border_width f32 values.  Inverse of `pack_props`.
-pub fn unpack_props(packed: u32) -> (f32, f32) {
+#[cfg(test)]
+fn unpack_props(packed: u32) -> (f32, f32) {
     let cr = half::f16::from_bits(packed as u16);
     let bw = half::f16::from_bits((packed >> 16) as u16);
     (cr.to_f32(), bw.to_f32())
