@@ -109,6 +109,15 @@ pub trait NoteSource: Sync {
     fn has_region_notes(&self, key: u8) -> bool {
         self.region_note_count(key) > 0
     }
+    /// 查询哪些音高桶包含给定轨道集合的音符（用于可见轨优先加载/切轨增量）。
+    /// `out` 必须预先清零或由实现重置；返回 false 表示该来源无法精确查询
+    /// （调用方保守按全部 key 处理）。
+    fn tracks_key_presence(&self, tracks: &[u16], out: &mut [bool; crate::KEY_COUNT]) -> bool {
+        if !tracks.is_empty() {
+            out.fill(true);
+        }
+        false
+    }
 
     /// 合并普通音符流与区域生成音符流，按 `start_tick` 升序输出全部音符。
     ///

@@ -1793,3 +1793,192 @@ fn hidden_toggle_with_note_entries_patches_only_changed_instances() {
         "隐藏清空 + 编辑提交后画面必须与全量上传逐像素一致"
     );
 }
+
+/// 单轨可见轨优先上传 / 切轨增量补轨：初始只准备可见轨原始层；切到从未上传
+/// 的轨道只重建其有音符的 key；隐藏已上传轨道不重传；切回已上传轨道零重传；
+/// 每一帧像素与全轨上传 + mask 参考一致。
+#[test]
+fn single_track_priority_upload_and_track_switch_exact() {
+    let Some((device, queue)) = headless_components() else {
+        return;
+    };
+    let pw = 800u32;
+    let ph = 600u32;
+    let colors = [
+        [0.85, 0.25, 0.2, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.9, 1.0],
+    ];
+    let (_, mut view) = render_job_view(pw, ph, 0.5, 0.0, &colors);
+    view.base.scroll_y = 2200.0;
+    let job = yinhe_wgpu::build_render_job(
+        pw,
+        ph,
+        &view,
+        &yinhe_core::Selection::default(),
+        &colors,
+        0.0,
+        false,
+        0,
+    );
+    let mut doc = Document::empty();
+    let mut add = |track: u16, key: u8, start: u32, end: u32, vel: u8| {
+        let before = doc.capture_snapshot();
+        let ev = NoteEvent {
+            id: 0,
+            start_tick: start,
+            end_tick: end,
+            key,
+            velocity: vel,
+        };
+        let action = doc.add_note(track, ev).expect("add_note");
+        doc.push_undo(action, "add", before);
+    };
+    // 每条音轨 2 音符，分布在 key 5 / 6（使用 track 1/2/3）。
+    add(1, 5, 10, 40, 90);
+    add(1, 6, 20, 60, 80);
+    add(2, 5, 15, 50, 100);
+    add(2, 6, 25, 70, 70);
+    for key in 7..12u8 {
+        add(2, key, 10 + u32::from(key), 60 + u32::from(key), 65);
+    }
+    add(3, 5, 30, 80, 110);
+    add(3, 6, 35, 90, 120);
+    doc.data.pending_gpu_note_deltas.clear();
+    let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+
+    let tv_of = |flags: [bool; 3]| -> Vec<bool> {
+        let mut v = vec![false; 16];
+        v[1..4].copy_from_slice(&flags);
+        v
+    };
+    let single = tv_of([true, false, false]);
+    let mut renderer = setup_renderer(&device, &queue, &job);
+    let mut reference = setup_renderer(&device, &queue, &job);
+    let mut cache = UploadSyncState::default();
+    let mut ref_cache = UploadSyncState::default();
+    let (target, target_view) = make_target(&device, pw, ph);
+    let (ref_target, ref_view) = make_target(&device, pw, ph);
+
+    let upload_with_tv = |r: &mut InstanceRenderer,
+                          model: &yinhe_core::YinModel,
+                          revision: u64,
+                          cache: &mut UploadSyncState,
+                          tv: &[bool],
+                          pending: &mut Vec<NoteDelta>|
+     -> UploadOutcome {
+        upload(GpuUploadState {
+            pianoroll: r,
+            midi: Some(model),
+            revision,
+            note_revisions: &model.note_revisions,
+            lod_enabled: false,
+            track_visible: tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: &hidden,
+            tv_hash: yinhe_wgpu::hash_bools(tv),
+            hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
+            sync: cache,
+            cancel: None,
+            pending_note_deltas: Some(pending),
+        })
+    };
+    let all_tv = vec![true; 16];
+    // 参考 renderer 先全轨上传一次，之后只切 GPU mask 作为逐像素基准。
+    {
+        let mut pending = Vec::new();
+        let _ = upload_with_tv(
+            &mut reference,
+            doc.data.model.as_ref(),
+            doc.data.revision,
+            &mut ref_cache,
+            &all_tv,
+            &mut pending,
+        );
+    }
+    let mut compare = |renderer: &mut InstanceRenderer,
+                       cache: &mut UploadSyncState,
+                       doc: &mut Document,
+                       tv: &[bool],
+                       label: &str|
+     -> (u64, u8) {
+        let before = renderer.gpu_upload_stats();
+        let outcome = upload(GpuUploadState {
+            pianoroll: renderer,
+            midi: Some(doc.data.model.as_ref()),
+            revision: doc.data.revision,
+            note_revisions: &doc.data.model.note_revisions,
+            lod_enabled: false,
+            track_visible: tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: &hidden,
+            tv_hash: yinhe_wgpu::hash_bools(tv),
+            hidden_hash: yinhe_wgpu::hash_hidden(&hidden),
+            sync: cache,
+            cancel: None,
+            pending_note_deltas: Some(&mut doc.data.pending_gpu_note_deltas),
+        });
+        let after = renderer.gpu_upload_stats();
+        let note_bytes = after.note_bytes - before.note_bytes;
+        draw_to(&device, &queue, renderer, &target_view, pw, ph);
+        let img = read_rgba(&device, &queue, &target, pw, ph);
+        // 参考：mask 只显示 tv 中的三轨（其余轨道无音符）。
+        reference.upload_track_mask(tv);
+        draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+        let ref_img = read_rgba(&device, &queue, &ref_target, pw, ph);
+        assert_eq!(
+            diff_px(&img, &ref_img),
+            0,
+            "{label}: 可见轨优先后画面必须与全轨 + mask 参考逐像素一致"
+        );
+        assert!(
+            img.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8)
+        );
+        (note_bytes, outcome.action_code() as u8)
+    };
+
+    // 1) 单轨显示首次上传：只写该轨 2 个音符 = 24B。
+    let (bytes, _) = compare(&mut renderer, &mut cache, &mut doc, &single, "single-init");
+    assert_eq!(
+        bytes,
+        2 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64,
+        "单轨初始上传不应准备/上传其他轨道"
+    );
+    assert_eq!(
+        cache.uploaded_tracks.iter().filter(|&&v| v).count(),
+        1,
+        "仅可见轨记入已上传集合"
+    );
+
+    // 2) 显示另一条从未上传的轨道：只重建受影响 key，仍不包含第三条轨道。
+    let two = tv_of([true, true, false]);
+    let (bytes, _) = compare(&mut renderer, &mut cache, &mut doc, &two, "add-track2");
+    assert_eq!(
+        bytes,
+        9 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64,
+        "track2 覆盖 key 5..11：只重建这些 key 内 track1+2 的 9 个实例，实际 {bytes}B"
+    );
+    // 3) 再显示第三条轨道：上传剩余轨。
+    let (bytes, _) = compare(&mut renderer, &mut cache, &mut doc, &all_tv, "add-track3");
+    assert_eq!(
+        bytes,
+        6 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64,
+        "仅重建含新轨的 key（两 key 内 3 轨 6 个实例），不重传其他 key"
+    );
+    assert!(cache.uploaded_tracks.iter().all(|&v| v), "全部轨道已上传");
+    // 4) 隐藏已上传轨：零重传，首帧 mask 正确。
+    let (bytes, _) = compare(&mut renderer, &mut cache, &mut doc, &two, "hide-track3");
+    assert_eq!(bytes, 0, "隐藏已上传轨道不应重传原始层");
+    // 5) 切回已上传轨道：零重传。
+    let (bytes, _) = compare(
+        &mut renderer,
+        &mut cache,
+        &mut doc,
+        &single,
+        "reswitch-track1",
+    );
+    assert_eq!(bytes, 0, "切回已上传轨道应仅更新 GPU mask");
+}

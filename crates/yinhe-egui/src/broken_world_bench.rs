@@ -1440,6 +1440,7 @@ impl RawUndoDriver {
             done_hidden_keys: [0u64; KEY_COUNT / 64],
             done_region_revisions: model.region_revisions,
             done_hidden_entries: Some(Vec::new()),
+            uploaded_tracks: vec![true; model.tracks.len()],
         };
         let mut doc = yinhe_editor_core::Document::empty();
         doc.data.model = Arc::clone(&model);

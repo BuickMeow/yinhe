@@ -154,6 +154,29 @@ impl NoteSource for YinModel {
         })
     }
 
+    fn tracks_key_presence(
+        &self,
+        tracks: &[u16],
+        out: &mut [bool; yinhe_types::KEY_COUNT],
+    ) -> bool {
+        out.fill(false);
+        if tracks.is_empty() {
+            return true;
+        }
+        let has_region_track = self
+            .regions
+            .values()
+            .any(|region| tracks.contains(&region.track));
+        for key in 0..yinhe_types::KEY_COUNT {
+            let stats_hit = self.bucket_track_stats[key]
+                .keys()
+                .any(|track| tracks.contains(track));
+            let region_hit = has_region_track && self.region_active_keys[key];
+            out[key] = stats_hit || region_hit;
+        }
+        true
+    }
+
     fn has_region_notes(&self, key: u8) -> bool {
         YinModel::has_region_notes(self, key)
     }

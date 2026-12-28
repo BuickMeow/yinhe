@@ -34,6 +34,9 @@ pub(crate) struct UploadSyncState {
     /// 已写入 GPU 原始层隐藏标记的条目（支持枚举的 HiddenFilter 才记录）。
     /// None = 来源不支持枚举，隐藏变化回退整键重建。
     pub done_hidden_entries: Option<Vec<yinhe_types::HiddenNoteEntry>>,
+    /// 当前 GPU 原始层已包含哪些轨道的音符（隐藏轨道也保留，避免反复重传）。
+    /// 初始只上传可见轨；切到从未上传的轨道时增量重建其有音符的 key。
+    pub uploaded_tracks: Vec<bool>,
 }
 
 impl Default for UploadSyncState {
@@ -46,6 +49,7 @@ impl Default for UploadSyncState {
             done_hidden_keys: [0; KEY_COUNT / 64],
             done_region_revisions: [0; KEY_COUNT],
             done_hidden_entries: None,
+            uploaded_tracks: Vec::new(),
         }
     }
 }
@@ -59,12 +63,14 @@ impl UploadSyncState {
         hidden_hash: u64,
         hidden_mask: HiddenKeyMask,
         hidden_entries: Option<Vec<yinhe_types::HiddenNoteEntry>>,
+        uploaded_tracks: Vec<bool>,
     ) {
         self.done_key = note_key;
         self.done_revision = revision;
         self.done_hidden_hash = hidden_hash;
         self.done_hidden_keys = hidden_mask;
         self.done_hidden_entries = hidden_entries;
+        self.uploaded_tracks = uploaded_tracks;
     }
 }
 
@@ -113,6 +119,8 @@ pub(crate) struct PlanInput<'a> {
     pub region_revisions: Option<&'a [u64; KEY_COUNT]>,
     pub pending_deltas: &'a [NoteDelta],
     pub hidden_mask: HiddenKeyMask,
+    /// 本轮首次变为可见、尚未上传音符的轨道所覆盖的 key 位图。
+    pub new_visible_key_mask: HiddenKeyMask,
     pub sync: &'a UploadSyncState,
 }
 
@@ -168,7 +176,8 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
 
     let mut action = UploadAction::MarkOnly;
     let mut edits = Vec::new();
-    if hidden_changed || revision_changed || region_dirty_any {
+    let new_visible_keys_any = input.new_visible_key_mask.iter().any(|&w| w != 0);
+    if hidden_changed || revision_changed || region_dirty_any || new_visible_keys_any {
         // 纯音符编辑且日志完整覆盖脏 key 才走增量；显隐变化、同时切轨或
         // 区域内容变化时必须整键重建：普通音符增量日志不包含区域音符，
         // 混合编辑同一 key 若只套增量会把区域留在旧位置。
@@ -178,6 +187,7 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
         // 不包含 hidden 过滤，必须保守走整键重建。
         let hidden_known_empty = input.hidden_mask.iter().all(|&w| w == 0);
         let try_incremental = hidden_known_empty
+            && !new_visible_keys_any
             && !(tv_changed && input.lod_enabled)
             && !region_dirty_any
             && (revision_changed || hidden_changed);
@@ -195,13 +205,16 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
                 incremental_done = true;
             }
         }
-        if !incremental_done && (hidden_changed || dirty_any) {
-            // 旧隐藏 key ∪ 新隐藏 key ∪ revision 脏 key ∪ 区域脏 key。
+        if !incremental_done && (hidden_changed || dirty_any || new_visible_keys_any) {
+            // 旧隐藏 key ∪ 新隐藏 key ∪ revision 脏 key ∪ 区域脏 key ∪ 新可见轨 key。
             let mut affected = if hidden_changed {
                 mask_union(&input.hidden_mask, &input.sync.done_hidden_keys)
             } else {
                 [0u64; KEY_COUNT / 64]
             };
+            for (i, &w) in input.new_visible_key_mask.iter().enumerate() {
+                affected[i] |= w;
+            }
             for (key, (&dirty, &region)) in dirty_rev.iter().zip(region_dirty.iter()).enumerate() {
                 if dirty || region {
                     affected[key / 64] |= 1u64 << (key % 64);
@@ -255,6 +268,7 @@ mod tests {
             region_revisions: None,
             pending_deltas: pending,
             hidden_mask: [0; KEY_COUNT / 64],
+            new_visible_key_mask: [0; KEY_COUNT / 64],
             sync,
         }
     }
@@ -268,6 +282,7 @@ mod tests {
             done_hidden_keys: [0; KEY_COUNT / 64],
             done_region_revisions: [0; KEY_COUNT],
             done_hidden_entries: None,
+            uploaded_tracks: Vec::new(),
         }
     }
 
@@ -514,5 +529,45 @@ mod tests {
         assert_eq!(plan.action, UploadAction::MarkOnly);
         assert!(!plan.rebuild_all_summaries);
         assert!(plan.write_track_mask);
+    }
+
+    #[test]
+    fn new_visible_track_rebuilds_only_its_keys() {
+        let revisions = [0u64; KEY_COUNT];
+        let uploaded = [0u64; KEY_COUNT];
+        let sync = done_state(&revisions);
+        let mut input = base_input(&sync, &revisions, &uploaded, &[]);
+        input.tv_hash = 8;
+        input.revision = 4;
+        input.note_key_value = 0x2234;
+        input.lod_enabled = false;
+        input.new_visible_key_mask[70 / 64] |= 1u64 << (70 % 64);
+        let plan = plan_upload(&input);
+        match plan.action {
+            UploadAction::DirtyKeys(mask) => {
+                assert_eq!(mask[70 / 64], 1u64 << (70 % 64));
+            }
+            other => panic!("期望仅重建新可见轨 key，实际 {other:?}"),
+        }
+        assert!(!plan.rebuild_all_summaries);
+        // 同一帧也有音符增量时不得走增量（会漏掉新可见轨 key）。
+        let mut pending = vec![delta(vec![(note(1, 10), 5)])];
+        let mut edited_revisions = revisions;
+        edited_revisions[5] = 1;
+        let mut input2 = base_input(&sync, &edited_revisions, &uploaded, &pending);
+        input2.tv_hash = 8;
+        input2.revision = 4;
+        input2.note_key_value = 0x2234;
+        input2.lod_enabled = false;
+        input2.new_visible_key_mask[70 / 64] |= 1u64 << (70 % 64);
+        let plan2 = plan_upload(&input2);
+        match plan2.action {
+            UploadAction::DirtyKeys(mask) => {
+                assert!(mask[70 / 64] & (1u64 << (70 % 64)) != 0);
+                assert!(mask[5 / 64] & (1u64 << 5) != 0);
+            }
+            other => panic!("期望联合脏 key，实际 {other:?}"),
+        }
+        pending.clear();
     }
 }

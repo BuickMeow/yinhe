@@ -69,17 +69,59 @@ pub(crate) fn upload_all_with_summaries(
     cancel: Option<&AtomicBool>,
     stats_out: StreamingStatsOut<'_>,
 ) -> bool {
+    upload_all_with_summaries_masked(
+        pianoroll,
+        midi_src,
+        hidden_notes,
+        track_visible,
+        track_visible,
+        note_revisions,
+        lod_enabled,
+        cancel,
+        stats_out,
+    )
+}
+
+/// 同 `upload_all_with_summaries`，但原始层只准备 `raw_track_visible` 中的轨道
+/// （可见轨优先；隐藏但之前上传过的轨道可保留在 raw 中避免反复重传），
+/// 摘要仍按当前 `summary_track_visible` 精确构建。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn upload_all_with_summaries_masked(
+    pianoroll: &mut InstanceRenderer,
+    midi_src: &dyn NoteSource,
+    hidden_notes: &dyn HiddenFilter,
+    raw_track_visible: &[bool],
+    summary_track_visible: &[bool],
+    note_revisions: &[u64; KEY_COUNT],
+    lod_enabled: bool,
+    cancel: Option<&AtomicBool>,
+    stats_out: StreamingStatsOut<'_>,
+) -> bool {
+    // 只扫描包含任一 raw 轨道的 key；空 key 跳过构建。
+    let mut key_present = [false; KEY_COUNT];
+    let tracks: Vec<u16> = raw_track_visible
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| v.then_some(i as u16))
+        .collect();
+    if !tracks.is_empty() {
+        midi_src.tracks_key_presence(&tracks, &mut key_present);
+    }
     pianoroll.begin_streaming_cull_upload();
     let ok = stream::run_key_stream(
         pianoroll,
         cancel,
         |key| {
-            let raw = yinhe_wgpu::build_key_notes_cull(midi_src, key, hidden_notes, &[]);
+            let raw = if key_present[key as usize] {
+                yinhe_wgpu::build_key_notes_cull(midi_src, key, hidden_notes, raw_track_visible)
+            } else {
+                Vec::new()
+            };
             let summaries: Vec<(usize, Vec<NoteInstance>)> = if lod_enabled {
                 yinhe_wgpu::build_key_summaries_from_source(
                     midi_src,
                     key,
-                    track_visible,
+                    summary_track_visible,
                     hidden_notes,
                 )
                 .into_iter()
@@ -121,16 +163,19 @@ pub(crate) fn upload_all_with_summaries(
 }
 
 /// 单 key 增量上传原始音符 + 所有保留档摘要。返回 false 表示需回退全量。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_key_with_summaries(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
     key: u8,
     hidden_notes: &dyn HiddenFilter,
+    raw_track_visible: &[bool],
     track_visible: &[bool],
     revision: u64,
     lod_enabled: bool,
 ) -> bool {
-    let raw_notes = yinhe_wgpu::build_key_notes_cull(midi_src, key, hidden_notes, &[]);
+    let raw_notes =
+        yinhe_wgpu::build_key_notes_cull(midi_src, key, hidden_notes, raw_track_visible);
     if !pianoroll.try_incremental_key_upload(key, &raw_notes, revision) {
         return false;
     }
@@ -225,19 +270,22 @@ impl UploadOutcome {
 }
 
 /// 同步全量构建 + 上传（所有兜底路径的统一入口）。
+#[allow(clippy::too_many_arguments)]
 fn full_upload(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
     hidden_notes: &dyn HiddenFilter,
+    raw_track_visible: &[bool],
     track_visible: &[bool],
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,
     cancel: Option<&AtomicBool>,
 ) -> bool {
-    upload_all_with_summaries(
+    upload_all_with_summaries_masked(
         pianoroll,
         midi_src,
         hidden_notes,
+        raw_track_visible,
         track_visible,
         note_revisions,
         lod_enabled,
@@ -285,10 +333,12 @@ fn rebuild_lod_summaries_streaming(
 }
 
 /// 对给定 key 逐个构建 + 增量上传（原始音符 + 摘要）；失败返回 false 需回退全量。
+#[allow(clippy::too_many_arguments)]
 fn upload_dirty_keys(
     pianoroll: &mut InstanceRenderer,
     midi_src: &dyn NoteSource,
     hidden_notes: &dyn HiddenFilter,
+    raw_track_visible: &[bool],
     track_visible: &[bool],
     note_revisions: &[u64; KEY_COUNT],
     lod_enabled: bool,
@@ -300,6 +350,7 @@ fn upload_dirty_keys(
             midi_src,
             key,
             hidden_notes,
+            raw_track_visible,
             track_visible,
             note_revisions[key as usize],
             lod_enabled,
@@ -437,6 +488,39 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
     } else {
         sync.done_hidden_entries.clone()
     };
+    // 可见轨优先：raw 只包含曾经可见过的轨道；当前可见但从未上传的轨道
+    // 需要按其有音符的 key 增量重建。隐藏轨道保留在 raw 中（track_mask 屏蔽），
+    // 这样来回切轨不反复重传，切轨首帧仍由 GPU mask 保证准确。
+    let track_len = track_visible.len().max(sync.uploaded_tracks.len());
+    let mut build_tracks = Vec::with_capacity(track_len);
+    let mut new_tracks: Vec<u16> = Vec::new();
+    for i in 0..track_len {
+        let vis = track_visible.get(i).copied().unwrap_or(true);
+        let uploaded = sync.uploaded_tracks.get(i).copied().unwrap_or(false);
+        if vis && !uploaded {
+            new_tracks.push(i as u16);
+        }
+        build_tracks.push(vis || uploaded);
+    }
+    // 所有轨道都不可见时仍保留一份已上传 raw（mask 全关），避免 cull 未就绪
+    // 导致后续每帧重复全量空上传；正常单轨/多轨切换不受影响。
+    if !build_tracks.is_empty() && build_tracks.iter().all(|&v| !v) {
+        build_tracks.fill(true);
+    }
+    let raw_tracks_complete = build_tracks.iter().all(|&v| v);
+    let mut new_visible_key_mask = [0u64; KEY_COUNT / 64];
+    if cull_was_ready
+        && !new_tracks.is_empty()
+        && let Some(src) = midi
+    {
+        let mut keys = [false; KEY_COUNT];
+        src.tracks_key_presence(&new_tracks, &mut keys);
+        for (key, &present) in keys.iter().enumerate() {
+            if present {
+                new_visible_key_mask[key / 64] |= 1u64 << (key % 64);
+            }
+        }
+    }
     let region_changed = midi.is_some_and(|src| {
         let revs = src.region_revisions();
         revs.is_some_and(|revs| revs != &sync.done_region_revisions)
@@ -460,6 +544,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             region_revisions: midi.and_then(|src| src.region_revisions()),
             pending_deltas: pending,
             hidden_mask,
+            new_visible_key_mask,
             sync,
         })
     };
@@ -489,6 +574,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             hidden_hash,
             hidden_mask,
             new_hidden_entries,
+            Vec::new(),
         );
         return outcome;
     };
@@ -503,6 +589,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                 pianoroll,
                 midi_src,
                 hidden_notes,
+                &build_tracks,
                 track_visible,
                 note_revisions,
                 lod_enabled,
@@ -516,6 +603,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             // 仅隐藏集合变化（关闭 LOD、无音符/区域/轨道变化）：原始层保留
             // 全部实例，只把受影响实例的隐藏位写回原位置，避免整键重建。
             let hidden_toggles = if plan.hidden_changed
+                && raw_tracks_complete
                 && !plan.tv_changed
                 && !plan.revision_changed
                 && !region_changed
@@ -541,6 +629,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                     pianoroll,
                     midi_src,
                     hidden_notes,
+                    &build_tracks,
                     track_visible,
                     note_revisions,
                     lod_enabled,
@@ -551,6 +640,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                     pianoroll,
                     midi_src,
                     hidden_notes,
+                    &build_tracks,
                     track_visible,
                     note_revisions,
                     lod_enabled,
@@ -566,6 +656,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             // 隐藏集合清空 + 提交编辑同帧到达：关闭 LOD 且所有旧隐藏实例都在
             // 增量 before 中时，增量计划会移除/替换它们，隐藏位自然清除。
             let combined_hidden_ok = if plan.hidden_changed
+                && raw_tracks_complete
                 && !plan.tv_changed
                 && !region_changed
                 && !lod_enabled
@@ -581,11 +672,13 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             } else {
                 !plan.hidden_changed
             };
-            let only_note_edits = !plan.tv_changed
+            let only_note_edits = raw_tracks_complete
+                && !plan.tv_changed
                 && !plan.rebuild_all_summaries
                 && !note_edits.is_empty()
                 && (!plan.hidden_changed || combined_hidden_ok);
-            if !combined_hidden_ok {
+            let incremental_safe = raw_tracks_complete && combined_hidden_ok;
+            if !incremental_safe {
                 // 无法仅靠增量覆盖隐藏变化：整键重建受影响 key（含旧/新隐藏 key）。
                 let mut affected = mask_union(&hidden_mask, &sync.done_hidden_keys);
                 for edit in &plan.edits {
@@ -600,6 +693,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                     pianoroll,
                     midi_src,
                     hidden_notes,
+                    &build_tracks,
                     track_visible,
                     note_revisions,
                     lod_enabled,
@@ -608,6 +702,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                     pianoroll,
                     midi_src,
                     hidden_notes,
+                    &build_tracks,
                     track_visible,
                     note_revisions,
                     lod_enabled,
@@ -626,6 +721,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                     pianoroll,
                     midi_src,
                     hidden_notes,
+                    &build_tracks,
                     track_visible,
                     note_revisions,
                     lod_enabled,
@@ -654,6 +750,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                 pianoroll,
                 midi_src,
                 hidden_notes,
+                &build_tracks,
                 track_visible,
                 note_revisions,
                 lod_enabled,
@@ -670,6 +767,7 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         hidden_hash,
         hidden_mask,
         new_hidden_entries,
+        build_tracks,
     );
     if let Some(region_revisions) = region_snapshot {
         sync.done_region_revisions = region_revisions;
