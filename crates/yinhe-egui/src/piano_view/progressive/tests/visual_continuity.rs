@@ -739,13 +739,18 @@ fn changed_content_discards_pending_back_without_swap() {
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     assert!(state.swap_pending.is_none());
+    // 新内容在统一预算下进入渐进补全（不再绕过预算同步整帧），旧待交换
+    // 结果已被丢弃；前缓冲继续保留为预览，新任务使用新的隐藏后缓冲。
     assert!(
-        !render_ctx.back_buffer_stats().0,
-        "内容指纹失效后必须释放过时 back"
+        state.detail.is_some(),
+        "超预算的样式变化应进入渐进补全而不是阻塞整帧重绘"
     );
-    // 新内容的同步整帧样式重绘允许直接替换前缓冲；不能再留下旧待交换结果。
-    assert!(matches!(
-        out.paint,
-        PaintPlan::Preview(_) | PaintPlan::Horizontal(_) | PaintPlan::LegacyDraw
-    ));
+    assert!(
+        matches!(out.paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_)),
+        "新渐进任务期间应保留旧前缓冲预览"
+    );
+    assert!(
+        render_ctx.back_buffer_stats().0,
+        "隐藏渐进需要后缓冲承载新内容"
+    );
 }

@@ -338,13 +338,9 @@ impl ProgressiveState {
         if self.full_render_fits(raw_work.total_chunks) {
             return self.draw_full_to_front(renderer, ctx, false, 0, render_ctx.as_deref_mut());
         }
-        let style_only = self
-            .front
-            .as_ref()
-            .is_some_and(|f| f.data_sig == ctx.data_sig && f.content_sig != ctx.content_sig);
-        if style_only {
-            return self.draw_full_to_front(renderer, ctx, false, 0, render_ctx.as_deref_mut());
-        }
+        // 样式变化（选区/配色/幽灵等 content_sig 变化但 data_sig 不变）同样
+        // 受统一帧预算约束：超出预算时进入隐藏渐进（旧画面保留为预览），
+        // 不再绕过预算直接整帧阻塞提交。
         if self.projection_changed {
             // 投影比例/布局仍在变化且整帧超预算：保留旧纹理预览，停稳后
             // 再启动最新视口；纯平移/滚动不算投影变化，不会无限 Clamp。
