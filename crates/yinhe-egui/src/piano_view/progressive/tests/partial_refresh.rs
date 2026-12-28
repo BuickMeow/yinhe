@@ -1459,3 +1459,109 @@ fn partial_refresh_after_vertical_pan_matches_full_render() {
         "纵向平移后的局部刷新必须与完整重绘逐像素一致"
     );
 }
+
+/// 回归：隐藏渐进完成时视口已经移动，且新前缓冲的环画布在同一帧被平移
+/// 偏移后，placed_after_detail 分支仍必须走环画布合成，不能按固定纹理
+/// 拒绝采样成 Blank（整帧空屏）。
+#[test]
+fn placed_after_detail_with_shifted_ring_stays_horizontal_not_blank() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    let mut panned = base;
+    panned.scroll_x += 200.0;
+    for _ in 0..200 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &panned,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if let Some(target) = state.horizontal_test_shift_floor(&panned, viewport)
+            && state
+                .horizontal_test_status()
+                .is_some_and(|(covered, pending)| covered == target && !pending)
+            && !state.has_in_flight()
+        {
+            break;
+        }
+    }
+    let settled = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &panned,
+        viewport,
+        11,
+        11,
+        11,
+        None,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        matches!(settled.paint, PaintPlan::Horizontal(_)),
+        "平移稳定后应使用环画布显示: {:?}",
+        settled.paint
+    );
+    assert_ne!(
+        state.horizontal_test_status().expect("横向状态").0,
+        0,
+        "覆盖区应已发生环偏移"
+    );
+
+    state.placed_after_detail = true;
+    let out = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &panned,
+        viewport,
+        11,
+        11,
+        11,
+        None,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        matches!(out.paint, PaintPlan::Horizontal(_)),
+        "placed_after_detail 遇到已偏移环画布必须继续环合成，不得变 Blank: {:?}",
+        out.paint
+    );
+}

@@ -360,7 +360,13 @@ impl ProgressiveState {
         let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let placed_after_detail = std::mem::take(&mut self.placed_after_detail);
         if placed_after_detail && self.horizontal().is_some() {
-            let paint = self.paint_for_current(&scene, ctx);
+            // 任务完成时视口已移动：新前缓冲的环画布仍按锚定场景保存，
+            // 必须继续走 HorizontalDisplay 重投影，不能按固定纹理采样
+            // （已环绕/非固定布局会被拒绝采样为 Blank）。
+            if let Some(out) = self.compose_horizontal(ctx, &scene) {
+                return out;
+            }
+            let paint = self.preview_paint(ctx, &scene);
             return self.output(paint, true);
         }
         match &self.task {
