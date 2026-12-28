@@ -588,6 +588,31 @@ pub(crate) fn collect_folded_previews<'a>(
     folded
 }
 
+/// 可见自动化 lane 的事件内容指纹（不含轨道名/音符等其他文档数据）。
+/// 用于让无关的全局 revision 变化不再触发自动化曲线重建。
+fn am_lane_content_signature(lanes: &[yinhe_wgpu::ArrAutomationLane<'_>]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| {
+        hash = (hash ^ v).wrapping_mul(0x0000_0100_0000_01B3);
+    };
+    mix(lanes.len() as u64);
+    for l in lanes {
+        mix(l.lane.events.len() as u64);
+        for e in &l.lane.events {
+            mix(u64::from(e.tick) | (u64::from(e.value.to_bits()) << 32));
+            match e.shape {
+                yinhe_types::SegmentShape::Step => mix(0),
+                yinhe_types::SegmentShape::Curve { x1, y1, x2, y2 } => {
+                    mix(1);
+                    mix(u64::from(x1.to_bits()) | (u64::from(y1.to_bits()) << 32));
+                    mix(u64::from(x2.to_bits()) | (u64::from(y2.to_bits()) << 32));
+                }
+            }
+        }
+    }
+    hash
+}
+
 /// 准备自动化曲线渲染层（layer 2 数据 + layer 3 ghost）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_automation(
@@ -648,17 +673,29 @@ pub(crate) fn prepare_automation(
     // 折叠预览（调用方收集：轨道 AR 按轨、通道 AR 按通道）。
     am_render.extend(folded.iter().copied());
     // 身份只含数据/布局相关量；vh/wh（视口 scroll/ppu）不得进入快照键。
+    // 事件内容指纹按 (模型身份, revision) 缓存：无关音符编辑只改 revision，
+    // 重算后发现自动化事件未变时仍复用同一快照键，不重建曲线。
     let model_tag = data
         .model
         .map(|m| m as *const yinhe_core::YinModel as usize as u64)
         .unwrap_or(0);
-    let am_key = layer_cache_key(&[
-        model_tag,
-        tv_hash,
-        offsets_hash,
-        revision,
-        u64::from(show_anchors),
-    ]);
+    let am_data_sig = if let Some(ctx) = repaint_ctx {
+        let cache_id = egui::Id::unique("yinhe_arr_am_content_sig_v1");
+        let cached = ctx.data_mut(|d| d.get_persisted::<(u64, u64, u64)>(cache_id));
+        if let Some((tag, rev, sig)) = cached
+            && tag == model_tag
+            && rev == revision
+        {
+            sig
+        } else {
+            let sig = am_lane_content_signature(&am_render);
+            ctx.data_mut(|d| d.insert_persisted(cache_id, (model_tag, revision, sig)));
+            sig
+        }
+    } else {
+        am_lane_content_signature(&am_render)
+    };
+    let am_key = layer_cache_key(&[am_data_sig, tv_hash, offsets_hash, u64::from(show_anchors)]);
     let wake: Option<yinhe_wgpu::AutomationCurveWake> = repaint_ctx.map(|ctx| {
         Box::new({
             let ctx = ctx.clone();
@@ -746,5 +783,48 @@ mod tests {
                 .all(|l| l.lane.target != yinhe_types::AutomationTarget::Tempo),
             "展开后不应再有 Master 折叠 Tempo 预览"
         );
+    }
+    #[test]
+    fn automation_content_signature_ignores_revision_and_tracks_event_changes() {
+        let mut lane = yinhe_types::AutomationLane {
+            target: yinhe_types::AutomationTarget::CC { controller: 1 },
+            track: 0,
+            events: vec![yinhe_types::AutomationEvent {
+                id: 1,
+                tick: 10,
+                value: 0.5,
+                shape: yinhe_types::SegmentShape::Step,
+            }],
+        };
+        fn make(lane: &yinhe_types::AutomationLane) -> yinhe_wgpu::ArrAutomationLane<'_> {
+            yinhe_wgpu::ArrAutomationLane {
+                lane,
+                y_top: 0.0,
+                height: 40.0,
+                max_val: 1.0,
+                selection: yinhe_types::AnchorSelection::None,
+                skip_ticks: &[],
+                show_anchors: true,
+                translucent: false,
+            }
+        }
+        let sig_a = am_lane_content_signature(&[make(&lane)]);
+        // 同一事件内容（即使全局 revision 变化）签名稳定。
+        let sig_b = am_lane_content_signature(&[make(&lane)]);
+        assert_eq!(sig_a, sig_b);
+        let sig_c = am_lane_content_signature(&[make(&lane)]);
+        assert_eq!(sig_a, sig_c);
+        // 事件值变化必须改变签名。
+        lane.events[0].value = 0.25;
+        let sig_changed = am_lane_content_signature(&[make(&lane)]);
+        assert_ne!(sig_a, sig_changed);
+        // 事件形状变化也必须改变签名。
+        lane.events[0].shape = yinhe_types::SegmentShape::Curve {
+            x1: 0.1,
+            y1: 0.2,
+            x2: 0.3,
+            y2: 0.4,
+        };
+        assert_ne!(sig_changed, am_lane_content_signature(&[make(&lane)]));
     }
 }
