@@ -318,4 +318,30 @@ mod tests {
             "GM 默认鼓通道 bank 128：{ch9:?}"
         );
     }
+
+    /// UpdateNotes 生产链路：PrepareNotes 只复用模型 Arc 与派生元数据，
+    /// 不复制音符数据或重建 cc_events；撤销通知因此不随音符总量线性变慢。
+    #[test]
+    fn prepare_notes_reuses_model_arc_and_only_derives_metadata() {
+        let track0 = Arc::new(TrackData::new(0, 0));
+        let track9 = Arc::new(TrackData::new(0, 9));
+        let model = Arc::new(YinModel {
+            tracks: vec![Arc::clone(&track0), Arc::clone(&track9)],
+            ..Default::default()
+        });
+        let (audio_model, yin_model, _duration) = super::prepare_notes(&model, 48_000);
+        assert!(
+            Arc::ptr_eq(&yin_model, &model),
+            "PrepareNotes 必须复用原模型 Arc，不得复制音符"
+        );
+        assert_eq!(audio_model.track_channel(0), Some(0));
+        assert_eq!(audio_model.track_channel(1), Some(9));
+        assert!(
+            audio_model
+                .percussion_declarations()
+                .iter()
+                .any(|&(ch, on)| ch == 9 && on),
+            "GM 鼓通道声明应来自派生元数据"
+        );
+    }
 }
