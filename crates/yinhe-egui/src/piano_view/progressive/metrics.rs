@@ -185,7 +185,6 @@ pub(super) struct DiagState {
     pub clamp_left_px: f32,
     pub clamp_right_px: f32,
     pub clamp_ratio: f32,
-    pub content_age_ms_max: f32,
     pub last_gap_ms: f64,
     pub last_submitted: u64,
     pub last_observed_ms: f64,
@@ -204,7 +203,6 @@ impl Default for DiagState {
             clamp_left_px: 0.0,
             clamp_right_px: 0.0,
             clamp_ratio: 0.0,
-            content_age_ms_max: 0.0,
             last_gap_ms: 0.0,
             last_submitted: 0,
             last_observed_ms: 0.0,
@@ -224,7 +222,6 @@ impl DiagState {
         self.clamp_left_px = 0.0;
         self.clamp_right_px = 0.0;
         self.clamp_ratio = 0.0;
-        self.content_age_ms_max = 0.0;
         self.last_gap_ms = 0.0;
         self.last_submitted = 0;
         self.last_observed_ms = 0.0;

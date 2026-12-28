@@ -554,7 +554,6 @@ impl ProgressiveState {
             let age = Instant::now().saturating_duration_since(at).as_secs_f64() * 1000.0;
             let age = if age.is_finite() { age as f32 } else { 0.0 };
             self.metrics.record_content_age(age);
-            self.diag.content_age_ms_max = self.diag.content_age_ms_max.max(age);
         }
         let horizontal_pending_canvas = self
             .front

@@ -111,21 +111,12 @@ pub(crate) struct ArrPerfSnapshot {
     pub note_results_received: u64,
     pub note_results_deferred: u64,
     pub note_results_rejected: u64,
-    pub note_results_rejected_identity: u64,
-    pub note_results_rejected_coverage: u64,
-    pub note_results_rejected_superseded: u64,
-    pub note_results_rejected_upload: u64,
-    pub note_results_rejected_no_request: u64,
     pub note_uploads: u64,
-    pub note_worker_build_ms_sum: f64,
     pub note_worker_build_ms_max: f64,
-    pub note_upload_ms_sum: f64,
     pub note_upload_ms_max: f64,
-    pub note_pending_frames: u64,
     pub note_preview_frames: u64,
     pub note_old_texture_age_ms_max: f64,
     pub note_preview_clamp_ratio_max: f32,
-    pub note_last_accurate_latency_ms: f64,
     pub note_effective_displays: u64,
 }
 
@@ -180,8 +171,6 @@ pub(crate) struct ArrScheduler {
     /// 当前 GPU 音符层内容对应的构建元数据（异步路径校验覆盖率）。
     gpu_note_meta: Option<ArrNoteBuildMeta>,
     front_updated_at: Option<Instant>,
-    note_request_started_at: Option<(u64, Instant)>,
-    last_scene_change_at: Option<Instant>,
     note_submitted_meta: Option<ArrNoteBuildMeta>,
     last_worker_builds_completed: u64,
     note_deferred_key: Option<u64>,
@@ -214,14 +203,6 @@ fn note_request_should_cancel(
 impl ArrScheduler {
     fn reject_note_result(&mut self, reason: NoteRejectReason) {
         self.perf.note_results_rejected = self.perf.note_results_rejected.saturating_add(1);
-        let reason_count = match reason {
-            NoteRejectReason::Identity => &mut self.perf.note_results_rejected_identity,
-            NoteRejectReason::Coverage => &mut self.perf.note_results_rejected_coverage,
-            NoteRejectReason::Superseded => &mut self.perf.note_results_rejected_superseded,
-            NoteRejectReason::Upload => &mut self.perf.note_results_rejected_upload,
-            NoteRejectReason::NoRequest => &mut self.perf.note_results_rejected_no_request,
-        };
-        *reason_count = reason_count.saturating_add(1);
         #[cfg(feature = "tracy")]
         {
             tracy_client::plot!("AR result rejected", 1.0);
@@ -233,6 +214,8 @@ impl ArrScheduler {
                 NoteRejectReason::NoRequest => tracy_client::plot!("AR reject no request", 1.0),
             }
         }
+        #[cfg(not(feature = "tracy"))]
+        let _ = reason;
     }
 
     fn note_received(&mut self) {
@@ -319,8 +302,6 @@ impl ArrScheduler {
         self.target_generation = 0;
         self.gpu_note_meta = None;
         self.front_updated_at = None;
-        self.note_request_started_at = None;
-        self.last_scene_change_at = None;
         self.note_submitted_meta = None;
         self.note_deferred_key = None;
         if let Some(worker) = &self.note_worker {
@@ -434,7 +415,6 @@ impl ArrScheduler {
         self.note_received();
         let build_ms = output.build_ms;
         let stats = output.stats;
-        self.perf.note_worker_build_ms_sum += build_ms;
         self.perf.note_worker_build_ms_max = self.perf.note_worker_build_ms_max.max(build_ms);
         #[cfg(feature = "tracy")]
         {
@@ -473,7 +453,6 @@ impl ArrScheduler {
         if uploaded || renderer.note_layer_cache_key(0) == Some(meta.key) {
             if uploaded {
                 self.perf.note_uploads = self.perf.note_uploads.saturating_add(1);
-                self.perf.note_upload_ms_sum += upload_ms;
                 self.perf.note_upload_ms_max = self.perf.note_upload_ms_max.max(upload_ms);
                 let ready = ArrPrepSample {
                     note_rebuilt: true,
@@ -541,13 +520,6 @@ impl ArrScheduler {
             .as_ref()
             .map(|request| Arc::clone(&request.model));
         let current_model = model_arc.as_deref();
-        if let Some(meta) = current_note_meta
-            && self
-                .note_request_started_at
-                .is_none_or(|(key, _)| key != meta.key)
-        {
-            self.note_request_started_at = Some((meta.key, Instant::now()));
-        }
         if current_note_meta.is_some() {
             self.ensure_note_worker(repaint_ctx.as_ref());
         }
@@ -712,12 +684,7 @@ impl ArrScheduler {
             (req.requested_physical.1 as f32 / actual_h as f32).min(1.0),
         );
         let scene = ViewParams::from_uniforms(req.uniforms);
-        let previous_scene = self.last_scene;
         self.last_scene = Some(scene);
-        let moving = previous_scene.is_some_and(|p| !p.bits_eq(&scene));
-        if moving {
-            self.last_scene_change_at = Some(Instant::now());
-        }
 
         // 数据/布局/显隐失效，或前纹理窗口内音符在当前模型上已有变化：
         // 旧纹理不可再展示。窗口外编辑不影响前纹理自有窗口的内容校验。
@@ -735,7 +702,6 @@ impl ArrScheduler {
         let preview = self.preview_for(&scene);
         let preview_clamp = preview.map(|p| p.clamp_ratio()).unwrap_or(1.0);
         if !layer_can_cover {
-            self.perf.note_pending_frames = self.perf.note_pending_frames.saturating_add(1);
             let paint = preview.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
             if matches!(paint, PaintPlan::Preview(_)) {
                 self.perf.note_preview_frames = self.perf.note_preview_frames.saturating_add(1);
@@ -858,23 +824,6 @@ impl ArrScheduler {
         #[cfg(feature = "tracy")]
         tracy_client::plot!("AR texture draws", self.perf.draws as f64);
         self.record_effective_display();
-        if let Some(current) = current_note_meta
-            && self
-                .gpu_note_meta
-                .is_some_and(|meta| meta.same_build_params(&current))
-        {
-            let request_started = self.note_request_started_at.map(|(_, at)| at);
-            let started = match (self.last_scene_change_at, request_started) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            if let Some(started) = started {
-                let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
-                self.perf.note_last_accurate_latency_ms = latency_ms;
-                #[cfg(feature = "tracy")]
-                tracy_client::plot!("AR input to accurate ms", latency_ms);
-            }
-        }
         ArrFrameOutput {
             paint: PaintPlan::Preview(TexturePlacement::identity(&scene, uv_max)),
             repaint: false,
