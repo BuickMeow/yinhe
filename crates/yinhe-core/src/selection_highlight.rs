@@ -76,6 +76,20 @@ pub fn build_exclude_table_gpu(keys: &[(u32, u32)]) -> (Vec<[u32; 2]>, u32) {
     (table, mask)
 }
 
+/// 排除表内容指纹：把整张开放寻址表压成一个 u64，供上层缓存内容签名与
+/// GPU 上传去重使用，避免每帧逐项复制、哈希与比较整张表。
+pub fn exclude_table_signature(table: &[[u32; 2]]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |value: u64| {
+        hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(table.len() as u64);
+    for &[lo, hi] in table {
+        mix(u64::from(lo) | (u64::from(hi) << 32));
+    }
+    hash
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

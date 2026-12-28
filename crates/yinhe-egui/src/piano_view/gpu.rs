@@ -116,6 +116,8 @@ pub(crate) fn upload_and_prepare(
     // 选中高亮排除表（成员态「矩形内非成员」键，空 = 禁用）。
     exclude_table: &[[u32; 2]],
     exclude_mask: u32,
+    // 调用方缓存的排除表内容指纹（避免每帧逐项哈希）。
+    exclude_hash: u64,
     w: u32,
     h: u32,
     pw: u32,
@@ -238,13 +240,13 @@ pub(crate) fn upload_and_prepare(
         job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
         job.uniforms.unfilled_factor = note_unfilled_factor.clamp(0.0, 1.0);
         job.uniforms.exclude_mask = exclude_mask;
-        job.exclude_table = exclude_table.to_vec();
         pianoroll.upload_uniforms(job.uniforms);
         pianoroll.upload_track_colors(&job.track_colors);
         pianoroll.upload_selection(&job.selection);
         // cull 路径（桌面默认）必须显式上传排除表：此前只在异步路径的
         // render_thread 里上传，导致桌面高亮一直按空表（矩形近似）判定。
-        pianoroll.upload_selection_exclude(&job.exclude_table);
+        // 直接用调用方共享的表与指纹：不每帧复制 Vec，也不逐项比较整表。
+        pianoroll.upload_selection_exclude_hashed(exclude_table, exclude_hash);
         pianoroll.ensure_layers(1);
         pianoroll.upload_note_layer(0, 0, |out| {
             build_pr_ghost_layer(
@@ -291,10 +293,7 @@ pub(crate) fn upload_and_prepare(
         }
         sig.u32(exclude_mask);
         sig.u64(exclude_table.len() as u64);
-        for pair in exclude_table {
-            sig.u32(pair[0]);
-            sig.u32(pair[1]);
-        }
+        sig.u64(exclude_hash);
         for rect in &job.selection.rects {
             for &v in rect {
                 sig.u32(v);

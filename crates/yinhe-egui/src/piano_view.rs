@@ -429,26 +429,33 @@ pub fn show(
 
     // 选中高亮排除表（成员态精确高亮）：按 (音符几何指纹, 选区指纹) 缓存，
     // 非音符编辑（轨道名/颜色/混音参数）不再触发重算；拖动中选区不变 →
-    // 命中缓存，不重复遍历。
-    let (exclude_table, exclude_mask) = {
+    // 命中缓存，不重复遍历。表本体用 Arc 共享，命中时只增引用计数，
+    // 不再逐帧复制整张 GPU 表；内容指纹一并缓存供内容签名与 GPU 上传去重。
+    let (exclude_table, exclude_mask, exclude_hash) = {
         let cache_id = ui.scope_id().with("sel_exclude_cache");
-        let cached = ui.data_mut(|d| d.get_persisted::<(u64, u64, Vec<[u32; 2]>, u32)>(cache_id));
+        let cached = ui.data_mut(|d| {
+            d.get_persisted::<(u64, u64, std::sync::Arc<Vec<[u32; 2]>>, u32, u64)>(cache_id)
+        });
         let sel_hash = selected.state_hash();
         let note_sig = yinhe_core::note_geometry_signature(
             note_revisions,
             midi.and_then(|source| source.region_revisions()),
         );
         match cached {
-            Some((r, h, table, mask)) if r == note_sig && h == sel_hash => (table, mask),
+            Some((r, h, table, mask, hash)) if r == note_sig && h == sel_hash => {
+                (table, mask, hash)
+            }
             _ => {
                 let set = midi
                     .map(|m| yinhe_core::build_selection_exclude_set(m, selected))
                     .unwrap_or_default();
                 let (table, mask) = yinhe_core::build_exclude_table_gpu(&set);
+                let hash = yinhe_core::exclude_table_signature(&table);
+                let table = std::sync::Arc::new(table);
                 ui.data_mut(|d| {
-                    d.insert_persisted(cache_id, (note_sig, sel_hash, table.clone(), mask))
+                    d.insert_persisted(cache_id, (note_sig, sel_hash, table.clone(), mask, hash))
                 });
-                (table, mask)
+                (table, mask, hash)
             }
         }
     };
@@ -509,6 +516,7 @@ pub fn show(
             velocity_hover,
             &exclude_table,
             exclude_mask,
+            exclude_hash,
             w,
             h,
             pw,

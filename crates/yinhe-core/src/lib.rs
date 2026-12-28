@@ -46,6 +46,7 @@ pub use overlap_remover::{
 pub use selection::{Selection, SelectionFilter};
 pub use selection_highlight::{
     build_exclude_table_gpu, build_selection_exclude_set, exclude_hash, exclude_key,
+    exclude_table_signature,
 };
 pub use source::note_geometry_signature;
 pub use tempo_map::{

@@ -126,8 +126,8 @@ pub struct InstanceRenderer {
     cached_track_offsets: Option<Vec<f32>>,
     cached_row_heights: Option<Vec<f32>>,
     cached_selection: Option<SelectionUniform>,
-    /// 排除表上传去重缓存。
-    cached_exclude: Option<Vec<[u32; 2]>>,
+    /// 排除表上传去重缓存（内容指纹 + 表长）；命中时不再逐项比较整表。
+    cached_exclude: Option<(u64, usize)>,
     layers: Vec<AnyLayer>,
     pub(crate) cull: CullState,
     /// 渐进批次 GPU 时间戳计时器（设备支持 TIMESTAMP_QUERY 时启用）。
@@ -597,7 +597,14 @@ impl InstanceRenderer {
     /// 上传选中高亮排除表（成员态「矩形内非成员」键）。空表 = 禁用（mask=0
     /// 由 uniforms 传入）。容量不足时扩容并重建 bind group。
     pub fn upload_selection_exclude(&mut self, table: &[[u32; 2]]) {
-        if self.cached_exclude.as_deref() == Some(table) {
+        let signature = yinhe_core::exclude_table_signature(table);
+        self.upload_selection_exclude_hashed(table, signature);
+    }
+
+    /// 同 `upload_selection_exclude`，使用调用方缓存的内容指纹避免逐帧重算；
+    /// 指纹与表长命中时跳过全部 CPU 比较与 GPU 写入。
+    pub fn upload_selection_exclude_hashed(&mut self, table: &[[u32; 2]], signature: u64) {
+        if self.cached_exclude == Some((signature, table.len())) {
             return;
         }
         let need = table.len().max(1) as u32;
@@ -614,12 +621,14 @@ impl InstanceRenderer {
             );
             self.render.exclude_capacity = cap;
             self.render.rebuild_bind_group(&self.device);
+            // 新 bind group 指向新 buffer，必须强制重写内容（即使指纹碰巧相同）。
+            self.cached_exclude = None;
         }
         if !table.is_empty() {
             self.queue
                 .write_buffer(&self.render.exclude_buffer, 0, bytemuck::cast_slice(table));
         }
-        self.cached_exclude = Some(table.to_vec());
+        self.cached_exclude = Some((signature, table.len()));
     }
 
     pub fn upload_selection(&mut self, sel: &SelectionUniform) {
