@@ -24,7 +24,9 @@ use crate::broken_world_bench::{
 };
 use crate::paint_budget::SharedFrameBudget;
 use crate::piano_view::gpu_upload::{GpuUploadState, UploadOutcome, UploadSyncState, upload};
-use crate::piano_view::progressive::{ContentSignature, FrameRequest, PaintPlan, ProgressiveState};
+use crate::piano_view::progressive::{
+    ContentSignature, ContentVersion, FrameRequest, PaintPlan, ProgressiveState,
+};
 use crate::render_context::RenderContext;
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -203,9 +205,7 @@ impl BenchDriver {
             render_ctx: &mut self.ctx,
             renderer: &mut self.renderer,
             uniforms,
-            content_sig,
-            data_sig,
-            style_sig,
+            version: ContentVersion::new(content_sig, data_sig, style_sig),
             doc_id: 1,
             dirty_ranges: if outcome.partial_eligible {
                 Some(outcome.note_edits.as_slice())

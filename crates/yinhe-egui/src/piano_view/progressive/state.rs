@@ -71,11 +71,7 @@ impl ProgressiveState {
         // 隐藏渐进的最后一批完成后再校验并交换；绝不在 GPU 未完成时切换
         // front，也不让数据/布局/缩放已变化的过时结果覆盖当前画面。
         if self.in_flight.is_none() {
-            self.try_finish_pending_swap(
-                req.render_ctx,
-                req.uniforms,
-                ContentVersion::from_request(&req),
-            );
+            self.try_finish_pending_swap(req.render_ctx, req.uniforms, req.version);
         }
         let ctx = FrameCtx::from_request(&req);
         if ctx.actual.0 == 0 || ctx.actual.1 == 0 {
@@ -140,17 +136,18 @@ impl ProgressiveState {
         let Some(pending) = self.swap_pending.take() else {
             return;
         };
+        let job = pending.job;
         let current_view = ViewParams::from_uniforms(uniforms);
         let generation_ok = pending.target_generation == render_ctx.target_generation();
-        let content_ok = pending.version == version;
-        let transform_ok = pending.scene.view.transform_compatible(&current_view);
-        let scale_ok = pending.scene.view.same_projection_scale(&current_view);
-        let tick_ok = tick_spans_overlap(&pending.uniforms, uniforms);
+        let content_ok = job.version == version;
+        let transform_ok = job.scene.view.transform_compatible(&current_view);
+        let scale_ok = job.scene.view.same_projection_scale(&current_view);
+        let tick_ok = tick_spans_overlap(&job.uniforms, uniforms);
         if std::env::var_os("YIN_VC_DEBUG").is_some() {
             eprintln!(
                 "[swap] gen={generation_ok} content={content_ok} transform={transform_ok} scale={scale_ok} tick={tick_ok} back={} pending_ppu={} cur_ppu={}",
                 render_ctx.back_buffer_stats_dbg(),
-                pending.scene.view.pixels_per_tick,
+                job.scene.view.pixels_per_tick,
                 current_view.pixels_per_tick
             );
         }
@@ -159,25 +156,20 @@ impl ProgressiveState {
                 if std::env::var_os("YIN_VC_DEBUG").is_some() {
                     eprintln!("[swap] SWAPPED");
                 }
-                let quality = RenderedQuality::from_layer(pending.layer);
-                self.front = Some(FrontInfo {
-                    version: pending.version,
-                    scene: pending.scene,
-                    quality,
-                    uv_max: pending.uv_max,
-                });
+                let front = job.front();
+                self.front = Some(front);
                 self.front_changed_at = Some(Instant::now());
                 self.horizontal = None;
                 self.preview_horizontal = None;
                 self.seed_horizontal(
-                    &pending.uniforms,
+                    &job.uniforms,
                     render_ctx.actual_size(),
-                    pending.requested,
-                    pending.uv_max,
-                    pending.version,
-                    quality,
+                    job.requested,
+                    job.uv_max,
+                    job.version,
+                    front.quality,
                 );
-                if !pending.scene.eq_bits(&SceneKey::new(uniforms)) {
+                if !job.scene.eq_bits(&SceneKey::new(uniforms)) {
                     self.placed_after_detail = true;
                 }
             }
@@ -209,15 +201,15 @@ impl ProgressiveState {
         // 由后续隐藏渐进在预算内重建并原子交换；不要清成空白或可见撕裂。
         // 文档切换已在 frame 入口显式清空，不会跨文档显示旧内容。
         if self.detail.as_ref().is_some_and(|d| {
-            d.version.content != ctx.version.content || d.version.data != ctx.version.data
+            d.job.version.content != ctx.version.content || d.job.version.data != ctx.version.data
         }) {
             self.detail = None;
         }
         let current_view = ViewParams::from_uniforms(&ctx.uniforms);
         if let Some(d) = &self.detail
-            && (!d.scene.view.transform_compatible(&current_view)
-                || !d.scene.view.same_projection_scale(&current_view)
-                || !tick_spans_overlap(&d.uniforms, &ctx.uniforms))
+            && (!d.job.scene.view.transform_compatible(&current_view)
+                || !d.job.scene.view.same_projection_scale(&current_view)
+                || !tick_spans_overlap(&d.job.uniforms, &ctx.uniforms))
         {
             // Latest Request Wins：缩放/布局变化后旧锚定任务不可能再产出当前
             // 视口的精确像素，立即丢弃未提交的旧工作；已提交的一批仍由

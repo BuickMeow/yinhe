@@ -40,24 +40,24 @@ pub(crate) struct ArrPrepSample {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct ArrPrepAccum {
-    frames: u64,
-    note_rebuilds: u64,
-    note_total_ms_sum: f64,
-    note_total_ms_max: f64,
-    note_build_ms_sum: f64,
-    note_build_ms_max: f64,
-    note_summary_ms_sum: f64,
-    note_summary_ms_max: f64,
-    note_raw_ms_sum: f64,
-    note_raw_ms_max: f64,
-    note_summary_segments: u64,
-    note_candidates: u64,
-    note_emitted: u64,
-    folded_ms_sum: f64,
-    folded_ms_max: f64,
-    automation_ms_sum: f64,
-    automation_ms_max: f64,
+pub(crate) struct ArrPrepAccum {
+    pub(crate) frames: u64,
+    pub(crate) note_rebuilds: u64,
+    pub(crate) note_total_ms_sum: f64,
+    pub(crate) note_total_ms_max: f64,
+    pub(crate) note_build_ms_sum: f64,
+    pub(crate) note_build_ms_max: f64,
+    pub(crate) note_summary_ms_sum: f64,
+    pub(crate) note_summary_ms_max: f64,
+    pub(crate) note_raw_ms_sum: f64,
+    pub(crate) note_raw_ms_max: f64,
+    pub(crate) note_summary_segments: u64,
+    pub(crate) note_candidates: u64,
+    pub(crate) note_emitted: u64,
+    pub(crate) folded_ms_sum: f64,
+    pub(crate) folded_ms_max: f64,
+    pub(crate) automation_ms_sum: f64,
+    pub(crate) automation_ms_max: f64,
 }
 
 impl ArrPrepAccum {
@@ -103,23 +103,8 @@ pub(crate) struct ArrPerfSnapshot {
     pub gpu_invalid: u64,
     pub gpu_total_ms_sum: f64,
     pub last_gpu_ms: Option<f64>,
-    pub prep_frames: u64,
-    pub note_rebuilds: u64,
-    pub note_total_ms_sum: f64,
-    pub note_total_ms_max: f64,
-    pub note_build_ms_sum: f64,
-    pub note_build_ms_max: f64,
-    pub note_summary_ms_sum: f64,
-    pub note_summary_ms_max: f64,
-    pub note_raw_ms_sum: f64,
-    pub note_raw_ms_max: f64,
-    pub note_summary_segments: u64,
-    pub note_candidates: u64,
-    pub note_emitted: u64,
-    pub folded_ms_sum: f64,
-    pub folded_ms_max: f64,
-    pub automation_ms_sum: f64,
-    pub automation_ms_max: f64,
+    /// CPU 准备阶段累计（与 YIN_PERF 诊断窗口共用同一累计结构）。
+    pub prep: ArrPrepAccum,
     // ── P2 异步音符准备观测 ──
     pub note_jobs_submitted: u64,
     pub note_worker_builds_completed: u64,
@@ -189,10 +174,7 @@ pub(crate) struct ArrScheduler {
     in_flight: Option<ArrInFlight>,
     target_generation: u64,
     last_scene: Option<ViewParams>,
-    /// 最近一次 AR GPU 耗时 EWMA（毫秒）；用于整帧预算判断。
-    last_gpu_ms: Option<f64>,
     perf: ArrPerfSnapshot,
-    prep_total: ArrPrepAccum,
     prep_window: ArrPrepAccum,
     note_worker: Option<NoteWorker<ArrNoteBuildInputs>>,
     /// 当前 GPU 音符层内容对应的构建元数据（异步路径校验覆盖率）。
@@ -348,31 +330,11 @@ impl ArrScheduler {
 
     #[allow(dead_code)]
     pub(crate) fn perf_snapshot(&self) -> ArrPerfSnapshot {
-        let mut out = self.perf;
-        out.last_gpu_ms = self.last_gpu_ms;
-        let p = self.prep_total;
-        out.prep_frames = p.frames;
-        out.note_rebuilds = p.note_rebuilds;
-        out.note_total_ms_sum = p.note_total_ms_sum;
-        out.note_total_ms_max = p.note_total_ms_max;
-        out.note_build_ms_sum = p.note_build_ms_sum;
-        out.note_build_ms_max = p.note_build_ms_max;
-        out.note_summary_ms_sum = p.note_summary_ms_sum;
-        out.note_summary_ms_max = p.note_summary_ms_max;
-        out.note_raw_ms_sum = p.note_raw_ms_sum;
-        out.note_raw_ms_max = p.note_raw_ms_max;
-        out.note_summary_segments = p.note_summary_segments;
-        out.note_candidates = p.note_candidates;
-        out.note_emitted = p.note_emitted;
-        out.folded_ms_sum = p.folded_ms_sum;
-        out.folded_ms_max = p.folded_ms_max;
-        out.automation_ms_sum = p.automation_ms_sum;
-        out.automation_ms_max = p.automation_ms_max;
-        out
+        self.perf
     }
 
     fn record_prep(&mut self, prep: ArrPrepSample) {
-        self.prep_total.record(prep);
+        self.perf.prep.record(prep);
         if !yinhe_memtrace::perf_probe::enabled() {
             return;
         }
@@ -416,7 +378,7 @@ impl ArrScheduler {
                 self.perf.gpu_total_ms_sum += t.total_ms;
                 #[cfg(feature = "tracy")]
                 tracy_client::plot!("AR GPU ms", t.total_ms);
-                self.last_gpu_ms = Some(match self.last_gpu_ms {
+                self.perf.last_gpu_ms = Some(match self.perf.last_gpu_ms {
                     Some(old) => old * 0.7 + t.total_ms * 0.3,
                     None => t.total_ms,
                 });
@@ -524,7 +486,7 @@ impl ArrScheduler {
                     note_emitted: stats.emitted,
                     ..ArrPrepSample::default()
                 };
-                self.prep_total.record_note_ready(ready);
+                self.perf.prep.record_note_ready(ready);
                 self.prep_window.record_note_ready(ready);
             }
             self.gpu_note_meta = Some(meta);
@@ -1238,7 +1200,7 @@ mod tests {
         assert_eq!(scheduler.perf_snapshot().draws, 1);
 
         // GPU 空闲时，即使历史估算很慢且正在移动，也必须立即绘制新内容。
-        scheduler.last_gpu_ms = Some(1000.0);
+        scheduler.perf.last_gpu_ms = Some(1000.0);
         let mut moved = base;
         moved.scroll_x = 10.0;
         let out = run_ar_frame(
@@ -1300,7 +1262,7 @@ mod tests {
 
         // 数据失效但 GPU 空闲：立即绘制新数据。
         scheduler.in_flight = None;
-        scheduler.last_gpu_ms = Some(0.1);
+        scheduler.perf.last_gpu_ms = Some(0.1);
         let out = run_ar_frame(
             &mut scheduler,
             &mut renderer,
@@ -1318,7 +1280,7 @@ mod tests {
 
         // 平移 + 缩放后停稳：最终像素与同视口完整绘制逐像素一致。
         scheduler.in_flight = None;
-        scheduler.last_gpu_ms = Some(0.1);
+        scheduler.perf.last_gpu_ms = Some(0.1);
         let mut final_u = base;
         final_u.scroll_x = 80.0;
         final_u.scroll_y = 12.0;

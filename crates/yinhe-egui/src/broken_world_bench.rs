@@ -31,7 +31,9 @@ use yinhe_wgpu::{InstanceRenderer, Uniforms};
 use crate::arrange::ArrScheduler;
 use crate::arrange::scheduler::{ArrFrameRequest, ArrPerfSnapshot, ArrPrepSample};
 use crate::paint_budget::SharedFrameBudget;
-use crate::piano_view::progressive::{FrameRequest, ProgressivePerfSnapshot, ProgressiveState};
+use crate::piano_view::progressive::{
+    ContentVersion, FrameRequest, ProgressivePerfSnapshot, ProgressiveState,
+};
 use crate::render_context::RenderContext;
 
 const TARGET_VISIBLE_NOTES: usize = 689_725;
@@ -422,11 +424,6 @@ impl Stats {
         } else {
             0.0
         };
-        let estimated_gpu_avg = if pr.estimated_gpu_count > 0 {
-            pr.estimated_gpu_ms_sum / pr.estimated_gpu_count as f64
-        } else {
-            0.0
-        };
         let full_gpu_avg = if pr.full_gpu_count > 0 {
             pr.full_gpu_ms_sum / pr.full_gpu_count as f64
         } else {
@@ -441,7 +438,7 @@ impl Stats {
         let ar_auto_avg = ar.automation_ms_sum / ar_frames;
         let ar_folded_avg = ar.folded_ms_sum / ar_frames;
         println!(
-            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | estimated_gpu_avg={:.2}ms(n={}) | ar(draws={} exact={} busy={} deferred={}) | ar_prep(frames={} rebuilds={} note_total_avg={:.2}ms build_avg={:.2}ms summary_avg={:.2}ms raw_avg={:.2}ms candidates={} segments={} emitted={} folded_avg={:.2}ms auto_avg={:.2}ms) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | diag(idle_with_pending_ms={:.2} deferred_by_budget={} deferred_by_center={} clamp_left_px={:.1} clamp_right_px={:.1} clamp_ratio={:.3} content_age_ms={:.2} content_age_max_ms={:.2} active_canvas_mask={:#x} gpu_submit_interval_ms={:.2} gpu_submit_interval_avg_ms={:.2}) | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
+            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | ar(draws={} exact={} busy={} deferred={}) | ar_prep(frames={} rebuilds={} note_total_avg={:.2}ms build_avg={:.2}ms summary_avg={:.2}ms raw_avg={:.2}ms candidates={} segments={} emitted={} folded_avg={:.2}ms auto_avg={:.2}ms) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | diag(idle_with_pending_ms={:.2} clamp_left_px={:.1} clamp_right_px={:.1} clamp_ratio={:.3} content_age_ms={:.2} content_age_max_ms={:.2} active_canvas_mask={:#x} gpu_submit_interval_ms={:.2} gpu_submit_interval_avg_ms={:.2}) | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
             self.frames,
             self.percentile(0.50),
             self.percentile(0.95),
@@ -468,8 +465,6 @@ impl Stats {
             pr.full_gpu_p99,
             pr.full_gpu_max,
             pr.full_gpu_count,
-            estimated_gpu_avg,
-            pr.estimated_gpu_count,
             ar.draws,
             ar.exact_frames,
             ar.busy_reuse_frames,
@@ -489,8 +484,6 @@ impl Stats {
             pr.idle_count,
             pr.inflight_waits,
             pr.idle_with_pending_ms,
-            pr.deferred_by_budget,
-            pr.deferred_by_center,
             pr.clamp_left_px,
             pr.clamp_right_px,
             pr.clamp_ratio,
@@ -534,11 +527,7 @@ struct PrDiff {
     full_gpu_p95: f32,
     full_gpu_p99: f32,
     full_gpu_max: f32,
-    estimated_gpu_ms_sum: f64,
-    estimated_gpu_count: u64,
     idle_with_pending_ms: f64,
-    deferred_by_budget: u64,
-    deferred_by_center: u64,
     clamp_left_px: f32,
     clamp_right_px: f32,
     clamp_ratio: f32,
@@ -573,11 +562,7 @@ fn diff_progressive(a: ProgressivePerfSnapshot, b: ProgressivePerfSnapshot) -> P
         full_gpu_p95: b.full_gpu_ms_p95,
         full_gpu_p99: b.full_gpu_ms_p99,
         full_gpu_max: b.full_gpu_ms_max,
-        estimated_gpu_ms_sum: (b.estimated_gpu_ms_sum - a.estimated_gpu_ms_sum).max(0.0),
-        estimated_gpu_count: b.estimated_gpu_count.saturating_sub(a.estimated_gpu_count),
         idle_with_pending_ms: (b.idle_with_pending_ms - a.idle_with_pending_ms).max(0.0),
-        deferred_by_budget: b.deferred_by_budget.saturating_sub(a.deferred_by_budget),
-        deferred_by_center: b.deferred_by_center.saturating_sub(a.deferred_by_center),
         clamp_left_px: b.clamp_left_px.max(a.clamp_left_px),
         clamp_right_px: b.clamp_right_px.max(a.clamp_right_px),
         clamp_ratio: b.clamp_ratio.max(a.clamp_ratio),
@@ -622,19 +607,23 @@ fn diff_arr(a: ArrPerfSnapshot, b: ArrPerfSnapshot) -> ArDiff {
         gpu_ready: b.gpu_ready.saturating_sub(a.gpu_ready),
         gpu_invalid: b.gpu_invalid.saturating_sub(a.gpu_invalid),
         gpu_total_ms_sum: (b.gpu_total_ms_sum - a.gpu_total_ms_sum).max(0.0),
-        prep_frames: b.prep_frames.saturating_sub(a.prep_frames),
-        note_rebuilds: b.note_rebuilds.saturating_sub(a.note_rebuilds),
-        note_total_ms_sum: (b.note_total_ms_sum - a.note_total_ms_sum).max(0.0),
-        note_build_ms_sum: (b.note_build_ms_sum - a.note_build_ms_sum).max(0.0),
-        note_summary_ms_sum: (b.note_summary_ms_sum - a.note_summary_ms_sum).max(0.0),
-        note_raw_ms_sum: (b.note_raw_ms_sum - a.note_raw_ms_sum).max(0.0),
+        prep_frames: b.prep.frames.saturating_sub(a.prep.frames),
+        note_rebuilds: b.prep.note_rebuilds.saturating_sub(a.prep.note_rebuilds),
+        note_total_ms_sum: (b.prep.note_total_ms_sum - a.prep.note_total_ms_sum).max(0.0),
+        note_build_ms_sum: (b.prep.note_build_ms_sum - a.prep.note_build_ms_sum).max(0.0),
+        note_summary_ms_sum: (b.prep.note_summary_ms_sum - a.prep.note_summary_ms_sum).max(0.0),
+        note_raw_ms_sum: (b.prep.note_raw_ms_sum - a.prep.note_raw_ms_sum).max(0.0),
         note_summary_segments: b
+            .prep
             .note_summary_segments
-            .saturating_sub(a.note_summary_segments),
-        note_candidates: b.note_candidates.saturating_sub(a.note_candidates),
-        note_emitted: b.note_emitted.saturating_sub(a.note_emitted),
-        folded_ms_sum: (b.folded_ms_sum - a.folded_ms_sum).max(0.0),
-        automation_ms_sum: (b.automation_ms_sum - a.automation_ms_sum).max(0.0),
+            .saturating_sub(a.prep.note_summary_segments),
+        note_candidates: b
+            .prep
+            .note_candidates
+            .saturating_sub(a.prep.note_candidates),
+        note_emitted: b.prep.note_emitted.saturating_sub(a.prep.note_emitted),
+        folded_ms_sum: (b.prep.folded_ms_sum - a.prep.folded_ms_sum).max(0.0),
+        automation_ms_sum: (b.prep.automation_ms_sum - a.prep.automation_ms_sum).max(0.0),
     }
 }
 
@@ -672,9 +661,7 @@ impl PrDriver {
             render_ctx: &mut self.ctx,
             renderer: &mut self.renderer,
             uniforms,
-            content_sig: 1,
-            data_sig: 1,
-            style_sig: 1,
+            version: ContentVersion::new(1, 1, 1),
             doc_id: 1,
             dirty_ranges: None,
             requested_physical: self.viewport,
@@ -1513,9 +1500,7 @@ impl RawUndoDriver {
             render_ctx: &mut self.pr.ctx,
             renderer: &mut self.pr.renderer,
             uniforms,
-            content_sig,
-            data_sig,
-            style_sig: self.style_sig,
+            version: ContentVersion::new(content_sig, data_sig, self.style_sig),
             doc_id: 1,
             dirty_ranges: dirty,
             requested_physical: self.pr.viewport,

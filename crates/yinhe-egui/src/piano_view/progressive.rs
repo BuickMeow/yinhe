@@ -91,18 +91,18 @@ impl RenderedQuality {
 
 /// 内容/数据/样式三层内容指纹的单一组合；同时承担局部同帧比较。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ContentVersion {
+pub(crate) struct ContentVersion {
     pub content: u64,
     pub data: u64,
     pub style: u64,
 }
 
 impl ContentVersion {
-    pub(super) fn from_request(req: &FrameRequest<'_>) -> Self {
+    pub(crate) fn new(content: u64, data: u64, style: u64) -> Self {
         Self {
-            content: req.content_sig,
-            data: req.data_sig,
-            style: req.style_sig,
+            content,
+            data,
+            style,
         }
     }
 }
@@ -113,6 +113,39 @@ struct FrontInfo {
     scene: SceneKey,
     quality: RenderedQuality,
     uv_max: (f32, f32),
+}
+
+/// 一次完整绘制任务的目标/内容描述；后缓冲渐进、待交换结果与整帧绘制共用。
+#[derive(Clone, Copy)]
+struct RenderJob {
+    version: ContentVersion,
+    scene: SceneKey,
+    uniforms: Uniforms,
+    uv_max: (f32, f32),
+    requested: (u32, u32),
+    layer: yinhe_wgpu::ProgressiveLayer,
+}
+
+impl RenderJob {
+    fn from_ctx(ctx: &FrameCtx, uniforms: Uniforms, layer: yinhe_wgpu::ProgressiveLayer) -> Self {
+        Self {
+            version: ctx.version,
+            scene: SceneKey::new(&ctx.uniforms),
+            uniforms,
+            uv_max: ctx.uv_max,
+            requested: ctx.requested_physical,
+            layer,
+        }
+    }
+
+    fn front(self) -> FrontInfo {
+        FrontInfo {
+            version: self.version,
+            scene: self.scene,
+            quality: RenderedQuality::from_layer(self.layer),
+            uv_max: self.uv_max,
+        }
+    }
 }
 
 /// 上一帧样式输入的轻量快照：用于识别选区高亮/轨道配色变化并计算
@@ -140,19 +173,13 @@ impl Default for StyleSyncSnapshot {
 }
 
 struct DetailFill {
-    version: ContentVersion,
     /// 本任务锚定的视口（开始时的 scene/uniforms）；视口移动不清空任务，
     /// 继续按锚定视口分批绘制，完成后通过纹理重投影显示在最新视口。
-    scene: SceneKey,
-    uniforms: Uniforms,
-    uv_max: (f32, f32),
-    requested: (u32, u32),
+    job: RenderJob,
     /// 本任务的写入目标：可见前缓冲，或按需创建的后缓冲。
     target: wgpu::TextureView,
     /// true = 直接画到前缓冲（没有可复用旧画面）；false = 隐藏画到后缓冲。
     visible: bool,
-    /// 本批补全哪一层：原始层或指定摘要档。
-    layer: yinhe_wgpu::ProgressiveLayer,
     work: yinhe_wgpu::ProgressiveWork,
     cursor: yinhe_wgpu::ProgressiveCursor,
     /// 存在选中轨道时先画全部未选中、再画全部选中，保持跨批选中置顶。
@@ -162,12 +189,7 @@ struct DetailFill {
 
 /// 隐藏渐进已提交最后一批，等待 GPU 完成后在 UI 线程再次校验并交换。
 struct SwapPending {
-    version: ContentVersion,
-    scene: SceneKey,
-    uniforms: Uniforms,
-    uv_max: (f32, f32),
-    requested: (u32, u32),
-    layer: yinhe_wgpu::ProgressiveLayer,
+    job: RenderJob,
     target_generation: u64,
 }
 
@@ -194,12 +216,8 @@ pub(crate) struct FrameRequest<'a> {
     pub render_ctx: &'a mut RenderContext,
     pub renderer: &'a mut yinhe_wgpu::InstanceRenderer,
     pub uniforms: &'a Uniforms,
-    /// 完整内容指纹（含选区/幽灵/配色等所有像素输入）。
-    pub content_sig: u64,
-    /// 数据层指纹（文档/音符修订/显隐）；只有它变化才会让旧音符几何失效。
-    pub data_sig: u64,
-    /// 纯样式指纹（选区/配色/幽灵/滤镜等），不含音符几何数据版本。
-    pub style_sig: u64,
+    /// 内容/数据/样式三层进程；身份只维护这一份，局部刷新/整帧缓存共用。
+    pub version: ContentVersion,
     /// 当前文档身份：文档切换必须立即丢弃旧纹理预览，不能当作过期内容展示。
     pub doc_id: u64,
     /// 本轮可局部重绘的受影响范围（普通音符增量编辑或选区/配色样式变化）。
@@ -252,7 +270,7 @@ impl FrameCtx {
             generation: req.render_ctx.target_generation(),
             uv_max,
             uniforms: *req.uniforms,
-            version: ContentVersion::from_request(req),
+            version: req.version,
             doc_id: req.doc_id,
             requested_physical: req.requested_physical,
             lod_enabled: req.lod_enabled,

@@ -45,19 +45,14 @@ impl ProgressiveState {
         self.frame_full_draw = true;
         self.metrics.full_redraws = self.metrics.full_redraws.saturating_add(1);
         self.note_texture_update();
-        let quality = summary_level
-            .map(RenderedQuality::Summary)
-            .unwrap_or(RenderedQuality::Raw);
-        let scene = SceneKey::new(&ctx.uniforms);
-        self.front = Some(FrontInfo {
-            version: ctx.version,
-            scene,
-            quality,
-            uv_max: ctx.uv_max,
-        });
+        let layer = match summary_level {
+            Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
+            None => yinhe_wgpu::ProgressiveLayer::Raw,
+        };
+        let job = RenderJob::from_ctx(ctx, ctx.uniforms, layer);
+        self.front = Some(job.front());
         self.front_changed_at = Some(Instant::now());
         self.detail = None;
-        let layer = quality.layer().unwrap_or(yinhe_wgpu::ProgressiveLayer::Raw);
         let chunks = renderer
             .progressive_visible_work(layer, &ctx.uniforms)
             .total_chunks;
@@ -66,12 +61,12 @@ impl ProgressiveState {
         // 预算只由占满预算的渐进批次校准。
         self.watch_submit(ctx, chunks, false, gpu_timed, true);
         self.seed_horizontal(
-            &ctx.uniforms,
+            &job.uniforms,
             ctx.actual,
-            ctx.requested_physical,
-            ctx.uv_max,
-            ctx.version,
-            quality,
+            job.requested,
+            job.uv_max,
+            job.version,
+            RenderedQuality::from_layer(layer),
         );
         true
     }
@@ -91,7 +86,7 @@ impl ProgressiveState {
         } else {
             yinhe_wgpu::ProgressivePhase::Both
         };
-        let scene = SceneKey::new(&ctx.uniforms);
+        let job = RenderJob::from_ctx(ctx, ctx.uniforms, layer);
         let horizontal_preview_ok = self.horizontal.as_ref().is_some_and(|c| {
             c.version.data == ctx.version.data
                 && c.version.content == ctx.version.content
@@ -101,7 +96,10 @@ impl ProgressiveState {
         // 只有布局身份不兼容或完全没有前缓冲时才显示空白。
         let front_preview_ok = self.preview_horizontal.as_ref().is_some()
             || horizontal_preview_ok
-            || matches!(self.paint_for_current(&scene, ctx), PaintPlan::Preview(_));
+            || matches!(
+                self.paint_for_current(&job.scene, ctx),
+                PaintPlan::Preview(_)
+            );
         // 有可复用旧画面时把渐进绘制藏到按需后缓冲，旧前缓冲原样显示并
         // 跟随最新视口重投影；连续缩放取消旧任务时 ensure_back_view 直接
         // 复用已有 back，不反复申请释放。
@@ -119,14 +117,9 @@ impl ProgressiveState {
             }
             self.horizontal = None;
             self.detail = Some(DetailFill {
-                version: ctx.version,
-                scene,
-                uniforms: ctx.uniforms,
-                uv_max: ctx.uv_max,
-                requested: ctx.requested_physical,
+                job,
                 target: back_view,
                 visible: false,
-                layer,
                 work,
                 cursor: yinhe_wgpu::ProgressiveCursor::default(),
                 selected_phase,
@@ -139,22 +132,14 @@ impl ProgressiveState {
             rc.release_back();
         }
         self.preview_horizontal = None;
-        self.front = Some(FrontInfo {
-            version: ctx.version,
-            scene,
-            quality: RenderedQuality::Partial,
-            uv_max: ctx.uv_max,
-        });
+        let mut partial_front = job.front();
+        partial_front.quality = RenderedQuality::Partial;
+        self.front = Some(partial_front);
         self.horizontal = None;
         self.detail = Some(DetailFill {
-            version: ctx.version,
-            scene,
-            uniforms: ctx.uniforms,
-            uv_max: ctx.uv_max,
-            requested: ctx.requested_physical,
+            job,
             target: ctx.target.clone(),
             visible: true,
-            layer,
             work,
             cursor: yinhe_wgpu::ProgressiveCursor::default(),
             selected_phase,
@@ -191,13 +176,10 @@ impl ProgressiveState {
         };
         let selected_phase = detail.selected_phase;
         let visible = detail.visible;
-        let layer = detail.layer;
+        let layer = detail.job.layer;
         let phase = detail.phase;
-        let anchor_scene = detail.scene;
-        let anchor_uv_max = detail.uv_max;
-        let uniforms = detail.uniforms;
-        let requested = detail.requested;
-        let version = detail.version;
+        let job = detail.job;
+        let uniforms = job.uniforms;
         let segments = detail.work.next_batch(&mut detail.cursor, budget);
         let cursor_done = detail.cursor.is_finished(&detail.work);
         let switch_to_selected =
@@ -245,40 +227,30 @@ impl ProgressiveState {
         // 不参与 EWMA，避免固定完成延迟把小批次算成高每 chunk 成本。
         let update_budget = !segments.is_empty() && chunks >= self.budget_chunks();
         if finish {
-            let quality = RenderedQuality::from_layer(layer);
             self.detail = None;
             if !visible {
                 // 隐藏渐进完成：先等最后一批 GPU 完成，再由 UI 线程校验并
                 // 交换 front/back；本帧继续显示旧前缓冲，不提前宣告完成。
                 self.swap_pending = Some(SwapPending {
-                    version,
-                    scene: anchor_scene,
-                    uniforms,
-                    uv_max: anchor_uv_max,
-                    requested,
-                    layer,
+                    job,
                     target_generation: ctx.generation,
                 });
                 self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
                 return true;
             }
-            self.front = Some(FrontInfo {
-                version,
-                scene: anchor_scene,
-                quality,
-                uv_max: anchor_uv_max,
-            });
+            let front = job.front();
+            self.front = Some(front);
             self.front_changed_at = Some(Instant::now());
             self.seed_horizontal(
                 &uniforms,
                 (width, height),
-                requested,
-                anchor_uv_max,
-                version,
-                quality,
+                job.requested,
+                job.uv_max,
+                job.version,
+                front.quality,
             );
             self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
-            if !anchor_scene.eq_bits(&SceneKey::new(&ctx.uniforms)) {
+            if !job.scene.eq_bits(&SceneKey::new(&ctx.uniforms)) {
                 self.placed_after_detail = true;
             }
             return true;

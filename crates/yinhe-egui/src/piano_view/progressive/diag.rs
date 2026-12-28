@@ -21,7 +21,7 @@ impl ProgressiveState {
                 (
                     d.work.total_chunks,
                     d.work.remaining_chunks(&d.cursor),
-                    format!("{:?}", d.layer),
+                    format!("{:?}", d.job.layer),
                     format!("{:?}", d.phase),
                 )
             })

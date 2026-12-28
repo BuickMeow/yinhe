@@ -455,9 +455,7 @@ fn run_progressive_frame(
         render_ctx,
         renderer,
         uniforms,
-        content_sig: 1,
-        data_sig: 1,
-        style_sig: 1,
+        version: ContentVersion::new(1, 1, 1),
         doc_id: 1,
         dirty_ranges: None,
         requested_physical: viewport,
@@ -484,9 +482,7 @@ fn run_progressive_frame_sig(
         render_ctx,
         renderer,
         uniforms,
-        content_sig,
-        data_sig,
-        style_sig: content_sig,
+        version: ContentVersion::new(content_sig, data_sig, content_sig),
         doc_id: 1,
         dirty_ranges: None,
         requested_physical: viewport,
@@ -1773,9 +1769,6 @@ fn horizontal_zoom_redraws_full_frame_atomically_and_matches_full_render() {
         }
     }
     assert!(done, "GPU 空闲后缩放应整帧完成");
-    let perf = state.perf_snapshot();
-    assert_eq!(perf.deferred_by_budget, 0);
-    assert_eq!(perf.deferred_by_center, 0);
 }
 
 /// 强制预算 1/4/16 chunks、1/8/32px 左右移动：重叠物理像素保持、最终逐像素一致。
@@ -1891,8 +1884,6 @@ fn horizontal_pan_budgets_preserve_overlap_and_match_full_render() {
             );
         }
         let perf = state.perf_snapshot();
-        assert_eq!(perf.deferred_by_budget, 0);
-        assert_eq!(perf.deferred_by_center, 0);
         assert!(perf.active_canvas_mask & 4 != 0, "应标记横向单纹理画布活跃");
         assert!(perf.clamp_left_px >= 0.0 && perf.clamp_right_px >= 0.0);
         assert!(perf.gpu_submit_interval_avg_ms >= 0.0);
@@ -2349,9 +2340,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
             render_ctx: &mut render_ctx,
             renderer,
             uniforms: &base,
-            content_sig: 61,
-            data_sig: 61,
-            style_sig: 61,
+            version: ContentVersion::new(61, 61, 61),
             doc_id: 1,
             dirty_ranges: None,
             requested_physical: viewport,
@@ -2381,9 +2370,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
             render_ctx: &mut render_ctx,
             renderer,
             uniforms: &panned,
-            content_sig: 61,
-            data_sig: 61,
-            style_sig: 61,
+            version: ContentVersion::new(61, 61, 61),
             doc_id: 1,
             dirty_ranges: None,
             requested_physical: viewport,
