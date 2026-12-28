@@ -128,6 +128,11 @@ impl AudioEngine {
         self.midi_live.input.schedule_stats()
     }
 
+    /// 固定输入→输出延迟补偿（帧）：由渲染线程按当前预渲染目标/设备延迟设置。
+    pub(crate) fn set_live_input_latency_frames(&mut self, frames: u32) {
+        self.midi_live.input.set_input_latency_frames(frames);
+    }
+
     /// 挂接 CoreMIDI 回调 → 音频线程的实时队列。
     pub(crate) fn attach_live_midi_queue(&mut self, rx: MidiLiveReceiver) {
         self.midi_live.input.attach_queue(rx);

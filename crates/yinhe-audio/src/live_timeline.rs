@@ -15,11 +15,12 @@
 //!   通道 DSP 的 CC7/10/11 使用同一份 offset，保证三者规则一致。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::MidiInputMessage;
 use crate::live_queue::TimedLiveMidiMessage;
+use crate::soft_synth_probe::SoftSynthTimingProbe;
 
 /// 输出设备时钟锚点：墙钟 `instant` 对应输出时间轴帧 `frame`。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +92,8 @@ struct PendingEvent {
     message: MidiInputMessage,
     /// 已映射/平移后的绝对输出帧；`None` 表示等待首次映射。
     target_frame: Option<i64>,
+    /// 首次按输入时间映射出的绝对输出帧（迟到平移前）；供诊断探针记录。
+    requested_frame: Option<i64>,
 }
 
 impl PendingEvent {
@@ -110,7 +113,11 @@ pub(crate) struct LiveEventScheduler {
     /// 无外部块时钟时的持久回退锚点（引擎单测/无设备路径）。
     fallback_anchor: Option<OutputClockAnchor>,
     fallback_next_frame: u64,
+    /// 固定输入→输出延迟补偿（帧）：事件时间映射到输出帧时整体后移，
+    /// 使预渲染 ring 内到达的事件仍落在尚未渲染的块，而不是每批被平移到块首。
+    input_latency_frames: i64,
     stats: LiveScheduleStats,
+    probe: Option<SoftSynthTimingProbe>,
 }
 
 impl Default for LiveEventScheduler {
@@ -129,8 +136,39 @@ impl LiveEventScheduler {
             last_anchor: None,
             fallback_anchor: None,
             fallback_next_frame: 0,
+            input_latency_frames: 0,
             stats: LiveScheduleStats::default(),
+            probe: None,
         }
+    }
+
+    pub(crate) fn set_timing_probe(&mut self, probe: Option<SoftSynthTimingProbe>) {
+        self.probe = probe;
+    }
+
+    /// 当前渲染块锚点：本块新入队事件立即按该锚点映射。
+    pub(crate) fn set_current_anchor(&mut self, anchor: OutputClockAnchor) {
+        self.last_anchor = Some(anchor);
+    }
+
+    /// 设置固定输入→输出延迟补偿（帧）。变化时重映射 pending，保持绝对时间轴连续。
+    pub(crate) fn set_input_latency_frames(&mut self, frames: u32) {
+        let frames = i64::from(frames);
+        if self.input_latency_frames == frames {
+            return;
+        }
+        self.input_latency_frames = frames;
+        for ev in &mut self.pending {
+            ev.target_frame = None;
+            ev.requested_frame = None;
+        }
+        self.sorted = self.pending.len() <= 1;
+    }
+
+    fn map_at(&self, anchor: OutputClockAnchor, at: Instant) -> i64 {
+        anchor
+            .frame_at(at)
+            .saturating_add(self.input_latency_frames)
     }
 
     /// 采样率变化：按新采样率重新建立时间映射（清空锚点并让 pending 重新映射）。
@@ -144,6 +182,7 @@ impl LiveEventScheduler {
         self.fallback_anchor = None;
         for ev in &mut self.pending {
             ev.target_frame = None;
+            ev.requested_frame = None;
         }
         self.sorted = self.pending.len() <= 1;
     }
@@ -169,12 +208,13 @@ impl LiveEventScheduler {
     pub(crate) fn push(&mut self, msg: TimedLiveMidiMessage) {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
-        let target_frame = self.last_anchor.map(|a| a.frame_at(msg.at));
+        let target_frame = self.last_anchor.map(|a| self.map_at(a, msg.at));
         let ev = PendingEvent {
             at: msg.at,
             seq,
             message: msg.message,
             target_frame,
+            requested_frame: target_frame,
         };
         if self.sorted
             && let Some(last) = self.pending.last()
@@ -238,10 +278,15 @@ impl LiveEventScheduler {
         debug_assert_eq!(anchor.sample_rate, self.sample_rate);
 
         // 首次映射（入队早于第一次块调度 / 采样率变化 / 迟到平移后重映射）。
+        let latency = self.input_latency_frames;
         let mut offset_check = false;
         for ev in &mut self.pending {
             if ev.target_frame.is_none() {
-                ev.target_frame = Some(anchor.frame_at(ev.at));
+                let frame = anchor.frame_at(ev.at).saturating_add(latency);
+                ev.target_frame = Some(frame);
+                if ev.requested_frame.is_none() {
+                    ev.requested_frame = Some(frame);
+                }
                 offset_check = true;
             }
         }
@@ -302,6 +347,17 @@ impl LiveEventScheduler {
         for ev in self.pending.drain(..take) {
             let target = ev.target_frame.unwrap_or(block_end);
             let offset = (target - block_frame as i64).clamp(0, frames as i64 - 1) as usize;
+            if let Some(probe) = &self.probe {
+                let requested = ev.requested_frame.unwrap_or(target);
+                let late_frames = (block_frame as i64 - requested).max(0) as u64;
+                probe.record_schedule(
+                    ev.at,
+                    requested,
+                    block_frame as i64 + offset as i64,
+                    late_frames,
+                    ev.message,
+                );
+            }
             out.push(LiveDueMessage {
                 offset_frames: offset,
                 message: ev.message,
@@ -324,6 +380,10 @@ pub(crate) struct LiveOutputClockShared {
     seq: AtomicU64,
     anchor_wall_ns: AtomicU64,
     anchor_frame: AtomicU64,
+    /// 输出回调报告过的最大设备播放延迟（纳秒）。
+    max_playback_delay_ns: AtomicU64,
+    /// 输出回调单次消费的最大帧数（设备回调缓冲可能大于渲染块长）。
+    max_callback_frames: AtomicU32,
     /// 输出回调因 ring 缺音频补零的累计帧数（输出时间轴仍前进）。
     underrun_frames: AtomicU64,
     /// seek/reload 清空 ring 时丢弃的累计帧数（这些帧不会被播放）。
@@ -338,6 +398,8 @@ impl LiveOutputClockShared {
             seq: AtomicU64::new(0),
             anchor_wall_ns: AtomicU64::new(0),
             anchor_frame: AtomicU64::new(0),
+            max_playback_delay_ns: AtomicU64::new(0),
+            max_callback_frames: AtomicU32::new(0),
             underrun_frames: AtomicU64::new(0),
             discarded_frames: AtomicU64::new(0),
         })
@@ -345,6 +407,32 @@ impl LiveOutputClockShared {
 
     pub(crate) fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// 记录设备回调报告的本块播放延迟（取历史最大值，供固定延迟补偿）。
+    pub(crate) fn record_playback_delay(&self, delay: Duration) {
+        let ns = delay.as_nanos().min(u128::from(u64::MAX)) as u64;
+        self.max_playback_delay_ns.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    /// 记录输出回调单次消费的帧数（取历史最大值）。
+    pub(crate) fn record_callback_frames(&self, frames: u32) {
+        self.max_callback_frames
+            .fetch_max(frames, Ordering::Relaxed);
+    }
+
+    /// 历史最大回调消费帧数。
+    pub(crate) fn max_callback_frames(&self) -> u32 {
+        self.max_callback_frames.load(Ordering::Relaxed)
+    }
+
+    /// 历史最大播放延迟换算为帧数（向上取整）。
+    pub(crate) fn max_playback_delay_frames(&self, sample_rate: u32) -> u32 {
+        let ns = u128::from(self.max_playback_delay_ns.load(Ordering::Relaxed));
+        let frames = ns
+            .saturating_mul(u128::from(sample_rate.max(1)))
+            .div_ceil(1_000_000_000);
+        frames.min(u128::from(u32::MAX)) as u32
     }
 
     /// 输出回调每块调用：`playback` 为该块首帧预计被设备播放的时刻，
@@ -662,6 +750,62 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].offset_frames, 32);
         assert!(matches!(out[0].message, MidiInputMessage::NoteOff { .. }));
+    }
+
+    #[test]
+    fn fixed_latency_maps_events_before_render_block_boundary() {
+        let base = Instant::now();
+        let mut s = LiveEventScheduler::new(48_000);
+        let probe = SoftSynthTimingProbe::new();
+        s.set_timing_probe(Some(probe.clone()));
+        s.set_input_latency_frames(1536);
+        for (i, ms) in [0u64, 10, 17, 50].into_iter().enumerate() {
+            s.push(timed(
+                base + Duration::from_millis(ms),
+                note_on(0, 60 + i as u8, 100),
+            ));
+        }
+        let mut out = Vec::new();
+        for i in 0..14 {
+            let block_frame = 1024 + 256 * i as u64;
+            s.schedule_block(
+                Some(LiveBlockClock {
+                    anchor: anchor(base, 0, 48_000),
+                    block_frame,
+                    frames: 256,
+                }),
+                256,
+                &mut out,
+            );
+        }
+        let traces = probe.schedules();
+        assert_eq!(traces.len(), 4);
+        let expected = [1536i64, 2016, 2352, 3936];
+        for (tr, exp) in traces.iter().zip(expected) {
+            assert_eq!(tr.requested_frame, exp);
+            assert_eq!(tr.scheduled_frame, exp, "不得被平移到块首");
+            assert_eq!(tr.late_frames, 0);
+        }
+        assert_eq!(s.stats().late_events, 0);
+    }
+
+    #[test]
+    fn playback_delay_and_callback_frames_track_monotonic_max() {
+        let shared = LiveOutputClockShared::new(48_000);
+        assert_eq!(shared.max_playback_delay_frames(48_000), 0);
+        shared.record_playback_delay(Duration::from_micros(7541));
+        // ceil(0.007541 * 48000) = ceil(361.968) = 362
+        assert_eq!(shared.max_playback_delay_frames(48_000), 362);
+        shared.record_playback_delay(Duration::from_micros(1000));
+        assert_eq!(
+            shared.max_playback_delay_frames(48_000),
+            362,
+            "历史最大值只增不减"
+        );
+        shared.record_callback_frames(256);
+        shared.record_callback_frames(512);
+        shared.record_callback_frames(128);
+        assert_eq!(shared.max_callback_frames(), 512);
     }
 
     #[test]

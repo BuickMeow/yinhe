@@ -74,7 +74,13 @@ unsafe extern "C" fn on_write_data(
     let playback_delay = std::time::Duration::from_secs_f64(
         (samples / 2) as f64 / f64::from(state.sample_rate.max(1)),
     );
-    (state.data)(out, OutputTiming { playback_delay });
+    (state.data)(
+        out,
+        OutputTiming {
+            playback_delay,
+            playback_instant: None,
+        },
+    );
     AUDIO_DATA_CALLBACK_RESULT_VALID
 }
 

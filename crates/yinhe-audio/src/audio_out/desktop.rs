@@ -1,5 +1,8 @@
 //! cpal 后端（桌面 + Android）。
 
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::{BufferSize, OutputFormat, OutputTiming, StreamError, StreamErrorKind};
@@ -65,16 +68,28 @@ impl Device {
             sample_rate: format.sample_rate,
             buffer_size: to_cpal_buffer(buffer),
         };
+        // 把 cpal 的 StreamInstant 播放时间稳定映射到 std::time::Instant：
+        // 流时钟与主机单调时钟同源，校准一次后只做差值，不把回调线程调度抖动带入锚点。
+        let calibration: Arc<OnceLock<(cpal::StreamInstant, Instant)>> = Arc::new(OnceLock::new());
+        let calibration_cb = Arc::clone(&calibration);
         let stream = self
             .0
             .build_output_stream(
                 config,
                 move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
                     let ts = info.timestamp();
+                    let playback_instant = calibration_cb.get().map(|&(base_si, base_wall)| {
+                        if ts.playback >= base_si {
+                            base_wall + ts.playback.saturating_duration_since(base_si)
+                        } else {
+                            base_wall - base_si.saturating_duration_since(ts.playback)
+                        }
+                    });
                     data(
                         out,
                         OutputTiming {
                             playback_delay: ts.playback.saturating_duration_since(ts.callback),
+                            playback_instant,
                         },
                     );
                 },
@@ -92,6 +107,9 @@ impl Device {
                 None,
             )
             .map_err(|e| format!("Failed to build stream: {e}"))?;
+        let base_wall = Instant::now();
+        let base_si = stream.now();
+        let _ = calibration.set((base_si, base_wall));
         Ok(Stream(stream))
     }
 }

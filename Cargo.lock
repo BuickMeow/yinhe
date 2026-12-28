@@ -7538,6 +7538,7 @@ dependencies = [
  "rayon",
  "rtrb",
  "rubato",
+ "serde_json",
  "symphonia",
  "tempfile",
  "tracing",

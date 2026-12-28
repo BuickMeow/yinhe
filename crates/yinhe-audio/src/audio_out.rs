@@ -17,10 +17,13 @@ pub(crate) use desktop::{Device, Stream, default_output_device, find_output_devi
 #[cfg(target_env = "ohos")]
 pub(crate) use ohos::{Device, Stream, default_output_device, find_output_device, list_devices};
 
-/// 输出回调的时序信息：本块首帧预计何时被设备播放（相对回调触发时刻的延迟）。
+/// 输出回调的时序信息：本块首帧预计何时被设备播放。
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct OutputTiming {
+    /// 播放时刻相对回调触发时刻的延迟（无精确主机时间戳时用于推算）。
     pub playback_delay: std::time::Duration,
+    /// 后端提供的稳定播放时刻（主机单调时钟域）；避免把回调调度抖动带入时间映射。
+    pub playback_instant: Option<std::time::Instant>,
 }
 
 /// 请求的缓冲区大小（与 cpal 解耦：OHOS 不编译 cpal）。

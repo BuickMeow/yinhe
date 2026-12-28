@@ -22,6 +22,7 @@ use crate::channel::{ChannelState, ChaseSkip};
 use crate::channel_dsp::ChannelDspChain;
 use crate::live_queue::{MidiLiveQueueStats, MidiLiveReceiver, TimedLiveMidiMessage};
 use crate::live_timeline::{LiveBlockClock, LiveDueMessage, LiveEventScheduler, LiveScheduleStats};
+use crate::soft_synth_probe::SoftSynthTimingProbe;
 use crate::synth_events::to_backend_control_events;
 use crate::voice_budget::AdaptiveVoiceBudget;
 
@@ -110,6 +111,14 @@ impl LiveInputPipeline {
         self.block_clock = Some(clock);
     }
 
+    pub(crate) fn set_timing_probe(&mut self, probe: Option<SoftSynthTimingProbe>) {
+        self.scheduler.set_timing_probe(probe);
+    }
+
+    pub(crate) fn set_input_latency_frames(&mut self, frames: u32) {
+        self.scheduler.set_input_latency_frames(frames);
+    }
+
     /// 清空调度器与待处理时钟（切目标 / 模型来源变化 / panic 复位）。
     /// 不丢弃输入队列中尚未消费的消息。
     pub(crate) fn clear_pending(&mut self) {
@@ -159,6 +168,10 @@ impl LiveInputPipeline {
     ) -> LiveInputPoll {
         out_due.clear();
         let clock = self.block_clock.take();
+        if let Some(clock) = clock {
+            // 本块 drain 入队的新事件立即用当前块锚点映射，避免沿用上一块锚点。
+            self.scheduler.set_current_anchor(clock.anchor);
+        }
         self.scheduler.set_sample_rate(sample_rate);
         let Some(rx) = self.queue_rx.as_mut() else {
             self.scheduler.clear();
@@ -550,6 +563,16 @@ impl LiveSynth {
         self.input.set_block_clock(clock);
     }
 
+    /// 固定输入→输出延迟补偿（帧）：将事件时间映射到预渲染 ring 之后的输出帧，
+    /// 避免事件落在已渲染区域而被逐批平移到块首。
+    pub(crate) fn set_input_latency_frames(&mut self, frames: u32) {
+        self.input.set_input_latency_frames(frames);
+    }
+
+    pub fn set_timing_probe(&mut self, probe: Option<SoftSynthTimingProbe>) {
+        self.input.set_timing_probe(probe);
+    }
+
     pub fn set_max_voices(&mut self, max: usize) {
         self.user_max_voices = max;
         self.budget.reset(max);
@@ -596,7 +619,11 @@ impl LiveSynth {
         let t0 = timed.then(Instant::now);
         let mut due = std::mem::take(&mut self.due_scratch);
         due.clear();
+        #[cfg(feature = "tracy")]
+        let input_span = tracy_client::span!("LiveSynth::InputSchedule");
         let outcome = self.input.poll_block(self.sample_rate, frames, &mut due);
+        #[cfg(feature = "tracy")]
+        drop(input_span);
         match outcome {
             LiveInputPoll::Overflow => {
                 // 溢出批次已丢弃、调度器已清空：复位音源与通道 DSP，避免卡音。
@@ -611,9 +638,13 @@ impl LiveSynth {
             self.core.push_block(item.offset_frames, item.message);
         }
         self.due_scratch = due;
+        #[cfg(feature = "tracy")]
+        let render_span = tracy_client::span!("LiveSynth::RenderMixed");
         let produced = self
             .core
             .render_mixed(frames, &mut out_l[..n], &mut out_r[..n]);
+        #[cfg(feature = "tracy")]
+        drop(render_span);
         if let Some(t0) = t0 {
             let elapsed = t0.elapsed();
             let block_duration =

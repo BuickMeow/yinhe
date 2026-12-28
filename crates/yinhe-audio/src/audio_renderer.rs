@@ -247,6 +247,10 @@ struct AudioRenderer {
     pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     /// 预览激活时的 ring 目标（帧数）：≥ cpal 回调帧数，避免回调欠载静音卡顿。
     preview_target_frames: usize,
+    /// cpal 回调每次请求的帧数（用于固定输入延迟补偿下限）。
+    callback_frames: usize,
+    /// 当前已设置到实时 MIDI 调度器的固定输入→输出延迟（帧）。
+    applied_live_input_latency: u32,
     /// 被替换/移除的 insert 处理器退回 UI 线程（渲染线程不做 deactivate）。
     insert_return_tx: Sender<Vec<Box<dyn yinhe_mixer::InsertProcessor>>>,
     /// 被替换/移除的乐器处理器退回 UI 线程（渲染线程不做 deactivate）。
@@ -315,6 +319,8 @@ impl AudioRenderer {
             pending_skip,
             pending_am_ms,
             preview_target_frames: PREVIEW_TARGET_FRAMES.max(callback_frames),
+            callback_frames,
+            applied_live_input_latency: 0,
             insert_return_tx,
             instrument_return_tx,
             interpolation,
@@ -494,6 +500,31 @@ impl AudioRenderer {
         // 不参与，导出/冻结走独立离线路径。
         let adapting = self.engine.playing() && !previewing;
         let block_frames = self.scratch.len() / STEREO_CHANNELS;
+        let target_frames = if previewing || idle_instruments || tailing {
+            self.preview_target_frames
+        } else {
+            TARGET_BUFFER_FRAMES
+        };
+        // 固定延迟补偿：实时 MIDI 事件映射到尚未渲染的帧，覆盖 ring 预渲染目标 +
+        // 渲染块长 + 设备回调延迟（至少一个回调块），跨批次保持稳定时间轴。
+        let playback_delay_frames = self
+            .state
+            .live_clock
+            .max_playback_delay_frames(self.engine.sample_rate)
+            .max(self.callback_frames as u32);
+        let render_step = self
+            .state
+            .live_clock
+            .max_callback_frames()
+            .max(block_frames as u32)
+            .max(self.callback_frames as u32);
+        let input_latency = (target_frames as u32)
+            .saturating_add(render_step)
+            .saturating_add(playback_delay_frames);
+        if input_latency != self.applied_live_input_latency {
+            self.engine.set_live_input_latency_frames(input_latency);
+            self.applied_live_input_latency = input_latency;
+        }
         // 本块将被推入 ring：按输出回调锚点 + 预渲染余量分配它在输出时间轴上的帧区间。
         let block_clock = self.live_clock.begin_block(block_frames);
         let t_block = Instant::now();

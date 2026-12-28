@@ -23,6 +23,7 @@ use crate::live_timeline::{LiveClockProducer, LiveOutputClockShared};
 use crate::output_guard::{
     OutputSafetyDiagnostics, OutputSafetyShared, OutputSafetyStats, guard_output_block,
 };
+use crate::soft_synth_probe::SoftSynthTimingProbe;
 
 /// 默认虚拟 MIDI 目的端名称。
 pub const DEFAULT_SOFT_SYNTH_PORT_NAME: &str = "Yinhe Synth";
@@ -114,6 +115,12 @@ pub struct SoftSynthStatus {
     pub pending_peak: usize,
     pub received_events: u64,
     pub rendered_blocks: u64,
+    /// 固定输入→输出延迟补偿（帧）。
+    pub input_latency_frames: u32,
+    /// 输出回调历史上观测到的最大单次消费帧数。
+    pub output_callback_frames: u32,
+    /// 输出回调播放时刻相对当前墙钟的最大提前量（帧）。
+    pub output_playback_delay_frames: u32,
     /// 已应用的最新全局音色库更新代次（0 = 启动时初始加载）。
     pub soundfont_generation: u64,
     /// 最近一块最终输出的峰值（限幅/防线之后）。
@@ -152,6 +159,9 @@ struct SoftSynthStatusShared {
     pending_peak: AtomicUsize,
     received_events: AtomicU64,
     rendered_blocks: AtomicU64,
+    input_latency_frames: AtomicU32,
+    output_callback_frames: AtomicU32,
+    output_playback_delay_frames: AtomicU32,
     /// 最新请求的音色库更新代次（用于丢弃过期加载结果）。
     sf_generation: AtomicU64,
     /// 最新已应用的音色库更新代次。
@@ -185,6 +195,9 @@ impl SoftSynthStatusShared {
             pending_peak: AtomicUsize::new(0),
             received_events: AtomicU64::new(0),
             rendered_blocks: AtomicU64::new(0),
+            input_latency_frames: AtomicU32::new(0),
+            output_callback_frames: AtomicU32::new(0),
+            output_playback_delay_frames: AtomicU32::new(0),
             sf_generation: AtomicU64::new(0),
             soundfont_generation: AtomicU64::new(0),
             output_peak_bits: AtomicU32::new(0.0f32.to_bits()),
@@ -246,6 +259,9 @@ impl SoftSynthStatusShared {
             pending_peak: self.pending_peak.load(Ordering::Relaxed),
             received_events: self.received_events.load(Ordering::Relaxed),
             rendered_blocks: self.rendered_blocks.load(Ordering::Relaxed),
+            input_latency_frames: self.input_latency_frames.load(Ordering::Relaxed),
+            output_callback_frames: self.output_callback_frames.load(Ordering::Relaxed),
+            output_playback_delay_frames: self.output_playback_delay_frames.load(Ordering::Relaxed),
             soundfont_generation: self.soundfont_generation.load(Ordering::Acquire),
             output_peak: f32::from_bits(self.output_peak_bits.load(Ordering::Relaxed)),
             output_peak_max: f32::from_bits(self.output_peak_max_bits.load(Ordering::Relaxed)),
@@ -410,6 +426,14 @@ impl SoftSynthEngine {
         self.synth.set_block_clock(clock);
     }
 
+    pub(crate) fn set_input_latency_frames(&mut self, frames: u32) {
+        self.synth.set_input_latency_frames(frames);
+    }
+
+    pub(crate) fn set_timing_probe(&mut self, probe: Option<SoftSynthTimingProbe>) {
+        self.synth.set_timing_probe(probe);
+    }
+
     pub(crate) fn set_master_volume(&mut self, volume: f32) {
         self.master_volume = volume.clamp(0.0, 1.0);
     }
@@ -496,10 +520,14 @@ struct AudioRingPlayer {
 impl AudioRingPlayer {
     fn process(&mut self, data: &mut [f32], timing: OutputTiming) {
         let frames = (data.len() / 2) as u64;
-        self.clock.publish_anchor(
-            Instant::now() + timing.playback_delay,
-            self.scheduled_frames,
-        );
+        self.clock.record_callback_frames(frames as u32);
+        let now = Instant::now();
+        let playback = timing
+            .playback_instant
+            .unwrap_or_else(|| now + timing.playback_delay);
+        self.clock
+            .record_playback_delay(playback.saturating_duration_since(now));
+        self.clock.publish_anchor(playback, self.scheduled_frames);
         self.scheduled_frames = self.scheduled_frames.saturating_add(frames);
 
         let mut popped = 0usize;
@@ -599,7 +627,16 @@ impl SoftSynthService {
         config: SoftSynthConfig,
         output_mode: SoftSynthOutputMode,
     ) -> Result<Self, String> {
-        Self::start_inner(config, output_mode, ServiceInput::VirtualPort)
+        Self::start_inner(config, output_mode, ServiceInput::VirtualPort, None)
+    }
+
+    /// 带时序探针启动（基准/诊断用）：探针关闭时生产路径零额外开销。
+    pub fn start_with_output_and_probe(
+        config: SoftSynthConfig,
+        output_mode: SoftSynthOutputMode,
+        probe: Option<SoftSynthTimingProbe>,
+    ) -> Result<Self, String> {
+        Self::start_inner(config, output_mode, ServiceInput::VirtualPort, probe)
     }
 
     #[cfg(test)]
@@ -608,13 +645,14 @@ impl SoftSynthService {
         output_mode: SoftSynthOutputMode,
         rx: MidiLiveReceiver,
     ) -> Result<Self, String> {
-        Self::start_inner(config, output_mode, ServiceInput::ExternalQueue(rx))
+        Self::start_inner(config, output_mode, ServiceInput::ExternalQueue(rx), None)
     }
 
     fn start_inner(
         config: SoftSynthConfig,
         output_mode: SoftSynthOutputMode,
         input: ServiceInput,
+        probe: Option<SoftSynthTimingProbe>,
     ) -> Result<Self, String> {
         let port_name = config.port_name.clone();
         let shared = Arc::new(SoftSynthStatusShared::new(
@@ -637,6 +675,7 @@ impl SoftSynthService {
                     cmd_rx,
                     output_mode,
                     input,
+                    probe,
                     loader_rx,
                     thread_loader_tx,
                 );
@@ -722,6 +761,7 @@ fn run_service_inner(
     cmd_rx: Receiver<SoftSynthCmd>,
     output_mode: SoftSynthOutputMode,
     input: ServiceInput,
+    probe: Option<SoftSynthTimingProbe>,
     loader_rx: Receiver<SfLoadCmd>,
     loader_tx: Sender<SfLoadCmd>,
 ) -> Result<(), String> {
@@ -749,6 +789,9 @@ fn run_service_inner(
     shared.sample_rate.store(sample_rate, Ordering::Relaxed);
 
     let mut engine = SoftSynthEngine::new_without_soundfonts(sample_rate, &config, None)?;
+    if let Some(probe) = &probe {
+        engine.set_timing_probe(Some(probe.clone()));
+    }
     // 初始音色库在后台服务线程加载（不在 UI/设备回调中）；失败不退出服务，
     // 端口/输出流继续建立并显示错误，后续全局音色库更新可在线恢复。
     let initial_soundfont_error = engine
@@ -818,16 +861,36 @@ fn run_service_inner(
                     .name("yinhe-soft-synth-out".into())
                     .spawn(move || {
                         let mut buf = vec![0.0f32; SOFT_SYNTH_BLOCK_FRAMES * 2];
+                        // 以绝对 deadline 推进：睡眠误差不能逐块累计成时钟漂移；
+                        // 逻辑播放时间按固定块步进，不受回调线程唤醒抖动影响。
+                        let spin_margin = Duration::from_micros(100);
+                        let start = Instant::now();
+                        let mut next_deadline = start + block_duration;
+                        let mut playback_instant = start + block_duration;
                         while !null_stop.load(Ordering::Acquire) {
-                            let start = Instant::now();
                             cb_player.process(
                                 &mut buf,
                                 OutputTiming {
                                     playback_delay: block_duration,
+                                    playback_instant: Some(playback_instant),
                                 },
                             );
-                            if let Some(rem) = block_duration.checked_sub(start.elapsed()) {
-                                thread::sleep(rem);
+                            playback_instant += block_duration;
+                            let now = Instant::now();
+                            if now < next_deadline {
+                                let rem = next_deadline - now;
+                                if rem > spin_margin {
+                                    thread::sleep(rem - spin_margin);
+                                }
+                                while Instant::now() < next_deadline {
+                                    std::hint::spin_loop();
+                                }
+                            }
+                            next_deadline += block_duration;
+                            // 严重落后（>1 块）时不补发突发：从当前时刻重新对齐。
+                            if next_deadline + block_duration < now {
+                                next_deadline = now + block_duration;
+                                playback_instant = next_deadline;
                             }
                         }
                     })
@@ -850,12 +913,16 @@ fn run_service_inner(
             {
                 let (mut tx, rx) = midi_live_queue(SOFT_SYNTH_QUEUE_CAPACITY);
                 let shared_cb = Arc::clone(&shared);
+                let probe_cb = probe.clone();
                 let port = yinhe_midi_io::MidiInputStream::open_virtual_live(
                     &port_name,
                     move |item: &yinhe_midi_io::TimedMidiEvent| {
                         let Some(message) = midi_event_to_message(&item.event) else {
                             return;
                         };
+                        if let Some(probe) = &probe_cb {
+                            probe.record_arrival(item.timestamp_us, item.instant, message);
+                        }
                         shared_cb.received_events.fetch_add(1, Ordering::Relaxed);
                         tx.send(TimedLiveMidiMessage {
                             at: item.instant,
@@ -939,6 +1006,7 @@ fn run_service_inner(
     };
 
     let mut rendered_blocks = 0u64;
+    let mut applied_input_latency = 0u32;
     let mut loop_result: Result<(), String> = Ok(());
     while !stop.load(Ordering::Acquire) {
         if stream_error.load(Ordering::Acquire) {
@@ -987,10 +1055,54 @@ fn run_service_inner(
             thread::sleep(Duration::from_millis(1));
             continue;
         }
+        // 固定延迟补偿：覆盖 ring 预渲染目标 + 块长 + 设备播放延迟，
+        // 事件落在尚未渲染的块中，跨批次保持绝对输出时间轴而不是逐批平移。
+        let playback_delay_frames = clock_shared
+            .max_playback_delay_frames(sample_rate)
+            .max(SOFT_SYNTH_BLOCK_FRAMES as u32);
+        // 最坏等待到下一次渲染 = max(输出回调消费帧数, 渲染块长)，
+        // 设备回调缓冲可能大于 256 帧（例如 512）。
+        let render_step = clock_shared
+            .max_callback_frames()
+            .max(SOFT_SYNTH_BLOCK_FRAMES as u32);
+        let input_latency = (SOFT_SYNTH_TARGET_FRAMES as u32)
+            .saturating_add(render_step)
+            .saturating_add(playback_delay_frames);
+        shared
+            .input_latency_frames
+            .store(input_latency, Ordering::Relaxed);
+        shared
+            .output_callback_frames
+            .store(clock_shared.max_callback_frames(), Ordering::Relaxed);
+        shared
+            .output_playback_delay_frames
+            .store(playback_delay_frames, Ordering::Relaxed);
+        if input_latency != applied_input_latency {
+            engine.set_input_latency_frames(input_latency);
+            applied_input_latency = input_latency;
+        }
         let headroom = (occupied_frames as f32 / SOFT_SYNTH_TARGET_FRAMES as f32).clamp(0.0, 1.0);
         let clock = clock_producer.begin_block(SOFT_SYNTH_BLOCK_FRAMES);
         engine.set_block_clock(clock);
+        let render_start = Instant::now();
+        #[cfg(feature = "tracy")]
+        let render_span = tracy_client::span!("SoftSynth::RenderBlock");
         let out = engine.render_block(SOFT_SYNTH_BLOCK_FRAMES, headroom);
+        #[cfg(feature = "tracy")]
+        drop(render_span);
+        let render_ns = render_start.elapsed().as_nanos() as u64;
+        if let Some(probe) = &probe {
+            probe.record_render(
+                clock.block_frame,
+                SOFT_SYNTH_BLOCK_FRAMES as u32,
+                occupied_frames as u32,
+                headroom,
+                render_ns,
+            );
+            probe.record_pcm(clock.block_frame, out);
+        }
+        #[cfg(feature = "tracy")]
+        let push_span = tracy_client::span!("SoftSynth::PushRing");
         for &sample in out {
             while producer.push(sample).is_err() {
                 if stop.load(Ordering::Acquire) {
@@ -999,6 +1111,8 @@ fn run_service_inner(
                 thread::yield_now();
             }
         }
+        #[cfg(feature = "tracy")]
+        drop(push_span);
         rendered_blocks = rendered_blocks.saturating_add(1);
         publish_status(&shared, &engine, rendered_blocks);
     }

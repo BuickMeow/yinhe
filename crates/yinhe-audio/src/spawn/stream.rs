@@ -242,10 +242,15 @@ pub(crate) fn build_output_stream(
         buffer_size,
         move |data: &mut [f32], timing: crate::audio_out::OutputTiming| {
             yinhe_memtrace::with_tag(yinhe_memtrace::AllocTag::Audio, || {
-                // 本块首帧预计在 playback_delay 后被设备播放：发布主机时钟锚点。
-                let playback = Instant::now() + timing.playback_delay;
-                live_clock.publish_anchor(playback, scheduled_frames);
+                // 本块首帧预计在 playback 时刻被设备播放：发布主机时钟锚点。
                 let block_frames = (data.len() / STEREO_CHANNELS) as u64;
+                let now = Instant::now();
+                live_clock.record_callback_frames(block_frames as u32);
+                let playback = timing
+                    .playback_instant
+                    .unwrap_or_else(|| now + timing.playback_delay);
+                live_clock.record_playback_delay(playback.saturating_duration_since(now));
+                live_clock.publish_anchor(playback, scheduled_frames);
                 scheduled_frames = scheduled_frames.saturating_add(block_frames);
 
                 let generation = reset_generation.load(Ordering::Acquire);
