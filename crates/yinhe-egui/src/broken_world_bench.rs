@@ -1303,6 +1303,8 @@ fn broken_world_low_load_bench() {
 #[test]
 #[ignore = "需要本地 Broken World MIDI 与真实 GPU（release 运行）"]
 fn broken_world_bench() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
     let scene = load_scene();
     let Some(wgpu_state) = gpu_device() else {
         eprintln!("[bench] no wgpu adapter; skipped");
@@ -1403,4 +1405,288 @@ fn broken_world_bench() {
             true,
         );
     }
+}
+
+/// 真实大型 Raw 工程（44M 音符、关闭 LOD）的编辑/Undo/Redo/滚动/翻页
+/// Tracy 基线。headless 驱动生产 ProgressiveState + GPU 上传；不是完整桌面
+/// UI 输入会话，但覆盖 PR::Upload/PartialRefresh/DrawRects/Frame 与 Edit::Undo。
+struct RawUndoDriver {
+    pr: PrDriver,
+    doc: yinhe_editor_core::Document,
+    sync: crate::piano_view::gpu_upload::UploadSyncState,
+    tv: Vec<bool>,
+    hidden: yinhe_types::HiddenNotes,
+    tv_hash: u64,
+    hidden_hash: u64,
+    style_sig: u64,
+}
+
+impl RawUndoDriver {
+    fn new(
+        wgpu_state: &Arc<eframe::egui_wgpu::RenderState>,
+        mut renderer: InstanceRenderer,
+        viewport: (u32, u32),
+        model: Arc<YinModel>,
+    ) -> Self {
+        let tv = vec![true; model.tracks.len()];
+        let hidden = yinhe_types::HiddenNotes::default();
+        let tv_hash = yinhe_wgpu::hash_bools(&tv);
+        let hidden_hash = yinhe_wgpu::hash_hidden(&hidden);
+        let sync = crate::piano_view::gpu_upload::UploadSyncState {
+            mask_tv_hash: tv_hash,
+            done_key: yinhe_wgpu::NoteBufferKey::from_hashes(0, tv_hash, hidden_hash).value(),
+            done_revision: 0,
+            done_hidden_hash: hidden_hash,
+            done_hidden_keys: [0u64; KEY_COUNT / 64],
+            done_region_revisions: model.region_revisions,
+            done_hidden_entries: Some(Vec::new()),
+        };
+        let mut doc = yinhe_editor_core::Document::empty();
+        doc.data.model = Arc::clone(&model);
+        renderer.upload_track_colors(&track_colors(&model));
+        renderer.upload_track_mask(&tv);
+        Self {
+            pr: PrDriver::new(wgpu_state, renderer, viewport),
+            doc,
+            sync,
+            tv,
+            hidden,
+            tv_hash,
+            hidden_hash,
+            style_sig: 0x5A17_0001,
+        }
+    }
+
+    fn signatures(&self) -> (u64, u64) {
+        let note_sig = yinhe_core::note_geometry_signature(
+            &self.doc.data.model.note_revisions,
+            Some(&self.doc.data.model.region_revisions),
+        );
+        let mut data = crate::piano_view::progressive::ContentSignature::new();
+        data.u64(1);
+        data.u64(note_sig);
+        data.u64(self.tv_hash);
+        data.u64(self.hidden_hash);
+        data.bool(false);
+        let data_sig = data.finish();
+        let mut content = crate::piano_view::progressive::ContentSignature::new();
+        content.u64(data_sig);
+        content.u64(self.style_sig);
+        (data_sig, content.finish())
+    }
+
+    fn frame(&mut self, device: &wgpu::Device, uniforms: &Uniforms) -> bool {
+        let (data_sig, content_sig) = self.signatures();
+        let outcome = {
+            #[cfg(feature = "tracy")]
+            let _upload_span = tracy_client::span!("PR::Upload");
+            crate::piano_view::gpu_upload::upload(crate::piano_view::gpu_upload::GpuUploadState {
+                pianoroll: &mut self.pr.renderer,
+                midi: Some(self.doc.data.model.as_ref()),
+                revision: self.doc.data.revision,
+                note_revisions: &self.doc.data.model.note_revisions,
+                lod_enabled: false,
+                track_visible: &self.tv,
+                track_selected: &HashSet::new(),
+                hidden_notes: &self.hidden,
+                tv_hash: self.tv_hash,
+                hidden_hash: self.hidden_hash,
+                sync: &mut self.sync,
+                cancel: None,
+                pending_note_deltas: Some(&mut self.doc.data.pending_gpu_note_deltas),
+            })
+        };
+        let dirty = if outcome.partial_eligible {
+            Some(outcome.note_edits.as_slice())
+        } else {
+            None
+        };
+        self.pr.renderer.upload_uniforms(*uniforms);
+        let out = self.pr.state.frame(FrameRequest {
+            render_ctx: &mut self.pr.ctx,
+            renderer: &mut self.pr.renderer,
+            uniforms,
+            content_sig,
+            data_sig,
+            style_sig: self.style_sig,
+            doc_id: 1,
+            dirty_note_edits: dirty,
+            requested_physical: self.pr.viewport,
+            lod_enabled: false,
+            selected_has_notes: false,
+        });
+        wait_gpu(device);
+        out.repaint
+    }
+
+    fn settle(&mut self, device: &wgpu::Device, uniforms: &Uniforms) -> usize {
+        let mut stable = 0usize;
+        for frame in 1..=600 {
+            let repaint = self.frame(device, uniforms);
+            if repaint {
+                stable = 0;
+            } else {
+                stable += 1;
+                if stable >= 3 {
+                    return frame;
+                }
+            }
+        }
+        600
+    }
+}
+
+fn raw_undo_scroll_bench_impl() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
+    let scene = load_scene();
+    let Some(wgpu_state) = gpu_device() else {
+        eprintln!("[bench] no wgpu adapter; skipped");
+        return;
+    };
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let renderer = setup_pr_renderer(&device, &queue, &scene.model);
+    let vp = (scene.pr_w as u32, scene.pr_h as u32);
+    let ppu = scene.ppu;
+    let main_w = f64::from(scene.pr_w) - f64::from(PR_KW);
+    let mut scroll_x = (scene.center_tick * ppu - main_w * 0.5).max(0.0);
+    let mut bench = RawUndoDriver::new(&wgpu_state, renderer, vp, Arc::clone(&scene.model));
+    let mut uniforms =
+        make_pr_uniforms(&bench.doc.data.model, scroll_x, ppu, scene.pr_w, scene.pr_h);
+    let settle_frames = bench.settle(&device, &uniforms);
+    let start = bench.pr.state.perf_snapshot();
+    let partial_before = bench.pr.state.partial_refresh_stats();
+
+    // 选当前视口内一个音符做单音符 gate 编辑。
+    let tick_lo = (scroll_x / ppu).floor().max(0.0) as u32;
+    let tick_hi = ((scroll_x + main_w) / ppu).ceil().max(0.0) as u32;
+    let mut picked: Option<(u8, yinhe_types::Note)> = None;
+    'pick: for key_idx in 32..96usize {
+        let key = key_idx as u8;
+        if let Some(note) = bench.doc.data.model.notes[key_idx]
+            .range(tick_lo, tick_hi)
+            .next()
+            .copied()
+        {
+            picked = Some((key, note));
+            break 'pick;
+        }
+    }
+    let Some((edit_key, edit_note)) = picked else {
+        eprintln!("[bench] no visible note at center");
+        return;
+    };
+    let mut phase_ms: Vec<(&str, f64, usize)> = Vec::new();
+    let mut run_frames = |bench: &mut RawUndoDriver,
+                          uniforms: &mut Uniforms,
+                          scroll_x: &mut f64,
+                          frames: usize,
+                          step_px: f64,
+                          name: &'static str| {
+        let t = Instant::now();
+        for _ in 0..frames {
+            let deadline = Instant::now() + Duration::from_millis(16);
+            *scroll_x += step_px;
+            *uniforms = make_pr_uniforms(
+                &bench.doc.data.model,
+                *scroll_x,
+                ppu,
+                scene.pr_w,
+                scene.pr_h,
+            );
+            bench.frame(&device, uniforms);
+            let now = Instant::now();
+            if deadline > now {
+                std::thread::sleep(deadline - now);
+            }
+        }
+        phase_ms.push((
+            name,
+            t.elapsed().as_secs_f64() * 1000.0 / frames as f64,
+            frames,
+        ));
+    };
+
+    // Edit -> frames
+    let before = bench.doc.capture_snapshot();
+    let new_end = edit_note.end_tick.saturating_add(20);
+    if let Some(action) = bench.doc.set_note_end_tick(
+        edit_key,
+        edit_note.start_tick,
+        edit_note.track,
+        edit_note.id,
+        new_end,
+    ) {
+        bench.doc.push_undo(action, "bench end", before);
+    }
+    run_frames(&mut bench, &mut uniforms, &mut scroll_x, 8, 0.0, "edit");
+    // Undo -> frames
+    bench.doc.undo_with_sync();
+    run_frames(&mut bench, &mut uniforms, &mut scroll_x, 8, 0.0, "undo");
+    // Redo -> frames
+    bench.doc.redo_with_sync();
+    run_frames(&mut bench, &mut uniforms, &mut scroll_x, 8, 0.0, "redo");
+    // Undo then scroll immediately -> frames
+    bench.doc.undo_with_sync();
+    run_frames(
+        &mut bench,
+        &mut uniforms,
+        &mut scroll_x,
+        24,
+        24.0,
+        "undo_scroll",
+    );
+    // Page jump (one viewport width) -> frames
+    run_frames(
+        &mut bench,
+        &mut uniforms,
+        &mut scroll_x,
+        1,
+        main_w,
+        "page_jump",
+    );
+    run_frames(
+        &mut bench,
+        &mut uniforms,
+        &mut scroll_x,
+        8,
+        0.0,
+        "page_settle",
+    );
+    // Playback follow scroll -> frames
+    let playback_px = scene.ticks_per_frame * ppu;
+    run_frames(
+        &mut bench,
+        &mut uniforms,
+        &mut scroll_x,
+        24,
+        playback_px,
+        "playback_follow",
+    );
+
+    let end = bench.pr.state.perf_snapshot();
+    let partial_after = bench.pr.state.partial_refresh_stats();
+    eprintln!(
+        "[bench][raw_undo_scroll] settle_frames={settle_frames} key={edit_key} note_id={} phases_ms=[{}] full_redraws={} tex_updates={} partial_refresh={}→{} rects={} chunks={} partial_skipped={}",
+        edit_note.id,
+        phase_ms
+            .iter()
+            .map(|(n, ms, frames)| format!("{n}:{ms:.2}ms×{frames}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        end.full_redraws.saturating_sub(start.full_redraws),
+        end.texture_updates.saturating_sub(start.texture_updates),
+        partial_before.0,
+        partial_after.0,
+        partial_after.1.saturating_sub(partial_before.1),
+        partial_after.2.saturating_sub(partial_before.2),
+        partial_after.3.saturating_sub(partial_before.3),
+    );
+}
+
+#[test]
+#[ignore = "需要本地 Broken World MIDI 与真实 GPU（release 运行，可能较长）"]
+fn raw_undo_scroll_bench() {
+    raw_undo_scroll_bench_impl();
 }

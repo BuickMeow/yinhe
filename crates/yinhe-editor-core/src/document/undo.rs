@@ -59,6 +59,8 @@ impl Document {
     /// `YIN_PERF=1` 时顺带记录一次编辑提交耗时（history push + 快照入栈），
     /// 供性能探针输出 commit_avg/max；关闭时只多一次静态环境检查。
     pub fn push_undo(&mut self, action: UndoAction, label: &str, before: EditSnapshot) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Edit::PushUndo");
         Self::collect_gpu_note_deltas(&action, &mut self.data.pending_gpu_note_deltas);
         let started = yinhe_memtrace::perf_probe::enabled().then(std::time::Instant::now);
         self.history.push(UndoEntry {
@@ -183,6 +185,8 @@ impl Document {
 
     /// Undo the most recent operation and report the applied sync scope.
     pub fn undo_with_sync(&mut self) -> HistoryChange {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Edit::Undo");
         if self.edit.region_draft.is_some() {
             let changed = self.undo_region_draft();
             return HistoryChange {
@@ -236,6 +240,8 @@ impl Document {
 
     /// Redo the most recently undone operation and report the applied sync scope.
     pub fn redo_with_sync(&mut self) -> HistoryChange {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Edit::Redo");
         if self.edit.region_draft.is_some() {
             let changed = self.redo_region_draft();
             return HistoryChange {
