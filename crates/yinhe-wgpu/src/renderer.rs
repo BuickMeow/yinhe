@@ -434,11 +434,6 @@ impl InstanceRenderer {
             &mut self.cached_immediate_uniforms,
             scaled,
         );
-        self.queue.write_buffer(
-            self.render.immediate_uniform_buffer.inner(),
-            0,
-            bytemuck::bytes_of(&scaled),
-        );
         let slot = self
             .immediate_notes
             .get_or_insert_with(|| LayerSlot::new(&self.device));
