@@ -33,22 +33,6 @@ pub(super) enum SeedReject {
 
 pub(super) const SEED_REJECT_COUNT: usize = 8;
 
-impl SeedReject {
-    #[allow(dead_code)]
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            SeedReject::PartialQuality => "partial_quality",
-            SeedReject::SizeClipped => "size_clipped",
-            SeedReject::PartialUv => "partial_uv",
-            SeedReject::UnsupportedView => "unsupported_view",
-            SeedReject::InvalidViewport => "invalid_viewport",
-            SeedReject::InvalidScale => "invalid_scale",
-            SeedReject::KeyboardNotAligned => "keyboard_not_aligned",
-            SeedReject::EmptyContent => "empty_content",
-        }
-    }
-}
-
 /// 已建立横向画布被丢弃的结构化原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InvalidateReason {
@@ -59,18 +43,6 @@ pub(super) enum InvalidateReason {
 }
 
 pub(super) const INVALIDATE_REASON_COUNT: usize = 4;
-
-impl InvalidateReason {
-    #[allow(dead_code)]
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            InvalidateReason::Data => "data",
-            InvalidateReason::Style => "style",
-            InvalidateReason::Layout => "layout",
-            InvalidateReason::PanMiss => "pan_miss",
-        }
-    }
-}
 
 /// 一段待绘制的横向新增切片（物理目标矩形连续、对应规范列 `[u0, u0+width)`）。
 #[derive(Clone)]
@@ -562,7 +534,7 @@ impl ProgressiveState {
         if let Some(quality) = pan_quality {
             self.front = Some(FrontInfo {
                 version: ctx.version,
-                scene: SceneKey::new(&ctx.uniforms),
+                scene: ViewParams::from_uniforms(&ctx.uniforms),
                 quality,
                 uv_max: (1.0, 1.0),
             });

@@ -772,7 +772,7 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
         RenderedQuality::Partial
     );
 
-    let anchor_scene = SceneKey::new(&base);
+    let anchor_scene = ViewParams::from_uniforms(&base);
     let mut finished = false;
     for step in 1..=12 {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
@@ -803,7 +803,7 @@ fn detail_batches_keep_anchor_uniforms_when_view_moves() {
     let front = state.front.expect("front");
     assert_eq!(front.quality, RenderedQuality::Raw);
     assert!(
-        front.scene.eq_bits(&anchor_scene),
+        front.scene.bits_eq(&anchor_scene),
         "补完画面仍锚定首个视口，由重投影贴合当前视口"
     );
 }
@@ -925,7 +925,7 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
     // 二维环画布现在可跨 scroll_y 变化复用；本用例专门覆盖最终缩放进入
     // 原地渐进分批的路径，因此显式丢弃旧环画布，避免被缩放整帧快速路径吸收。
     state.horizontal = None;
-    let final_scene = SceneKey::new(&final_u);
+    let final_scene = ViewParams::from_uniforms(&final_u);
     let mut saw_final_detail = false;
     let mut settled = false;
     for _ in 0..80 {
@@ -944,7 +944,7 @@ fn single_texture_progressive_matches_full_draw_after_pan_and_zoom() {
         if state.detail.is_none()
             && state
                 .front
-                .is_some_and(|f| f.quality == RenderedQuality::Raw && f.scene.eq_bits(&final_scene))
+                .is_some_and(|f| f.quality == RenderedQuality::Raw && f.scene.bits_eq(&final_scene))
             && !out.repaint
         {
             settled = true;
@@ -1111,7 +1111,7 @@ fn moving_never_idles_gpu_when_over_budget() {
         assert!(state.detail.is_none(), "预算内连续移动应直接整帧更新");
         let front = state.front.expect("front");
         assert_eq!(front.quality, RenderedQuality::Raw);
-        assert!(front.scene.eq_bits(&SceneKey::new(&last_scene)));
+        assert!(front.scene.bits_eq(&ViewParams::from_uniforms(&last_scene)));
         let pixels = read_rgba(
             &device,
             &queue,
@@ -1174,7 +1174,7 @@ fn moving_never_idles_gpu_when_over_budget() {
         progressed,
         "GPU 空闲且超预算时必须立即推进绘制，不能只重投影旧画面"
     );
-    let _ = SceneKey::new(&moving_view);
+    let _ = ViewParams::from_uniforms(&moving_view);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let first_batch = read_rgba(
         &device,

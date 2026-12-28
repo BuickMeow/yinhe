@@ -35,7 +35,6 @@ use metrics::{DiagState, PrMetrics};
 mod tests;
 
 use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
-use placement::SceneKey;
 pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, texture_placement};
 pub(crate) use pump::{PrPumpHandle, PrRender};
 
@@ -110,7 +109,7 @@ impl ContentVersion {
 #[derive(Clone, Copy)]
 struct FrontInfo {
     version: ContentVersion,
-    scene: SceneKey,
+    scene: ViewParams,
     quality: RenderedQuality,
     uv_max: (f32, f32),
 }
@@ -119,7 +118,7 @@ struct FrontInfo {
 #[derive(Clone, Copy)]
 struct RenderJob {
     version: ContentVersion,
-    scene: SceneKey,
+    scene: ViewParams,
     uniforms: Uniforms,
     uv_max: (f32, f32),
     requested: (u32, u32),
@@ -127,11 +126,11 @@ struct RenderJob {
 }
 
 impl RenderJob {
-    fn from_ctx(ctx: &FrameCtx, uniforms: Uniforms, layer: yinhe_wgpu::ProgressiveLayer) -> Self {
+    fn from_ctx(ctx: &FrameCtx, layer: yinhe_wgpu::ProgressiveLayer) -> Self {
         Self {
             version: ctx.version,
-            scene: SceneKey::new(&ctx.uniforms),
-            uniforms,
+            scene: ViewParams::from_uniforms(&ctx.uniforms),
+            uniforms: ctx.uniforms,
             uv_max: ctx.uv_max,
             requested: ctx.requested_physical,
             layer,
@@ -309,7 +308,7 @@ pub(crate) struct ProgressiveState {
     target_generation: u64,
     /// 已建立纹理对应的文档身份；切换文档时用于丢弃旧文档预览。
     doc_id: Option<u64>,
-    prev_scene: Option<SceneKey>,
+    prev_scene: Option<ViewParams>,
     /// 投影比例/布局是否发生变化（缩放/布局切换）；纯平移不置位，
     /// 避免连续滚动或播放时被误判为永不稳定而无限等待。
     projection_changed: bool,
@@ -397,7 +396,7 @@ impl ProgressiveState {
         let Some(front) = self.front else {
             return false;
         };
-        let scene = SceneKey::new(uniforms);
+        let scene = ViewParams::from_uniforms(uniforms);
         let version = ContentVersion {
             content: content_sig,
             data: data_sig,
@@ -405,7 +404,7 @@ impl ProgressiveState {
         };
         if front.version != version
             || !matches!(front.quality, RenderedQuality::Raw)
-            || !front.scene.eq_bits(&scene)
+            || !front.scene.bits_eq(&scene)
         {
             return false;
         }

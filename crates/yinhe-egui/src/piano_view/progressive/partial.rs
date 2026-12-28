@@ -58,7 +58,7 @@ impl ProgressiveState {
             return self.skip_partial_refresh();
         }
 
-        let scene = SceneKey::new(&ctx.uniforms);
+        let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let use_horizontal = if let Some(canvas) = &self.horizontal {
             let clean = !canvas.has_pending()
                 && canvas.pan_compatible(&ctx.uniforms, ctx.actual)
@@ -69,7 +69,7 @@ impl ProgressiveState {
             }
             true
         } else {
-            if !front.scene.eq_bits(&scene) {
+            if !front.scene.bits_eq(&scene) {
                 return self.skip_partial_refresh();
             }
             false

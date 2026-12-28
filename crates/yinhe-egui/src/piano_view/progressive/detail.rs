@@ -49,7 +49,7 @@ impl ProgressiveState {
             Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
             None => yinhe_wgpu::ProgressiveLayer::Raw,
         };
-        let job = RenderJob::from_ctx(ctx, ctx.uniforms, layer);
+        let job = RenderJob::from_ctx(ctx, layer);
         self.front = Some(job.front());
         self.front_changed_at = Some(Instant::now());
         self.detail = None;
@@ -86,7 +86,7 @@ impl ProgressiveState {
         } else {
             yinhe_wgpu::ProgressivePhase::Both
         };
-        let job = RenderJob::from_ctx(ctx, ctx.uniforms, layer);
+        let job = RenderJob::from_ctx(ctx, layer);
         let horizontal_preview_ok = self.horizontal.as_ref().is_some_and(|c| {
             c.version.data == ctx.version.data
                 && c.version.content == ctx.version.content
@@ -250,7 +250,7 @@ impl ProgressiveState {
                 front.quality,
             );
             self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
-            if !job.scene.eq_bits(&SceneKey::new(&ctx.uniforms)) {
+            if !job.scene.bits_eq(&ViewParams::from_uniforms(&ctx.uniforms)) {
                 self.placed_after_detail = true;
             }
             return true;

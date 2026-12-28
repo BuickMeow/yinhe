@@ -97,7 +97,7 @@ impl ProgressiveState {
         {
             self.ctx = Some(ctx.clone());
             self.last_content_sig = ctx.version.content;
-            let scene = SceneKey::new(&ctx.uniforms);
+            let scene = ViewParams::from_uniforms(&ctx.uniforms);
             self.prev_scene = Some(scene);
             self.projection_changed = false;
             self.prepare(&ctx);
@@ -106,11 +106,10 @@ impl ProgressiveState {
 
         self.ctx = Some(ctx.clone());
         self.last_content_sig = ctx.version.content;
-        let scene = SceneKey::new(&ctx.uniforms);
+        let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let prev_scene = self.prev_scene;
         self.projection_changed = prev_scene.is_some_and(|prev| {
-            !prev.view.transform_compatible(&scene.view)
-                || !prev.view.same_projection_scale(&scene.view)
+            !prev.transform_compatible(&scene) || !prev.same_projection_scale(&scene)
         });
         self.prev_scene = Some(scene);
         self.prepare(&ctx);
@@ -140,14 +139,14 @@ impl ProgressiveState {
         let current_view = ViewParams::from_uniforms(uniforms);
         let generation_ok = pending.target_generation == render_ctx.target_generation();
         let content_ok = job.version == version;
-        let transform_ok = job.scene.view.transform_compatible(&current_view);
-        let scale_ok = job.scene.view.same_projection_scale(&current_view);
+        let transform_ok = job.scene.transform_compatible(&current_view);
+        let scale_ok = job.scene.same_projection_scale(&current_view);
         let tick_ok = tick_spans_overlap(&job.uniforms, uniforms);
         if std::env::var_os("YIN_VC_DEBUG").is_some() {
             eprintln!(
                 "[swap] gen={generation_ok} content={content_ok} transform={transform_ok} scale={scale_ok} tick={tick_ok} back={} pending_ppu={} cur_ppu={}",
                 render_ctx.back_buffer_stats_dbg(),
-                job.scene.view.pixels_per_tick,
+                job.scene.pixels_per_tick,
                 current_view.pixels_per_tick
             );
         }
@@ -169,7 +168,7 @@ impl ProgressiveState {
                     job.version,
                     front.quality,
                 );
-                if !job.scene.eq_bits(&SceneKey::new(uniforms)) {
+                if !job.scene.bits_eq(&ViewParams::from_uniforms(uniforms)) {
                     self.placed_after_detail = true;
                 }
             }
@@ -207,8 +206,8 @@ impl ProgressiveState {
         }
         let current_view = ViewParams::from_uniforms(&ctx.uniforms);
         if let Some(d) = &self.detail
-            && (!d.job.scene.view.transform_compatible(&current_view)
-                || !d.job.scene.view.same_projection_scale(&current_view)
+            && (!d.job.scene.transform_compatible(&current_view)
+                || !d.job.scene.same_projection_scale(&current_view)
                 || !tick_spans_overlap(&d.job.uniforms, &ctx.uniforms))
         {
             // Latest Request Wins：缩放/布局变化后旧锚定任务不可能再产出当前
@@ -271,7 +270,7 @@ impl ProgressiveState {
         budget: u64,
         mut render_ctx: Option<&mut RenderContext>,
     ) -> bool {
-        let scene = SceneKey::new(&ctx.uniforms);
+        let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let summary_level = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
         let layer = match summary_level {
             Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
@@ -281,7 +280,7 @@ impl ProgressiveState {
         let front_exact = self.front.as_ref().is_some_and(|f| {
             f.version.content == ctx.version.content
                 && f.version.data == ctx.version.data
-                && f.scene.eq_bits(&scene)
+                && f.scene.bits_eq(&scene)
         });
         if front_exact && self.front.is_some_and(|f| f.quality == target_quality) {
             return false;
@@ -357,7 +356,7 @@ impl ProgressiveState {
         if self.legacy_fallback {
             return self.output(PaintPlan::LegacyDraw, false);
         }
-        let scene = SceneKey::new(&ctx.uniforms);
+        let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let placed_after_detail = std::mem::take(&mut self.placed_after_detail);
         if placed_after_detail && self.horizontal.is_some() {
             let paint = self.paint_for_current(&scene, ctx);
@@ -388,7 +387,7 @@ impl ProgressiveState {
 
     /// 隐藏渐进/等待交换期间显示的旧完整画面：旧横向环画布优先，
     /// 否则按旧前缓冲的 placement 重投影到最新视口。
-    fn preview_paint(&self, ctx: &FrameCtx, scene: &SceneKey) -> PaintPlan {
+    fn preview_paint(&self, ctx: &FrameCtx, scene: &ViewParams) -> PaintPlan {
         if let Some(canvas) = &self.preview_horizontal
             && let Some(display) = canvas.display(&ctx.uniforms, ctx.actual)
         {
@@ -401,7 +400,7 @@ impl ProgressiveState {
         &mut self,
         renderer: &mut yinhe_wgpu::InstanceRenderer,
         ctx: &FrameCtx,
-        scene: &SceneKey,
+        scene: &ViewParams,
     ) -> Option<FrameOutput> {
         let canvas = self.horizontal.as_ref()?.clone();
         if let Some(reason) = canvas.invalidation(ctx) {
@@ -413,7 +412,7 @@ impl ProgressiveState {
             && self.front.as_ref().is_some_and(|f| {
                 f.version.content == ctx.version.content
                     && f.version.data == ctx.version.data
-                    && f.scene.eq_bits(scene)
+                    && f.scene.bits_eq(scene)
             })
         {
             let uv_max = self.front.map(|f| f.uv_max).unwrap_or(ctx.uv_max);
@@ -439,7 +438,7 @@ impl ProgressiveState {
         &self,
         renderer: &yinhe_wgpu::InstanceRenderer,
         ctx: &FrameCtx,
-        scene: &SceneKey,
+        scene: &ViewParams,
     ) -> bool {
         if self.detail.is_some() || self.swap_pending.is_some() {
             return true;
@@ -453,7 +452,7 @@ impl ProgressiveState {
         };
         if front.version.data != ctx.version.data
             || front.version.content != ctx.version.content
-            || !front.scene.eq_bits(scene)
+            || !front.scene.bits_eq(scene)
         {
             return true;
         }
@@ -497,15 +496,15 @@ impl ProgressiveState {
         chunks <= budget_chunks(self.gpu_ms_per_chunk)
     }
 
-    pub(super) fn paint_for_current(&self, scene: &SceneKey, ctx: &FrameCtx) -> PaintPlan {
+    pub(super) fn paint_for_current(&self, scene: &ViewParams, ctx: &FrameCtx) -> PaintPlan {
         let Some(front) = self.front else {
             return PaintPlan::Blank;
         };
         let current = ViewParams::from_uniforms(&ctx.uniforms);
-        if front.scene.eq_bits(scene) {
+        if front.scene.bits_eq(scene) {
             return PaintPlan::Preview(TexturePlacement::identity(&current, front.uv_max));
         }
-        match texture_placement(&front.scene.view, &current, front.uv_max) {
+        match texture_placement(&front.scene, &current, front.uv_max) {
             Some(p) => PaintPlan::Preview(p),
             None => PaintPlan::Blank,
         }
@@ -551,7 +550,7 @@ impl ProgressiveState {
         {
             let scene_exact = self
                 .prev_scene
-                .is_some_and(|scene| front.scene.eq_bits(&scene));
+                .is_some_and(|scene| front.scene.bits_eq(&scene));
             let content_exact = front.version.content == self.last_content_sig;
             let horizontal_partial =
                 is_horizontal && self.horizontal.as_ref().is_some_and(|c| c.has_pending());

@@ -121,7 +121,6 @@ fn interrupted_full_song_scan_immediately_serves_latest_zoom_request() {
             .expect("到达目标进度前旧扫描不应结束")
             .job
             .scene
-            .view
             .pixels_per_tick;
         assert!(old_anchor_ppu.to_bits() == base.pixels_per_tick.to_bits());
 
@@ -144,7 +143,7 @@ fn interrupted_full_song_scan_immediately_serves_latest_zoom_request() {
 
         assert!(
             state.detail.as_ref().is_none_or(|d| {
-                d.job.scene.view.pixels_per_tick.to_bits() == zoomed.pixels_per_tick.to_bits()
+                d.job.scene.pixels_per_tick.to_bits() == zoomed.pixels_per_tick.to_bits()
             }),
             "旧锚定扫描必须立即取消，不能被继续推进（fraction={fraction}）"
         );

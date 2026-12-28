@@ -544,23 +544,6 @@ impl ViewParams {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SceneKey {
-    pub(super) view: ViewParams,
-}
-
-impl SceneKey {
-    pub(super) fn new(u: &Uniforms) -> Self {
-        Self {
-            view: ViewParams::from_uniforms(u),
-        }
-    }
-
-    pub(super) fn eq_bits(&self, o: &Self) -> bool {
-        self.view.bits_eq(&o.view)
-    }
-}
-
 fn view_content_insets(v: &ViewParams) -> ContentInsets {
     content_insets_parts(v.orientation, v.width, v.height, v.keyboard_width)
 }
@@ -685,23 +668,15 @@ impl ContentSignature {
     }
 
     /// 把影响音符外观/数据的 uniform 字段写进指纹；视口变换字段（位置、缩放、
-    /// 尺寸、滚动、原点）由 SceneKey 单独处理，不混入内容指纹。
-    pub(crate) fn uniforms_content(&mut self, u: &Uniforms) {
+    /// 尺寸、滚动、原点）由 ViewParams 单独处理，不混入内容指纹。
+    fn uniforms_style_core(&mut self, u: &Uniforms) {
         self.u32(u.mode);
         self.f32(u.min_border_width);
         self.u32(u.track_count);
-        self.u32(u.sel_rect_count);
         self.u32(u.note_outline);
         self.f32(u.lane_height);
         self.f32(u.value_zoom);
         self.f32(u.value_scroll);
-        self.u32(u.filter_key);
-        self.u32(u.filter_track);
-        self.u32(u.filter_velocity);
-        self.u32(u.filter_gate_lo);
-        self.u32(u.filter_gate_hi);
-        self.u32(u.filter_flags);
-        self.u32(u.exclude_mask);
         self.u32(u.dark_theme);
         self.f32(u.ghost_dx);
         self.f32(u.ghost_dy);
@@ -721,35 +696,24 @@ impl ContentSignature {
         }
     }
 
+    pub(crate) fn uniforms_content(&mut self, u: &Uniforms) {
+        self.uniforms_style_core(u);
+        self.u32(u.sel_rect_count);
+        self.u32(u.filter_key);
+        self.u32(u.filter_track);
+        self.u32(u.filter_velocity);
+        self.u32(u.filter_gate_lo);
+        self.u32(u.filter_gate_hi);
+        self.u32(u.filter_flags);
+        self.u32(u.exclude_mask);
+    }
+
     /// 与 `uniforms_content` 相同范围内、排除选区相关字段后的非局部样式指纹。
     ///
     /// 选区矩形/属性筛选/排除表由独立的选区样式指纹承担，用于判断一次
     /// 样式变化能否只重绘受影响 key 行；其余视觉参数变化仍需整帧重建。
     pub(crate) fn uniforms_style_nonlocal(&mut self, u: &Uniforms) {
-        self.u32(u.mode);
-        self.f32(u.min_border_width);
-        self.u32(u.track_count);
-        self.u32(u.note_outline);
-        self.f32(u.lane_height);
-        self.f32(u.value_zoom);
-        self.f32(u.value_scroll);
-        self.u32(u.dark_theme);
-        self.f32(u.ghost_dx);
-        self.f32(u.ghost_dy);
-        self.u32(u.key_count);
-        self.u32(u.key_offset);
-        self.u32(u.row_count);
-        self.u32(u.layout_hash);
-        self.u32(u.note_label_enabled);
-        self.u32(u.velocity_fill_mode);
-        self.f32(u.velocity_marker_radius);
-        self.f32(u.velocity_line_width);
-        self.f32(u.unfilled_factor);
-        for row in u.row_map {
-            for v in row {
-                self.u32(v);
-            }
-        }
+        self.uniforms_style_core(u);
     }
 
     pub(crate) fn finish(self) -> u64 {
