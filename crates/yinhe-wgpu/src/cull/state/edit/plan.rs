@@ -498,6 +498,12 @@ pub(crate) fn plan_summary_key_edit(
         }
     }
 
+    // 旧状态 extras 在全部脏区间之间复用：每次只做一次 O(K log K) 排序，
+    // 区间内按起点二分切片，避免每个脏区间重复过滤/排序全部 old_notes。
+    let mut old_sorted: Vec<Note> = old_notes.to_vec();
+    old_sorted.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.id));
+    let old_sorted = old_sorted.as_slice();
+
     let presence = old_presence;
     let mut patches: Vec<KeySummaryPatch> = Vec::new();
     let mut new_total_i = old_total as i64;
@@ -513,7 +519,7 @@ pub(crate) fn plan_summary_key_edit(
             block_ticks,
             track_visible,
             Some(new_ids),
-            old_notes,
+            old_sorted,
         );
         let new_segs = build_key_summary_blocks_with(
             midi_src,

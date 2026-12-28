@@ -673,8 +673,10 @@ pub fn build_key_summaries_from_source(
 ///
 /// `skip_ids` 从当前模型桶跳过指定 id（新增/修改后的新版本），
 /// `extra_notes` 补上旧版本/被删除版本；二者共同重建旧状态。
-/// `extra_notes` 无需有序，内部按起点排序后与桶范围归并；每个块统计
-/// 完整块内的可见轨音符（与全曲预构建同一语义）。
+/// `extra_notes` 必须已按 `(start_tick, end_tick, track, id)` 排序（调用方
+/// 在遍历全部脏区间前只排序一次），这里按块区间二分切片，不再每个脏区间
+/// 重新过滤/排序整份 extras，避免 O(脏区间 × K) 的重复扫描。
+/// 每个块统计完整块内的可见轨音符（与全曲预构建同一语义）。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn build_key_summary_blocks_with(
     midi: &dyn NoteSource,
@@ -693,12 +695,9 @@ pub(crate) fn build_key_summary_blocks_with(
     let lo_tick = (u64::from(lo_block) * u64::from(block_ticks)).min(u64::from(u32::MAX)) as u32;
     let hi_tick =
         ((u64::from(hi_block) + 1) * u64::from(block_ticks)).min(u64::from(u32::MAX)) as u32;
-    let mut extras: Vec<Note> = extra_notes
-        .iter()
-        .copied()
-        .filter(|n| n.start_tick >= lo_tick && n.start_tick < hi_tick)
-        .collect();
-    extras.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.id));
+    let start = extra_notes.partition_point(|n| n.start_tick < lo_tick);
+    let end = extra_notes.partition_point(|n| n.start_tick < hi_tick);
+    let extras = &extra_notes[start..end];
 
     let mut scratch = SummaryScratch::new();
     let mut out = Vec::new();

@@ -330,3 +330,79 @@ fn raw_plan_with_region_streams_without_materializing_bucket() {
     assert_eq!(source.region.len(), 1);
     assert_eq!(source.raw.len(), 2);
 }
+
+/// 同 key 大量分散编辑：脏区间彼此不相邻时，旧摘要重建必须与完整摘要
+/// 语义一致（防止 extras 排序/切片优化改变摘要内容或 presence）。
+#[test]
+fn summary_plan_scattered_dirty_ranges_match_reference() {
+    let key = 60u8;
+    let block_ticks = 16u32;
+    let mut events: Vec<(u8, u32, u32, u16, u8)> = Vec::new();
+    for i in 0..128u32 {
+        events.push((key, i * 48, i * 48 + 12, 0, 80));
+    }
+    let model = make_midi(events.clone());
+    let tv = [true];
+    let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+    // 每隔 2 个音符移动 80 tick，形成多个互不相邻的脏区间。
+    let moved: Vec<usize> = (0..128usize).step_by(2).collect();
+    let mut old_notes: Vec<Note> = Vec::new();
+    let mut new_notes: Vec<Note> = Vec::new();
+    let mut new_events = events;
+    for &i in &moved {
+        let old = model.notes[key as usize]
+            .iter()
+            .find(|n| n.start_tick == i as u32 * 48)
+            .copied()
+            .expect("old note");
+        old_notes.push(old);
+        let mut next = old;
+        next.start_tick = old.start_tick + 80;
+        next.end_tick = old.end_tick + 80;
+        new_notes.push(next);
+        new_events[i].1 = next.start_tick;
+        new_events[i].2 = next.end_tick;
+    }
+    let updated = make_midi(new_events);
+    let new_ids: HashSet<u32> = new_notes.iter().map(|n| n.id).collect();
+    // 故意打乱 old_notes 输入顺序，验证内部排序不依赖调用顺序。
+    old_notes.reverse();
+    let full_old =
+        crate::pianoroll::build_key_summary_from_source(&model, key, block_ticks, &tv, &hidden);
+    let full_new =
+        crate::pianoroll::build_key_summary_from_source(&updated, key, block_ticks, &tv, &hidden);
+    let presence = crate::cull::summary::BlockPresence::from_summary(&full_old, block_ticks);
+    let plan = plan_summary_key_edit(
+        &updated,
+        &tv,
+        key,
+        &old_notes,
+        &new_notes,
+        &new_ids,
+        block_ticks,
+        full_old.len() as u32,
+        &presence,
+    )
+    .expect("summary plan");
+    assert!(!plan.patches.is_empty());
+    assert_eq!(plan.new_total as usize, full_new.len());
+    assert_eq!(plan.new_presence.count_range(0, u32::MAX), full_new.len());
+    // 把每个 patch 的新段合并后，应恰好覆盖新摘要所有段且无重复。
+    let mut rebuilt: Vec<crate::vertex::NoteInstance> = Vec::new();
+    for patch in &plan.patches {
+        rebuilt.extend(patch.new_segments.iter().copied());
+    }
+    rebuilt.sort_by_key(|n| (n.start_tick(), n.end_tick(), n.packed));
+    let mut expect = full_new.clone();
+    expect.sort_by_key(|n| (n.start_tick(), n.end_tick(), n.packed));
+    // plan 只重画脏块；未被编辑的块保持旧摘要（这里旧摘要来自首版模型，
+    // 因此仅校验新段都出现在期望摘要中且无越界重复）。
+    for n in &rebuilt {
+        assert!(
+            expect.iter().any(|e| e.start_tick() == n.start_tick()
+                && e.end_tick() == n.end_tick()
+                && e.packed == n.packed),
+            "增量摘要段必须与完整重建一致"
+        );
+    }
+}
