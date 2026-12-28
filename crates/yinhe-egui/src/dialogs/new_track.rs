@@ -18,8 +18,8 @@ use crate::ui_kit::typography::{self, TypeStyle};
 use yinhe_editor_core::NewTrackSpec;
 use yinhe_editor_core::channel_alloc;
 
-/// 打开请求标志：arrange.rs「+」按钮写入，dialog_dispatch 读取后清除。
-pub(crate) const OPEN_REQUEST_ID: &str = "new_track_dialog_open";
+/// 打开请求标志：arrange「添加音轨」行写入，dialog_dispatch 读取后清除。
+const OPEN_REQUEST_ID: &str = "new_track_dialog_open";
 
 /// 一次最多创建的音轨数。
 const MAX_COUNT: usize = 64;
@@ -95,6 +95,13 @@ impl NewTrackDialogState {
     pub(crate) fn doc_id(&self) -> u64 {
         self.doc_id
     }
+}
+
+/// 发送「新建音轨」打开请求，记录当前窗口为唯一消费方。
+pub(crate) fn request_open(ctx: &egui::Context) {
+    let owner = ctx.viewport_id();
+    let id = egui::Id::unique(OPEN_REQUEST_ID);
+    ctx.data_mut(|d| d.insert_temp(id, owner));
 }
 
 /// 当前窗口是否收到「新建音轨」请求（消费该窗口自己的请求，不抢别的窗口）。
@@ -608,4 +615,35 @@ pub(crate) fn show_modal(
         crate::chrome::modal::release_current(ctx);
     }
     action.unwrap_or(NewTrackAction::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_open_roundtrip_consumes_once() {
+        let ctx = egui::Context::default();
+        request_open(&ctx);
+        assert!(take_open_request(&ctx));
+        assert!(!take_open_request(&ctx));
+    }
+
+    #[test]
+    fn other_viewport_does_not_consume_request() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique(OPEN_REQUEST_ID);
+        let other = egui::ViewportId::from_hash_of("other_window");
+        ctx.data_mut(|d| d.insert_temp(id, other));
+        assert!(!take_open_request(&ctx));
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<egui::ViewportId>(id)),
+            Some(other),
+            "异窗查询不得吞掉原窗口请求"
+        );
+
+        request_open(&ctx);
+        assert!(take_open_request(&ctx));
+        assert!(!take_open_request(&ctx));
+    }
 }

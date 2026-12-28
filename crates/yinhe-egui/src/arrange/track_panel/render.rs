@@ -524,12 +524,7 @@ pub(super) fn draw_add_track_row(
         icon_color,
     );
     if add_resp.clicked() {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique(crate::dialogs::new_track::OPEN_REQUEST_ID),
-                ui.ctx().viewport_id(),
-            )
-        });
+        crate::dialogs::new_track::request_open(ui.ctx());
     }
 }
 
