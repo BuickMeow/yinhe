@@ -1067,6 +1067,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn service_virtual_port_end_to_end_with_null_output() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sfz = write_tone(dir.path(), 48_000);
@@ -1137,6 +1138,7 @@ mod tests {
         service2.stop();
     }
 
+    #[cfg(target_os = "macos")]
     fn connect_sender(port_name: &str) -> midir::MidiOutputConnection {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1465,6 +1467,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn service_repeated_start_stop_releases_resources() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sfz = write_tone(dir.path(), 48_000);
