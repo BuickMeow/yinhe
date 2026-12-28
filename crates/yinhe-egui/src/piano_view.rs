@@ -18,6 +18,7 @@ pub(crate) mod drag;
 mod follow;
 mod gpu;
 pub(crate) mod gpu_upload;
+mod immediate_overlay;
 mod interaction;
 pub(crate) mod keyboard;
 mod layout;
@@ -491,6 +492,11 @@ pub fn show(
         .flatten();
     let mut t_prepare_end = None;
     let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
+    let ppp = ui.ctx().pixels_per_point();
+    let overlay_viewport_px = (
+        ((content_rect.max.x * ppp).round() - (content_rect.min.x * ppp).round()).max(1.0) as u32,
+        ((content_rect.max.y * ppp).round() - (content_rect.min.y * ppp).round()).max(1.0) as u32,
+    );
     let prepared = {
         #[cfg(feature = "tracy")]
         let _prepare_span = tracy_client::span!("PR::Prepare");
@@ -528,6 +534,7 @@ pub fn show(
             h,
             pw,
             ph,
+            overlay_viewport_px,
             min_border_width,
             note_outline,
             velocity_fill_mode,
@@ -625,6 +632,7 @@ pub fn show(
         pw,
         ph,
         &prepared.paint,
+        prepared.ghost_overlay.as_ref(),
         &playing_keys,
         track_colors,
         feedback.velocity_ghost_notes,

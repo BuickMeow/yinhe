@@ -4107,8 +4107,8 @@ fn read_target_rgba(
 }
 
 /// 渐进分批绘制对照：小模型（2 key，其中 key60 跨 5 个 chunk 且触发压紧
-/// 管线）先 clear 目标，再按 1/3/7 chunk 预算逐批叠加，最后 finish 画 ghost；
-/// 与普通 `draw` 原始层单次 dispatch 的像素/字节必须完全一致。
+/// 管线）先 clear 目标，再按 1/3/7 chunk 预算逐批叠加；与普通 `draw` 原始层
+/// 单次 dispatch 的像素/字节必须完全一致（Ghost 由最终合成即时叠加绘制）。
 #[test]
 fn progressive_raw_batches_match_single_dispatch_pixels() {
     use crate::{KeyChunkRange, ProgressiveCursor, ProgressiveLayer, ProgressivePhase};
@@ -4173,13 +4173,6 @@ fn progressive_raw_batches_match_single_dispatch_pixels() {
             }
         })
         .collect();
-    // ghost Note 层：验证 finish=true 追加的 LoadOp::Load pass。
-    let ghost_notes = [NoteInstance {
-        start_tick: 200,
-        end_tick: 900,
-        packed: NoteInstance::pack(64, 0, 100),
-    }];
-
     let colors = [[0.2f32, 0.7, 1.0, 1.0], [1.0, 0.4, 0.2, 1.0]];
     let selected: std::collections::HashSet<u16> = [1u16].into_iter().collect();
     renderer.upload_track_colors(&colors);
@@ -4187,8 +4180,6 @@ fn progressive_raw_batches_match_single_dispatch_pixels() {
         rects: [[0; 4]; crate::vertex::MAX_SEL_RECTS * 2],
     });
     renderer.upload_track_selected(&selected);
-    renderer.ensure_layers(1);
-    renderer.upload_note_layer(0, 0, |out| out.extend(ghost_notes.iter().copied()));
     assert!(renderer.try_incremental_key_upload(60, &notes60, 1));
     assert!(renderer.try_incremental_key_upload(62, &notes62, 1));
     renderer.upload_uniforms(uniforms);
@@ -4327,7 +4318,7 @@ fn progressive_raw_batches_match_single_dispatch_pixels() {
             assert!(timing.render_ms <= timing.total_ms + 0.01);
         }
     }
-    // 空 segments 且 finish=false 直接成功；空 segments 且 finish=true 只画 ghost。
+    // 空 segments 且 finish=false 直接成功。
     assert!(renderer.render_progressive_batch_raw(&view_prog, pw, ph, &uniforms, &[], false));
 
     let progressive_pixels = read_target_rgba(&device, &queue, &target_prog, pw, ph);

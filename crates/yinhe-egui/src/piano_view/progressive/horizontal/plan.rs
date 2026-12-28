@@ -267,7 +267,6 @@ pub(super) fn plan_horizontal_batch(
     base: &Uniforms,
     layer: yinhe_wgpu::ProgressiveLayer,
     selected_has_notes: bool,
-    has_ghost_layer: bool,
     target_floor: i64,
     budget_chunks: u64,
 ) -> Option<HorizontalBatchPlan> {
@@ -317,8 +316,7 @@ pub(super) fn plan_horizontal_batch(
             let segments_empty = segments.is_empty();
             let chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
             let clear_rect = !pending.cleared;
-            let has_ghost = finish_slice && has_ghost_layer;
-            let submitted = clear_rect || !segments.is_empty() || has_ghost;
+            let submitted = clear_rect || !segments.is_empty();
             if submitted {
                 let cost = chunks.max(1);
                 if cost > budget_left {

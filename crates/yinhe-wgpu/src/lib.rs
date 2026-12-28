@@ -33,8 +33,8 @@ pub use note_cache::{NoteCacheParams, NoteLayerCache, NoteWindow, plan_window};
 pub use note_label::{NOTE_LABEL_ATLAS_KEYS, NOTE_LABEL_METRIC_VECS, NoteLabelAtlas};
 pub use render_thread::{NoteLayerData, RenderJob, RenderThreadHandle};
 pub use renderer::{
-    CullWorkspaceStats, GpuCaps, GpuEditStats, GpuUploadStats, IncrementalKeyEdit,
-    InstanceRenderer, PrepareTimings, ProgressiveRectBatch,
+    CullWorkspaceStats, GpuCaps, GpuEditStats, GpuUploadStats, ImmediateNoteOverlay,
+    IncrementalKeyEdit, InstanceRenderer, PrepareTimings, ProgressiveRectBatch,
 };
 pub use util::{hash_bools, hash_f32s, hash_f64s, hash_time_sigs};
 pub use vertex::{

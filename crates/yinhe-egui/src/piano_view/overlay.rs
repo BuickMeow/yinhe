@@ -62,6 +62,7 @@ pub(crate) fn draw_overlays(
     pw: u32,
     ph: u32,
     paint_plan: &super::progressive::PaintPlan,
+    ghost_overlay: Option<&yinhe_wgpu::ImmediateNoteOverlay>,
     playing_keys: &[Option<u16>; yinhe_types::KEY_COUNT],
     track_colors: &[[f32; 4]],
     velocity_ghost_notes: &[super::types::VelocityGhostNote],
@@ -152,6 +153,11 @@ pub(crate) fn draw_overlays(
         }
     } else {
         render_ctx.paint_texture_only(pw, ph, painter, content_rect);
+    }
+
+    // 即时叠加层（Ghost/擦除预览/悬停）合成在底图之上、键盘/选框/播放头之下。
+    if let Some(overlay) = ghost_overlay {
+        super::immediate_overlay::paint(painter, content_rect, overlay);
     }
 
     // ── Keyboard (drawn by egui on top of the wgpu texture) ──

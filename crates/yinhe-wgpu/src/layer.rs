@@ -234,6 +234,24 @@ impl<T: Pod> LayerSlot<T> {
     pub fn instance_count(&self) -> usize {
         self.count
     }
+
+    /// 供最终合成叠加快照引用当前各分块缓冲区（共享底层 buffer，不复制实例）。
+    pub(crate) fn draw_chunks(&self) -> Vec<(Buffer, u32)> {
+        if self.count == 0 {
+            return Vec::new();
+        }
+        let mut remaining = self.count;
+        let mut out = Vec::new();
+        for chunk in &self.chunks {
+            let batch = remaining.min(MAX_PER_CHUNK);
+            if batch == 0 {
+                break;
+            }
+            out.push((chunk.buffer.inner().clone(), batch as u32));
+            remaining -= batch;
+        }
+        out
+    }
 }
 
 /// Combine a list of u64 values into a single cache key.

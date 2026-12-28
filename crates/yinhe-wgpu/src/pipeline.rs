@@ -58,6 +58,9 @@ pub struct RenderPipelineState {
     pub pipeline: RenderPipeline,
     pub note_pipeline: RenderPipeline,
     pub note_direct_pipeline: RenderPipeline,
+    /// 最终合成即时叠加层：复用 `note_direct_pipeline` 的 shader/顶点布局，
+    /// 但不依赖深度附件并启用标准 alpha 混合（绘制到 egui 最终画面）。
+    pub immediate_note_pipeline: RenderPipeline,
     pub velocity_pipeline: RenderPipeline,
     pub curve_pipeline: RenderPipeline,
     /// 折叠自动化预览叠加层：同 `curve_pipeline` 的 SDF 曲线，但预乘 alpha +
@@ -66,6 +69,8 @@ pub struct RenderPipelineState {
     /// 单纹理局部区域透明清除管线（Load 渲染通道内按视口/剪刀清透明）。
     pub clear_pipeline: RenderPipeline,
     pub uniform_buffer: TrackedBuffer,
+    /// 即时叠加层独立 uniforms，避免被后台渐进批次覆盖共享 uniform buffer。
+    pub immediate_uniform_buffer: TrackedBuffer,
     pub track_colors_buffer: TrackedBuffer,
     /// Current capacity (in vec4 entries) of `track_colors_buffer`.
     pub track_colors_capacity: u32,
@@ -94,6 +99,7 @@ pub struct RenderPipelineState {
     /// 每个 key 2 个 vec4 的音名墨迹尺寸/UV 度量。
     pub label_metrics_buffer: TrackedBuffer,
     pub bind_group: BindGroup,
+    pub immediate_bind_group: BindGroup,
     pub bind_group_layout: BindGroupLayout,
     /// 共享 index buffer：矩形四角 [0,1,2, 1,3,2]（0=TL,1=TR,2=BL,3=BR）。
     /// note / velocity pipeline 以 4 顶点 + 此 index 绘制（顶点 -33%）。
@@ -121,6 +127,15 @@ impl RenderPipelineState {
             device,
             &BufferDescriptor {
                 label: Some("uniforms"),
+                size: uniform_size,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+        let immediate_uniform_buffer = TrackedBuffer::new(
+            device,
+            &BufferDescriptor {
+                label: Some("immediate_overlay_uniforms"),
                 size: uniform_size,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -323,48 +338,32 @@ impl RenderPipelineState {
             ],
         });
 
-        let bind_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("render_bind_group"),
-            layout: &bind_group_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: track_colors_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: selection_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: track_offsets_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: exclude_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: row_heights_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(&label_atlas_view),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: BindingResource::Sampler(&label_sampler),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: label_metrics_buffer.as_entire_binding(),
-                },
-            ],
-        });
+        let bind_group = create_render_bind_group(
+            device,
+            &bind_group_layout,
+            &uniform_buffer,
+            &track_colors_buffer,
+            &selection_buffer,
+            &track_offsets_buffer,
+            &exclude_buffer,
+            &row_heights_buffer,
+            &label_atlas_view,
+            &label_sampler,
+            &label_metrics_buffer,
+        );
+        let immediate_bind_group = create_render_bind_group(
+            device,
+            &bind_group_layout,
+            &immediate_uniform_buffer,
+            &track_colors_buffer,
+            &selection_buffer,
+            &track_offsets_buffer,
+            &exclude_buffer,
+            &row_heights_buffer,
+            &label_atlas_view,
+            &label_sampler,
+            &label_metrics_buffer,
+        );
 
         // 共享 index buffer：两个三角形共享矩形四角。
         // 顶点顺序与 shader 的 pos/uv 数组一致（0=TL, 1=TR, 2=BL, 3=BR）。
@@ -508,6 +507,41 @@ impl RenderPipelineState {
                 ..PrimitiveState::default()
             },
             depth_stencil: depth_always(),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // 即时叠加 Note 管线：与 note_direct_pipeline 相同 shader/顶点布局，
+        // 用于 egui 最终合成 pass（无深度附件）并做标准 alpha 混合。
+        let immediate_note_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("immediate_note_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: render_shader,
+                entry_point: Some("vs_main_note_direct"),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: std::mem::size_of::<NoteInstance>() as u64,
+                    step_mode: VertexStepMode::Instance,
+                    attributes: &vertex_attr_array![0 => Uint32x3],
+                })],
+                compilation_options: compilation_options(),
+            },
+            fragment: Some(FragmentState {
+                module: render_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: compilation_options(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                ..PrimitiveState::default()
+            },
+            depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -714,12 +748,14 @@ impl RenderPipelineState {
             pipeline,
             note_pipeline,
             note_direct_pipeline,
+            immediate_note_pipeline,
             velocity_pipeline,
             curve_pipeline,
             curve_overlay_pipeline,
             clear_pipeline,
             timestamp_pipeline,
             uniform_buffer,
+            immediate_uniform_buffer,
             track_colors_buffer,
             track_colors_capacity: 1,
             track_offsets_buffer,
@@ -734,6 +770,7 @@ impl RenderPipelineState {
             label_sampler,
             label_metrics_buffer,
             bind_group,
+            immediate_bind_group,
             bind_group_layout,
             index_buffer,
         }
@@ -741,47 +778,89 @@ impl RenderPipelineState {
 
     /// 重建共享 bind group（排除表 buffer 扩容后调用；layout 与其余 buffer 不变）。
     pub fn rebuild_bind_group(&mut self, device: &Device) {
-        self.bind_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("render_bind_group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: self.track_colors_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: self.selection_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: self.track_offsets_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: self.exclude_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: self.row_heights_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(&self.label_atlas_view),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: BindingResource::Sampler(&self.label_sampler),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: self.label_metrics_buffer.as_entire_binding(),
-                },
-            ],
-        });
+        self.bind_group = create_render_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.uniform_buffer,
+            &self.track_colors_buffer,
+            &self.selection_buffer,
+            &self.track_offsets_buffer,
+            &self.exclude_buffer,
+            &self.row_heights_buffer,
+            &self.label_atlas_view,
+            &self.label_sampler,
+            &self.label_metrics_buffer,
+        );
+        self.immediate_bind_group = create_render_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.immediate_uniform_buffer,
+            &self.track_colors_buffer,
+            &self.selection_buffer,
+            &self.track_offsets_buffer,
+            &self.exclude_buffer,
+            &self.row_heights_buffer,
+            &self.label_atlas_view,
+            &self.label_sampler,
+            &self.label_metrics_buffer,
+        );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_render_bind_group(
+    device: &Device,
+    layout: &BindGroupLayout,
+    uniform_buffer: &TrackedBuffer,
+    track_colors_buffer: &TrackedBuffer,
+    selection_buffer: &TrackedBuffer,
+    track_offsets_buffer: &TrackedBuffer,
+    exclude_buffer: &TrackedBuffer,
+    row_heights_buffer: &TrackedBuffer,
+    label_atlas_view: &TextureView,
+    label_sampler: &Sampler,
+    label_metrics_buffer: &TrackedBuffer,
+) -> BindGroup {
+    device.create_bind_group(&BindGroupDescriptor {
+        label: Some("render_bind_group"),
+        layout,
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: track_colors_buffer.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: selection_buffer.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: track_offsets_buffer.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: exclude_buffer.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: row_heights_buffer.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(label_atlas_view),
+            },
+            BindGroupEntry {
+                binding: 7,
+                resource: BindingResource::Sampler(label_sampler),
+            },
+            BindGroupEntry {
+                binding: 8,
+                resource: label_metrics_buffer.as_entire_binding(),
+            },
+        ],
+    })
 }

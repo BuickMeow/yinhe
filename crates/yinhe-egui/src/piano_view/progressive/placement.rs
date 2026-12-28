@@ -678,8 +678,6 @@ impl ContentSignature {
         self.f32(u.value_zoom);
         self.f32(u.value_scroll);
         self.u32(u.dark_theme);
-        self.f32(u.ghost_dx);
-        self.f32(u.ghost_dy);
         self.u32(u.key_count);
         self.u32(u.key_offset);
         self.u32(u.row_count);

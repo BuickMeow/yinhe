@@ -466,8 +466,6 @@ fn single_texture_fixture(viewport: (u32, u32)) -> Option<SingleTextureFixture> 
     renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
         &yinhe_core::Selection::default(),
     ));
-    renderer.ensure_layers(1);
-    renderer.upload_note_layer(0, 0, |_| {});
     let render_ctx = crate::render_context::RenderContext::from_render_state(
         std::sync::Arc::clone(&wgpu_state),
         viewport.0,
@@ -587,8 +585,6 @@ fn rich_fixture(viewport: (u32, u32)) -> Option<RichFixture> {
     renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
         &yinhe_core::Selection::default(),
     ));
-    renderer.ensure_layers(1);
-    renderer.upload_note_layer(0, 0, |_| {});
     let render_ctx = crate::render_context::RenderContext::from_render_state(
         std::sync::Arc::clone(&wgpu_state),
         viewport.0,
@@ -1531,8 +1527,6 @@ fn vertical_wrap_pan_matches_full_render_pixel_exact() {
     renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
         &yinhe_core::Selection::default(),
     ));
-    renderer.ensure_layers(1);
-    renderer.upload_note_layer(0, 0, |_| {});
     let mut render_ctx = crate::render_context::RenderContext::from_render_state(
         std::sync::Arc::clone(&wgpu_state),
         viewport.0,
@@ -2439,6 +2433,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
     drop(pump);
 }
 
+mod immediate_ghost;
 mod latest_request;
 mod low_load;
 mod partial_refresh;

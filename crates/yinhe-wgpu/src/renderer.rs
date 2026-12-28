@@ -26,7 +26,7 @@ use crate::cull::{CullState, KeyChunkRange, ProgressiveLayer, ProgressivePhase, 
 use crate::gpu_timer::{
     GpuPassTimer, GpuPassTiming, GpuTimingPoll, TS_RENDER_BEGIN, TS_RENDER_END,
 };
-use crate::layer::{AnyLayer, LayerKind};
+use crate::layer::{AnyLayer, LayerKind, LayerSlot};
 use crate::pipeline::RenderPipelineState;
 use crate::resource::{TrackedBuffer, TrackedTexture};
 use crate::vertex::{
@@ -91,6 +91,36 @@ pub struct CullWorkspaceStats {
     pub last_slot_bytes: u64,
 }
 
+/// 即时叠加层绘制快照：由 `InstanceRenderer::prepare_immediate_note_overlay`
+/// 生成，可在任意无深度附件的颜色 pass（如 egui 最终合成）中调用 `paint`。
+#[derive(Clone)]
+pub struct ImmediateNoteOverlay {
+    pipeline: RenderPipeline,
+    bind_group: BindGroup,
+    index_buffer: Buffer,
+    chunks: Vec<(Buffer, u32)>,
+}
+
+impl ImmediateNoteOverlay {
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// 调用方负责设置 viewport/scissor（与上传时 `viewport_px` 对应）。
+    pub fn paint(&self, pass: &mut RenderPass<'_>) {
+        if self.chunks.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_index_buffer(self.index_buffer.slice(..), IndexFormat::Uint32);
+        for (buffer, count) in &self.chunks {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw_indexed(0..6, 0, 0..*count);
+        }
+    }
+}
+
 /// 单纹理局部矩形渐进批次（一次提交可包含多个任务共用同一目标纹理）。
 #[derive(Clone)]
 pub struct ProgressiveRectBatch {
@@ -134,6 +164,9 @@ pub struct InstanceRenderer {
     /// 排除表上传去重缓存（内容指纹 + 表长）；命中时不再逐项比较整表。
     cached_exclude: Option<(u64, usize)>,
     layers: Vec<AnyLayer>,
+    /// PR 桌面即时叠加层实例（Ghost/擦除/悬停）；按需分配，不进入底图纹理。
+    immediate_notes: Option<LayerSlot<NoteInstance>>,
+    cached_immediate_uniforms: Option<Uniforms>,
     pub(crate) cull: CullState,
     /// 渐进批次 GPU 时间戳计时器（设备支持 TIMESTAMP_QUERY 时启用）。
     gpu_timer: Option<GpuPassTimer>,
@@ -277,6 +310,8 @@ impl InstanceRenderer {
                 cached_selection: None,
                 cached_exclude: None,
                 layers: Vec::new(),
+                immediate_notes: None,
+                cached_immediate_uniforms: None,
                 cull,
                 gpu_timer,
                 last_lod_block: None,
@@ -380,6 +415,49 @@ impl InstanceRenderer {
     /// 累计实际写入统计（基准/诊断）。调用方可取前后差值得到单帧写入。
     pub fn gpu_upload_stats(&self) -> GpuUploadStats {
         self.upload_stats
+    }
+
+    /// 上传即时叠加层（Ghost/擦除预览/力度悬停）并返回最终合成可绘制快照。
+    ///
+    /// 只写独立 uniforms 与即时实例缓冲，不改共享底图 uniforms/cull/纹理，
+    /// 也不与后台渐进批次争用资源。空实例返回 `None`。
+    pub fn prepare_immediate_note_overlay(
+        &mut self,
+        uniforms: &Uniforms,
+        viewport_px: (u32, u32),
+        build: impl FnOnce(&mut Vec<NoteInstance>),
+    ) -> Option<ImmediateNoteOverlay> {
+        let scaled = Self::scaled_uniforms(uniforms, viewport_px.0.max(1), viewport_px.1.max(1));
+        crate::util::write_uniforms_if_changed(
+            &self.queue,
+            self.render.immediate_uniform_buffer.inner(),
+            &mut self.cached_immediate_uniforms,
+            scaled,
+        );
+        self.queue.write_buffer(
+            self.render.immediate_uniform_buffer.inner(),
+            0,
+            bytemuck::bytes_of(&scaled),
+        );
+        let slot = self
+            .immediate_notes
+            .get_or_insert_with(|| LayerSlot::new(&self.device));
+        slot.upload_force(&self.device, &self.queue, build);
+        let chunks = slot.draw_chunks();
+        if chunks.is_empty() {
+            return None;
+        }
+        Some(ImmediateNoteOverlay {
+            pipeline: self.render.immediate_note_pipeline.clone(),
+            bind_group: self.render.immediate_bind_group.clone(),
+            index_buffer: self.render.index_buffer.inner().clone(),
+            chunks,
+        })
+    }
+
+    /// 最近一次即时叠加层顶点写入统计（供交互基准衡量 Ghost 上传量）。
+    pub fn immediate_overlay_upload_stats(&self) -> Option<crate::layer::LayerUploadStats> {
+        self.immediate_notes.as_ref().map(LayerSlot::upload_stats)
     }
 
     /// 最近一次上传的 uniforms。
@@ -1242,7 +1320,7 @@ impl InstanceRenderer {
 
     /// Draw decor → velocity → curve layers (shared by both draw paths).
     /// Notes are handled separately by each path (legacy: CPU-built note layers;
-    /// cull: GPU compute culled notes + ghost layer).
+    /// cull: GPU compute culled notes).
     /// 返回 (draw commands, draw entries)。
     fn draw_static_layers(&self, pass: &mut RenderPass<'_>) -> (u32, u32) {
         let mut calls = 0u32;
@@ -1386,8 +1464,8 @@ impl InstanceRenderer {
         self.queue_submit([enc.finish()]);
     }
 
-    /// 强制按指定摘要档位完成一次完整绘制：清目标 + 静态层 + 摘要 cull/
-    /// 音符 + ghost Note 层。档位未就绪、设备不支持 indirect 或 dispatch
+    /// 强制按指定摘要档位完成一次完整底图绘制：清目标 + 静态层 + 摘要 cull/
+    /// 音符（不含即时叠加层）。档位未就绪、设备不支持 indirect 或 dispatch
     /// 失败时返回 None 且不提交半成品。
     pub fn draw_summary_forced(
         &mut self,
@@ -1460,12 +1538,6 @@ impl InstanceRenderer {
         );
         calls += c;
         entries += e;
-        if let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note) {
-            pass.set_pipeline(&self.render.note_direct_pipeline);
-            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-            calls += n;
-            entries += n;
-        }
         drop(pass);
         if let Some(qs) = query.as_ref() {
             self.encode_timing_end(&mut enc, target, qs);
@@ -1483,21 +1555,12 @@ impl InstanceRenderer {
         Some(ProgressiveLayer::Summary(level))
     }
 
-    /// 渐进收尾是否会实际提交 ghost Note 层绘制。
-    pub fn progressive_has_ghost_layer(&self) -> bool {
-        self.layers
-            .iter()
-            .rfind(|l| l.kind() == LayerKind::Note)
-            .is_some()
-    }
-
     /// 选中轨道两阶段渐进所需：当前是否存在需要置顶的选中轨道。
     pub fn progressive_has_selected_tracks(&self) -> bool {
         self.cull.has_selected_tracks()
     }
 
-    /// 向保留内容的 target 叠加一批原始层 cull 结果；`finish` 为 true 时在
-    /// 本批之后追加 ghost Note 层。默认同时绘制未选中与选中分区。
+    /// 向保留内容的 target 叠加一批原始层 cull 结果。默认同时绘制未选中与选中分区。
     #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
     pub fn render_progressive_batch_raw(
         &mut self,
@@ -1677,7 +1740,7 @@ impl InstanceRenderer {
     }
 
     /// 渐进分批绘制通用入口：指定摘要/原始层、选中阶段与是否收尾。
-    /// 目标保留已有内容（LoadOp::Load），收尾时追加 ghost Note 层。
+    /// 目标保留已有内容（LoadOp::Load）；即时叠加层由最终合成单独绘制。
     #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
     pub fn render_progressive_batch_phase(
         &mut self,
@@ -1740,8 +1803,7 @@ impl InstanceRenderer {
         let uniforms = &scaled_uniforms;
         let has_work = !segments.is_empty();
         let segment_chunks: u64 = segments.iter().map(|s| u64::from(s.chunks)).sum();
-        // 仅对含 compute cull 的真实批次记录时间戳；空 segments 的收尾 pass
-        // 只画 ghost，不参与预算反馈。
+        // 仅对含 compute cull 的真实批次记录时间戳；空 segments 不参与预算反馈。
         let query = if has_work {
             self.gpu_timer
                 .as_mut()
@@ -1811,27 +1873,6 @@ impl InstanceRenderer {
             }
             drop(pass);
         }
-        if let Some(ghost) = finish
-            .then(|| self.layers.iter().rfind(|l| l.kind() == LayerKind::Note))
-            .flatten()
-        {
-            let ghost_ts: Option<RenderPassTimestampWrites<'_>> = None;
-            let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
-                &mut enc,
-                target,
-                Some(&depth),
-                &self.render.pipeline,
-                &self.render.bind_group,
-                width,
-                height,
-                false,
-                ghost_ts,
-            );
-            pass.set_pipeline(&self.render.note_direct_pipeline);
-            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-            calls += n;
-            entries += n;
-        }
         if let Some(qs) = query.as_ref() {
             // Apple Metal 的 RenderPass SBA 只可靠写入 pass 开始时间戳（endOfFragment
             // 可能保持 0）；用紧随其后的空 render pass 开始时间戳作为整体收尾标记。
@@ -1865,7 +1906,7 @@ impl InstanceRenderer {
 
     /// 在单张纹理的局部物理矩形内执行一次渐进批次：
     /// - 首个批次可在局部矩形内清透明（保留纹理其他区域）；
-    /// - 后续批次只叠加绘制；`finish` 时在本矩形内追加 ghost 层；
+    /// - 后续批次只叠加绘制；
     /// - 使用调用方提供的虚拟 uniforms（局部坐标），结束恢复原 uniforms。
     #[allow(clippy::too_many_arguments)]
     pub fn render_progressive_rect_batch_phase(
@@ -1886,13 +1927,7 @@ impl InstanceRenderer {
             return false;
         }
         let has_work = !segments.is_empty();
-        let has_ghost = finish
-            && self
-                .layers
-                .iter()
-                .rfind(|l| l.kind() == LayerKind::Note)
-                .is_some();
-        if !clear_rect && !has_work && !has_ghost {
+        if !clear_rect && !has_work {
             return true;
         }
         if !self.cull.use_indirect() {
@@ -1969,14 +2004,6 @@ impl InstanceRenderer {
             calls += c;
             entries += e;
         }
-        if has_ghost && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
-        {
-            pass.set_pipeline(&self.render.note_direct_pipeline);
-            pass.set_bind_group(0, &self.render.bind_group, &[]);
-            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-            calls += n;
-            entries += n;
-        }
         drop(pass);
         if let Some(qs) = query.as_ref() {
             self.encode_timing_end(&mut enc, target, qs);
@@ -2042,18 +2069,11 @@ impl InstanceRenderer {
         if viewport.0 == 0 || viewport.1 == 0 {
             return false;
         }
-        let has_ghost_layer = self
-            .layers
-            .iter()
-            .rfind(|l| l.kind() == LayerKind::Note)
-            .is_some();
         let active: Vec<usize> = batches
             .iter()
             .enumerate()
             .filter(|(_, b)| {
-                b.rect.2 > 0
-                    && b.rect.3 > 0
-                    && (b.clear_rect || !b.segments.is_empty() || (b.finish && has_ghost_layer))
+                b.rect.2 > 0 && b.rect.3 > 0 && (b.clear_rect || !b.segments.is_empty())
             })
             .map(|(i, _)| i)
             .collect();
@@ -2183,16 +2203,6 @@ impl InstanceRenderer {
                 calls += c;
                 entries += e;
             }
-            if b.finish
-                && has_ghost_layer
-                && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
-            {
-                pass.set_pipeline(&self.render.note_direct_pipeline);
-                pass.set_bind_group(0, &self.render.bind_group, &[]);
-                let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-                calls += n;
-                entries += n;
-            }
             drop(pass);
             if b.finish {
                 self.last_lod_block = match b.layer {
@@ -2241,7 +2251,7 @@ impl InstanceRenderer {
 
     /// GPU compute cull draw: dispatch cull pass, then draw layers.
     ///
-    /// Z-order: decor (bg + grid) → velocity bars → curve (automation) → culled notes → ghost notes.
+    /// Z-order: decor (bg + grid) → velocity bars → curve (automation) → culled notes.
     fn draw_with_cull_mode(
         &mut self,
         target: &TextureView,
@@ -2330,14 +2340,6 @@ impl InstanceRenderer {
                 );
                 calls += c;
                 entries += e;
-                if draw_static
-                    && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
-                {
-                    pass.set_pipeline(&self.render.note_direct_pipeline);
-                    let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-                    calls += n;
-                    entries += n;
-                }
                 drop(pass);
                 if let Some(qs) = query.as_ref() {
                     self.encode_timing_end(&mut enc, target, qs);
@@ -2399,14 +2401,6 @@ impl InstanceRenderer {
             );
             calls += c;
             entries += e;
-            if draw_static
-                && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
-            {
-                pass.set_pipeline(&self.render.note_direct_pipeline);
-                let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-                calls += n;
-                entries += n;
-            }
             drop(pass);
             if let Some(qs) = query.as_ref() {
                 self.encode_timing_end(&mut enc, target, qs);
@@ -2480,15 +2474,6 @@ impl InstanceRenderer {
         );
         calls += c;
         entries += e;
-
-        if draw_static
-            && let Some(ghost) = self.layers.iter().rfind(|l| l.kind() == LayerKind::Note)
-        {
-            pass.set_pipeline(&self.render.note_direct_pipeline);
-            let n = ghost.draw(&mut pass, 0, Some(&self.render.index_buffer));
-            calls += n;
-            entries += n;
-        }
         drop(pass);
         if let Some(qs) = query.as_ref() {
             self.encode_timing_end(&mut enc2, target, qs);

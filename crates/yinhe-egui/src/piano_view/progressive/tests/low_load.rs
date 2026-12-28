@@ -84,8 +84,6 @@ pub(super) fn low_load_fixture(
     renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
         &yinhe_core::Selection::default(),
     ));
-    renderer.ensure_layers(1);
-    renderer.upload_note_layer(0, 0, |_| {});
     let render_ctx = crate::render_context::RenderContext::from_render_state(
         std::sync::Arc::clone(&wgpu_state),
         viewport.0,

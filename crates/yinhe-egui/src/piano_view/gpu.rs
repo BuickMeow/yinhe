@@ -1,7 +1,8 @@
 //! GPU 上传与准备（从 `piano_view.rs` 430-568 行抽取）。
 //!
-//! 覆盖：`gpu_upload::upload`、cull_ready 分支的 `upload_uniforms`/`ghost`、
-//! `render_thread` 分支的 `build_render_job`/`cache_key`、`perf probe`。
+//! 覆盖：`gpu_upload::upload`、cull_ready 分支的 `upload_uniforms`、
+//! `render_thread` 分支的 `build_render_job`/`cache_key`、即时 Ghost/擦除/悬停
+//! 叠加层构建与 `perf probe`。
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -21,13 +22,15 @@ pub(crate) struct GpuPrepared {
     pub theme: yinhe_theme::GpuTheme,
     pub paint: PaintPlan,
     pub repaint: bool,
+    /// 最终合成阶段即时叠加的 Ghost/擦除/悬停快照（与底图缓存解耦）。
+    pub ghost_overlay: Option<yinhe_wgpu::ImmediateNoteOverlay>,
 }
 
 /// 构建 PR ghost 层实例：拖拽/铅笔预览 + 右键擦除预览 + 力度悬停高亮。
 ///
 /// GPU cull 与 CPU/异步渲染两条路径共用，避免 ghost 组装逻辑分叉。
 #[allow(clippy::too_many_arguments)]
-fn build_pr_ghost_layer(
+pub(crate) fn build_pr_ghost_layer(
     out: &mut Vec<yinhe_wgpu::NoteInstance>,
     view: &PianoRollView,
     ghost_notes: &[(u32, u32, u8, u16, u8)],
@@ -155,6 +158,7 @@ pub(crate) fn upload_and_prepare(
     h: u32,
     pw: u32,
     ph: u32,
+    overlay_viewport_px: (u32, u32),
     min_border_width: f32,
     note_outline: bool,
     velocity_fill_mode: u32,
@@ -276,30 +280,29 @@ pub(crate) fn upload_and_prepare(
 
     let mut paint = PaintPlan::LegacyDraw;
     let mut repaint = false;
-    if cull_ready {
-        // GPU cull path: upload ghost layer (GPU cull handles notes)
-        let mut job = yinhe_wgpu::build_render_job(
-            w,
-            h,
-            view,
-            selected,
-            track_colors,
-            min_border_width,
-            note_outline,
-            velocity_fill_mode,
-        );
-        job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
-        job.uniforms.unfilled_factor = note_unfilled_factor.clamp(0.0, 1.0);
-        job.uniforms.exclude_mask = exclude_mask;
-        pianoroll.upload_uniforms(job.uniforms);
-        pianoroll.upload_track_colors(&job.track_colors);
-        pianoroll.upload_selection(&job.selection);
-        // cull 路径（桌面默认）必须显式上传排除表：此前只在异步路径的
-        // render_thread 里上传，导致桌面高亮一直按空表（矩形近似）判定。
-        // 直接用调用方共享的表与指纹：不每帧复制 Vec，也不逐项比较整表。
-        pianoroll.upload_selection_exclude_hashed(exclude_table, exclude_hash);
-        pianoroll.ensure_layers(1);
-        pianoroll.upload_note_layer(0, 0, |out| {
+    let mut job = yinhe_wgpu::build_render_job(
+        w,
+        h,
+        view,
+        selected,
+        track_colors,
+        min_border_width,
+        note_outline,
+        velocity_fill_mode,
+    );
+    job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
+    job.uniforms.unfilled_factor = note_unfilled_factor.clamp(0.0, 1.0);
+    job.uniforms.exclude_mask = exclude_mask;
+    // 底图与最终合成叠加层共用样式资源；排除表用调用方指纹去重上传。
+    pianoroll.upload_track_colors(&job.track_colors);
+    pianoroll.upload_selection(&job.selection);
+    pianoroll.upload_selection_exclude_hashed(exclude_table, exclude_hash);
+    let has_ghost_overlay =
+        !ghost_notes.is_empty() || !erase_preview.is_empty() || velocity_hover.is_some();
+    let ghost_overlay = has_ghost_overlay.then(|| {
+        #[cfg(feature = "tracy")]
+        let _ghost_build_span = tracy_client::span!("PR::GhostOverlay");
+        pianoroll.prepare_immediate_note_overlay(&job.uniforms, overlay_viewport_px, |out| {
             build_pr_ghost_layer(
                 out,
                 view,
@@ -308,7 +311,11 @@ pub(crate) fn upload_and_prepare(
                 erase_preview,
                 velocity_hover,
             );
-        });
+        })
+    });
+    let ghost_overlay = ghost_overlay.flatten();
+    if cull_ready {
+        pianoroll.upload_uniforms(job.uniforms);
 
         // 数据层指纹：只包含会改变音符几何/显隐的数据；幽灵预览、选区高亮、
         // 轨道配色等样式变化只进完整指纹，不使旧几何立即失效。文档全局
@@ -322,9 +329,8 @@ pub(crate) fn upload_and_prepare(
         data.bool(lod_enabled);
         let data_sig = data.finish();
 
-        // 样式指纹：除音符几何/显隐数据外，一切会改变纹理像素的输入。
-        // 与数据指纹分离后，局部音符编辑可以确认「样式未变」，只重绘受影响
-        // 矩形而不必整帧重画选区/配色/幽灵层。
+        // 样式指纹：除音符几何/显隐数据外，一切会改变底图纹理像素的输入。
+        // 即时叠加层（Ghost/擦除/悬停）不参与底图样式，避免拖动触发整帧重建。
         let mut style = ContentSignature::new();
         style.u64(selected.state_hash());
         let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
@@ -354,33 +360,6 @@ pub(crate) fn upload_and_prepare(
                 .map(|a| Arc::as_ptr(a) as usize as u64)
                 .unwrap_or(0),
         );
-        style.u64(ghost_notes.len() as u64);
-        for &(s, e, k, t, v) in ghost_notes {
-            style.u32(s);
-            style.u32(e);
-            style.u32(u32::from(k));
-            style.u32(u32::from(t));
-            style.u32(u32::from(v));
-        }
-        style.bool(ghost_selected);
-        style.u64(erase_preview.len() as u64);
-        for &(s, e, k, t) in erase_preview {
-            style.u32(s);
-            style.u32(e);
-            style.u32(u32::from(k));
-            style.u32(u32::from(t));
-        }
-        if let Some(h) = velocity_hover {
-            style.bool(true);
-            style.u32(h.id);
-            style.u32(u32::from(h.track));
-            style.u32(u32::from(h.key));
-            style.u32(h.start_tick);
-            style.u32(h.end_tick);
-            style.u32(u32::from(h.velocity));
-        } else {
-            style.bool(false);
-        }
         let style_sig = style.finish();
         // 选区样式子指纹：只含影响高亮判定的输入（矩形/键限制/属性筛选/
         // 成员位图/排除表），与轨道配色一起判断能否做 key 行局部刷新。
@@ -396,8 +375,8 @@ pub(crate) fn upload_and_prepare(
         }
         let selection_sig = sel_style.finish();
         let selection_keys = selection_highlight_key_mask(selected, exclude_table);
-        // 非局部样式子指纹：除选区高亮与轨道配色以外的全部样式输入
-        // （主题/描边/轨道置顶/幽灵预览/力度悬停等），变化时回退整帧渐进。
+        // 非局部样式子指纹：除选区高亮与轨道配色以外的全部底图样式输入
+        // （主题/描边/轨道置顶等），变化时回退整帧渐进。
         let mut nonlocal = ContentSignature::new();
         nonlocal.u64(z_sorted.len() as u64);
         for &t in &z_sorted {
@@ -410,33 +389,6 @@ pub(crate) fn upload_and_prepare(
                 .map(|a| Arc::as_ptr(a) as usize as u64)
                 .unwrap_or(0),
         );
-        nonlocal.u64(ghost_notes.len() as u64);
-        for &(s, e, k, t, v) in ghost_notes {
-            nonlocal.u32(s);
-            nonlocal.u32(e);
-            nonlocal.u32(u32::from(k));
-            nonlocal.u32(u32::from(t));
-            nonlocal.u32(u32::from(v));
-        }
-        nonlocal.bool(ghost_selected);
-        nonlocal.u64(erase_preview.len() as u64);
-        for &(s, e, k, t) in erase_preview {
-            nonlocal.u32(s);
-            nonlocal.u32(e);
-            nonlocal.u32(u32::from(k));
-            nonlocal.u32(u32::from(t));
-        }
-        if let Some(h) = velocity_hover {
-            nonlocal.bool(true);
-            nonlocal.u32(h.id);
-            nonlocal.u32(u32::from(h.track));
-            nonlocal.u32(u32::from(h.key));
-            nonlocal.u32(h.start_tick);
-            nonlocal.u32(h.end_tick);
-            nonlocal.u32(u32::from(h.velocity));
-        } else {
-            nonlocal.bool(false);
-        }
         let nonlocal_style_sig = nonlocal.finish();
         let style_dirty = progressive.plan_style_dirty(
             midi_arc,
@@ -474,19 +426,6 @@ pub(crate) fn upload_and_prepare(
         // Async path (no cull): build instances on this thread, send to render thread
         let (aw, ah) = render_ctx.actual_size();
         rt.update_target(render_ctx.preview_view().clone(), aw, ah);
-        let mut job = yinhe_wgpu::build_render_job(
-            w,
-            h,
-            view,
-            selected,
-            track_colors,
-            min_border_width,
-            note_outline,
-            velocity_fill_mode,
-        );
-        job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
-        job.uniforms.unfilled_factor = note_unfilled_factor.clamp(0.0, 1.0);
-        job.uniforms.exclude_mask = exclude_mask;
         job.exclude_table = exclude_table.to_vec();
         let mut notes_instances = Vec::new();
         let notes_cache_key = if let Some(midi) = midi {
@@ -514,27 +453,11 @@ pub(crate) fn upload_and_prepare(
         } else {
             1
         };
-        let mut ghost_instances = Vec::new();
-        build_pr_ghost_layer(
-            &mut ghost_instances,
-            view,
-            ghost_notes,
-            ghost_selected,
-            erase_preview,
-            velocity_hover,
-        );
-        let note_layers = vec![
-            yinhe_wgpu::NoteLayerData {
-                instances: notes_instances,
-                cache_key: notes_cache_key,
-                force: false,
-            },
-            yinhe_wgpu::NoteLayerData {
-                instances: ghost_instances,
-                cache_key: 0,
-                force: true,
-            },
-        ];
+        let note_layers = vec![yinhe_wgpu::NoteLayerData {
+            instances: notes_instances,
+            cache_key: notes_cache_key,
+            force: false,
+        }];
         rt.send_job(yinhe_wgpu::RenderJob {
             width: job.width,
             height: job.height,
@@ -559,6 +482,7 @@ pub(crate) fn upload_and_prepare(
         theme,
         paint,
         repaint,
+        ghost_overlay,
     }
 }
 
@@ -604,6 +528,44 @@ mod tests {
             &[true, false]
         ));
         assert!(!selected_tracks_have_notes(None, &selected, &[true, true]));
+    }
+
+    #[test]
+    fn ghost_layer_builds_drag_erase_and_hover_in_one_overlay() {
+        let view = yinhe_types::PianoRollView::default();
+        let mut out = Vec::new();
+        let velocity_hover = crate::piano_view::automation_panel::VelocityHoverNote {
+            id: 9,
+            track: 1,
+            key: 64,
+            start_tick: 300,
+            end_tick: 400,
+            velocity: 90,
+        };
+        build_pr_ghost_layer(
+            &mut out,
+            &view,
+            &[(100, 200, 60, 0, 88)],
+            true,
+            &[(300, 400, 64, 1)],
+            Some(velocity_hover),
+        );
+        assert_eq!(out.len(), 3);
+        assert!(
+            out[0].is_ghost() && out[0].is_selected(),
+            "选择拖动 ghost 保留选中态"
+        );
+        assert_eq!((out[0].start_tick(), out[0].end_tick()), (100, 200));
+        assert_eq!(out[0].velocity(), 88, "保留源音符力度");
+        assert!(
+            out[1].is_ghost() && out[1].is_selected() && out[1].velocity() == 127,
+            "擦除预览按选中深色叠加"
+        );
+        assert!(
+            !out[2].is_ghost() && out[2].is_selected(),
+            "力度悬停复用几何但不参与 ghost 动画/隐藏标签"
+        );
+        assert_eq!((out[2].start_tick(), out[2].end_tick()), (300, 400));
     }
 
     #[test]

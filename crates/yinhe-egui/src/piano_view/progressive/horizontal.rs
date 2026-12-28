@@ -749,7 +749,6 @@ impl ProgressiveState {
             &ctx.uniforms,
             layer,
             ctx.selected_has_notes,
-            renderer.progressive_has_ghost_layer(),
             target_floor,
             budget,
         ) else {

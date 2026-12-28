@@ -192,6 +192,7 @@ impl ProgressiveState {
             // Latest Request Wins：内容/布局/比例变化或可见时间轴不再相交时，
             // 旧锚定任务已无法服务当前视口，立即丢弃未提交的旧工作；已提交的
             // 一批仍由 in_flight 正常完成，不再排队等待旧全曲扫描。
+            self.metrics.task_cancellations = self.metrics.task_cancellations.saturating_add(1);
             self.task = None;
         }
         let horizontal_invalidation = self.front.as_ref().and_then(|front| {
