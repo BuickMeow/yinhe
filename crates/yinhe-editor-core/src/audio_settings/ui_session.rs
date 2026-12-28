@@ -3,6 +3,43 @@
 //! 这些字段**不落盘**（挂在 [`super::AudioSettings::ui_session`] 上并整体
 //! `#[serde(skip)]`），与配置本身的职责分离：配置只保留用户可持久化的选择。
 
+/// 软音源运行状态（UI 只读快照，由应用层每帧从 `SoftSynthService` 同步）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoftSynthStatusState {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
+
+/// 软音源诊断视图（避免 UI/设置结构反向依赖 yinhe-audio 类型）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SoftSynthStatusView {
+    pub state: SoftSynthStatusState,
+    pub error: Option<String>,
+    pub sample_rate: u32,
+    pub active_voices: usize,
+    pub fading_voices: usize,
+    pub effective_voice_budget: usize,
+    pub queue_capacity: usize,
+    pub queue_occupancy: usize,
+    pub queue_peak: usize,
+    pub dropped_total: u64,
+    pub overflow_count: u64,
+    pub panic_count: u64,
+    pub received_events: u64,
+    pub late_events: u64,
+    pub late_max_frames: u64,
+    pub output_peak: f32,
+    pub output_peak_max: f32,
+    pub underrun_frames: u64,
+    pub underrun_callbacks: u64,
+    pub output_muted_blocks: u64,
+    pub output_non_finite_samples: u64,
+    pub output_abnormal_samples: u64,
+}
+
 /// 设置窗口与设备枚举的临时状态，随进程生命周期存活。
 #[derive(Debug, Clone, Default)]
 pub struct SettingsUiSession {
@@ -32,4 +69,10 @@ pub struct SettingsUiSession {
     pub available_sample_rates: Vec<u32>,
     /// 可用 MIDI 输入端口（运行时刷新）。
     pub available_midi_inputs: Vec<String>,
+    /// 软音源运行状态快照（应用层每帧同步）。
+    pub soft_synth_status: SoftSynthStatusView,
+    /// 设置页点击 Panic 后置位，应用层消费并清音。
+    pub soft_synth_panic_request: bool,
+    /// 设置页点击重试后置位，应用层重建软音源。
+    pub soft_synth_retry_request: bool,
 }

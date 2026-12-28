@@ -56,7 +56,7 @@ fn slot_ui<R>(
         .inner
 }
 
-const NAV_ICONS: [egui_material_icons::MaterialIcon; 11] = [
+const NAV_ICONS: [egui_material_icons::MaterialIcon; 12] = [
     egui_material_icons::icons::ICON_PALETTE,
     egui_material_icons::icons::ICON_DASHBOARD,
     egui_material_icons::icons::ICON_LANGUAGE,
@@ -66,6 +66,7 @@ const NAV_ICONS: [egui_material_icons::MaterialIcon; 11] = [
     egui_material_icons::icons::ICON_KEYBOARD,
     egui_material_icons::icons::ICON_SAVE,
     egui_material_icons::icons::ICON_LIBRARY_MUSIC,
+    egui_material_icons::icons::ICON_GRAPHIC_EQ,
     egui_material_icons::icons::ICON_FOLDER_OPEN,
     egui_material_icons::icons::ICON_SETTINGS,
 ];

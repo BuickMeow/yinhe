@@ -1,6 +1,6 @@
 // ── 设置分类（左侧导航，顺序即 settings_tab 索引） ──
 
-pub const CATEGORY_KEYS: [&str; 11] = [
+pub const CATEGORY_KEYS: [&str; 12] = [
     "settings.cat.theme",
     "settings.cat.appearance",
     "settings.cat.language",
@@ -10,6 +10,7 @@ pub const CATEGORY_KEYS: [&str; 11] = [
     "settings.cat.shortcuts",
     "settings.cat.saving",
     "settings.cat.soundfont",
+    "settings.cat.soft_synth",
     "settings.cat.files",
     // 「恢复」放最后：破坏性操作不该出现在常用分类中间。
     "settings.cat.reset",
@@ -25,14 +26,14 @@ pub const CATEGORY_GROUPS: [(&str, &[usize]); 6] = [
     ("settings.group.look", &[0, 1]),
     // 界面语言
     ("settings.group.language", &[2]),
-    // 音频 / 音色库：听起来怎样
-    ("settings.group.sound", &[3, 8]),
+    // 音频 / 音色库 / 独立软音源：听起来怎样
+    ("settings.group.sound", &[3, 8, 9]),
     // MIDI 导入导出
     ("settings.group.midi", &[4]),
     // 编辑与快捷键
     ("settings.group.editing", &[5, 6]),
     // 保存 / 文件位置 / 恢复
-    ("settings.group.system", &[7, 9, 10]),
+    ("settings.group.system", &[7, 10, 11]),
 ];
 
 /// 设置项注册表（供搜索）：各语言名称均可直接检索。
@@ -59,6 +60,41 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
         en: "SoundFont",
         ja: "サウンドフォント",
         ko: "사운드폰트",
+    },
+    SettingItem {
+        cat: 9,
+        zh: "Yinhe Synth",
+        en: "Yinhe Synth",
+        ja: "Yinhe Synth",
+        ko: "Yinhe Synth",
+    },
+    SettingItem {
+        cat: 9,
+        zh: "软音源",
+        en: "Soft synth",
+        ja: "ソフトシンセ",
+        ko: "소프트 신스",
+    },
+    SettingItem {
+        cat: 9,
+        zh: "软音源音色库",
+        en: "Soft synth SoundFont",
+        ja: "ソフトシンセ サウンドフォント",
+        ko: "소프트 신스 사운드폰트",
+    },
+    SettingItem {
+        cat: 9,
+        zh: "软音源主音量",
+        en: "Soft synth volume",
+        ja: "ソフトシンセ音量",
+        ko: "소프트 신스 볼륨",
+    },
+    SettingItem {
+        cat: 9,
+        zh: "软音源 Panic",
+        en: "Soft synth panic",
+        ja: "ソフトシンセ Panic",
+        ko: "소프트 신스 패닉",
     },
     SettingItem {
         cat: 0,

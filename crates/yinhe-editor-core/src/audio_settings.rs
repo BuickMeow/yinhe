@@ -9,6 +9,7 @@ use yinhe_midi::MidiImportEncoding;
 pub mod edit;
 pub mod layout;
 pub mod persistence;
+pub mod soft_synth;
 pub mod theme;
 pub mod top_bar;
 pub mod ui_session;
@@ -17,6 +18,7 @@ pub use edit::{OverlapBlockedBehavior, QuickDeleteMode};
 pub use layout::{
     FloatPanelState, LayoutSettings, MeterModuleKind, MeterModuleSlot, default_meter_modules,
 };
+pub use soft_synth::{DEFAULT_SOFT_SYNTH_PORT_NAME, DEFAULT_SOFT_SYNTH_VOLUME, SoftSynthSettings};
 pub use theme::CustomTheme;
 pub use top_bar::{TopBarIsland, TopBarLayout};
 pub use ui_session::SettingsUiSession;
@@ -303,6 +305,9 @@ pub struct AudioSettings {
     /// 这些旧记录在讲解里只显示路径、不显示时间。
     #[serde(default)]
     pub recent_file_times: std::collections::HashMap<String, i64>,
+    /// Yinhe Synth 独立软音源配置（应用级，不写进工程文件）。
+    #[serde(default)]
+    pub soft_synth: SoftSynthSettings,
     /// 运行时 UI 会话态（设置窗口/快捷键录制/设备枚举），不落盘。
     #[serde(skip)]
     pub ui_session: SettingsUiSession,
@@ -359,6 +364,7 @@ impl Default for AudioSettings {
             recent_files: Vec::new(),
             dialog_dirs: std::collections::HashMap::new(),
             recent_file_times: std::collections::HashMap::new(),
+            soft_synth: SoftSynthSettings::default(),
             ui_session: SettingsUiSession::default(),
         }
     }

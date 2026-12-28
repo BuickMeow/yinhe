@@ -18,6 +18,7 @@ mod saving;
 mod search;
 mod shortcuts;
 mod shortcuts_keyboard;
+mod soft_synth;
 mod soundfont;
 mod theme;
 
@@ -45,6 +46,8 @@ pub use saving::show_saving_tab;
 pub use search::{item_matches, norm, show_search_results, to_search_keys};
 #[allow(unused_imports)]
 pub use shortcuts::show_shortcuts_tab;
+#[allow(unused_imports)]
+pub use soft_synth::show_soft_synth_tab;
 #[allow(unused_imports)]
 pub use soundfont::show_soundfont_tab;
 #[allow(unused_imports)]
@@ -249,8 +252,9 @@ mod tests {
         // 保存 / 文件位置 / 恢复仍在「系统」组内
         assert_eq!(CATEGORY_KEYS[7], "settings.cat.saving");
         assert_eq!(CATEGORY_KEYS[8], "settings.cat.soundfont");
-        assert_eq!(CATEGORY_KEYS[9], "settings.cat.files");
-        assert_eq!(CATEGORY_KEYS[10], "settings.cat.reset");
+        assert_eq!(CATEGORY_KEYS[9], "settings.cat.soft_synth");
+        assert_eq!(CATEGORY_KEYS[10], "settings.cat.files");
+        assert_eq!(CATEGORY_KEYS[11], "settings.cat.reset");
         for zh in ["自动保存", "自动保存间隔"] {
             assert_eq!(item(zh).cat, 7, "{zh} 应在保存分类");
         }
@@ -303,6 +307,7 @@ mod a11y_tests {
             ("language", show_language_tab),
             ("shortcuts", show_shortcuts_tab),
             ("soundfont", show_soundfont_tab),
+            ("soft_synth", show_soft_synth_tab),
             ("files", show_files_tab),
         ];
         for (name, tab) in tabs {

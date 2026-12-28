@@ -521,7 +521,7 @@ mod tests {
                 .zip(end.iter())
                 .any(|(a, b)| (a - b).abs() > 1.0)
                 || initial.len() != end.len();
-            if matches!(tab, 0 | 1 | 3 | 5 | 6 | 7 | 8 | 9) {
+            if matches!(tab, 0 | 1 | 3 | 5 | 6 | 7 | 8 | 9 | 10) {
                 assert!(
                     moved,
                     "长分类 {tab} 在 240 高窗口下应可滚动，初始 {initial:?} 末尾 {end:?}"

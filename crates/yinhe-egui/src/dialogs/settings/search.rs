@@ -15,6 +15,7 @@ use super::language::show_language_tab;
 use super::midi_export::show_midi_export_tab;
 use super::saving::show_saving_tab;
 use super::shortcuts::show_shortcuts_tab;
+use super::soft_synth::show_soft_synth_tab;
 use super::soundfont::show_soundfont_tab;
 use super::theme::show_theme_tab;
 
@@ -136,8 +137,9 @@ pub fn show_search_results(
             6 => show_shortcuts_tab(ui, settings),
             7 => show_saving_tab(ui, settings),
             8 => show_soundfont_tab(ui, settings),
-            9 => show_files_tab(ui, settings),
-            // 10 = 恢复（通用页只剩恢复出厂设置）
+            9 => show_soft_synth_tab(ui, settings),
+            10 => show_files_tab(ui, settings),
+            // 11 = 恢复（通用页只剩恢复出厂设置）
             _ => show_general_tab(ui, settings),
         };
     }
