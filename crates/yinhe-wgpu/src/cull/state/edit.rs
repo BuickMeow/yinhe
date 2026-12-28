@@ -78,6 +78,7 @@ impl CullState {
         midi_src: &dyn NoteSource,
         track_visible: &[bool],
         edits: &[IncrementalKeyEdit],
+        old_hidden_ids: Option<&HashSet<u32>>,
     ) -> Option<GpuEditStats> {
         let mut total = GpuEditStats::default();
         for edit in edits {
@@ -162,6 +163,7 @@ impl CullState {
                 key,
                 &edit.old_notes,
                 &edit.new_notes,
+                old_hidden_ids,
             )?;
             total.add_assign(summary);
         }
@@ -235,6 +237,7 @@ impl CullState {
         key: u8,
         old_notes: &[Note],
         new_notes: &[Note],
+        old_hidden_ids: Option<&HashSet<u32>>,
     ) -> Option<GpuEditStats> {
         let mut total = GpuEditStats::default();
         let levels = self.summary_levels.len();
@@ -257,6 +260,7 @@ impl CullState {
                 level.block_ticks(),
                 level.count(key),
                 level.block_presence(key),
+                old_hidden_ids,
             )?;
             if plan.patches.is_empty() {
                 continue;

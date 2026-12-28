@@ -404,7 +404,7 @@ fn randomized_incremental_edits_match_full_buffers_both_modes() {
             }
             if !edits.is_empty() {
                 assert!(
-                    inc.apply_note_edits(&device, &queue, &uniform_buf, &model, &tv, &edits,)
+                    inc.apply_note_edits(&device, &queue, &uniform_buf, &model, &tv, &edits, None)
                         .is_some(),
                     "local={local} step={step}: 增量应用失败 edits={}",
                     edits.len()
@@ -506,7 +506,7 @@ fn incremental_raw_edit_with_region_matches_full_build() {
         new_notes: vec![new],
     }];
     assert!(
-        inc.apply_note_edits(&device, &queue, &uniform_buf, &model, &tv, &edits)
+        inc.apply_note_edits(&device, &queue, &uniform_buf, &model, &tv, &edits, None)
             .is_some(),
         "含区域 key 的普通音符增量编辑应成功"
     );

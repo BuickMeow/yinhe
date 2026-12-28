@@ -753,6 +753,10 @@ pub(crate) struct SummaryKeyEditPlan {
 }
 
 /// 规划单个 key 在一个摘要档的脏块替换；不访问 GPU。
+///
+/// `old_hidden_ids` 非空表示旧摘要是在这些音符被拖动隐藏时构建的：
+/// 旧态重聚合时不能把这些已隐藏音符作为 extra_notes 混入，否则与 GPU 现有
+/// 摘要不一致。新态调用方保证隐藏已清空。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub(crate) fn plan_summary_key_edit(
     midi_src: &dyn NoteSource,
@@ -764,6 +768,7 @@ pub(crate) fn plan_summary_key_edit(
     block_ticks: u32,
     old_total: u32,
     old_presence: &BlockPresence,
+    old_hidden_ids: Option<&HashSet<u32>>,
 ) -> Option<SummaryKeyEditPlan> {
     let block = u64::from(block_ticks.max(1));
     let visible = |n: &Note| track_visible.get(n.track as usize).copied().unwrap_or(true);
@@ -800,6 +805,9 @@ pub(crate) fn plan_summary_key_edit(
     // 区间内按起点二分切片，避免每个脏区间重复过滤/排序全部 old_notes。
     let mut old_sorted: Vec<Note> = old_notes.to_vec();
     old_sorted.sort_by_key(|n| (n.start_tick, n.end_tick, n.track, n.id));
+    if let Some(hidden_ids) = old_hidden_ids {
+        old_sorted.retain(|n| !hidden_ids.contains(&n.id));
+    }
     let old_sorted = old_sorted.as_slice();
 
     let presence = old_presence;

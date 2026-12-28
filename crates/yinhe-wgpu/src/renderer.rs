@@ -814,14 +814,16 @@ impl InstanceRenderer {
 
     /// 增量应用一批按 key 合并的音符变化（原始层分段替换 + 全部摘要档段级更新）。
     ///
-    /// 调用方需保证 GPU cull 已就绪且 `hidden_notes` 为空；失败返回 false，
-    /// 调用方应回退全量上传。成功时按 `revisions` 更新受影响 key 的已上传修订。
+    /// 调用方需保证 GPU cull 已就绪且 hidden_notes 为空；旧隐藏清空并与编辑
+    /// 同帧到达时，`old_hidden_ids` 提供旧摘要未包含的隐藏音符 id。失败返回
+    /// false，调用方应回退全量上传。成功时按 `revisions` 更新受影响 key 的已上传修订。
     pub fn try_incremental_edit_upload(
         &mut self,
         midi_src: &dyn yinhe_types::NoteSource,
         track_visible: &[bool],
         edits: &[IncrementalKeyEdit],
         revisions: &[u64; KEY_COUNT],
+        old_hidden_ids: Option<&std::collections::HashSet<u32>>,
     ) -> bool {
         if !self.cull.is_ready() {
             return false;
@@ -833,6 +835,7 @@ impl InstanceRenderer {
             midi_src,
             track_visible,
             edits,
+            old_hidden_ids,
         ) else {
             return false;
         };

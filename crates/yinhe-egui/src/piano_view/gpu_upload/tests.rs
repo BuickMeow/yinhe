@@ -1318,6 +1318,234 @@ fn document_edit_and_undo_redo_flow_matches_full_upload() {
     assert_eq!(diff.note_calls, 0);
 }
 
+/// 操作式移动 + 拖动隐藏源音符 → 释放帧解除隐藏：记录隐藏/释放/撤销的
+/// 上传动作与字节数（LOD 开/关对照）。
+#[test]
+fn hidden_drag_release_move_and_undo_uploads() {
+    use yinhe_types::{HiddenNoteEntry, HiddenNotes};
+
+    let Some((device, queue)) = headless_components() else {
+        return;
+    };
+    let pw = 640u32;
+    let ph = 400u32;
+    let colors = [[0.2, 0.7, 1.0, 1.0]];
+    let (job, _) = render_job_view(pw, ph, 0.1, 0.0, &colors);
+    for lod_enabled in [false, true] {
+        let mut doc = Document::empty();
+        let mut model = yinhe_core::YinModel {
+            tracks: vec![std::sync::Arc::new(yinhe_core::TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 0,
+                end_tick: 100,
+                key: 60,
+                velocity: 90,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 50,
+                end_tick: 150,
+                key: 60,
+                velocity: 80,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 200,
+                end_tick: 300,
+                key: 60,
+                velocity: 70,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 10,
+                end_tick: 50,
+                key: 64,
+                velocity: 60,
+            },
+        ]]);
+        model.rebuild();
+        doc.data.model = std::sync::Arc::new(model);
+        let tv = vec![true; 16];
+        let mut renderer = setup_renderer(&device, &queue, &job);
+        renderer.set_lod_enabled(lod_enabled);
+        let mut cache = UploadSyncState::default();
+        let mut hidden = HiddenNotes::default();
+        let upload_now = |renderer: &mut InstanceRenderer,
+                          doc: &mut Document,
+                          hidden: &HiddenNotes,
+                          cache: &mut UploadSyncState|
+         -> (
+            UploadOutcome,
+            yinhe_wgpu::GpuUploadStats,
+            yinhe_wgpu::GpuUploadStats,
+        ) {
+            let before = renderer.gpu_upload_stats();
+            let outcome = upload(GpuUploadState {
+                pianoroll: renderer,
+                midi: Some(doc.data.model.as_ref()),
+                revision: doc.data.revision,
+                note_revisions: &doc.data.model.note_revisions,
+                lod_enabled,
+                track_visible: &tv,
+                track_selected: &HashSet::new(),
+                hidden_notes: hidden,
+                tv_hash: yinhe_wgpu::hash_bools(&tv),
+                hidden_hash: HiddenFilter::hidden_hash(hidden),
+                sync: cache,
+                cancel: None,
+                pending_note_deltas: Some(&mut doc.data.pending_gpu_note_deltas),
+            });
+            let after = renderer.gpu_upload_stats();
+            (outcome, before, after)
+        };
+        let compare_full =
+            |inc: &mut InstanceRenderer, doc: &Document, hidden_ref: &HiddenNotes, label: &str| {
+                let mut reference = setup_renderer(&device, &queue, &job);
+                reference.set_lod_enabled(lod_enabled);
+                let mut ref_cache = UploadSyncState::default();
+                let mut ref_pending = Vec::new();
+                upload(GpuUploadState {
+                    pianoroll: &mut reference,
+                    midi: Some(doc.data.model.as_ref()),
+                    revision: doc.data.revision,
+                    note_revisions: &doc.data.model.note_revisions,
+                    lod_enabled,
+                    track_visible: &tv,
+                    track_selected: &HashSet::new(),
+                    hidden_notes: hidden_ref,
+                    tv_hash: yinhe_wgpu::hash_bools(&tv),
+                    hidden_hash: HiddenFilter::hidden_hash(hidden_ref),
+                    sync: &mut ref_cache,
+                    cancel: None,
+                    pending_note_deltas: Some(&mut ref_pending),
+                });
+                let (inc_target, inc_view) = make_target(&device, pw, ph);
+                let (ref_target, ref_view) = make_target(&device, pw, ph);
+                for (ppu, tag) in [(0.1f32, "summary"), (0.5, "raw")] {
+                    let view = yinhe_types::PianoRollView {
+                        key_height: 20.0,
+                        viewport_h: ph as f32,
+                        main_size: 0.0,
+                        orientation: yinhe_types::Orientation::Horizontal,
+                        scope_ticks: None,
+                        scope_viewport_w: 0.0,
+                        base: yinhe_types::TimelineViewBase {
+                            pixels_per_tick: f64::from(ppu),
+                            scroll_x: 0.0,
+                            scroll_y: 0.0,
+                            left_panel_width: 60.0,
+                            dirty: true,
+                            track_panel_row_height: 40.0,
+                            track_panel_scroll_y: 0.0,
+                            follow_target: None,
+                            follow_anim_start: 0.0,
+                            follow_anim_elapsed: 0.0,
+                        },
+                        layout: yinhe_types::PitchLayout::default(),
+                        square_lock_ticks: None,
+                    };
+                    let uniforms = yinhe_wgpu::build_render_job(
+                        pw,
+                        ph,
+                        &view,
+                        &yinhe_core::Selection::default(),
+                        &colors,
+                        0.0,
+                        false,
+                        0,
+                    )
+                    .uniforms;
+                    inc.upload_uniforms(uniforms);
+                    reference.upload_uniforms(uniforms);
+                    draw_to(&device, &queue, inc, &inc_view, pw, ph);
+                    draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
+                    let a = read_rgba(&device, &queue, &inc_target, pw, ph);
+                    let b = read_rgba(&device, &queue, &ref_target, pw, ph);
+                    assert_eq!(
+                        diff_px(&a, &b),
+                        0,
+                        "{label}/{tag}: LOD={lod_enabled} 增量与全量重传必须逐像素一致"
+                    );
+                }
+            };
+        let (initial, _, _) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
+        assert_eq!(initial.action, UploadAction::Full);
+        let notes: Vec<(u8, Note)> = doc.data.model.notes[60]
+            .iter()
+            .filter(|n| n.start_tick < 160)
+            .map(|n| (60u8, *n))
+            .collect();
+        assert_eq!(notes.len(), 2);
+        let mut sel = yinhe_core::Selection::default();
+        sel.add_scan_rect((0, 160, 60, 60, 0, u16::MAX));
+        sel.set_members(notes.iter().map(|(_, n)| n.id));
+        doc.edit.selected = sel;
+        doc.edit.allow_overlapping_notes = true;
+
+        // 拖动开始：隐藏源音符。
+        for (key, note) in &notes {
+            hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                *key,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+        }
+        let (hide_out, hb, ha) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
+        let hide_bytes = ha.note_bytes - hb.note_bytes;
+        let hide_summary = ha.summary_bytes - hb.summary_bytes;
+
+        // 释放帧：解除隐藏并提交移动。
+        hidden.clear();
+        let before = doc.capture_snapshot();
+        let action = doc.move_selected_notes(20, 0).expect("move");
+        assert!(matches!(
+            action,
+            yinhe_editor_core::history::UndoAction::MoveNotes { .. }
+        ));
+        doc.push_undo(action, "move", before);
+        let (release_out, rb, ra) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
+        let release_bytes = ra.note_bytes - rb.note_bytes;
+        let release_summary = ra.summary_bytes - rb.summary_bytes;
+        compare_full(&mut renderer, &doc, &hidden, "release");
+        // Undo。
+        assert!(doc.undo());
+        doc.data.bump_revision();
+        let (undo_out, ub, ua) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
+        let undo_bytes = ua.note_bytes - ub.note_bytes;
+        let undo_summary = ua.summary_bytes - ub.summary_bytes;
+        compare_full(&mut renderer, &doc, &hidden, "undo");
+        if !lod_enabled {
+            assert_eq!(hide_bytes, 24, "关 LOD 隐藏只写两个实例");
+        }
+        assert_eq!(release_out.action, UploadAction::Incremental);
+        assert!(release_out.partial_eligible);
+        assert_eq!(release_bytes, 2 * 12, "LOD 开关都只写两个移动音符");
+        assert_eq!(undo_out.action, UploadAction::Incremental);
+        assert_eq!(undo_bytes, 2 * 12);
+        if lod_enabled {
+            assert!(
+                release_summary > 0 && undo_summary > 0,
+                "LOD 开启时摘要仍需增量修补"
+            );
+        }
+        eprintln!(
+            "[hidden_lod] lod={lod_enabled} hide action={:?} bytes={hide_bytes} summary={hide_summary} release action={:?} bytes={release_bytes} summary={release_summary} partial={} undo action={:?} bytes={undo_bytes} summary={undo_summary} partial={}",
+            hide_out.action,
+            release_out.action,
+            release_out.partial_eligible,
+            undo_out.action,
+            undo_out.partial_eligible
+        );
+    }
+}
+
 /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧    /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧
 /// 资源后重新全量上传，画面只包含新内容；完整流式上传与普通上传逐像素一致。
 #[test]

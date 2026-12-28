@@ -667,14 +667,11 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         }
         UploadAction::Incremental => {
             let note_edits = dirty_ranges_from_edits(&plan.edits);
-            // 隐藏集合清空 + 提交编辑同帧到达：关闭 LOD 且所有旧隐藏实例都在
-            // 增量 before 中时，增量计划会移除/替换它们，隐藏位自然清除。
-            let combined_hidden_ok = if plan.hidden_changed
-                && !plan.tv_changed
-                && !region_changed
-                && !lod_enabled
-                && !pianoroll.summary_ready()
-            {
+            // 隐藏集合清空 + 提交编辑同帧到达：所有旧隐藏条目都在增量
+            // before 中时，增量计划会移除/替换它们，隐藏位自然清除。
+            // LOD 开启时旧摘要曾排除这些隐藏音符；向摘要规划传入旧隐藏 id，
+            // 旧态重聚合不再把被隐藏音符当作可见旧态混入。
+            let combined_hidden_ok = if plan.hidden_changed && !plan.tv_changed && !region_changed {
                 match (
                     sync.done_hidden_entries.as_deref(),
                     new_hidden_entries.as_deref(),
@@ -722,29 +719,39 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                 ) {
                     return outcome;
                 }
-            } else if !pianoroll.try_incremental_edit_upload(
-                midi_src,
-                track_visible,
-                &plan.edits,
-                note_revisions,
-            ) {
-                outcome = outcome.full_fallback();
-                if !full_upload(
-                    pianoroll,
+            } else {
+                let old_hidden_ids: Option<HashSet<u32>> = if plan.hidden_changed {
+                    sync.done_hidden_entries
+                        .as_ref()
+                        .map(|entries| entries.iter().map(|entry| entry.id).collect())
+                } else {
+                    None
+                };
+                if !pianoroll.try_incremental_edit_upload(
                     midi_src,
-                    hidden_notes,
-                    &build_tracks,
                     track_visible,
+                    &plan.edits,
                     note_revisions,
-                    lod_enabled,
-                    cancel,
+                    old_hidden_ids.as_ref(),
                 ) {
-                    return outcome;
+                    outcome = outcome.full_fallback();
+                    if !full_upload(
+                        pianoroll,
+                        midi_src,
+                        hidden_notes,
+                        &build_tracks,
+                        track_visible,
+                        note_revisions,
+                        lod_enabled,
+                        cancel,
+                    ) {
+                        return outcome;
+                    }
+                    full_done = true;
+                } else if only_note_edits {
+                    outcome.partial_eligible = true;
+                    outcome.note_edits = note_edits;
                 }
-                full_done = true;
-            } else if only_note_edits {
-                outcome.partial_eligible = true;
-                outcome.note_edits = note_edits;
             }
         }
     }

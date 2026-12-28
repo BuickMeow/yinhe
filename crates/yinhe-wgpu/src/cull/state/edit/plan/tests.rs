@@ -116,6 +116,7 @@ fn summary_plan_builds_patch_and_updates_presence_without_gpu() {
         block_ticks,
         1,
         &presence,
+        None,
     )
     .expect("summary plan");
     assert_eq!(plan.new_total, 1);
@@ -148,6 +149,7 @@ fn summary_plan_builds_patch_and_updates_presence_without_gpu() {
         block_ticks,
         1,
         &presence,
+        None,
     )
     .expect("unchanged plan");
     assert!(plan.patches.is_empty());
@@ -166,10 +168,85 @@ fn summary_plan_builds_patch_and_updates_presence_without_gpu() {
         block_ticks,
         1,
         &presence,
+        None,
     )
     .expect("hidden plan");
     assert!(plan.patches.is_empty());
     assert_eq!(plan.new_total, 1);
+}
+
+/// 旧摘要排除了拖动隐藏的音符；隐藏清空并与移动同帧提交时，旧态重聚合
+/// 不能再把旧隐藏音符混入旧块，否则摘要 patch 会错位。
+#[test]
+fn summary_plan_excludes_old_hidden_notes_from_old_state() {
+    let key = 60u8;
+    let block_ticks = 16u32;
+    let tv = [true];
+    let hidden_note = Note {
+        id: 1,
+        start_tick: 10,
+        end_tick: 20,
+        velocity: 80,
+        track: 0,
+    };
+    let new_hidden_note = Note {
+        start_tick: 40,
+        end_tick: 50,
+        ..hidden_note
+    };
+    let other = Note {
+        id: 2,
+        start_tick: 50,
+        end_tick: 60,
+        velocity: 90,
+        track: 0,
+    };
+    let mut model = make_midi(vec![(key, 10, 20, 0, 80), (key, 50, 60, 0, 90)]);
+    set_notes(&mut model, key, vec![hidden_note, other]);
+    let mut hidden = yinhe_types::HiddenNotes::default();
+    hidden.insert(hidden_note.id, key);
+    let full_old =
+        crate::pianoroll::build_key_summary_from_source(&model, key, block_ticks, &tv, &hidden);
+    let presence = crate::cull::summary::BlockPresence::from_summary(&full_old, block_ticks);
+
+    // 同 id 的隐藏音符移动到新块，另一个未隐藏音符保持不动。
+    set_notes(&mut model, key, vec![new_hidden_note, other]);
+    let updated = model;
+    let hidden_ids: HashSet<u32> = [hidden_note.id].into_iter().collect();
+    let new_ids: HashSet<u32> = [new_hidden_note.id].into_iter().collect();
+    let plan = plan_summary_key_edit(
+        &updated,
+        &tv,
+        key,
+        &[hidden_note],
+        &[new_hidden_note],
+        &new_ids,
+        block_ticks,
+        full_old.len() as u32,
+        &presence,
+        Some(&hidden_ids),
+    )
+    .expect("hidden-aware summary plan");
+    let full_new = crate::pianoroll::build_key_summary_from_source(
+        &updated,
+        key,
+        block_ticks,
+        &tv,
+        &hidden_ids_to_empty_filter(),
+    );
+    assert_eq!(full_new.len(), full_old.len() + 1);
+    assert_eq!(plan.new_total as usize, full_new.len());
+    assert_eq!(plan.new_presence.count_range(0, u32::MAX), full_new.len());
+    assert!(
+        plan.patches
+            .iter()
+            .all(|p| p.new_segments.iter().all(|s| s.start_tick() >= 30)),
+        "旧隐藏音符所在块不应被旧态误包含而生成虚假删除补丁"
+    );
+}
+
+fn hidden_ids_to_empty_filter() -> yinhe_types::HiddenNotes {
+    yinhe_types::HiddenNotes::default()
 }
 
 /// 测试用双流数据源：普通桶 + 内存区域音符列表（按窗口切片，绝不合并整桶）。
@@ -382,6 +459,7 @@ fn summary_plan_scattered_dirty_ranges_match_reference() {
         block_ticks,
         full_old.len() as u32,
         &presence,
+        None,
     )
     .expect("summary plan");
     assert!(!plan.patches.is_empty());
