@@ -24,6 +24,7 @@ mod retirement_synth;
 mod test_util;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use yinhe_types::{HiddenFilter, KEY_COUNT, NoteSource};
@@ -390,9 +391,14 @@ fn dirty_ranges_from_edits(edits: &[yinhe_wgpu::IncrementalKeyEdit]) -> Vec<Dirt
 
 fn collect_hidden_entries(
     hidden_notes: &dyn HiddenFilter,
-) -> Option<Vec<yinhe_types::HiddenNoteEntry>> {
+) -> Option<Arc<[yinhe_types::HiddenNoteEntry]>> {
+    if let Some(slice) = hidden_notes.hidden_entries_slice() {
+        return Some(Arc::from(slice));
+    }
     let mut entries = Vec::new();
-    hidden_notes.hidden_entries(&mut entries).then_some(entries)
+    hidden_notes
+        .hidden_entries(&mut entries)
+        .then_some(Arc::from(entries))
 }
 
 /// 计算隐藏集合的净变化条目：(key, Note, 新隐藏状态)。
@@ -482,6 +488,21 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
     if !cull_was_ready {
         sync.done_key = 0;
     }
+    let region_revisions = midi.and_then(|src| src.region_revisions());
+    let region_changed = region_revisions.is_some_and(|revs| revs != &sync.done_region_revisions);
+    // 无变化帧直接跳过：不构造隐藏条目快照/轨道过滤表，也不克隆大型隐藏集合。
+    if cull_was_ready && !region_changed && note_key_value == sync.done_key {
+        outcome.action = UploadAction::Skip;
+        outcome.tv_changed = tv_hash != sync.mask_tv_hash;
+        outcome.hidden_changed = hidden_hash != sync.done_hidden_hash;
+        outcome.region_changed = region_changed;
+        if outcome.tv_changed {
+            pianoroll.upload_track_mask(track_visible);
+            sync.mask_tv_hash = tv_hash;
+        }
+        pianoroll.upload_track_selected(track_selected);
+        return outcome;
+    }
     let hidden_mask = hidden_key_mask(hidden_notes);
     let hidden_changed_now = hidden_hash != sync.done_hidden_hash;
     let new_hidden_entries = if hidden_changed_now || sync.done_hidden_entries.is_none() {
@@ -509,6 +530,9 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
         build_tracks.fill(true);
     }
     let raw_tracks_complete = build_tracks.iter().all(|&v| v);
+    // 局部轨道 raw 模式同步给 renderer：上传时记录 CPU shadow，编辑/隐藏
+    // 增量可据此直接定位下标，无需扫描模型音高桶。
+    pianoroll.set_raw_track_filter((!raw_tracks_complete).then_some(build_tracks.as_slice()));
     let mut new_visible_key_mask = [0u64; KEY_COUNT / 64];
     if cull_was_ready
         && !new_tracks.is_empty()
@@ -522,10 +546,6 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             }
         }
     }
-    let region_changed = midi.is_some_and(|src| {
-        let revs = src.region_revisions();
-        revs.is_some_and(|revs| revs != &sync.done_region_revisions)
-    });
     let plan = {
         let uploaded_revisions = pianoroll.uploaded_key_revisions();
         let pending = pending_note_deltas
@@ -604,7 +624,6 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             // 仅隐藏集合变化（关闭 LOD、无音符/区域/轨道变化）：原始层保留
             // 全部实例，只把受影响实例的隐藏位写回原位置，避免整键重建。
             let hidden_toggles = if plan.hidden_changed
-                && raw_tracks_complete
                 && !plan.tv_changed
                 && !plan.revision_changed
                 && !region_changed
@@ -657,7 +676,6 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             // 隐藏集合清空 + 提交编辑同帧到达：关闭 LOD 且所有旧隐藏实例都在
             // 增量 before 中时，增量计划会移除/替换它们，隐藏位自然清除。
             let combined_hidden_ok = if plan.hidden_changed
-                && raw_tracks_complete
                 && !plan.tv_changed
                 && !region_changed
                 && !lod_enabled
@@ -673,12 +691,11 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             } else {
                 !plan.hidden_changed
             };
-            let only_note_edits = raw_tracks_complete
-                && !plan.tv_changed
+            let only_note_edits = !plan.tv_changed
                 && !plan.rebuild_all_summaries
                 && !note_edits.is_empty()
                 && (!plan.hidden_changed || combined_hidden_ok);
-            let incremental_safe = raw_tracks_complete && combined_hidden_ok;
+            let incremental_safe = combined_hidden_ok;
             if !incremental_safe {
                 // 无法仅靠增量覆盖隐藏变化：整键重建受影响 key（含旧/新隐藏 key）。
                 let mut affected = mask_union(&hidden_mask, &sync.done_hidden_keys);

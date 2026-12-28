@@ -388,26 +388,52 @@ pub(crate) fn plan_raw_key_edit(
         new_notes.iter().map(|n| inst_from_note(n, key)).collect();
     let view = KeyView { midi, key };
     let (removed, inserted) = rank_key_changes(&view, key, &mut old_insts, &mut new_insts);
+    build_raw_edit_plan(
+        old_count,
+        new_count,
+        &removed,
+        inserted,
+        has_existing_buffer,
+        view.conservative_index(),
+    )
+}
+
+/// 由已算好的旧下标/新下标构造原始层编辑计划（模型桶与局部轨道 shadow 共用）。
+fn build_raw_edit_plan(
+    old_count: u32,
+    new_count: u32,
+    removed: &[(u32, NoteInstance)],
+    mut inserted: Vec<(u32, NoteInstance)>,
+    has_existing_buffer: bool,
+    bucket_index: Option<KeyBucketIndex>,
+) -> Result<RawEditPlan, RawPlanError> {
+    if new_count == 0 {
+        return Ok(RawEditPlan::Clear);
+    }
     if (removed.len() as u32) > old_count
         || (new_count as i64) != old_count as i64 - removed.len() as i64 + inserted.len() as i64
     {
         return Err(RawPlanError::OutOfBounds);
     }
+    inserted.sort_by_key(|(rank, _)| *rank);
     if removed.is_empty() && inserted.is_empty() {
         return Ok(RawEditPlan::Unchanged);
     }
-
+    let mut removed_sorted: Vec<(u32, NoteInstance)> = removed.to_vec();
+    removed_sorted.sort_by_key(|(rank, _)| *rank);
     // 情况 1：数量不变、变化项下标一一对应 → 直接按 12B 写入，不搬移。
     let direct = old_count == new_count
-        && removed.len() == inserted.len()
-        && removed.iter().zip(inserted.iter()).all(|(r, i)| r.0 == i.0);
+        && removed_sorted.len() == inserted.len()
+        && removed_sorted
+            .iter()
+            .zip(inserted.iter())
+            .all(|(r, i)| r.0 == i.0);
     if direct && has_existing_buffer {
         return Ok(RawEditPlan::Direct {
             inserted,
-            bucket_index: view.conservative_index(),
+            bucket_index,
         });
     }
-
     // 情况 2：重排或数量变化 → 新 buffer + GPU 拷贝未变段 + 写新段。
     let new_size = (new_count as u64 * inst_size()).max(4096);
     let mut copy_plan: Vec<(u32, u32, u32)> = Vec::new();
@@ -421,11 +447,11 @@ pub(crate) fn plan_raw_key_edit(
             ii += 1;
             continue;
         }
-        while ri < removed.len() && removed[ri].0 == oi {
+        while ri < removed_sorted.len() && removed_sorted[ri].0 == oi {
             oi += 1;
             ri += 1;
         }
-        let next_removed = removed.get(ri).map(|r| r.0).unwrap_or(old_count);
+        let next_removed = removed_sorted.get(ri).map(|r| r.0).unwrap_or(old_count);
         let next_insert = inserted.get(ii).map(|i| i.0).unwrap_or(new_count);
         let by_old = next_removed.saturating_sub(oi);
         let by_new = next_insert.saturating_sub(new_pos);
@@ -442,7 +468,197 @@ pub(crate) fn plan_raw_key_edit(
         new_size,
         inserted,
         copy_plan,
-        bucket_index: view.conservative_index(),
+        bucket_index,
+    })
+}
+
+/// 局部轨道原始层的增量编辑：GPU raw key 只包含 `raw_track_filter` 允许的
+/// 轨道（以及 hidden 保留实例），用 CPU shadow 直接定位旧/新下标，不扫描
+/// 模型音高桶。返回 `(GPU 计划, 新 shadow)`；shadow 为 None 表示无需改动。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_filtered_raw_key_edit(
+    key: u8,
+    shadow: &[NoteInstance],
+    old_count: u32,
+    old_notes: &[Note],
+    new_notes: &[Note],
+    raw_track_filter: &[bool],
+    has_existing_buffer: bool,
+) -> Result<(RawEditPlan, Option<Vec<NoteInstance>>), RawPlanError> {
+    if old_count as usize != shadow.len() {
+        return Err(RawPlanError::OutOfBounds);
+    }
+    let included = |n: &Note| {
+        raw_track_filter
+            .get(n.track as usize)
+            .copied()
+            .unwrap_or(true)
+    };
+    let mut old_f: Vec<NoteInstance> = old_notes
+        .iter()
+        .filter(|n| included(n))
+        .map(|n| inst_from_note(n, key))
+        .collect();
+    let mut new_f: Vec<NoteInstance> = new_notes
+        .iter()
+        .filter(|n| included(n))
+        .map(|n| inst_from_note(n, key))
+        .collect();
+    if old_f.is_empty() && new_f.is_empty() {
+        return Ok((RawEditPlan::Unchanged, None));
+    }
+    old_f.sort_by(inst_cmp);
+    new_f.sort_by(inst_cmp);
+    let new_count_i = old_count as i64 - old_f.len() as i64 + new_f.len() as i64;
+    if new_count_i < 0 || new_count_i > u32::MAX as i64 {
+        return Err(RawPlanError::OutOfBounds);
+    }
+    let new_count = new_count_i as u32;
+
+    // 旧实例在 shadow 中的下标：重复几何按出现顺序占用连续槽位。
+    let mut removed: Vec<(u32, NoteInstance)> = Vec::with_capacity(old_f.len());
+    let mut i = 0usize;
+    while i < old_f.len() {
+        let inst = old_f[i];
+        let mut j = i + 1;
+        while j < old_f.len() && inst_eq(&old_f[j], &inst) {
+            j += 1;
+        }
+        let lo = shadow.partition_point(|x| inst_less(x, &inst));
+        for occ in 0..(j - i) {
+            let pos = lo + occ;
+            if pos >= shadow.len() || !inst_eq(&shadow[pos], &inst) {
+                return Err(RawPlanError::OutOfBounds);
+            }
+            removed.push((pos as u32, inst));
+        }
+        i = j;
+    }
+    removed.sort_by_key(|(rank, _)| *rank);
+
+    // 新实例在替换后数组中的下标：old_less - removed_less + new_less + occ。
+    let mut inserted: Vec<(u32, NoteInstance)> = Vec::with_capacity(new_f.len());
+    let mut i = 0usize;
+    while i < new_f.len() {
+        let inst = new_f[i];
+        let mut j = i + 1;
+        while j < new_f.len() && inst_eq(&new_f[j], &inst) {
+            j += 1;
+        }
+        let old_less = shadow.partition_point(|x| inst_less(x, &inst)) as i64;
+        let removed_less = old_f.partition_point(|x| inst_less(x, &inst)) as i64;
+        let new_less = new_f.partition_point(|x| inst_less(x, &inst)) as i64;
+        let base = old_less - removed_less + new_less;
+        for occ in 0..(j - i) as i64 {
+            let rank = base + occ;
+            if rank < 0 || rank >= new_count as i64 {
+                return Err(RawPlanError::OutOfBounds);
+            }
+            inserted.push((rank as u32, inst));
+        }
+        i = j;
+    }
+    inserted.sort_by_key(|(rank, _)| *rank);
+    if inserted.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(RawPlanError::OutOfBounds);
+    }
+
+    // 构造替换后的 shadow：跳过已移除的旧下标，与 new_f 归并。
+    let mut skip = vec![false; shadow.len()];
+    for &(rank, _) in &removed {
+        if rank as usize >= skip.len() || skip[rank as usize] {
+            return Err(RawPlanError::OutOfBounds);
+        }
+        skip[rank as usize] = true;
+    }
+    let mut new_shadow: Vec<NoteInstance> = Vec::with_capacity(new_count as usize);
+    let mut surviving = shadow
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &inst)| (!skip[idx]).then_some(inst))
+        .peekable();
+    let mut pending_new = new_f.iter().copied().peekable();
+    while let (Some(&a), Some(&b)) = (surviving.peek(), pending_new.peek()) {
+        if inst_less(&b, &a) {
+            new_shadow.push(b);
+            pending_new.next();
+        } else {
+            new_shadow.push(a);
+            surviving.next();
+        }
+    }
+    new_shadow.extend(surviving);
+    new_shadow.extend(pending_new);
+    if new_shadow.len() != new_count as usize {
+        return Err(RawPlanError::OutOfBounds);
+    }
+    let bucket_index = if new_count == 0 {
+        None
+    } else {
+        Some(KeyBucketIndex::build(&new_shadow))
+    };
+    let plan = build_raw_edit_plan(
+        old_count,
+        new_count,
+        &removed,
+        inserted,
+        has_existing_buffer,
+        bucket_index,
+    )?;
+    Ok((plan, Some(new_shadow)))
+}
+
+/// 局部轨道原始层的隐藏位切换：shadow 已按 GPU 顺序存几何，直接二分定位。
+pub(crate) fn plan_filtered_hidden_key_edit(
+    key: u8,
+    shadow: &[NoteInstance],
+    toggles: &[(Note, bool)],
+    raw_track_filter: &[bool],
+    bucket_index: Option<KeyBucketIndex>,
+) -> Result<RawEditPlan, RawPlanError> {
+    let included = |n: &Note| {
+        raw_track_filter
+            .get(n.track as usize)
+            .copied()
+            .unwrap_or(true)
+    };
+    let mut inserted: Vec<(u32, NoteInstance)> = Vec::with_capacity(toggles.len());
+    let mut seen: Vec<(NoteInstance, u32)> = Vec::new();
+    for &(note, hidden) in toggles {
+        if !included(&note) {
+            continue;
+        }
+        let probe = inst_from_note(&note, key);
+        let lo = shadow.partition_point(|x| inst_less(x, &probe));
+        let hi = shadow.partition_point(|x| !inst_less(&probe, x));
+        let occ = seen
+            .iter()
+            .find(|(x, _)| inst_eq(x, &probe))
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        let pos = lo + occ as usize;
+        if pos >= hi || !inst_eq(&shadow[pos], &probe) {
+            return Err(RawPlanError::OutOfBounds);
+        }
+        let mut inst = shadow[pos];
+        inst.set_hidden(hidden);
+        inserted.push((pos as u32, inst));
+        if let Some(entry) = seen.iter_mut().find(|(x, _)| inst_eq(x, &probe)) {
+            entry.1 += 1;
+        } else {
+            seen.push((probe, 1));
+        }
+    }
+    inserted.sort_by_key(|(rank, _)| *rank);
+    if inserted.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(RawPlanError::OutOfBounds);
+    }
+    if inserted.is_empty() {
+        return Ok(RawEditPlan::Unchanged);
+    }
+    Ok(RawEditPlan::Direct {
+        inserted,
+        bucket_index,
     })
 }
 

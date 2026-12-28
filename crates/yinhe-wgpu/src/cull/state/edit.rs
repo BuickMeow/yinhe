@@ -17,7 +17,10 @@ use super::CullState;
 use crate::cull::summary::PatchError;
 
 pub(crate) use plan::RawEditPlan;
-use plan::{RawPlanError, plan_hidden_key_edit, plan_raw_key_edit, plan_summary_key_edit};
+use plan::{
+    RawPlanError, plan_filtered_hidden_key_edit, plan_filtered_raw_key_edit, plan_hidden_key_edit,
+    plan_raw_key_edit, plan_summary_key_edit,
+};
 
 /// 单个 key 相对 GPU 当前内容的净变化音符。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,6 +60,11 @@ impl GpuEditStats {
 }
 
 impl CullState {
+    /// 同步原始层的局部轨道过滤表（None = 全轨模式）。
+    pub(crate) fn set_raw_track_filter(&mut self, filter: Option<&[bool]>) {
+        self.raw.set_track_filter(filter);
+    }
+
     /// 应用一批按 key 合并的净音符变化：增量更新原始层 + 全部摘要档。
     ///
     /// 前置条件：GPU cull 已就绪、hidden_notes 为空、cull 路径不涉及全量重传。
@@ -74,45 +82,75 @@ impl CullState {
         let mut total = GpuEditStats::default();
         for edit in edits {
             let key = edit.key;
-            let raw_len = midi_src.key_notes(key).len();
-            let current_count = raw_len
-                .saturating_add(midi_src.region_note_count(key))
-                .min(u32::MAX as usize) as u32;
             let old_count = self.raw.count(key);
-            let expected_new =
-                old_count as i64 - edit.old_notes.len() as i64 + edit.new_notes.len() as i64;
-            if expected_new < 0 || expected_new as u32 != current_count {
-                tracing::error!(
-                    "[cull-edit] key {key} 净变化计数不一致: old={old_count} -{} +{} != model {current_count}",
-                    edit.old_notes.len(),
-                    edit.new_notes.len()
-                );
-                return None;
-            }
-            let plan = match plan_raw_key_edit(
-                midi_src,
-                key,
-                old_count,
-                current_count,
-                &edit.old_notes,
-                &edit.new_notes,
-                self.raw.buffer(key).is_some(),
-            ) {
-                Ok(plan) => plan,
-                Err(RawPlanError::OutOfBounds) => {
-                    tracing::error!("[cull-edit] key {key} 原始下标计划越界");
+            let (plan, new_shadow) = if let Some(filter) = self.raw.track_filter() {
+                let Some(shadow) = self.raw.partial_shadow(key) else {
+                    tracing::error!("[cull-edit] key {key} 缺少局部轨道 shadow");
+                    return None;
+                };
+                match plan_filtered_raw_key_edit(
+                    key,
+                    shadow,
+                    old_count,
+                    &edit.old_notes,
+                    &edit.new_notes,
+                    filter,
+                    self.raw.buffer(key).is_some(),
+                ) {
+                    Ok((plan, shadow)) => (plan, shadow),
+                    Err(RawPlanError::OutOfBounds) => {
+                        tracing::error!("[cull-edit] key {key} 局部轨道下标计划越界");
+                        return None;
+                    }
+                    Err(RawPlanError::CopyPlanStalled) => {
+                        tracing::error!("[cull-edit] key {key} 局部轨道拷贝计划停滞");
+                        return None;
+                    }
+                }
+            } else {
+                let raw_len = midi_src.key_notes(key).len();
+                let current_count = raw_len
+                    .saturating_add(midi_src.region_note_count(key))
+                    .min(u32::MAX as usize) as u32;
+                let expected_new =
+                    old_count as i64 - edit.old_notes.len() as i64 + edit.new_notes.len() as i64;
+                if expected_new < 0 || expected_new as u32 != current_count {
+                    tracing::error!(
+                        "[cull-edit] key {key} 净变化计数不一致: old={old_count} -{} +{} != model {current_count}",
+                        edit.old_notes.len(),
+                        edit.new_notes.len()
+                    );
                     return None;
                 }
-                Err(RawPlanError::CopyPlanStalled) => {
-                    tracing::error!("[cull-edit] key {key} 拷贝计划停滞");
-                    return None;
-                }
+                let plan = match plan_raw_key_edit(
+                    midi_src,
+                    key,
+                    old_count,
+                    current_count,
+                    &edit.old_notes,
+                    &edit.new_notes,
+                    self.raw.buffer(key).is_some(),
+                ) {
+                    Ok(plan) => plan,
+                    Err(RawPlanError::OutOfBounds) => {
+                        tracing::error!("[cull-edit] key {key} 原始下标计划越界");
+                        return None;
+                    }
+                    Err(RawPlanError::CopyPlanStalled) => {
+                        tracing::error!("[cull-edit] key {key} 拷贝计划停滞");
+                        return None;
+                    }
+                };
+                (plan, None)
             };
             let raw = {
                 let shared = self.shared.bindings(uniform_buffer);
                 self.raw
                     .apply_edit_plan(device, queue, &shared, key, plan)?
             };
+            if let Some(shadow) = new_shadow {
+                self.raw.set_partial_shadow(key, shadow);
+            }
             total.add_assign(raw);
 
             let summary = self.apply_summary_key_edit(
@@ -152,12 +190,28 @@ impl CullState {
                 continue;
             }
             let key = ki as u8;
-            let count = self.raw.count(key);
-            let plan = match plan_hidden_key_edit(midi_src, key, count, key_toggles) {
-                Ok(plan) => plan,
-                Err(e) => {
-                    tracing::error!("[cull-hidden] key {key} 隐藏位计划失败：{e:?}");
+            let plan = if let Some(filter) = self.raw.track_filter() {
+                let Some(shadow) = self.raw.partial_shadow(key) else {
+                    tracing::error!("[cull-hidden] key {key} 缺少局部轨道 shadow");
                     return None;
+                };
+                let bucket_index = self.raw.bucket_index_clone(key);
+                match plan_filtered_hidden_key_edit(key, shadow, key_toggles, filter, bucket_index)
+                {
+                    Ok(plan) => plan,
+                    Err(e) => {
+                        tracing::error!("[cull-hidden] key {key} 局部隐藏位计划失败：{e:?}");
+                        return None;
+                    }
+                }
+            } else {
+                let count = self.raw.count(key);
+                match plan_hidden_key_edit(midi_src, key, count, key_toggles) {
+                    Ok(plan) => plan,
+                    Err(e) => {
+                        tracing::error!("[cull-hidden] key {key} 隐藏位计划失败：{e:?}");
+                        return None;
+                    }
                 }
             };
             let shared = self.shared.bindings(uniform_buffer);

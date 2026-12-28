@@ -742,6 +742,12 @@ impl InstanceRenderer {
         }
     }
 
+    /// 同步原始层的局部轨道过滤表（None = 全轨模式）。局部模式下 raw
+    /// 上传同时记录 CPU shadow，供编辑/隐藏增量直接二分定位。
+    pub fn set_raw_track_filter(&mut self, filter: Option<&[bool]>) {
+        self.cull.set_raw_track_filter(filter);
+    }
+
     /// 增量应用一批按 key 合并的音符变化（原始层分段替换 + 全部摘要档段级更新）。
     ///
     /// 调用方需保证 GPU cull 已就绪且 `hidden_notes` 为空；失败返回 false，

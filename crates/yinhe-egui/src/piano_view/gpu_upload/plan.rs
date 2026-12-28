@@ -7,6 +7,8 @@
 //!
 //! 掩码可以先写入，但只有一次上传真正成功后才更新 `done_*`。
 
+use std::sync::Arc;
+
 use yinhe_editor_core::history::NoteDelta;
 use yinhe_types::KEY_COUNT;
 use yinhe_wgpu::IncrementalKeyEdit;
@@ -32,8 +34,9 @@ pub(crate) struct UploadSyncState {
     /// 音符增量日志，区域参与变化的 key 不能只应用普通音符增量。
     pub done_region_revisions: [u64; KEY_COUNT],
     /// 已写入 GPU 原始层隐藏标记的条目（支持枚举的 HiddenFilter 才记录）。
-    /// None = 来源不支持枚举，隐藏变化回退整键重建。
-    pub done_hidden_entries: Option<Vec<yinhe_types::HiddenNoteEntry>>,
+    /// None = 来源不支持枚举，隐藏变化回退整键重建。Arc 快照使未变化帧
+    /// 零拷贝复用，只有隐藏集合真正变化时才新建。
+    pub done_hidden_entries: Option<Arc<[yinhe_types::HiddenNoteEntry]>>,
     /// 当前 GPU 原始层已包含哪些轨道的音符（隐藏轨道也保留，避免反复重传）。
     /// 初始只上传可见轨；切到从未上传的轨道时增量重建其有音符的 key。
     pub uploaded_tracks: Vec<bool>,
@@ -62,7 +65,7 @@ impl UploadSyncState {
         revision: u64,
         hidden_hash: u64,
         hidden_mask: HiddenKeyMask,
-        hidden_entries: Option<Vec<yinhe_types::HiddenNoteEntry>>,
+        hidden_entries: Option<Arc<[yinhe_types::HiddenNoteEntry]>>,
         uploaded_tracks: Vec<bool>,
     ) {
         self.done_key = note_key;

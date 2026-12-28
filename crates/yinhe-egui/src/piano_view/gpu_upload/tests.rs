@@ -1701,7 +1701,10 @@ fn hidden_toggle_with_note_entries_patches_only_changed_instances() {
     );
     assert_eq!(after.note_calls - before.note_calls, 1);
     assert!(!out.partial_eligible, "纯显隐变化不走音符增量局部刷新路径");
-    assert_eq!(cache.done_hidden_entries.as_ref().map(Vec::len), Some(5));
+    assert_eq!(
+        cache.done_hidden_entries.as_deref().map(<[_]>::len),
+        Some(5)
+    );
     let _ = upload_hidden(&mut reference, &doc, &mut ref_cache, &hidden);
     draw_to(&device, &queue, &mut renderer, &view_tex, pw, ph);
     draw_to(&device, &queue, &mut reference, &ref_view, pw, ph);
@@ -1778,7 +1781,7 @@ fn hidden_toggle_with_note_entries_patches_only_changed_instances() {
         "隐藏清空且编辑覆盖旧隐藏实例时可局部刷新"
     );
     assert_eq!(
-        cache.done_hidden_entries.as_ref().map(Vec::len),
+        cache.done_hidden_entries.as_deref().map(<[_]>::len),
         Some(0),
         "提交后同步状态应记录空隐藏表"
     );
@@ -1981,4 +1984,365 @@ fn single_track_priority_upload_and_track_switch_exact() {
         "reswitch-track1",
     );
     assert_eq!(bytes, 0, "切回已上传轨道应仅更新 GPU mask");
+}
+
+/// 单轨局部 raw 编辑链路：编辑/Undo/Redo/跨键移动/隐藏恢复都通过 CPU shadow
+/// 直接定位 GPU 下标，只写变化实例或受影响 key 的拷贝段，不再整键重建；
+/// 每一步像素与全模型上传（同轨道 mask）一致。
+#[test]
+fn single_track_edit_undo_hidden_use_partial_shadow_incrementally() {
+    use yinhe_types::{HiddenFilter, HiddenNoteEntry, HiddenNotes};
+
+    let Some((device, queue)) = headless_components() else {
+        return;
+    };
+    let pw = 800u32;
+    let ph = 600u32;
+    let colors = [
+        [0.85, 0.25, 0.2, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.9, 1.0],
+    ];
+    let (_, mut view) = render_job_view(pw, ph, 0.5, 0.0, &colors);
+    view.base.scroll_y = 2200.0;
+    let job = yinhe_wgpu::build_render_job(
+        pw,
+        ph,
+        &view,
+        &yinhe_core::Selection::default(),
+        &colors,
+        0.0,
+        false,
+        0,
+    );
+    let mut doc = Document::empty();
+    let add = |doc: &mut Document, track: u16, key: u8, start: u32, end: u32, vel: u8| {
+        let before = doc.capture_snapshot();
+        let ev = NoteEvent {
+            id: 0,
+            start_tick: start,
+            end_tick: end,
+            key,
+            velocity: vel,
+        };
+        let action = doc.add_note(track, ev).expect("add_note");
+        doc.push_undo(action, "add", before);
+    };
+    // track1 为可见编辑轨，track2 为隐藏未加载轨。
+    add(&mut doc, 1, 5, 10, 40, 90);
+    add(&mut doc, 1, 5, 20, 60, 80);
+    add(&mut doc, 1, 6, 30, 70, 70);
+    add(&mut doc, 2, 5, 15, 50, 100);
+    add(&mut doc, 2, 6, 25, 80, 60);
+    doc.data.pending_gpu_note_deltas.clear();
+
+    let tv_single = {
+        let mut v = vec![false; 16];
+        v[1] = true;
+        v
+    };
+    let tv_all = vec![true; 16];
+    let mut hidden = HiddenNotes::default();
+
+    let mut renderer = setup_renderer(&device, &queue, &job);
+    let mut reference = setup_renderer(&device, &queue, &job);
+    let mut cache = UploadSyncState::default();
+    let mut ref_cache = UploadSyncState::default();
+    let (target, target_view) = make_target(&device, pw, ph);
+    let (ref_target, ref_view) = make_target(&device, pw, ph);
+
+    let upload_one = |r: &mut InstanceRenderer,
+                      doc: &mut Document,
+                      cache: &mut UploadSyncState,
+                      tv: &[bool],
+                      hidden: &HiddenNotes|
+     -> UploadOutcome {
+        upload(GpuUploadState {
+            pianoroll: r,
+            midi: Some(doc.data.model.as_ref()),
+            revision: doc.data.revision,
+            note_revisions: &doc.data.model.note_revisions,
+            lod_enabled: false,
+            track_visible: tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: hidden,
+            tv_hash: yinhe_wgpu::hash_bools(tv),
+            hidden_hash: HiddenFilter::hidden_hash(hidden),
+            sync: cache,
+            cancel: None,
+            pending_note_deltas: Some(&mut doc.data.pending_gpu_note_deltas),
+        })
+    };
+    // 参考：全轨 full raw，绘制前只打开单轨 mask。
+    let compare = |renderer: &mut InstanceRenderer,
+                   reference: &mut InstanceRenderer,
+                   cache: &mut UploadSyncState,
+                   ref_cache: &mut UploadSyncState,
+                   doc: &mut Document,
+                   hidden: &HiddenNotes,
+                   label: &str|
+     -> (UploadOutcome, u64, u64, u32) {
+        let before = renderer.gpu_upload_stats();
+        let outcome = upload_one(renderer, doc, cache, &tv_single, hidden);
+        let after = renderer.gpu_upload_stats();
+        let note_bytes = after.note_bytes - before.note_bytes;
+        let copy_bytes = after.copy_bytes - before.copy_bytes;
+        let copy_calls = after.copy_calls - before.copy_calls;
+        reference.clear_cull();
+        *ref_cache = UploadSyncState::default();
+        let mut pending = Vec::new();
+        let _ = upload(GpuUploadState {
+            pianoroll: reference,
+            midi: Some(doc.data.model.as_ref()),
+            revision: doc.data.revision,
+            note_revisions: &doc.data.model.note_revisions,
+            lod_enabled: false,
+            track_visible: &tv_all,
+            track_selected: &HashSet::new(),
+            hidden_notes: hidden,
+            tv_hash: yinhe_wgpu::hash_bools(&tv_all),
+            hidden_hash: HiddenFilter::hidden_hash(hidden),
+            sync: ref_cache,
+            cancel: None,
+            pending_note_deltas: Some(&mut pending),
+        });
+        reference.upload_track_mask(&tv_single);
+        draw_to(&device, &queue, renderer, &target_view, pw, ph);
+        let img = read_rgba(&device, &queue, &target, pw, ph);
+        draw_to(&device, &queue, reference, &ref_view, pw, ph);
+        let ref_img = read_rgba(&device, &queue, &ref_target, pw, ph);
+        assert_eq!(
+            diff_px(&img, &ref_img),
+            0,
+            "{label}: 单轨局部 raw 增量必须与全模型参考逐像素一致"
+        );
+        (outcome, note_bytes, copy_bytes, copy_calls)
+    };
+
+    // 初始仅上传 track1（3 个音符），建立局部 shadow。
+    let (_o, bytes, _, _) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "initial-single",
+    );
+    assert_eq!(
+        bytes,
+        3 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64,
+        "初始单轨只写可见轨实例"
+    );
+    assert_eq!(cache.uploaded_tracks.iter().filter(|&&v| v).count(), 1);
+
+    // 1) 修改可见轨音符 end_tick：shadow 直接命中下标，只写 12B。
+    let note = *doc.data.model.notes[5]
+        .iter()
+        .find(|n| n.start_tick == 10 && n.track == 1)
+        .expect("note");
+    let before = doc.capture_snapshot();
+    let action = doc
+        .set_note_end_tick(5, note.start_tick, note.track, note.id, 50)
+        .expect("set end");
+    doc.push_undo(action, "set-end", before);
+    let (outcome, bytes, copy_bytes, copy_calls) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "single-edit",
+    );
+    assert_eq!(outcome.action_code(), 4, "应走 Incremental");
+    assert_eq!(bytes, 12, "单音符排序不变修改只写 12B");
+    assert_eq!(copy_bytes, 0);
+    assert_eq!(copy_calls, 0);
+
+    // 2) Undo / Redo 同一音符：继续走 shadow 增量，不整键重建。
+    assert!(doc.undo());
+    let (o, bytes, copy_bytes, copy_calls) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "single-undo",
+    );
+    assert_eq!(o.action_code(), 4);
+    assert_eq!(bytes, 12, "Undo 恢复 gate 只写 12B");
+    assert_eq!(copy_bytes, 0);
+    assert_eq!(copy_calls, 0);
+    assert!(doc.redo());
+    let (o, bytes, _, _) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "single-redo",
+    );
+    assert_eq!(o.action_code(), 4);
+    assert_eq!(bytes, 12, "Redo 只写 12B");
+
+    // 3) 修改隐藏未加载轨道的音符：GPU 无需改动，也不能误套下标。
+    let hidden_track_note = *doc.data.model.notes[5]
+        .iter()
+        .find(|n| n.start_tick == 15 && n.track == 2)
+        .expect("hidden track note");
+    let before = doc.capture_snapshot();
+    let action = doc
+        .set_note_end_tick(
+            5,
+            hidden_track_note.start_tick,
+            hidden_track_note.track,
+            hidden_track_note.id,
+            55,
+        )
+        .expect("set hidden track end");
+    doc.push_undo(action, "set-hidden-end", before);
+    let (_o, bytes, copy_bytes, copy_calls) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "hidden-track-edit",
+    );
+    assert_eq!(bytes, 0, "未加载轨道编辑不写 GPU raw");
+    assert_eq!(copy_bytes, 0);
+    assert_eq!(copy_calls, 0);
+
+    // 4) 可见轨跨键移动（删除旧键 + 写入新键的净变化日志）：两个 key 分别
+    // 只在局部 shadow 上应用 Clear / 插入，不扫描模型音桶也不全量重传。
+    let note = *doc.data.model.notes[6]
+        .iter()
+        .find(|n| n.start_tick == 30 && n.track == 1)
+        .expect("move note");
+    let before = doc.capture_snapshot();
+    let action = doc
+        .delete_single_note(note.track, note.start_tick, 6)
+        .expect("delete old key");
+    doc.push_undo(action, "move-delete", before);
+    add(&mut doc, 1, 7, 30, 70, 70);
+    let (o, bytes, copy_bytes, copy_calls) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "single-move-key",
+    );
+    assert_eq!(
+        o.action_code(),
+        4,
+        "move action={:?} fallback={} tv={} hidden={} region={} note_bytes={bytes}",
+        o.action,
+        o.incremental_fallback,
+        o.tv_changed,
+        o.hidden_changed,
+        o.region_changed
+    );
+    assert!(bytes >= 12, "移动需要写新位置实例");
+    assert!(
+        bytes < 3 * 12,
+        "只更新受影响 key 的 K 级实例，不应整曲重建，实际 {bytes}B"
+    );
+    let _ = (copy_bytes, copy_calls);
+
+    // 5) 隐藏/恢复可见轨音符：通过 shadow 直接切换隐藏位，仅写 12B。
+    let target_note = *doc.data.model.notes[5]
+        .iter()
+        .find(|n| n.start_tick == 20 && n.track == 1)
+        .expect("hide note");
+    hidden.insert_entry(HiddenNoteEntry::from_note(
+        target_note.id,
+        5,
+        target_note.start_tick,
+        target_note.end_tick,
+        target_note.track,
+        target_note.velocity,
+    ));
+    let (hide_o, bytes, copy_bytes, copy_calls) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "single-hide",
+    );
+    assert_eq!(
+        bytes, 12,
+        "隐藏选中音符只写隐藏位实例 12B (action={:?} fallback={})",
+        hide_o.action, hide_o.incremental_fallback
+    );
+    assert_eq!(copy_bytes, 0);
+    assert_eq!(copy_calls, 0);
+    hidden.clear();
+    let (_o, bytes, copy_bytes, copy_calls) = compare(
+        &mut renderer,
+        &mut reference,
+        &mut cache,
+        &mut ref_cache,
+        &mut doc,
+        &hidden,
+        "single-unhide",
+    );
+    assert_eq!(bytes, 12, "恢复隐藏音符只写 12B");
+    assert_eq!(copy_bytes, 0);
+    assert_eq!(copy_calls, 0);
+}
+
+/// Skip 帧不重建隐藏条目快照：同一隐藏集合下连续空闲帧复用同一 Arc，
+/// 避免大型隐藏集合每帧克隆 Vec。
+#[test]
+fn skip_frame_reuses_hidden_entries_snapshot() {
+    use yinhe_types::{HiddenFilter, HiddenNotes};
+    let Some((device, queue)) = headless_components() else {
+        return;
+    };
+    let pw = 800u32;
+    let ph = 600u32;
+    let colors = [[0.2, 0.7, 1.0, 1.0]];
+    let (job, _) = render_job_view(pw, ph, 0.5, 0.0, &colors);
+    let model = make_midi(vec![(5, 0, 100, 0, 100), (7, 50, 150, 0, 80)]);
+    let tv = vec![true];
+    let revisions = [0u64; KEY_COUNT];
+    let hidden: HiddenNotes = HiddenNotes::default();
+    let mut renderer = setup_renderer(&device, &queue, &job);
+    let mut sync = UploadSyncState::default();
+    let upload_once = |renderer: &mut InstanceRenderer, sync: &mut UploadSyncState| {
+        upload(GpuUploadState {
+            pianoroll: renderer,
+            midi: Some(&model),
+            revision: 1,
+            note_revisions: &revisions,
+            lod_enabled: false,
+            track_visible: &tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: &hidden,
+            tv_hash: yinhe_wgpu::hash_bools(&tv),
+            hidden_hash: HiddenFilter::hidden_hash(&hidden),
+            sync,
+            cancel: None,
+            pending_note_deltas: None,
+        })
+    };
+    let first = upload_once(&mut renderer, &mut sync);
+    assert_ne!(first.action_code(), 0);
+    let snap = sync.done_hidden_entries.clone().expect("隐藏快照");
+    for _ in 0..4 {
+        let out = upload_once(&mut renderer, &mut sync);
+        assert_eq!(out.action_code(), 0, "无变化帧应为 Skip");
+        assert!(
+            std::sync::Arc::ptr_eq(&snap, sync.done_hidden_entries.as_ref().unwrap()),
+            "Skip 帧应复用 Arc 隐藏快照"
+        );
+    }
 }

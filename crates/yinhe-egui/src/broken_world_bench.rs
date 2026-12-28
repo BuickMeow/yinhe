@@ -1439,7 +1439,7 @@ impl RawUndoDriver {
             done_hidden_hash: hidden_hash,
             done_hidden_keys: [0u64; KEY_COUNT / 64],
             done_region_revisions: model.region_revisions,
-            done_hidden_entries: Some(Vec::new()),
+            done_hidden_entries: Some(std::sync::Arc::from([])),
             uploaded_tracks: vec![true; model.tracks.len()],
         };
         let mut doc = yinhe_editor_core::Document::empty();

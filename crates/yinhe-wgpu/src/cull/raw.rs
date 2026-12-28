@@ -54,6 +54,11 @@ pub(crate) struct RawLayer {
     bucket_indexes: Vec<Option<KeyBucketIndex>>,
     compact_key: [bool; KEY_COUNT],
     frame_chunk_counts: [u32; KEY_COUNT],
+    /// 原始层只包含这些轨道时的过滤表（None = 全轨模式）。
+    track_filter: Option<Vec<bool>>,
+    /// 局部轨道模式下每 key 的 CPU shadow（几何顺序与 GPU raw 一致），供
+    /// 编辑/隐藏增量直接二分定位，避免扫描模型音高桶。
+    partial_shadows: Vec<Option<Vec<NoteInstance>>>,
 }
 
 impl RawLayer {
@@ -66,6 +71,8 @@ impl RawLayer {
             bucket_indexes: (0..KEY_COUNT).map(|_| None).collect(),
             compact_key: [false; KEY_COUNT],
             frame_chunk_counts: [0; KEY_COUNT],
+            track_filter: None,
+            partial_shadows: (0..KEY_COUNT).map(|_| None).collect(),
         }
     }
 
@@ -79,6 +86,55 @@ impl RawLayer {
         self.frame_chunk_counts.fill(0);
         self.bucket_indexes.fill(None);
         self.per_key_draw_args_cpu.iter_mut().for_each(Vec::clear);
+        self.partial_shadows.iter_mut().for_each(|s| *s = None);
+    }
+
+    /// 设置局部轨道过滤表：全轨（None）时清空 shadow；切换到局部模式时
+    /// 已有 key 的 raw 尚未重建，shadow 仍为空，等 upload_key 写入。
+    pub(crate) fn set_track_filter(&mut self, filter: Option<&[bool]>) {
+        let same = match (&self.track_filter, filter) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.as_slice() == new,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        match filter {
+            Some(f) => {
+                self.track_filter = Some(f.to_vec());
+            }
+            None => {
+                self.track_filter = None;
+                self.partial_shadows.iter_mut().for_each(|s| *s = None);
+            }
+        }
+    }
+
+    pub(crate) fn track_filter(&self) -> Option<&[bool]> {
+        self.track_filter.as_deref()
+    }
+
+    pub(crate) fn partial_shadow(&self, key: u8) -> Option<&[NoteInstance]> {
+        self.partial_shadows.get(key as usize)?.as_deref()
+    }
+
+    pub(crate) fn set_partial_shadow(&mut self, key: u8, shadow: Vec<NoteInstance>) {
+        if let Some(slot) = self.partial_shadows.get_mut(key as usize) {
+            *slot = Some(shadow);
+        }
+    }
+
+    pub(crate) fn bucket_index_clone(&self, key: u8) -> Option<KeyBucketIndex> {
+        self.bucket_indexes.get(key as usize)?.clone()
+    }
+
+    pub(crate) fn shadow_geometry(notes: &[NoteInstance]) -> Vec<NoteInstance> {
+        let mut out = notes.to_vec();
+        for inst in &mut out {
+            inst.set_hidden(false);
+        }
+        out
     }
 
     pub(crate) fn is_ready(&self) -> bool {
@@ -189,6 +245,11 @@ impl RawLayer {
             self.per_key_draw_args_cpu[key as usize].clear();
             self.frame_chunk_counts[key as usize] = 0;
             self.bucket_indexes[key as usize] = None;
+            if self.track_filter.is_some() {
+                self.partial_shadows[key as usize] = Some(Vec::new());
+            } else {
+                self.partial_shadows[key as usize] = None;
+            }
             return Ok(());
         }
         let has_dup_geometry = notes
@@ -222,6 +283,11 @@ impl RawLayer {
         }
         self.per_key_counts[key as usize] = notes.len() as u32;
         self.bucket_indexes[key as usize] = Some(KeyBucketIndex::build(notes));
+        if self.track_filter.is_some() {
+            self.partial_shadows[key as usize] = Some(Self::shadow_geometry(notes));
+        } else {
+            self.partial_shadows[key as usize] = None;
+        }
         Ok(())
     }
 

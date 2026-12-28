@@ -86,6 +86,10 @@ pub trait HiddenFilter: Send + Sync {
         let _ = out;
         false
     }
+    /// 直接借出完整条目切片（支持枚举的来源可零拷贝读取）。
+    fn hidden_entries_slice(&self) -> Option<&[HiddenNoteEntry]> {
+        None
+    }
 }
 
 /// 位置集合（仅供旧测试/基准对照）：按 `(track, start_tick, key)` 判定。
@@ -227,6 +231,10 @@ impl HiddenFilter for HiddenNotes {
     fn hidden_entries(&self, out: &mut Vec<HiddenNoteEntry>) -> bool {
         out.extend_from_slice(&self.entries);
         true
+    }
+
+    fn hidden_entries_slice(&self) -> Option<&[HiddenNoteEntry]> {
+        Some(&self.entries)
     }
 }
 
