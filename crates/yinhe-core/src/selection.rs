@@ -138,6 +138,10 @@ pub struct Selection {
     /// `Some` = 成员态：命中以位图为准，`rects` 退化为扫描范围/选框显示；
     /// `None` = 矩形态：全选 / AR 轨道选择 / 临时删除指令等按矩形判定。
     members: Option<NoteBitset>,
+    /// 显式成员的附加扫描范围：成员起点被翻转等操作移到选框外时，
+    /// 用这份紧致范围继续按矩形查找到成员。不参与选框显示、命中显示与
+    /// 翻转轴计算；每次操作整体替换（不累加），新选区路径清空。
+    member_scan_rect: Option<(u32, u32, u8, u8, u16, u16)>,
     /// PR 视图可编辑键集合与每矩形固化键集（装箱以保持 Selection 紧凑）。
     key_filter: Option<Box<KeyFilterState>>,
     /// `rects[..materialized_rects]` 已采样进成员位图。`add_rect*` 只追加
@@ -164,6 +168,7 @@ impl Selection {
         self.rects.clear();
         self.filter = SelectionFilter::default();
         self.members = None;
+        self.member_scan_rect = None;
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
@@ -179,6 +184,7 @@ impl Selection {
             st.rect_keys.clear();
         }
         self.members = None;
+        self.member_scan_rect = None;
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
@@ -393,6 +399,18 @@ impl Selection {
                 && note.start_tick >= ts
                 && note.start_tick < te
         });
+        // 成员被单音符编辑移动后，附加扫描范围跟随（包含新位置；为空时
+        // 由矩形覆盖，不在这里扩张）。
+        if let Some((ts, te, kl, kh, tl, th)) = self.member_scan_rect {
+            self.member_scan_rect = Some((
+                ts.min(note.start_tick),
+                te.max(note.start_tick.saturating_add(1)),
+                kl.min(key),
+                kh.max(key),
+                tl.min(note.track),
+                th.max(note.track),
+            ));
+        }
         if covered && self.explicit_member_count() != Some(1) {
             return false;
         }
@@ -424,10 +442,39 @@ impl Selection {
 
     /// 用批量构建的成员位图替换当前成员集（移动/复制/拉伸提交后让选区
     /// 精确跟随「实际被操作音符」，不吸收落点路人）。
+    ///
+    /// `member_scan_rect` 保留：调用方通常已把它随选区一起偏移，副本/移动
+    /// 后的新成员仍在同一相对扫描范围内。
     pub fn set_members_bitset(&mut self, bits: NoteBitset) {
         self.members = Some(bits);
         // 现有 rects 视作已物化（成员由调用方精确给出）。
         self.materialized_rects = self.rects.len();
+    }
+
+    /// 当前显式成员的附加扫描范围（仅成员态有效；不参与显示/镜像轴）。
+    pub fn member_scan_rect(&self) -> Option<(u32, u32, u8, u8, u16, u16)> {
+        if self.members.is_some() {
+            self.member_scan_rect
+        } else {
+            None
+        }
+    }
+
+    /// 替换显式成员附加扫描范围（不累加；传 None 清除）。
+    pub fn set_member_scan_rect(&mut self, rect: Option<(u32, u32, u8, u8, u16, u16)>) {
+        self.member_scan_rect = rect.filter(|_| self.members.is_some());
+    }
+
+    fn contains_member_scan(&self, track: u16, start_tick: u32, key: u8) -> bool {
+        self.member_scan_rect()
+            .is_some_and(|(ts, te, kl, kh, tl, th)| {
+                track >= tl
+                    && track <= th
+                    && key >= kl
+                    && key <= kh
+                    && start_tick >= ts
+                    && start_tick < te
+            })
     }
 
     /// 向当前显式成员集追加 id（对象转换/栅格化后保留原有成员并加入新成员）。
@@ -470,6 +517,7 @@ impl Selection {
             builder.insert(id);
         }
         self.members = Some(builder.build());
+        self.member_scan_rect = None;
         // 现有 rects 视作已物化（成员由调用方精确给出）。
         self.materialized_rects = self.rects.len();
     }
@@ -497,6 +545,7 @@ impl Selection {
     /// 检测等内部场景），不是用户可见的选择操作。
     pub fn drop_members(&mut self) {
         self.members = None;
+        self.member_scan_rect = None;
         self.materialized_rects = 0;
         self.automation_members = None;
         self.materialized_automation_rects = 0;
@@ -624,6 +673,7 @@ impl Selection {
             .as_ref()
             .map(NoteBitset::state_hash)
             .hash(&mut h);
+        self.member_scan_rect.hash(&mut h);
         self.region_members.hash(&mut h);
         h.finish()
     }
@@ -719,6 +769,12 @@ impl Selection {
                 }
             }
         }
+        // 显式成员的附加扫描范围（翻转后成员落到选框外）。
+        if let Some((ts, te, kl, kh, _, _)) = self.member_scan_rect() {
+            for key in kl..=kh {
+                by_key[key as usize].push((ts, te));
+            }
+        }
         for ranges in &mut by_key {
             if ranges.len() <= 1 {
                 continue;
@@ -758,7 +814,9 @@ impl Selection {
     /// 批量字段编辑）。批量操作按矩形扫描时统一用这个判定，替代各处手写
     /// 的 `rects.iter().any(...) && accepts_note(...)`。
     pub fn accepts_in_rects(&self, note: &Note, key: u8) -> bool {
-        self.contains(note.track, note.start_tick, key) && self.accepts_note(note, key)
+        (self.contains(note.track, note.start_tick, key)
+            || self.contains_member_scan(note.track, note.start_tick, key))
+            && self.accepts_note(note, key)
     }
     /// 是否设置了任何筛选边界。
     pub fn has_filter(&self) -> bool {
@@ -788,6 +846,16 @@ impl Selection {
                 *rect = (new_ts, new_te, new_kl, new_kh, tl, th);
             }
         }
+        if let Some((ts, te, kl, kh, tl, th)) = self.member_scan_rect {
+            let new_ts = (ts as i64 + delta_ticks).max(0) as u32;
+            let new_te = (te as i64 + delta_ticks).max(0) as u32;
+            let (new_kl, new_kh) = pitch.offset_key_range(kl, kh);
+            self.member_scan_rect = if new_te > new_ts {
+                Some((new_ts, new_te, new_kl, new_kh, tl, th))
+            } else {
+                None
+            };
+        }
     }
 
     /// Offset only the tick range of all rects (used by AR arrange drag).
@@ -800,6 +868,15 @@ impl Selection {
                 *rect = (new_ts, new_te, kl, kh, tl, th);
             }
         }
+        if let Some((ts, te, kl, kh, tl, th)) = self.member_scan_rect {
+            let new_ts = (ts as i64 + delta_ticks).max(0) as u32;
+            let new_te = (te as i64 + delta_ticks).max(0) as u32;
+            self.member_scan_rect = if new_te > new_ts {
+                Some((new_ts, new_te, kl, kh, tl, th))
+            } else {
+                None
+            };
+        }
     }
 
     /// Offset only the track range of all rects (used by AR arrange drag).
@@ -809,6 +886,11 @@ impl Selection {
             let new_tl = (tl as i32 + delta_tracks).max(0) as u16;
             let new_th = (th as i32 + delta_tracks).max(0) as u16;
             *rect = (ts, te, kl, kh, new_tl, new_th);
+        }
+        if let Some((ts, te, kl, kh, tl, th)) = self.member_scan_rect {
+            let new_tl = (tl as i32 + delta_tracks).max(0) as u16;
+            let new_th = (th as i32 + delta_tracks).max(0) as u16;
+            self.member_scan_rect = Some((ts, te, kl, kh, new_tl, new_th));
         }
     }
 
@@ -871,6 +953,7 @@ impl Selection {
         if self.rects.len() != before {
             self.key_filter = None;
             self.members = None;
+            self.member_scan_rect = None;
             self.materialized_rects = 0;
             self.automation_members = None;
             self.materialized_automation_rects = 0;
@@ -893,6 +976,7 @@ impl Selection {
         if self.rects.len() != before {
             self.key_filter = None;
             self.members = None;
+            self.member_scan_rect = None;
             self.materialized_rects = 0;
             self.automation_members = None;
             self.materialized_automation_rects = 0;

@@ -324,6 +324,14 @@ pub fn collect_selected_notes_in_rect_range(
                 intervals.push((ts.max(tick_lo), te.min(tick_hi)));
             }
         }
+        if let Some((ts, te, kl, kh, _, _)) = selected.member_scan_rect()
+            && key >= kl
+            && key <= kh
+            && ts < tick_hi
+            && te > tick_lo
+        {
+            intervals.push((ts.max(tick_lo), te.min(tick_hi)));
+        }
         if intervals.is_empty() {
             continue;
         }

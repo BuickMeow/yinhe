@@ -179,6 +179,220 @@ fn flip_horizontal_mirrors_ticks() {
     }
 }
 
+/// 回归 1：水平翻转后成员起点落到原可见选框外，第二次翻转仍必须命中并
+/// 原样翻回；ID/起止/gate/轨道/力度不变，可见选框不扩张。
+#[test]
+fn flip_horizontal_twice_finds_moved_member_outside_visible_rect() {
+    let mut doc = make_doc_with_note();
+    doc.edit.allow_overlapping_notes = true;
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        for bucket in &mut model.notes {
+            *bucket = Arc::new(yinhe_types::NoteBucket::default());
+        }
+        model.rebuild_dirty();
+    }
+    doc.add_note(
+        0,
+        NoteEvent {
+            id: 0,
+            start_tick: 400,
+            end_tick: 500,
+            key: 62,
+            velocity: 77,
+        },
+    );
+    let id = doc.data.model.notes[62][0].id;
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(100, 401, 60, 64, 0, 0);
+
+    let snap0 = doc.capture_snapshot();
+    let action1 = doc
+        .flip_selected_notes(FlipAxis::Horizontal)
+        .expect("首次翻转应命中选框内起点 400 的音符");
+    doc.push_undo(action1, "flip1", snap0);
+    let n = doc.data.model.notes[62][0];
+    assert_eq!(
+        (n.start_tick, n.end_tick, n.id, n.velocity, n.track),
+        (1, 101, id, 77, 0),
+        "首次翻转按原选框 [100,401) 镜像到 [1,101)"
+    );
+    assert_eq!(
+        doc.edit.selected.rects,
+        vec![(100, 401, 60, 64, 0, 0)],
+        "可见选框/镜像轴必须保持原值"
+    );
+
+    let snap1 = doc.capture_snapshot();
+    let action2 = doc
+        .flip_selected_notes(FlipAxis::Horizontal)
+        .expect("第二次翻转必须仍能找到已落在原选框外的成员");
+    doc.push_undo(action2, "flip2", snap1);
+    let n = doc.data.model.notes[62][0];
+    assert_eq!(
+        (n.start_tick, n.end_tick, n.id, n.velocity, n.track),
+        (400, 500, id, 77, 0),
+        "第二次翻转按同一原选框轴翻回"
+    );
+    assert_eq!(doc.edit.selected.rects, vec![(100, 401, 60, 64, 0, 0)]);
+
+    // 独立 Undo/Redo：翻回状态、翻出状态、初始状态都可逆。
+    assert!(doc.undo(), "撤销第二次翻转");
+    let n = doc.data.model.notes[62][0];
+    assert_eq!((n.start_tick, n.end_tick, n.id), (1, 101, id));
+    assert!(doc.undo(), "撤销第一次翻转");
+    let n = doc.data.model.notes[62][0];
+    assert_eq!((n.start_tick, n.end_tick, n.id), (400, 500, id));
+    assert!(doc.redo(), "重做第一次翻转");
+    let n = doc.data.model.notes[62][0];
+    assert_eq!((n.start_tick, n.end_tick, n.id), (1, 101, id));
+    assert!(doc.redo(), "重做第二次翻转");
+    let n = doc.data.model.notes[62][0];
+    assert_eq!((n.start_tick, n.end_tick, n.id), (400, 500, id));
+
+    // 撤销到“已翻出”状态后，选区快照仍带附加扫描范围，可直接再次翻转。
+    assert!(doc.undo());
+    assert!(doc.undo());
+    assert!(doc.redo());
+    let action3 = doc
+        .flip_selected_notes(FlipAxis::Horizontal)
+        .expect("撤销恢复的成员态选区仍应能找到翻出成员");
+    doc.push_undo(action3, "flip3", doc.capture_snapshot());
+    let n = doc.data.model.notes[62][0];
+    assert_eq!((n.start_tick, n.end_tick, n.id), (400, 500, id));
+}
+
+/// 回归 1b：真正越过 tick 0（无法无损镜像）时整次操作在修改前拒绝，
+/// 原音符、选区、历史与文档版本都不变。
+#[test]
+fn flip_horizontal_rejects_lossy_mirror_before_mutation() {
+    let mut doc = make_doc_with_note();
+    doc.edit.allow_overlapping_notes = true;
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        for bucket in &mut model.notes {
+            *bucket = Arc::new(yinhe_types::NoteBucket::default());
+        }
+        model.rebuild_dirty();
+    }
+    doc.add_note(
+        0,
+        NoteEvent {
+            id: 0,
+            start_tick: 400,
+            end_tick: 600,
+            key: 62,
+            velocity: 88,
+        },
+    );
+    let id = doc.data.model.notes[62][0].id;
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(100, 401, 60, 64, 0, 0);
+    let selection_before = doc.edit.selected.clone();
+    let revision_before = doc.data.revision;
+    let labels_before = doc.undo_labels().len();
+
+    let action = doc.flip_selected_notes(FlipAxis::Horizontal);
+    assert!(action.is_none(), "镜像到 tick 0 左侧必须拒绝");
+    let n = doc.data.model.notes[62][0];
+    assert_eq!(
+        (n.start_tick, n.end_tick, n.id, n.velocity, n.track),
+        (400, 600, id, 88, 0),
+        "拒绝时不得截断 gate 或移动音符"
+    );
+    assert_eq!(doc.edit.selected.rects, selection_before.rects);
+    assert_eq!(doc.edit.selected.member_scan_rect(), None);
+    assert_eq!(doc.data.revision, revision_before, "拒绝时不得置脏");
+    assert_eq!(doc.undo_labels().len(), labels_before, "拒绝时不得写历史");
+}
+
+/// 回归 1c：多选框间隙、属性筛选、旁观轨与重音/力度均按成员身份精确处理。
+#[test]
+fn flip_twice_handles_multi_rect_gaps_filter_and_bystanders() {
+    let mut doc = make_doc_with_note();
+    doc.edit.allow_overlapping_notes = true;
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        for bucket in &mut model.notes {
+            *bucket = Arc::new(yinhe_types::NoteBucket::default());
+        }
+        model.rebuild_dirty();
+        while model.tracks.len() < 2 {
+            let i = model.tracks.len();
+            model.tracks.push(Arc::new(TrackData::new(0, i as u8)));
+        }
+    }
+    doc.edit.track_visible = vec![true, true];
+    let add = |doc: &mut Document, track, start, end, key, velocity| -> u32 {
+        doc.add_note(
+            track,
+            NoteEvent {
+                id: 0,
+                start_tick: start,
+                end_tick: end,
+                key,
+                velocity,
+            },
+        );
+        doc.data.model.notes[key as usize]
+            .iter()
+            .find(|n| n.track == track && n.start_tick == start && n.end_tick == end)
+            .expect("新增音符")
+            .id
+    };
+    let a_id = add(&mut doc, 0, 400, 500, 60, 70);
+    let b_id = add(&mut doc, 0, 150, 200, 61, 90);
+    let c_id = add(&mut doc, 0, 750, 790, 62, 100);
+    let low_id = add(&mut doc, 0, 200, 300, 63, 30);
+    let bystander_track_id = add(&mut doc, 1, 150, 200, 60, 60);
+
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(100, 401, 60, 61, 0, 0);
+    doc.edit.selected.add_rect_track(700, 801, 62, 62, 0, 0);
+    // 动态筛选：力度 60..127，排除低力度音符 low 但保留 90 的 b。
+    doc.edit.selected.filter.velocity = Some((60, 127));
+
+    doc.flip_selected_notes(FlipAxis::Horizontal)
+        .expect("首次翻转应命中筛选后的成员");
+    let find = |doc: &Document, key: u8, id: u32| -> (u32, u32, u8, u16, u8) {
+        let n = doc.data.model.notes[key as usize]
+            .iter()
+            .find(|n| n.id == id)
+            .copied()
+            .expect("音符应存在");
+        (n.start_tick, n.end_tick, n.velocity, n.track, key)
+    };
+    // 选框整体轴 t0=100, t1=801，sum=901。
+    assert_eq!(find(&doc, 60, a_id), (401, 501, 70, 0, 60));
+    assert_eq!(find(&doc, 61, b_id), (701, 751, 90, 0, 61));
+    assert_eq!(find(&doc, 62, c_id), (111, 151, 100, 0, 62));
+    // 低力度（被筛掉）与旁观轨/旁观键不动。
+    assert_eq!(find(&doc, 63, low_id), (200, 300, 30, 0, 63));
+    assert_eq!(find(&doc, 60, bystander_track_id), (150, 200, 60, 1, 60));
+    assert_eq!(
+        doc.edit.selected.rects,
+        vec![(100, 401, 60, 61, 0, 0), (700, 801, 62, 62, 0, 0)],
+        "多选框可见范围不得被扩张/累加"
+    );
+
+    // 第二次翻转必须跨多选框间隙找回落点（A 在 401，B 在 701，C 在 111）。
+    doc.flip_selected_notes(FlipAxis::Horizontal)
+        .expect("第二次翻转应跨间隙找回全部命中成员");
+    assert_eq!(find(&doc, 60, a_id), (400, 500, 70, 0, 60));
+    assert_eq!(find(&doc, 61, b_id), (150, 200, 90, 0, 61));
+    assert_eq!(find(&doc, 62, c_id), (750, 790, 100, 0, 62));
+    assert_eq!(find(&doc, 63, low_id), (200, 300, 30, 0, 63));
+    assert_eq!(find(&doc, 60, bystander_track_id), (150, 200, 60, 1, 60));
+
+    // 清空动态筛选后，被筛掉的 low 不会被误吸收为成员。
+    doc.edit.selected.filter = Default::default();
+    let low_note = doc.data.model.notes[63][0];
+    assert!(
+        !doc.edit.selected.accepts_note(&low_note, 63),
+        "筛选排除的音符不得被锁定进成员集"
+    );
+}
+
 #[test]
 fn flip_vertical_mirrors_keys() {
     let mut doc = make_doc_with_note(); // key 60（alloc id 1）

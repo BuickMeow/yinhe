@@ -129,6 +129,16 @@ impl Document {
             r.0 = tick_u32(r.0);
             r.1 = tick_u32(r.1);
         }
+        if let Some((ts, te, kl, kh, tl, th)) = self.edit.selected.member_scan_rect() {
+            self.edit.selected.set_member_scan_rect(Some((
+                tick_u32(ts),
+                tick_u32(te),
+                kl,
+                kh,
+                tl,
+                th,
+            )));
+        }
         if let Some((g0, g1)) = self.edit.selected.filter.gate {
             self.edit.selected.filter.gate = Some((tick_u32(g0), tick_u32(g1)));
         }

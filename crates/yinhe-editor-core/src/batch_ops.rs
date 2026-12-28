@@ -63,6 +63,22 @@ pub fn remove_selected(model: &mut YinModel, selection: &Selection) -> Vec<(Note
             }
         }
     }
+    // 显式成员被翻转到选框外时，附加扫描范围继续按块定位成员。
+    if let Some((tick_start, tick_end, key_lo, key_hi, _, _)) = selection.member_scan_rect() {
+        for key in key_lo..=key_hi {
+            let k = key as usize;
+            let out = {
+                let bucket = Arc::make_mut(&mut model.notes[k]);
+                bucket
+                    .drain_range_filtered(tick_start, tick_end, |n| selection.accepts_note(n, key))
+            };
+            if !out.is_empty() {
+                model.apply_removed_notes_stats(key, &out);
+                removed.extend(out.into_iter().map(|n| (n, key)));
+                model.mark_dirty_track_stats_current(key);
+            }
+        }
+    }
 
     removed
 }
@@ -212,6 +228,16 @@ pub fn any_selected(model: &YinModel, selection: &Selection) -> bool {
                 if selection.accepts_note(n, key) {
                     return true;
                 }
+            }
+        }
+    }
+    if let Some((tick_start, tick_end, key_lo, key_hi, _, _)) = selection.member_scan_rect() {
+        for key in key_lo..=key_hi {
+            if model.notes[key as usize]
+                .range(tick_start, tick_end)
+                .any(|n| selection.accepts_note(n, key))
+            {
+                return true;
             }
         }
     }
@@ -461,6 +487,46 @@ pub fn summarize_selected(model: &YinModel, selection: &Selection) -> SelectedNo
         ..Default::default()
     };
     let mut first = true;
+    if explicit {
+        // 显式成员按合并后的扫描区间（可见矩形 + 附加扫描范围）去重遍历，
+        // 避免重叠范围重复计数。
+        for (key, ranges) in selection.merged_tick_ranges_by_key().iter().enumerate() {
+            if ranges.is_empty() {
+                continue;
+            }
+            let key = key as u8;
+            for &(ts, te) in ranges {
+                for n in model.notes[key as usize].range(ts, te) {
+                    if !selection.accepts_note(n, key) {
+                        continue;
+                    }
+                    summary.count += 1;
+                    if first {
+                        summary.velocity = Some(n.velocity);
+                        summary.gate = Some(n.end_tick - n.start_tick);
+                        summary.key = Some(key);
+                        summary.tick = Some(n.start_tick);
+                        first = false;
+                    } else {
+                        if summary.velocity.is_some() && summary.velocity != Some(n.velocity) {
+                            summary.velocity = None;
+                        }
+                        if summary.gate.is_some() && summary.gate != Some(n.end_tick - n.start_tick)
+                        {
+                            summary.gate = None;
+                        }
+                        if summary.key.is_some() && summary.key != Some(key) {
+                            summary.key = None;
+                        }
+                        if summary.tick.is_some() && summary.tick != Some(n.start_tick) {
+                            summary.tick = None;
+                        }
+                    }
+                }
+            }
+        }
+        return summary;
+    }
     'outer: for (rect_idx, &(ts, te, kl, kh, _tl, _th)) in selection.rects.iter().enumerate() {
         for key in kl..=kh {
             if !selection.key_allowed(rect_idx, key) {

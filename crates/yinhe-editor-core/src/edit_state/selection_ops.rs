@@ -93,6 +93,11 @@ impl EditState {
             r.0 = nts as u32;
             r.1 = nte as u32;
         }
+        if let Some((ts, te, kl, kh, tl, th)) = self.selected.member_scan_rect() {
+            let (nts, nte) = scale_f(f64::from(ts), f64::from(te));
+            self.selected
+                .set_member_scan_rect(Some((nts as u32, nte as u32, kl, kh, tl, th)));
+        }
         for r in &mut self.sel_rect.rects {
             let (nts, nte) = scale_f(r.0, r.1);
             r.0 = nts;
@@ -157,6 +162,17 @@ impl EditState {
             r.1 = mapped.1 as u32;
             r.2 = mapped.2;
             r.3 = mapped.3;
+        }
+        if let Some((ts, te, kl, kh, tl, th)) = self.selected.member_scan_rect() {
+            let mapped = map_transform_rect((f64::from(ts), f64::from(te), kl, kh), time, pitch);
+            self.selected.set_member_scan_rect(Some((
+                mapped.0 as u32,
+                mapped.1 as u32,
+                mapped.2,
+                mapped.3,
+                tl,
+                th,
+            )));
         }
         for r in &mut self.sel_rect.rects {
             *r = map_transform_rect(*r, time, pitch);

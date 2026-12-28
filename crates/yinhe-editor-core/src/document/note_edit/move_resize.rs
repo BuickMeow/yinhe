@@ -363,6 +363,14 @@ impl Document {
                             r.0 = new_ts;
                         }
                     }
+                    if let Some((ts, te, kl, kh, tl, th)) = self.edit.selected.member_scan_rect() {
+                        let new_ts = (ts as i64 + dt).max(0) as u32;
+                        if new_ts < te {
+                            self.edit
+                                .selected
+                                .set_member_scan_rect(Some((new_ts, te, kl, kh, tl, th)));
+                        }
+                    }
                 }
                 ResizeSide::Right => {
                     let min_right = max_start.saturating_add(1);
@@ -460,6 +468,14 @@ impl Document {
                     let new_ts = (r.0 as i64 + dt).max(0) as u32;
                     if new_ts < r.1 {
                         r.0 = new_ts;
+                    }
+                }
+                if let Some((ts, te, kl, kh, tl, th)) = self.edit.selected.member_scan_rect() {
+                    let new_ts = (ts as i64 + dt).max(0) as u32;
+                    if new_ts < te {
+                        self.edit
+                            .selected
+                            .set_member_scan_rect(Some((new_ts, te, kl, kh, tl, th)));
                     }
                 }
             }

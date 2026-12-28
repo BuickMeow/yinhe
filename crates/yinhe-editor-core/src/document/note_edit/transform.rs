@@ -260,13 +260,16 @@ impl Document {
 
     /// 翻转选中音符：水平（按 tick 镜像）或垂直（按 key 镜像）。
     ///
-    /// 镜像范围 = 选框整体范围（min..max）；翻转后选框范围不变。
-    /// 返回 `None` 表示没有选中音符。
+    /// 镜像范围 = 选框整体范围（min..max）；翻转后可见选框范围不变。
+    /// 实际命中的音符 ID 锁定在显式成员位图中，附加扫描范围跟随翻后起点，
+    /// 这样音符落到原选框外后仍可再次翻转；越界导致镜像无法无损还原时
+    /// 整次操作在修改前拒绝。
+    /// 返回 `None` 表示没有选中音符或越界被拒绝。
     pub fn flip_selected_notes(&mut self, axis: FlipAxis) -> Option<UndoAction> {
         if self.edit.selected.is_empty() {
             return None;
         }
-        // 镜像范围 = 选框整体范围
+        // 镜像范围只取可见选框（rects），不取成员附加扫描范围。
         let mut t0 = u64::MAX;
         let mut t1 = 0u64;
         let mut kl = u8::MAX;
@@ -277,65 +280,106 @@ impl Document {
             kl = kl.min(kl_);
             kh = kh.max(kh_);
         }
-
-        let model = Arc::make_mut(&mut self.data.model);
-        let originals = batch_ops::remove_selected(model, &self.edit.selected);
+        if t0 == u64::MAX {
+            return None;
+        }
+        let selection_before = self.edit.selected.clone();
+        let originals = batch_ops::collect_selected(self.data.model.as_ref(), &self.edit.selected);
         if originals.is_empty() {
             return None;
         }
 
-        let mirror_tick = |v: u32| -> u32 { (t0 as i64 + (t1 as i64 - v as i64)).max(0) as u32 };
-        let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
-            std::collections::HashMap::new();
+        // 先校验并按目标位置生成副本；任何音符越界（水平镜像越过 tick 0
+        // 或超出 u32，或垂直镜像超出 key 范围）都拒绝整次操作，模型、选区、
+        // 历史保持原样，避免截断改变 gate 导致不可逆。
+        let sum = t0 + t1;
+        let mut transformed: Vec<(yinhe_types::Note, u8)> = Vec::with_capacity(originals.len());
         for (note, old_key) in &originals {
             match axis {
                 FlipAxis::Horizontal => {
-                    let new_start = mirror_tick(note.end_tick);
-                    let new_end = mirror_tick(note.start_tick).max(new_start + 1);
-                    new_by_key
-                        .entry(*old_key)
-                        .or_default()
-                        .push(yinhe_types::Note {
-                            start_tick: new_start,
-                            end_tick: new_end,
+                    let start_exact = sum as i128 - i128::from(note.end_tick);
+                    let end_exact = sum as i128 - i128::from(note.start_tick);
+                    if start_exact < 0
+                        || end_exact > i128::from(u32::MAX)
+                        || end_exact <= start_exact
+                    {
+                        return None;
+                    }
+                    transformed.push((
+                        yinhe_types::Note {
+                            start_tick: start_exact as u32,
+                            end_tick: end_exact as u32,
                             ..*note
-                        });
+                        },
+                        *old_key,
+                    ));
                 }
                 FlipAxis::Vertical => {
-                    let new_key = (kl as i32 + kh as i32 - *old_key as i32)
-                        .clamp(0, yinhe_types::MAX_KEY as i32)
-                        as u8;
-                    new_by_key.entry(new_key).or_default().push(*note);
+                    let key_exact = i32::from(kl) + i32::from(kh) - i32::from(*old_key);
+                    if !(0..=i32::from(yinhe_types::MAX_KEY)).contains(&key_exact) {
+                        return None;
+                    }
+                    transformed.push((*note, key_exact as u8));
                 }
             }
         }
 
+        let model = Arc::make_mut(&mut self.data.model);
+        let removed = batch_ops::remove_selected(model, &self.edit.selected);
+        if removed.is_empty() {
+            return None;
+        }
+        let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
+            std::collections::HashMap::new();
+        for (note, new_key) in &transformed {
+            new_by_key.entry(*new_key).or_default().push(*note);
+        }
         let after = batch_ops::flatten_by_key(&new_by_key);
         // 检测选区内是否还有非选中音符（操作集合已移除）：若目标选框内已有
         // 音符，操作式 Flip 在撤销时会把这些 B 音符也一起翻转，造成误搬。
-        let dest_sel = self.edit.selected.dest_overlap_selection(0, 0, 0, i32::MAX);
+        let dest_sel = selection_before.dest_overlap_selection(0, 0, 0, i32::MAX);
         let has_dest_overlap = batch_ops::compute_dest_overlap(model, &dest_sel, None);
         batch_ops::insert_batch(model, new_by_key);
         model.rebuild_dirty();
         self.data.bump_revision();
 
-        // 操作式 undo 前提：水平镜像时所有音符的 end_tick 都 <= t1
-        // （跨出选框的 end 镜像后触发 clamp 0，两次镜像不再恒等），
+        // 锁定本次实际命中的 ID；附加扫描范围整体替换为翻后成员位置
+        // （仅成员态生效，不参与可见选框绘制/镜像轴计算）。
+        let mut members = yinhe_types::NoteBitsetBuilder::new();
+        let mut bbox: Option<(u32, u32, u8, u8, u16, u16)> = None;
+        for (n, k) in &transformed {
+            members.insert(n.id);
+            let end_excl = n.start_tick.saturating_add(1);
+            bbox = Some(match bbox {
+                None => (n.start_tick, end_excl, *k, *k, n.track, n.track),
+                Some((ts, te, kl_, kh_, tl_, th_)) => (
+                    ts.min(n.start_tick),
+                    te.max(end_excl),
+                    kl_.min(*k),
+                    kh_.max(*k),
+                    tl_.min(n.track),
+                    th_.max(n.track),
+                ),
+            });
+        }
+        self.edit.selected.set_members_bitset(members.build());
+        self.edit.selected.set_member_scan_rect(bbox);
+
+        // 操作式 undo 前提：水平镜像时所有音符都完整落在选框 [t0, t1] 内
+        // （否则镜像仍可逆但触碰旧操作式边界，保守回退副本制），
         // 且目标选框内无重叠非选中音符（否则撤销会误搬 B）。
-        // 垂直镜像 key ∈ [kl, kh] 恒对称，无此问题。
         let flip_safe = axis == FlipAxis::Vertical
             || originals
                 .iter()
                 .all(|(n, _)| (n.end_tick as u64) <= t1 && (n.start_tick as u64) >= t0);
         if flip_safe && !has_dest_overlap {
-            let mut undo_selection =
-                batch_ops::make_undo_selection(&self.edit.selected, &originals);
+            let mut undo_selection = batch_ops::make_undo_selection(&selection_before, &originals);
             // 翻转后的起点/键可能落到原多选框之间的空隙或其它键：补充一个
             // 覆盖翻转前后全部成员实际位置的包围矩形，历史回放不依赖原拓扑。
-            let mut bbox: Option<(u32, u32, u8, u8, u16, u16)> = None;
+            let mut undo_bbox: Option<(u32, u32, u8, u8, u16, u16)> = None;
             for (n, k) in originals.iter().chain(after.iter()) {
                 let end_excl = n.start_tick.saturating_add(1);
-                bbox = Some(match bbox {
+                undo_bbox = Some(match undo_bbox {
                     None => (n.start_tick, end_excl, *k, *k, n.track, n.track),
                     Some((ts, te, kl_, kh_, tl_, th_)) => (
                         ts.min(n.start_tick),
@@ -347,7 +391,7 @@ impl Document {
                     ),
                 });
             }
-            if let Some(rect) = bbox {
+            if let Some(rect) = undo_bbox {
                 undo_selection.rects.push(rect);
             }
             Some(UndoAction::FlipNotes {
