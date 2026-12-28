@@ -217,7 +217,8 @@ impl Document {
         // 反转 action（消耗 entry.action，零克隆），apply 一次后再 move 进 redo 栈。
         let reversed = entry.action.reversed();
         let notes_only = action_is_notes_only(&reversed);
-        Self::collect_gpu_note_deltas(&reversed, &mut self.data.pending_gpu_note_deltas);
+        // 音符增量由 redo/apply 针对实际应用的 action 收集（含操作式 undo），
+        // 不再仅依赖可序列化 delta 的 action 类型。
         reversed.redo(self);
 
         // Restore selection from the undo entry.
@@ -268,7 +269,6 @@ impl Document {
         // future 栈里存的是 reversed action，再反转一次回到原始方向并 apply。
         let reversed = entry.action.reversed();
         let notes_only = action_is_notes_only(&reversed);
-        Self::collect_gpu_note_deltas(&reversed, &mut self.data.pending_gpu_note_deltas);
         reversed.redo(self);
 
         // Restore selection from the redo entry.

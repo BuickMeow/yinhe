@@ -1234,6 +1234,88 @@ fn document_edit_and_undo_redo_flow_matches_full_upload() {
     assert_eq!(after.note_bytes, before.note_bytes);
     assert_eq!(after.summary_bytes, before.summary_bytes);
     assert_eq!(after.copy_calls, before.copy_calls);
+
+    // 6) 操作式 MoveNotes（无 clamp/重叠）：移动、Undo、Redo 都必须走增量，
+    // 而不是因为 UndoAction 不含 NoteDelta 就退回整键重建。
+    let moved_notes: Vec<yinhe_types::Note> = doc.data.model.notes[60]
+        .iter()
+        .filter(|n| n.start_tick >= 50)
+        .copied()
+        .collect();
+    assert_eq!(moved_notes.len(), 2);
+    let mut move_sel = yinhe_core::Selection::default();
+    move_sel.add_scan_rect((50, 1000, 60, 60, 0, u16::MAX));
+    move_sel.set_members(moved_notes.iter().map(|n| n.id));
+    doc.edit.selected = move_sel.clone();
+    doc.edit.allow_overlapping_notes = true;
+    let before = doc.capture_snapshot();
+    let action = doc.move_selected_notes(17, 0).expect("operational move");
+    assert!(
+        matches!(
+            action,
+            yinhe_editor_core::history::UndoAction::MoveNotes { .. }
+        ),
+        "无 clamp 移动应采用操作式 MoveNotes"
+    );
+    doc.push_undo(action, "move-operational", before);
+    let diff = compare(
+        &mut inc,
+        &mut reference,
+        &mut inc_cache,
+        &mut ref_cache,
+        &mut doc,
+        "move-operational",
+    );
+    assert_eq!(diff.note_bytes, 2 * 12, "只应写入两个变化音符");
+    assert_eq!(diff.note_calls, 1);
+    assert_eq!(diff.copy_calls, 0);
+    assert!(doc.undo());
+    let diff = compare(
+        &mut inc,
+        &mut reference,
+        &mut inc_cache,
+        &mut ref_cache,
+        &mut doc,
+        "undo-move-operational",
+    );
+    assert_eq!(diff.note_bytes, 2 * 12);
+    assert_eq!(diff.copy_calls, 0);
+    assert!(doc.redo());
+    let diff = compare(
+        &mut inc,
+        &mut reference,
+        &mut inc_cache,
+        &mut ref_cache,
+        &mut doc,
+        "redo-move-operational",
+    );
+    assert_eq!(diff.note_bytes, 2 * 12);
+    assert_eq!(diff.copy_calls, 0);
+
+    // 7) 操作式移动后立即 Undo（GPU 尚未同步中间状态）：日志完整且净变化为空，
+    // Incremental 只更新版本，不写原始层/摘要、不拷贝。
+    let before = doc.capture_snapshot();
+    let action = doc
+        .move_selected_notes(-17, 0)
+        .expect("immediate undo move");
+    assert!(matches!(
+        action,
+        yinhe_editor_core::history::UndoAction::MoveNotes { .. }
+    ));
+    doc.push_undo(action, "move-before-undo", before);
+    assert!(doc.undo());
+    let diff = compare(
+        &mut inc,
+        &mut reference,
+        &mut inc_cache,
+        &mut ref_cache,
+        &mut doc,
+        "operational-net-zero-undo",
+    );
+    assert_eq!(diff.note_bytes, 0);
+    assert_eq!(diff.summary_bytes, 0);
+    assert_eq!(diff.copy_calls, 0);
+    assert_eq!(diff.note_calls, 0);
 }
 
 /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧    /// 流式上传取消与半成品清理：取消后不留下部分 key/摘要；切换文档清空旧

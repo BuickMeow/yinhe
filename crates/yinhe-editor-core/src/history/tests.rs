@@ -758,6 +758,95 @@ fn move_notes_uses_operational_undo_and_roundtrips() {
 /// 回归：同 key 原地移动路径必须与 for_each_selected 的命中判定一致
 ///（rects 的 tick/key/track 范围 + 属性筛选），且移动后桶内保持有序。
 #[test]
+fn operational_undo_actions_emit_gpu_note_deltas() {
+    // MoveNotes：前进/撤销/重做都要产出 GPU 可消费的旧→新音符增量。
+    let mut doc = make_doc_with_notes();
+    doc.edit
+        .selected
+        .add_rect_track(100, 501, 60, 64, 0, u16::MAX);
+    let action = doc.move_selected_notes(300, 2).expect("move 应成功");
+    assert!(matches!(action, UndoAction::MoveNotes { .. }));
+    assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
+    let forward = &doc.data.pending_gpu_note_deltas[0];
+    assert_eq!(forward.before.len(), 2);
+    assert_eq!(forward.after.len(), 2);
+    assert_eq!(forward.before[0].0.start_tick, 100);
+    assert_eq!(forward.after[0].0.start_tick, 400);
+    doc.push_undo(action, "move", doc.capture_snapshot());
+    assert_eq!(
+        doc.data.pending_gpu_note_deltas.len(),
+        1,
+        "push_undo 不应重复收集操作式 delta"
+    );
+    doc.data.pending_gpu_note_deltas.clear();
+    assert!(doc.undo());
+    assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
+    let backward = &doc.data.pending_gpu_note_deltas[0];
+    assert_eq!(backward.before[0].0.start_tick, 400);
+    assert_eq!(backward.after[0].0.start_tick, 100);
+    doc.data.pending_gpu_note_deltas.clear();
+    assert!(doc.redo());
+    assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
+    let again = &doc.data.pending_gpu_note_deltas[0];
+    assert_eq!(again.before[0].0.start_tick, 100);
+    assert_eq!(again.after[0].0.start_tick, 400);
+
+    // ResizeNotes：快速路径同样记录单边拉伸增量。
+    let mut doc = make_doc_with_notes();
+    doc.edit
+        .selected
+        .add_rect_track(100, 501, 60, 64, 0, u16::MAX);
+    let action = doc
+        .resize_selected_notes(crate::edit_state::ResizeSide::Right, 50)
+        .expect("resize 应成功");
+    assert!(matches!(action, UndoAction::ResizeNotes { .. }));
+    assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
+    assert_eq!(
+        doc.data.pending_gpu_note_deltas[0].before[0].0.end_tick,
+        200
+    );
+    assert_eq!(doc.data.pending_gpu_note_deltas[0].after[0].0.end_tick, 250);
+    doc.push_undo(action, "resize", doc.capture_snapshot());
+    doc.data.pending_gpu_note_deltas.clear();
+    assert!(doc.undo());
+    assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
+    assert_eq!(
+        doc.data.pending_gpu_note_deltas[0].before[0].0.end_tick,
+        250
+    );
+    assert_eq!(doc.data.pending_gpu_note_deltas[0].after[0].0.end_tick, 200);
+
+    // FlipNotes：自逆翻转也要记录增量。
+    let mut doc = make_doc_with_notes();
+    doc.edit
+        .selected
+        .add_rect_track(100, 501, 60, 64, 0, u16::MAX);
+    let action = doc
+        .flip_selected_notes(FlipAxis::Horizontal)
+        .expect("flip 应成功");
+    assert!(matches!(action, UndoAction::FlipNotes { .. }));
+    assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
+    let mut flipped_starts: Vec<u32> = doc.data.pending_gpu_note_deltas[0]
+        .after
+        .iter()
+        .map(|(n, _)| n.start_tick)
+        .collect();
+    flipped_starts.sort_unstable();
+    assert_eq!(flipped_starts, vec![101, 401]);
+    doc.push_undo(action, "flip", doc.capture_snapshot());
+    doc.data.pending_gpu_note_deltas.clear();
+    assert!(doc.undo());
+    assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
+    let mut restored_starts: Vec<u32> = doc.data.pending_gpu_note_deltas[0]
+        .after
+        .iter()
+        .map(|(n, _)| n.start_tick)
+        .collect();
+    restored_starts.sort_unstable();
+    assert_eq!(restored_starts, vec![100, 400]);
+}
+
+#[test]
 fn move_notes_in_place_respects_rects_and_filter() {
     let mut doc = make_doc_with_notes();
     // 只覆盖 key 60 音符（tick 100-200），key 64（tick 400-500）在范围外。

@@ -353,6 +353,51 @@ mod tests {
     }
 
     #[test]
+    fn coalesced_net_zero_move_and_undo_stays_incremental_without_writes() {
+        let mut uploaded = [0u64; KEY_COUNT];
+        uploaded[5] = 1;
+        let mut revisions = uploaded;
+        revisions[5] = 3;
+        let mut sync = done_state(&uploaded);
+        sync.done_revision = 4;
+        sync.done_key = 0xCAFE;
+        let a = note(1, 10);
+        let b = note(1, 30);
+        // 移动后又撤销：同一音符 before/after 链闭合，合并净变化为空。
+        let pending = vec![
+            NoteDelta {
+                before: vec![(a, 5)],
+                after: vec![(b, 5)],
+            },
+            NoteDelta {
+                before: vec![(b, 5)],
+                after: vec![(a, 5)],
+            },
+        ];
+        let input = PlanInput {
+            revision: 5,
+            note_key_value: 0xBEEF,
+            ..base_input(&sync, &revisions, &uploaded, &pending)
+        };
+        let plan = plan_upload(&input);
+        assert_eq!(plan.action, UploadAction::Incremental);
+        assert_eq!(plan.edits.len(), 1, "日志覆盖的 key 仍需更新已上传修订");
+        assert!(plan.edits[0].old_notes.is_empty());
+        assert!(plan.edits[0].new_notes.is_empty());
+
+        // 同样的修订差异但没有日志：不能按空净变化跳过，必须重建脏 key。
+        let missing_log = PlanInput {
+            revision: 5,
+            note_key_value: 0xBEEF,
+            ..base_input(&sync, &revisions, &uploaded, &[])
+        };
+        assert!(matches!(
+            plan_upload(&missing_log).action,
+            UploadAction::DirtyKeys(_)
+        ));
+    }
+
+    #[test]
     fn complete_log_runs_incremental_and_missing_log_falls_back_by_key() {
         let mut uploaded = [0u64; KEY_COUNT];
         uploaded[5] = 1;

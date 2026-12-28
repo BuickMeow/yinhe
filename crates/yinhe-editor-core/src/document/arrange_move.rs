@@ -117,10 +117,13 @@ impl Document {
             let collect_actual =
                 needs_materialize || selection.has_filter() || selection.has_key_restriction();
             let mut moved_ids = yinhe_types::NoteBitsetBuilder::new();
-            batch_ops::update_selected_in_place(model, &selection, |n, _k| {
+            let mut gpu_before: Vec<(yinhe_types::Note, u8)> = Vec::new();
+            let mut gpu_after: Vec<(yinhe_types::Note, u8)> = Vec::new();
+            batch_ops::update_selected_in_place(model, &selection, |n, key| {
                 if collect_actual {
                     moved_ids.insert(n.id);
                 }
+                let before = *n;
                 let length = n.end_tick - n.start_tick;
                 n.start_tick = (n.start_tick as i64 + delta_ticks) as u32;
                 n.end_tick = n.start_tick + length;
@@ -131,6 +134,10 @@ impl Document {
                 )
                 .map(|t| t as u16)
                 .unwrap_or(n.track);
+                if *n != before {
+                    gpu_before.push((before, key));
+                    gpu_after.push((*n, key));
+                }
             });
             if hit_any {
                 let mut undo_selection = selection.clone();
@@ -138,6 +145,12 @@ impl Document {
                     undo_selection.set_history_members(moved_ids.build());
                 } else {
                     undo_selection.clear_dynamic_filters();
+                }
+                if !gpu_before.is_empty() {
+                    self.data.pending_gpu_note_deltas.push(NoteDelta {
+                        before: gpu_before,
+                        after: gpu_after,
+                    });
                 }
                 sub_actions.push(UndoAction::ArrangeMoveNotes {
                     selection: undo_selection,

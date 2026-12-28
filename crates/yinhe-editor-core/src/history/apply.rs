@@ -334,6 +334,15 @@ fn apply_region_delta(doc: &mut Document, before: &[MirinaeRegion], after: &[Mir
 /// Remove `remove` notes and insert `insert` notes into the model.
 ///
 /// Notes in `remove` are matched by their全局唯一 `id`。
+fn push_gpu_note_delta(doc: &mut Document, before: Vec<(Note, u8)>, after: Vec<(Note, u8)>) {
+    if before.is_empty() && after.is_empty() {
+        return;
+    }
+    doc.data
+        .pending_gpu_note_deltas
+        .push(crate::history::NoteDelta { before, after });
+}
+
 pub(crate) fn apply_note_delta(doc: &mut Document, remove: &[(Note, u8)], insert: &[(Note, u8)]) {
     if remove.is_empty() && insert.is_empty() {
         return;
@@ -368,6 +377,7 @@ pub(crate) fn apply_note_delta(doc: &mut Document, remove: &[(Note, u8)], insert
 
     model.rebuild_dirty();
     doc.data.bump_revision();
+    push_gpu_note_delta(doc, remove.to_vec(), insert.to_vec());
 }
 
 /// 操作式 undo：按 selection 收集音符，统一平移 (delta_ticks, delta_keys)。
@@ -414,14 +424,20 @@ pub(crate) fn apply_note_shift_pitch(
     // 命中判定必须与 `for_each_selected` 等价：rects 提供 tick/key/track
     // 扫描范围（`accepts_note` 只判属性边界，不含 tick 范围）。
     if zero_pitch {
-        let any = crate::batch_ops::update_selected_in_place(model, selection, |n, _k| {
+        let mut gpu_before: Vec<(Note, u8)> = Vec::new();
+        let mut gpu_after: Vec<(Note, u8)> = Vec::new();
+        let any = crate::batch_ops::update_selected_in_place(model, selection, |n, key| {
+            let before = *n;
             let length = n.end_tick - n.start_tick;
             n.start_tick = (n.start_tick as i64 + delta_ticks).max(0) as u32;
             n.end_tick = n.start_tick + length;
+            gpu_before.push((before, key));
+            gpu_after.push((*n, key));
         });
         if any {
             model.rebuild_dirty();
             doc.data.bump_revision();
+            push_gpu_note_delta(doc, gpu_before, gpu_after);
         }
         return;
     }
@@ -431,6 +447,7 @@ pub(crate) fn apply_note_shift_pitch(
         return;
     }
     let mut new_by_key: HashMap<u8, Vec<Note>> = HashMap::new();
+    let mut after: Vec<(Note, u8)> = Vec::with_capacity(originals.len());
     for (note, old_key) in &originals {
         let new_key = match pitch {
             PitchShift::Semitones(d) => ((*old_key as i32) + d).clamp(0, MAX_KEY as i32) as u8,
@@ -443,12 +460,14 @@ pub(crate) fn apply_note_shift_pitch(
             end_tick: new_start + length,
             ..*note
         };
+        after.push((moved, new_key));
         new_by_key.entry(new_key).or_default().push(moved);
     }
     crate::batch_ops::remove_selected(model, selection);
     crate::batch_ops::insert_batch(model, new_by_key);
     model.rebuild_dirty();
     doc.data.bump_revision();
+    push_gpu_note_delta(doc, originals, after);
 }
 
 /// 操作式 undo：按 selection 重放单边拉伸（左改 start、右改 end，统一偏移）。
@@ -465,17 +484,25 @@ pub(crate) fn apply_note_resize(
         return;
     }
     let model = Arc::make_mut(&mut doc.data.model);
-    let any = crate::batch_ops::update_selected_in_place(model, selection, |n, _k| match side {
-        crate::edit_state::ResizeSide::Left => {
-            n.start_tick = (n.start_tick as i64 + delta_ticks).max(0) as u32;
+    let mut gpu_before: Vec<(Note, u8)> = Vec::new();
+    let mut gpu_after: Vec<(Note, u8)> = Vec::new();
+    let any = crate::batch_ops::update_selected_in_place(model, selection, |n, key| {
+        let before = *n;
+        match side {
+            crate::edit_state::ResizeSide::Left => {
+                n.start_tick = (n.start_tick as i64 + delta_ticks).max(0) as u32;
+            }
+            crate::edit_state::ResizeSide::Right => {
+                n.end_tick = (n.end_tick as i64 + delta_ticks).max(0) as u32;
+            }
         }
-        crate::edit_state::ResizeSide::Right => {
-            n.end_tick = (n.end_tick as i64 + delta_ticks).max(0) as u32;
-        }
+        gpu_before.push((before, key));
+        gpu_after.push((*n, key));
     });
     if any {
         model.rebuild_dirty();
         doc.data.bump_revision();
+        push_gpu_note_delta(doc, gpu_before, gpu_after);
     }
 }
 
@@ -500,17 +527,25 @@ pub(crate) fn apply_arrange_note_shift(
         .map(|t| t.can_hold(yinhe_core::TrackContent::Notes))
         .collect();
     let model = Arc::make_mut(&mut doc.data.model);
-    let any = crate::batch_ops::update_selected_in_place(model, selection, |n, _k| {
+    let mut gpu_before: Vec<(Note, u8)> = Vec::new();
+    let mut gpu_after: Vec<(Note, u8)> = Vec::new();
+    let any = crate::batch_ops::update_selected_in_place(model, selection, |n, key| {
+        let before = *n;
         let length = n.end_tick - n.start_tick;
         n.start_tick = (n.start_tick as i64 + delta_ticks).max(0) as u32;
         n.end_tick = n.start_tick + length;
         n.track = yinhe_core::resolve_capable_track(&note_capable, n.track as usize, delta_tracks)
             .map(|t| t as u16)
             .unwrap_or(n.track);
+        if *n != before {
+            gpu_before.push((before, key));
+            gpu_after.push((*n, key));
+        }
     });
     if any {
         model.rebuild_dirty();
         doc.data.bump_revision();
+        push_gpu_note_delta(doc, gpu_before, gpu_after);
     }
 }
 
@@ -532,28 +567,35 @@ pub(crate) fn apply_note_flip(
     }
     let mirror_tick = |v: u32| -> u32 { (t0 as i64 + (t1 as i64 - v as i64)).max(0) as u32 };
     let mut new_by_key: HashMap<u8, Vec<Note>> = HashMap::new();
+    let mut after: Vec<(Note, u8)> = Vec::with_capacity(originals.len());
     for (note, old_key) in &originals {
-        match axis {
+        let (moved, new_key) = match axis {
             crate::document::note_edit::FlipAxis::Horizontal => {
                 let new_start = mirror_tick(note.end_tick);
                 let new_end = mirror_tick(note.start_tick).max(new_start + 1);
-                new_by_key.entry(*old_key).or_default().push(Note {
-                    start_tick: new_start,
-                    end_tick: new_end,
-                    ..*note
-                });
+                (
+                    Note {
+                        start_tick: new_start,
+                        end_tick: new_end,
+                        ..*note
+                    },
+                    *old_key,
+                )
             }
             crate::document::note_edit::FlipAxis::Vertical => {
                 let new_key =
                     (kl as i32 + kh as i32 - *old_key as i32).clamp(0, MAX_KEY as i32) as u8;
-                new_by_key.entry(new_key).or_default().push(*note);
+                (*note, new_key)
             }
-        }
+        };
+        after.push((moved, new_key));
+        new_by_key.entry(new_key).or_default().push(moved);
     }
     crate::batch_ops::remove_selected(model, selection);
     crate::batch_ops::insert_batch(model, new_by_key);
     model.rebuild_dirty();
     doc.data.bump_revision();
+    push_gpu_note_delta(doc, originals, after);
 }
 
 /// 增量应用自动化事件 delta：删除 `remove`（按 tick 匹配），插入 `insert`

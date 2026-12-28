@@ -127,13 +127,18 @@ impl Document {
                     || selection_before.has_filter()
                     || selection_before.has_key_restriction();
                 let mut moved_ids = yinhe_types::NoteBitsetBuilder::new();
-                crate::batch_ops::update_selected_in_place(model, &selection_before, |n, _k| {
+                let mut gpu_before: Vec<(yinhe_types::Note, u8)> = Vec::new();
+                let mut gpu_after: Vec<(yinhe_types::Note, u8)> = Vec::new();
+                crate::batch_ops::update_selected_in_place(model, &selection_before, |n, key| {
                     if collect_actual {
                         moved_ids.insert(n.id);
                     }
+                    let before = *n;
                     let length = n.end_tick - n.start_tick;
                     n.start_tick = translate_note_tick(n.start_tick, delta_ticks);
                     n.end_tick = n.start_tick + length;
+                    gpu_before.push((before, key));
+                    gpu_after.push((*n, key));
                 });
                 model.rebuild_dirty();
                 self.edit.selected.offset(delta_ticks, 0);
@@ -148,6 +153,12 @@ impl Document {
                     undo_selection.clear_dynamic_filters();
                 }
                 self.data.bump_revision();
+                if !gpu_before.is_empty() {
+                    self.data.pending_gpu_note_deltas.push(NoteDelta {
+                        before: gpu_before,
+                        after: gpu_after,
+                    });
+                }
                 return Some(UndoAction::MoveNotes {
                     selection: undo_selection,
                     delta_ticks,
@@ -218,6 +229,10 @@ impl Document {
             || !tally.replaced_before.is_empty();
         if clamp_free && !has_blocked_handling && !has_dest_overlap {
             let undo_selection = batch_ops::make_undo_selection(&selection_before, &originals);
+            self.data.pending_gpu_note_deltas.push(NoteDelta {
+                before: originals,
+                after,
+            });
             Some(match pitch {
                 PitchShift::Semitones(d) => UndoAction::MoveNotes {
                     selection: undo_selection,
@@ -335,18 +350,25 @@ impl Document {
                 || selection_before.has_filter()
                 || selection_before.has_key_restriction();
             let mut resized_ids = yinhe_types::NoteBitsetBuilder::new();
+            let mut gpu_before: Vec<(yinhe_types::Note, u8)> = Vec::new();
+            let mut gpu_after: Vec<(yinhe_types::Note, u8)> = Vec::new();
             let mut max_start = 0u32;
-            crate::batch_ops::update_selected_in_place(model, &selection_before, |n, _k| {
+            crate::batch_ops::update_selected_in_place(model, &selection_before, |n, key| {
                 if collect_actual {
                     resized_ids.insert(n.id);
                 }
                 max_start = max_start.max(n.start_tick);
                 let old_start = n.start_tick;
+                let before = *n;
                 let (new_start, new_end) =
                     resize_note_bounds(side, n.start_tick, n.end_tick, dt, min_gate_limit);
                 match side {
                     ResizeSide::Left => n.start_tick = new_start,
                     ResizeSide::Right => n.end_tick = new_end,
+                }
+                if *n != before {
+                    gpu_before.push((before, key));
+                    gpu_after.push((*n, key));
                 }
                 // 记录"最近修改长度"（同轨取时间最晚，左拉伸用原 start 比较）
                 let gate = n.end_tick - n.start_tick;
@@ -392,6 +414,12 @@ impl Document {
             }
             model.rebuild_dirty();
             self.data.bump_revision();
+            if !gpu_before.is_empty() {
+                self.data.pending_gpu_note_deltas.push(NoteDelta {
+                    before: gpu_before,
+                    after: gpu_after,
+                });
+            }
             if hit_any {
                 return Some(UndoAction::ResizeNotes {
                     selection: undo_selection,

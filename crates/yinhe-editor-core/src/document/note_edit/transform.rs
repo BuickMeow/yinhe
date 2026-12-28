@@ -136,6 +136,9 @@ impl Document {
         });
         if clamp_free && !has_dest_overlap {
             let undo_selection = batch_ops::make_undo_selection(&selection_before, &before);
+            self.data
+                .pending_gpu_note_deltas
+                .push(NoteDelta { before, after });
             Some(UndoAction::MoveNotes {
                 selection: undo_selection,
                 delta_ticks: 0,
@@ -394,6 +397,10 @@ impl Document {
             if let Some(rect) = undo_bbox {
                 undo_selection.rects.push(rect);
             }
+            self.data.pending_gpu_note_deltas.push(NoteDelta {
+                before: originals,
+                after,
+            });
             Some(UndoAction::FlipNotes {
                 selection: undo_selection,
                 bounds: (t0, t1, kl, kh),
