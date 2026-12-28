@@ -97,9 +97,9 @@ impl ProgressiveState {
         }
         self.doc_id = Some(ctx.doc_id);
 
-        // 普通音符增量编辑：若当前只有音符几何变化且新旧范围在已绘制纹理内，
-        // 直接清空并重绘受影响的小矩形，避免整帧失效与重渲染。
-        if let Some(dirty) = req.dirty_note_edits
+        // 普通音符增量编辑或选区/配色样式变化：若影响范围已由脏 key 行/矩形
+        // 给出且画面已完整为 Raw，直接局部重绘受影响区域，避免整帧失效重渲染。
+        if let Some(dirty) = req.dirty_ranges
             && self.try_partial_note_refresh(&mut *req.renderer, &ctx, dirty)
         {
             self.ctx = Some(ctx.clone());

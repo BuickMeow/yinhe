@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+use yinhe_types::KEY_COUNT;
 use yinhe_wgpu::{SUMMARY_BLOCK_TICKS, Uniforms};
 
 use crate::render_context::RenderContext;
@@ -77,6 +78,30 @@ struct FrontInfo {
     scene: SceneKey,
     quality: RenderedQuality,
     uv_max: (f32, f32),
+}
+
+/// 上一帧样式输入的轻量快照：用于识别选区高亮/轨道配色变化并计算
+/// 受影响的 key 行；其余样式变化仍走整帧渐进。仅在持有 ProgressiveState
+/// 的渲染线程内读写。
+#[derive(Clone, Debug)]
+struct StyleSyncSnapshot {
+    initialized: bool,
+    selection_sig: u64,
+    selection_keys: [u64; KEY_COUNT / 64],
+    track_colors: Vec<[u32; 4]>,
+    nonlocal_sig: u64,
+}
+
+impl Default for StyleSyncSnapshot {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            selection_sig: 0,
+            selection_keys: [0; KEY_COUNT / 64],
+            track_colors: Vec::new(),
+            nonlocal_sig: 0,
+        }
+    }
 }
 
 struct DetailFill {
@@ -146,8 +171,8 @@ pub(crate) struct FrameRequest<'a> {
     pub style_sig: u64,
     /// 当前文档身份：文档切换必须立即丢弃旧纹理预览，不能当作过期内容展示。
     pub doc_id: u64,
-    /// 本轮若仅发生普通音符增量编辑，给出受影响范围；可尝试局部矩形重绘。
-    pub dirty_note_edits: Option<&'a [DirtyKeyRange]>,
+    /// 本轮可局部重绘的受影响范围（普通音符增量编辑或选区/配色样式变化）。
+    pub dirty_ranges: Option<&'a [DirtyKeyRange]>,
     /// 请求的物理纹理尺寸（纹理被设备上限裁剪前）。
     pub requested_physical: (u32, u32),
     pub lod_enabled: bool,
@@ -294,6 +319,8 @@ pub(crate) struct ProgressiveState {
     frame_full_draw: bool,
     /// 本帧绘制失败需回退旧路径。
     legacy_fallback: bool,
+    /// 上一帧样式输入，用于局部样例行刷新判定。
+    style_sync: StyleSyncSnapshot,
     /// 原地渐进在锚定视口补完而当前视口已移动：下一 UI 帧先按重投影显示锚定画面。
     placed_after_detail: bool,
     diag_full_redraws: u32,
@@ -388,6 +415,7 @@ impl Default for ProgressiveState {
             last_frame_had_pending: false,
             frame_full_draw: false,
             legacy_fallback: false,
+            style_sync: StyleSyncSnapshot::default(),
             placed_after_detail: false,
             diag_full_redraws: 0,
             diag_gpu_idle_ms_sum: 0.0,
@@ -639,6 +667,102 @@ impl ProgressiveState {
             self.perf_horizontal_seed_rejects,
             self.perf_horizontal_invalidations,
         )
+    }
+
+    /// 计算本轮选区高亮/轨道配色变化的局部刷新范围。
+    ///
+    /// - 首次调用/非局部样式（主题、轨道置顶、幽灵等）变化返回 None，由调用方
+    ///   走既有整帧渐进；
+    /// - 仅选区或轨道配色变化时返回受影响 key 的整行范围（tick 全范围，避免长音符
+    ///   跨越选框边界的漏绘），空 Vec 表示变化不影响可见音符行；
+    /// - 选区指纹包含矩形、属性筛选、键限制、成员位图与排除表；配色按轨道
+    ///   精确比较，再通过 `tracks_key_presence` 定位该轨有音符的 key。
+    pub(crate) fn plan_style_dirty(
+        &mut self,
+        midi_arc: Option<&Arc<yinhe_core::YinModel>>,
+        selection_sig: u64,
+        selection_keys: [u64; KEY_COUNT / 64],
+        track_colors: &[[f32; 4]],
+        nonlocal_sig: u64,
+    ) -> Option<Vec<DirtyKeyRange>> {
+        let packed_colors: Vec<[u32; 4]> =
+            track_colors.iter().map(|c| c.map(f32::to_bits)).collect();
+        let current = StyleSyncSnapshot {
+            initialized: true,
+            selection_sig,
+            selection_keys,
+            track_colors: packed_colors,
+            nonlocal_sig,
+        };
+        if !self.style_sync.initialized {
+            self.style_sync = current;
+            return None;
+        }
+        let selection_changed = self.style_sync.selection_sig != selection_sig;
+        let colors_changed = self.style_sync.track_colors != current.track_colors;
+        let nonlocal_changed = self.style_sync.nonlocal_sig != nonlocal_sig;
+        let mut keys = [0u64; KEY_COUNT / 64];
+        let mut resolvable = true;
+        if !nonlocal_changed {
+            if selection_changed {
+                for i in 0..keys.len() {
+                    keys[i] |= self.style_sync.selection_keys[i] | selection_keys[i];
+                }
+            }
+            if colors_changed {
+                let n = self
+                    .style_sync
+                    .track_colors
+                    .len()
+                    .max(current.track_colors.len());
+                let changed: Vec<u16> = (0..n)
+                    .filter(|&i| self.style_sync.track_colors.get(i) != current.track_colors.get(i))
+                    .map(|i| i as u16)
+                    .collect();
+                if !changed.is_empty() {
+                    if let Some(model) = midi_arc {
+                        let mut presence = [false; KEY_COUNT];
+                        if yinhe_types::NoteSource::tracks_key_presence(
+                            model.as_ref(),
+                            &changed,
+                            &mut presence,
+                        ) {
+                            for (key, &present) in presence.iter().enumerate() {
+                                if present {
+                                    keys[key / 64] |= 1u64 << (key % 64);
+                                }
+                            }
+                        } else {
+                            resolvable = false;
+                        }
+                    } else {
+                        resolvable = false;
+                    }
+                }
+            }
+        }
+        let changed_any = selection_changed || colors_changed || nonlocal_changed;
+        self.style_sync = current;
+        if nonlocal_changed || !resolvable || !changed_any {
+            return None;
+        }
+        let mut ranges = Vec::new();
+        for (word_i, &word) in keys.iter().enumerate() {
+            let mut w = word;
+            while w != 0 {
+                let bit = w.trailing_zeros() as usize;
+                let key = word_i * 64 + bit;
+                if key < KEY_COUNT {
+                    ranges.push(DirtyKeyRange {
+                        key: key as u8,
+                        tick_lo: 0,
+                        tick_hi: u32::MAX,
+                    });
+                }
+                w &= w - 1;
+            }
+        }
+        Some(ranges)
     }
 
     pub(super) fn note_texture_update(&mut self) {

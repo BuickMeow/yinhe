@@ -11,7 +11,9 @@ use yinhe_core::YinModel;
 use yinhe_types::{HiddenFilter, KEY_COUNT, PianoRollView};
 
 use super::gpu_upload;
-use super::progressive::{ContentSignature, FrameRequest, PaintPlan, ProgressiveState};
+use super::progressive::{
+    ContentSignature, DirtyKeyRange, FrameRequest, PaintPlan, ProgressiveState,
+};
 
 /// GPU 准备阶段的输出：含覆盖层本帧的绘制计划。
 pub(crate) struct GpuPrepared {
@@ -59,6 +61,34 @@ fn build_pr_ghost_layer(
     {
         yinhe_wgpu::build_hover_note(out, h.start_tick, h.end_tick, h.key, h.track);
     }
+}
+
+/// 选区高亮可能影响的 key 集合（矩形键域 ∪ 排除表键）。
+///
+/// 局部样式刷新只需按 key 行重绘：选区矩形/筛选/成员变化只可能改变落在
+/// 选区矩形内的音符，以及排除表列出的成员态修正音符；取新旧并集后按整行
+/// 重绘可覆盖长音符跨越选框边界的情况，且无需扫描模型音符。
+fn selection_highlight_key_mask(
+    selected: &yinhe_core::Selection,
+    exclude_table: &[[u32; 2]],
+) -> [u64; KEY_COUNT / 64] {
+    let mut mask = [0u64; KEY_COUNT / 64];
+    let mut set = |key: u16| {
+        if (key as usize) < KEY_COUNT {
+            mask[key as usize / 64] |= 1u64 << (key as usize % 64);
+        }
+    };
+    for &(_, _, kl, kh, _, _) in &selected.rects {
+        for key in u16::from(kl)..=u16::from(kh) {
+            set(key);
+        }
+    }
+    for &[lo, _] in exclude_table {
+        if lo != u32::MAX {
+            set((lo & 0x1FF) as u16);
+        }
+    }
+    mask
 }
 
 /// 选中轨集合中是否至少有一条可见、可绘制且有音符的音轨。
@@ -304,7 +334,7 @@ pub(crate) fn upload_and_prepare(
         let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
         z_sorted.sort_unstable();
         style.u64(z_sorted.len() as u64);
-        for t in z_sorted {
+        for &t in &z_sorted {
             style.u32(u32::from(t));
         }
         style.u64(track_colors.len() as u64);
@@ -356,13 +386,80 @@ pub(crate) fn upload_and_prepare(
             style.bool(false);
         }
         let style_sig = style.finish();
+        // 选区样式子指纹：只含影响高亮判定的输入（矩形/键限制/属性筛选/
+        // 成员位图/排除表），与轨道配色一起判断能否做 key 行局部刷新。
+        let mut sel_style = ContentSignature::new();
+        sel_style.u64(selected.state_hash());
+        sel_style.u32(exclude_mask);
+        sel_style.u64(exclude_table.len() as u64);
+        sel_style.u64(exclude_hash);
+        for rect in &job.selection.rects {
+            for &v in rect {
+                sel_style.u32(v);
+            }
+        }
+        let selection_sig = sel_style.finish();
+        let selection_keys = selection_highlight_key_mask(selected, exclude_table);
+        // 非局部样式子指纹：除选区高亮与轨道配色以外的全部样式输入
+        // （主题/描边/轨道置顶/幽灵预览/力度悬停等），变化时回退整帧渐进。
+        let mut nonlocal = ContentSignature::new();
+        nonlocal.u64(z_sorted.len() as u64);
+        for &t in &z_sorted {
+            nonlocal.u32(u32::from(t));
+        }
+        nonlocal.uniforms_style_nonlocal(&job.uniforms);
+        nonlocal.u64(
+            note_label_atlas
+                .as_ref()
+                .map(|a| Arc::as_ptr(a) as usize as u64)
+                .unwrap_or(0),
+        );
+        nonlocal.u64(ghost_notes.len() as u64);
+        for &(s, e, k, t, v) in ghost_notes {
+            nonlocal.u32(s);
+            nonlocal.u32(e);
+            nonlocal.u32(u32::from(k));
+            nonlocal.u32(u32::from(t));
+            nonlocal.u32(u32::from(v));
+        }
+        nonlocal.bool(ghost_selected);
+        nonlocal.u64(erase_preview.len() as u64);
+        for &(s, e, k, t) in erase_preview {
+            nonlocal.u32(s);
+            nonlocal.u32(e);
+            nonlocal.u32(u32::from(k));
+            nonlocal.u32(u32::from(t));
+        }
+        if let Some(h) = velocity_hover {
+            nonlocal.bool(true);
+            nonlocal.u32(h.id);
+            nonlocal.u32(u32::from(h.track));
+            nonlocal.u32(u32::from(h.key));
+            nonlocal.u32(h.start_tick);
+            nonlocal.u32(h.end_tick);
+            nonlocal.u32(u32::from(h.velocity));
+        } else {
+            nonlocal.bool(false);
+        }
+        let nonlocal_style_sig = nonlocal.finish();
+        let style_dirty = progressive.plan_style_dirty(
+            midi_arc,
+            selection_sig,
+            selection_keys,
+            track_colors,
+            nonlocal_style_sig,
+        );
         // 完整内容指纹 = 数据指纹 ⊕ 样式指纹。
         let mut sig = ContentSignature::new();
         sig.u64(data_sig);
         sig.u64(style_sig);
         let content_sig = sig.finish();
-        let dirty_note_edits = (upload_outcome.partial_eligible && !lod_changed)
-            .then_some(upload_outcome.note_edits.as_slice());
+        let note_edit_dirty = upload_outcome.partial_eligible && !lod_changed;
+        let dirty_ranges: Option<&[DirtyKeyRange]> = if note_edit_dirty {
+            Some(upload_outcome.note_edits.as_slice())
+        } else {
+            style_dirty.as_deref()
+        };
         let selected_has_notes = selected_tracks_have_notes(midi_arc, &z_selected, track_visible);
         let out = progressive.frame(FrameRequest {
             render_ctx,
@@ -372,7 +469,7 @@ pub(crate) fn upload_and_prepare(
             data_sig,
             style_sig,
             doc_id,
-            dirty_note_edits,
+            dirty_ranges,
             requested_physical: (pw, ph),
             lod_enabled,
             selected_has_notes,
@@ -518,5 +615,17 @@ mod tests {
             &[true, false]
         ));
         assert!(!selected_tracks_have_notes(None, &selected, &[true, true]));
+    }
+
+    #[test]
+    fn selection_key_mask_unions_rects_and_exclude_entries() {
+        let mut sel = yinhe_core::Selection::default();
+        sel.add_rect(0, 100, 60, 62);
+        let table = [[(64u32) | (3 << 9), 50], [u32::MAX, u32::MAX]];
+        let mask = selection_highlight_key_mask(&sel, &table);
+        let keys: Vec<usize> = (0..KEY_COUNT)
+            .filter(|&k| mask[k / 64] & (1u64 << (k % 64)) != 0)
+            .collect();
+        assert_eq!(keys, vec![60, 61, 62, 64]);
     }
 }

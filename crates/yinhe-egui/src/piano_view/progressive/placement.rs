@@ -696,6 +696,37 @@ impl ContentSignature {
         }
     }
 
+    /// 与 `uniforms_content` 相同范围内、排除选区相关字段后的非局部样式指纹。
+    ///
+    /// 选区矩形/属性筛选/排除表由独立的选区样式指纹承担，用于判断一次
+    /// 样式变化能否只重绘受影响 key 行；其余视觉参数变化仍需整帧重建。
+    pub(crate) fn uniforms_style_nonlocal(&mut self, u: &Uniforms) {
+        self.u32(u.mode);
+        self.f32(u.min_border_width);
+        self.u32(u.track_count);
+        self.u32(u.note_outline);
+        self.f32(u.lane_height);
+        self.f32(u.value_zoom);
+        self.f32(u.value_scroll);
+        self.u32(u.dark_theme);
+        self.f32(u.ghost_dx);
+        self.f32(u.ghost_dy);
+        self.u32(u.key_count);
+        self.u32(u.key_offset);
+        self.u32(u.row_count);
+        self.u32(u.layout_hash);
+        self.u32(u.note_label_enabled);
+        self.u32(u.velocity_fill_mode);
+        self.f32(u.velocity_marker_radius);
+        self.f32(u.velocity_line_width);
+        self.f32(u.unfilled_factor);
+        for row in u.row_map {
+            for v in row {
+                self.u32(v);
+            }
+        }
+    }
+
     pub(crate) fn finish(self) -> u64 {
         self.0
     }

@@ -25,7 +25,7 @@ fn custom_frame(
         data_sig,
         style_sig,
         doc_id: 1,
-        dirty_note_edits: dirty,
+        dirty_ranges: dirty,
         requested_physical: viewport,
         lod_enabled: false,
         selected_has_notes: true,
@@ -452,7 +452,7 @@ fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
             data_sig: 30,
             style_sig: 11,
             doc_id: 2,
-            dirty_note_edits: None,
+            dirty_ranges: None,
             requested_physical: viewport,
             lod_enabled: false,
             selected_has_notes: true,
@@ -720,7 +720,7 @@ fn summary_lod_horizontal_pan_matches_full_render() {
             data_sig: 11,
             style_sig: 11,
             doc_id: 1,
-            dirty_note_edits: None,
+            dirty_ranges: None,
             requested_physical: viewport,
             lod_enabled: true,
             selected_has_notes: true,
@@ -791,4 +791,322 @@ fn summary_lod_horizontal_pan_matches_full_render() {
         }
     }
     assert_eq!(mismatches, 0, "摘要横向平移必须与强制摘要整帧逐像素一致");
+}
+
+/// `plan_style_dirty` 只在选区/轨道配色变化时给出受影响 key 行；
+/// 选区变化取新旧 key 并集；配色变化按轨道有音符的 key 定位；非局部样式变化回退全帧。
+#[test]
+fn plan_style_dirty_tracks_selection_and_track_colors() {
+    use std::sync::Arc;
+    use yinhe_core::{NoteEvent, TrackData, YinModel};
+    use yinhe_types::{KEY_COUNT, NoteSource};
+
+    let mut model = YinModel {
+        tracks: vec![
+            Arc::new(TrackData::new(0, 0)),
+            Arc::new(TrackData::new(1, 0)),
+        ],
+        ..Default::default()
+    };
+    let ev = |id, key| NoteEvent {
+        id,
+        start_tick: 0,
+        end_tick: 60,
+        key,
+        velocity: 100,
+    };
+    model.load_track_notes(vec![vec![ev(1, 60)], vec![ev(2, 62)]]);
+    assert!(NoteSource::tracks_key_presence(
+        &model,
+        &[0],
+        &mut [false; KEY_COUNT]
+    ));
+    let model = Arc::new(model);
+    let colors = [[0.85f32, 0.25, 0.2, 1.0], [0.25, 0.75, 0.35, 1.0]];
+
+    let mut state = ProgressiveState::default();
+    let empty = [0u64; KEY_COUNT / 64];
+    assert!(
+        state
+            .plan_style_dirty(Some(&model), 1, empty, &colors, 7)
+            .is_none(),
+        "首次调用只建立快照"
+    );
+    let mut sel_mask = [0u64; KEY_COUNT / 64];
+    sel_mask[60 / 64] |= 1u64 << 60;
+    sel_mask[63 / 64] |= 1u64 << 63;
+    let ranges = state
+        .plan_style_dirty(Some(&model), 2, sel_mask, &colors, 7)
+        .expect("选区变化应给局部范围");
+    assert_eq!(
+        ranges.iter().map(|r| r.key).collect::<Vec<_>>(),
+        vec![60, 63],
+        "新旧选区覆盖的 key 都应重绘"
+    );
+    assert!(
+        ranges
+            .iter()
+            .all(|r| r.tick_lo == 0 && r.tick_hi == u32::MAX)
+    );
+    assert!(
+        state
+            .plan_style_dirty(Some(&model), 2, sel_mask, &colors, 7)
+            .is_none(),
+        "无变化不应重复产生脏范围"
+    );
+
+    let colors2 = [[0.9, 0.2, 0.3, 1.0], colors[1]];
+    let ranges = state
+        .plan_style_dirty(Some(&model), 2, sel_mask, &colors2, 7)
+        .expect("轨道配色变化应给局部范围");
+    assert_eq!(ranges.iter().map(|r| r.key).collect::<Vec<_>>(), vec![60]);
+
+    let colors3 = [colors2[0], [0.1, 0.5, 0.6, 1.0]];
+    let ranges = state
+        .plan_style_dirty(Some(&model), 2, sel_mask, &colors3, 7)
+        .expect("另一轨道配色变化应给局部范围");
+    assert_eq!(ranges.iter().map(|r| r.key).collect::<Vec<_>>(), vec![62]);
+
+    assert!(
+        state
+            .plan_style_dirty(Some(&model), 2, sel_mask, &colors3, 8)
+            .is_none(),
+        "非局部样式变化应回退整帧路径"
+    );
+}
+
+/// 选区高亮变化按受影响 key 行局部重绘，在横向环画布上与完整重绘逐像素一致，
+/// 且清除选区后可恢复初始像素。
+#[test]
+fn selection_style_partial_refresh_matches_full_render() {
+    use crate::paint_budget::SharedFrameBudget;
+    use yinhe_types::KEY_COUNT;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let colors = [
+        [0.85f32, 0.25, 0.2, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.9, 1.0],
+    ];
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    let empty = [0u64; KEY_COUNT / 64];
+    let _ = state.plan_style_dirty(None, 1, empty, &colors, 7);
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    assert!(state.horizontal.is_some(), "初始整帧后应有横向环画布");
+    let before = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let full_before = state.perf_snapshot().full_redraws;
+    let updates_before = state.perf_snapshot().texture_updates;
+
+    // 选中 key48 的一段音符（tick 100..200）。
+    let mut sel = yinhe_core::Selection::default();
+    sel.add_rect(100, 200, 48, 48);
+    renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(&sel));
+    let mut selected_u = base;
+    selected_u.sel_rect_count = 1;
+    let mut mask = [0u64; KEY_COUNT / 64];
+    mask[48 / 64] |= 1u64 << 48;
+    let ranges = state
+        .plan_style_dirty(None, 2, mask, &colors, 7)
+        .expect("选区变化应产生局部行范围");
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].key, 48);
+    let out = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &selected_u,
+        viewport,
+        12,
+        11,
+        12,
+        Some(&ranges),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let (refreshes, rects, chunks, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0, "选区样式变化应走局部路径");
+    assert_eq!(refreshes, 1);
+    assert_eq!(rects, 1, "单 key 选区变化只重绘该 key 行");
+    assert!(chunks > 0);
+    assert_eq!(
+        state.perf_snapshot().full_redraws,
+        full_before,
+        "选区样式局部刷新不得触发整帧重绘"
+    );
+    assert_eq!(state.perf_snapshot().texture_updates, updates_before + 1);
+    assert!(matches!(
+        out.paint,
+        PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
+    ));
+    let partial = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    assert_ne!(partial, before, "选中高亮应实际改变画面像素");
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &selected_u);
+    assert_eq!(
+        partial, reference,
+        "选区变化局部重绘必须与完整重绘逐像素一致"
+    );
+
+    // 清除选区：旧选区覆盖的 key48 行需重绘回未选中样式。
+    renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
+        &yinhe_core::Selection::default(),
+    ));
+    let ranges = state
+        .plan_style_dirty(None, 3, empty, &colors, 7)
+        .expect("清除选区应产生旧 key 行范围");
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].key, 48);
+    let _ = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        13,
+        11,
+        13,
+        Some(&ranges),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let cleared = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference_base = render_full_reference(&wgpu_state, &mut renderer, viewport, &base);
+    assert_eq!(
+        cleared, reference_base,
+        "清除选区局部重绘必须与完整重绘逐像素一致"
+    );
+}
+
+/// 固定前缓冲（未建立横向画布）上的选区样式局部刷新：整行脏 tick 范围会被
+/// 夹到可见时间范围，重绘结果与完整重绘逐像素一致。
+#[test]
+fn selection_style_partial_refresh_fixed_front_matches_full_render() {
+    use crate::paint_budget::SharedFrameBudget;
+    use yinhe_types::KEY_COUNT;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        mut base,
+    } = fx;
+    // 键盘列物理像素不对齐，横向画布拒绝建立，走固定前缓冲重投影/局部路径。
+    base.keyboard_width = 61.3;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let colors = [
+        [0.85f32, 0.25, 0.2, 1.0],
+        [0.25, 0.75, 0.35, 1.0],
+        [0.3, 0.45, 0.9, 1.0],
+    ];
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    let empty = [0u64; KEY_COUNT / 64];
+    let _ = state.plan_style_dirty(None, 1, empty, &colors, 7);
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    assert!(state.horizontal.is_none(), "键盘列未对齐时不应建立横向画布");
+    let full_before = state.perf_snapshot().full_redraws;
+    let mut sel = yinhe_core::Selection::default();
+    sel.add_rect(100, 200, 48, 48);
+    renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(&sel));
+    let mut selected_u = base;
+    selected_u.sel_rect_count = 1;
+    let mut mask = [0u64; KEY_COUNT / 64];
+    mask[48 / 64] |= 1u64 << 48;
+    let ranges = state
+        .plan_style_dirty(None, 2, mask, &colors, 7)
+        .expect("选区变化应产生局部行范围");
+    let _ = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &selected_u,
+        viewport,
+        12,
+        11,
+        12,
+        Some(&ranges),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let (refreshes, rects, _, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0, "固定前缓冲选区变化应走局部路径");
+    assert_eq!(refreshes, 1);
+    assert_eq!(rects, 1);
+    assert_eq!(state.perf_snapshot().full_redraws, full_before);
+    let partial = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &selected_u);
+    assert_eq!(
+        partial, reference,
+        "固定前缓冲选区局部重绘必须与完整重绘逐像素一致"
+    );
 }

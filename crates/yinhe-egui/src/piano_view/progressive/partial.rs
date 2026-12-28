@@ -1,16 +1,18 @@
-//! 普通音符增量编辑的局部矩形重绘。
+//! 普通音符增量编辑与选区/配色样式变化的局部矩形重绘。
 //!
-//! 只处理「仅普通音符变化、样式指纹不变、画面已完整为 Raw」的场景：按受影响
-//! key 的 tick 范围映射到已绘制纹理（含横向循环画布）的物理矩形，清空并只重绘
-//! 这些矩形内的原始音符与 ghost 层。矩形完全落在已覆盖范围外时甚至不需要 GPU
-//! 工作，只更新版本指纹即可（后续平移进入该区域会按新增列从最新数据绘制）。
+//! 处理「仅普通音符变化且样式不变」或「仅选区/轨道配色变化且几何不变」且画面
+//! 已完整为 Raw 的场景：按受影响 key 的 tick 范围映射到已绘制纹理（含横向循环
+//! 画布）的物理矩形，清空并只重绘这些矩形内的原始音符与 ghost 层。样式变化以
+//! key 整行作为脏范围（覆盖长音符跨选框边界），其它样式变化仍回退整帧调度。
+//! 矩形完全落在已覆盖范围外时不需要 GPU 工作，只更新版本指纹即可。
 
 use super::*;
 
 impl ProgressiveState {
-    /// 尝试用局部矩形重绘吸收本轮普通音符增量编辑；返回 true 表示新内容已
-    /// 正确落在当前纹理上（含「变化完全在覆盖区外」的无需提交情况），调用方
-    /// 不应再整帧失效。返回 false 时不做任何状态修改，按原路径重建。
+    /// 尝试用局部矩形重绘吸收本轮普通音符增量编辑或选区/配色样式变化；
+    /// 返回 true 表示新内容已正确落在当前纹理上（含「变化完全在覆盖区外」的
+    /// 无需提交情况），调用方不应再整帧失效。返回 false 时不做任何状态修改，
+    /// 按原路径重建。
     pub(super) fn try_partial_note_refresh(
         &mut self,
         renderer: &mut yinhe_wgpu::InstanceRenderer,
@@ -19,10 +21,6 @@ impl ProgressiveState {
     ) -> bool {
         #[cfg(feature = "tracy")]
         let _partial_span = tracy_client::span!("PR::PartialRefresh");
-        if dirty.is_empty() {
-            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
-            return false;
-        }
         if self.in_flight.is_some() || self.detail.is_some() || self.swap_pending.is_some() {
             self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
             return false;
@@ -31,16 +29,33 @@ impl ProgressiveState {
             self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
             return false;
         };
-        if front.style_sig != ctx.style_sig
-            || !matches!(front.quality, RenderedQuality::Raw)
+        let data_changed = front.data_sig != ctx.data_sig;
+        let style_changed = front.style_sig != ctx.style_sig;
+        if !data_changed && !style_changed {
+            if front.content_sig == ctx.content_sig {
+                return true;
+            }
+            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
+            return false;
+        }
+        // 同帧同时有几何与样式变化时局部矩形无法同时保证新旧样式/索引，
+        // 回退整帧调度；普通编辑与样式变化分帧时均可局部处理。
+        if data_changed && style_changed {
+            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
+            return false;
+        }
+        // 数据编辑必须明确受影响范围；样式变化允许空范围（只推进版本指纹，
+        // 例如选区变化不涉及任何可见/已上传 key 行）。
+        if data_changed && dirty.is_empty() {
+            self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
+            return false;
+        }
+        if !matches!(front.quality, RenderedQuality::Raw)
             || front.uv_max.0 < 1.0 - 1e-4
             || front.uv_max.1 < 1.0 - 1e-4
         {
             self.perf_partial_refresh_skipped = self.perf_partial_refresh_skipped.saturating_add(1);
             return false;
-        }
-        if front.data_sig == ctx.data_sig && front.content_sig == ctx.content_sig {
-            return true;
         }
 
         let scene = SceneKey::new(&ctx.uniforms);
@@ -48,7 +63,7 @@ impl ProgressiveState {
             let clean = !canvas.has_pending()
                 && canvas.pan_compatible(&ctx.uniforms, ctx.actual)
                 && !self.horizontal_pending(canvas, &ctx.uniforms, ctx.actual)
-                && canvas.style_sig == ctx.style_sig
+                && canvas.style_sig == front.style_sig
                 && canvas.data_sig == front.data_sig
                 && canvas.content_sig == front.content_sig;
             if !clean {
@@ -228,6 +243,25 @@ impl ProgressiveState {
                     });
                 }
             } else {
+                // 固定画面只缓存当前可见视口：把脏 tick 夹到可见时间范围，
+                // 避免整行样式脏范围（0..u32::MAX）让单 key 工作窗口扩成全曲。
+                let (vis_lo_f, vis_hi_f) = visible_tick_span(u)?;
+                let clamp_tick = |v: f64| -> u32 {
+                    if !v.is_finite() || v <= 0.0 {
+                        0
+                    } else if v >= f64::from(u32::MAX) {
+                        u32::MAX
+                    } else {
+                        v as u32
+                    }
+                };
+                let vis_lo = clamp_tick(vis_lo_f.floor());
+                let vis_hi = clamp_tick(vis_hi_f.ceil()).max(vis_lo.saturating_add(1));
+                let tick_lo = tick_lo.max(vis_lo);
+                let tick_hi = tick_hi.min(vis_hi);
+                if tick_hi <= tick_lo {
+                    continue;
+                }
                 let rate = ppu * sx;
                 let kb_phys = f64::from(u.keyboard_width) * sx;
                 let anchor_o = sx * (f64::from(u.tick_origin) * ppu + f64::from(u.scroll_x));
