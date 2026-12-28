@@ -77,13 +77,6 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
     },
     SettingItem {
         cat: 9,
-        zh: "软音源音色库",
-        en: "Soft synth SoundFont",
-        ja: "ソフトシンセ サウンドフォント",
-        ko: "소프트 신스 사운드폰트",
-    },
-    SettingItem {
-        cat: 9,
         zh: "软音源主音量",
         en: "Soft synth volume",
         ja: "ソフトシンセ音量",

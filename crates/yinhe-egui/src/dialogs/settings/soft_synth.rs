@@ -1,32 +1,20 @@
 //! Yinhe Synth 独立软音源设置页。
 //!
-//! 配置与运行状态分开：开关/端口/音色库/音量/复音写入全局设置（`soft_synth`），
+//! 配置与运行状态分开：开关/端口/音量/复音写入全局设置（`soft_synth`）；音色库跟随全局音色库，
 //! 运行状态快照与 Panic/重试请求通过 `SettingsUiSession` 与主循环交互。
 
-use std::path::Path;
 use std::time::Duration;
 
 use eframe::egui;
 use rust_i18n::t;
 use yinhe_editor_core::audio_settings::{
-    AudioSettings, DEFAULT_SOFT_SYNTH_VOLUME, FileDialogKind, ui_session::SoftSynthStatusState,
+    AudioSettings, DEFAULT_SOFT_SYNTH_VOLUME, ui_session::SoftSynthStatusState,
 };
 
 use super::{ButtonTone, icon_text_button, set_card, set_row_plain, set_separator};
 
 pub fn show_soft_synth_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
     let mut changed = false;
-    let dialog_id = egui::Id::unique("yinhe_soft_synth_soundfont_dialog");
-    if let Some(path) = crate::file_dialog::take_ui_result(ui.ctx(), dialog_id)
-        .and_then(crate::file_dialog::DialogAnswer::into_single)
-    {
-        settings.soft_synth.soundfont_path = path.to_string_lossy().to_string();
-        changed = true;
-    }
-    let soundfont_dir = settings
-        .dialog_dir(FileDialogKind::SoundFont)
-        .map(str::to_owned);
-
     super::page_heading(ui, t!("settings.cat.soft_synth").as_ref(), "");
 
     set_card(ui, |ui| {
@@ -48,51 +36,6 @@ pub fn show_soft_synth_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> b
             );
             if resp.changed() {
                 changed = true;
-            }
-        });
-
-        let sf_title = t!("settings.soft_synth.soundfont").to_string();
-        set_row_plain(ui, &sf_title, |ui| {
-            let path = settings.soft_synth.soundfont_path.trim();
-            let label = if path.is_empty() {
-                t!("settings.soft_synth.none").to_string()
-            } else {
-                Path::new(path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(path)
-                    .to_string()
-            };
-            let resp = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(label)
-                        .size(crate::scaling::scaled_font(
-                            ui.ctx(),
-                            crate::theme::BODY_FONT,
-                        ))
-                        .color(crate::theme::text_secondary()),
-                )
-                .truncate(),
-            );
-            if !path.is_empty() {
-                resp.on_hover_text(path);
-            }
-            if icon_text_button(
-                ui,
-                None,
-                t!("settings.soft_synth.browse").as_ref(),
-                ButtonTone::Neutral,
-                true,
-            )
-            .clicked()
-            {
-                let dialog = crate::file_dialog::with_dir(soundfont_dir.as_deref())
-                    .add_filter("SoundFont", &["sf2", "sfz"]);
-                crate::file_dialog::request_ui(
-                    ui.ctx(),
-                    dialog_id,
-                    crate::file_dialog::single(dialog.pick_file()),
-                );
             }
         });
 
@@ -301,7 +244,8 @@ pub fn show_soft_synth_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> b
             });
         });
 
-        if status.state == SoftSynthStatusState::Error
+        if status.error.is_some()
+            || status.state == SoftSynthStatusState::Error
             || settings.ui_session.soft_synth_retry_request
         {
             let retry_title = t!("settings.soft_synth.retry").to_string();

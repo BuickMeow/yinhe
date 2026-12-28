@@ -14,8 +14,6 @@ pub struct SoftSynthSettings {
     pub enabled: bool,
     /// CoreMIDI 虚拟目的端名称。
     pub port_name: String,
-    /// 独立音色库路径（.sf2 / .sfz），与工程的全局/覆盖音色库互不影响。
-    pub soundfont_path: String,
     /// 独立主音量（线性 0..=1）。
     pub master_volume: f32,
     /// 全局最大复音数（0 = 自动，使用平台默认上限）。
@@ -31,9 +29,6 @@ impl Default for SoftSynthSettings {
         Self {
             enabled: false,
             port_name: DEFAULT_SOFT_SYNTH_PORT_NAME.to_string(),
-            soundfont_path: crate::config::builtin_soundfont_path()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default(),
             master_volume: DEFAULT_SOFT_SYNTH_VOLUME,
             max_voices: 0,
             key_voice_limit: yinhe_types::DEFAULT_KEY_VOICE_LIMIT as u32,
@@ -110,7 +105,6 @@ mod tests {
         let s = SoftSynthSettings {
             enabled: true,
             port_name: "My Synth".into(),
-            soundfont_path: "/tmp/a.sf2".into(),
             master_volume: 0.42,
             max_voices: 4096,
             key_voice_limit: 8,
@@ -120,11 +114,33 @@ mod tests {
         let back: SoftSynthSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.enabled, s.enabled);
         assert_eq!(back.port_name, s.port_name);
-        assert_eq!(back.soundfont_path, s.soundfont_path);
         assert_eq!(back.master_volume, s.master_volume);
         assert_eq!(back.max_voices, s.max_voices);
         assert_eq!(back.key_voice_limit, s.key_voice_limit);
         assert_eq!(back.adaptive_budget, s.adaptive_budget);
+    }
+
+    #[test]
+    fn old_independent_soundfont_path_is_ignored_and_never_overrides_global() {
+        use crate::config::{GlobalSfConfig, SfEntry};
+        let mut settings = crate::audio_settings::AudioSettings::default();
+        settings.global_sf_config = GlobalSfConfig {
+            entries: vec![SfEntry {
+                path: "/global/a.sfz".into(),
+                name: "Global A".into(),
+                enabled: true,
+            }],
+        };
+        let mut v = serde_json::to_value(&settings).expect("serialize");
+        v["soft_synth"]["soundfont_path"] = serde_json::json!("/old/independent.sf2");
+        let back: crate::audio_settings::AudioSettings =
+            serde_json::from_value(v).expect("old settings loads");
+        assert_eq!(
+            back.global_sf_config.resolved_paths(),
+            vec!["/global/a.sfz".to_string()],
+            "旧独立音色库路径不得覆盖全局音色库"
+        );
+        assert!(back.soft_synth.enabled == settings.soft_synth.enabled);
     }
 
     #[test]

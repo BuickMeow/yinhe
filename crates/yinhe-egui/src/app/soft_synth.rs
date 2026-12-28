@@ -17,6 +17,7 @@ pub(crate) trait SoftSynthRuntime: Send {
     fn set_master_volume(&self, volume: f32);
     fn set_polyphony(&self, max_voices: usize, key_voice_limit: Option<usize>);
     fn set_adaptive_budget(&self, enabled: bool);
+    fn set_soundfont_paths(&self, paths: Vec<PathBuf>);
     fn panic(&self);
     fn stop(&mut self);
 }
@@ -38,6 +39,10 @@ impl SoftSynthRuntime for SoftSynthService {
         SoftSynthService::set_adaptive_budget(self, enabled);
     }
 
+    fn set_soundfont_paths(&self, paths: Vec<PathBuf>) {
+        SoftSynthService::set_soundfont_paths(self, paths);
+    }
+
     fn panic(&self) {
         SoftSynthService::panic(self);
     }
@@ -53,7 +58,6 @@ pub(crate) type SoftSynthStarter =
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LaunchKey {
     port_name: String,
-    soundfont_path: String,
     interpolation: u32,
 }
 
@@ -63,6 +67,7 @@ struct RuntimeKey {
     max_voices: usize,
     key_voice_limit: Option<usize>,
     adaptive_budget: bool,
+    soundfont_paths: Vec<String>,
 }
 
 pub(crate) struct SoftSynthHost {
@@ -117,9 +122,17 @@ impl SoftSynthHost {
         }
 
         let limits = soft.polyphony_limits();
+        // 跟随全局音色库列表（启用状态/顺序/优先级/内置回退）；不读取工程覆盖。
+        let soundfont_paths = settings.global_sf_config.resolved_paths();
+        let runtime_key = RuntimeKey {
+            volume_bits: soft.effective_volume().to_bits(),
+            max_voices: limits.global_limit(),
+            key_voice_limit: limits.per_key_limit(),
+            adaptive_budget: soft.adaptive_budget,
+            soundfont_paths: soundfont_paths.clone(),
+        };
         let launch_key = LaunchKey {
             port_name: soft.effective_port_name(),
-            soundfont_path: soft.soundfont_path.trim().to_string(),
             interpolation: settings.interpolation.code(),
         };
         let need_start =
@@ -129,11 +142,7 @@ impl SoftSynthHost {
             self.failed_launch_key = None;
             let config = SoftSynthConfig {
                 port_name: launch_key.port_name.clone(),
-                soundfont_paths: if launch_key.soundfont_path.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![PathBuf::from(&launch_key.soundfont_path)]
-                },
+                soundfont_paths: soundfont_paths.iter().map(PathBuf::from).collect(),
                 master_volume: soft.effective_volume(),
                 max_voices: limits.global_limit(),
                 key_voice_limit: limits.per_key_limit(),
@@ -144,6 +153,7 @@ impl SoftSynthHost {
                 Ok(runtime) => {
                     self.runtime = Some(runtime);
                     self.launch_key = Some(launch_key);
+                    self.runtime_key = Some(runtime_key.clone());
                 }
                 Err(e) => {
                     self.failed_launch_key = Some(launch_key);
@@ -157,16 +167,24 @@ impl SoftSynthHost {
         }
 
         if let Some(runtime) = self.runtime.as_ref() {
-            let runtime_key = RuntimeKey {
-                volume_bits: soft.effective_volume().to_bits(),
-                max_voices: limits.global_limit(),
-                key_voice_limit: limits.per_key_limit(),
-                adaptive_budget: soft.adaptive_budget,
-            };
             if self.runtime_key.as_ref() != Some(&runtime_key) {
-                runtime.set_master_volume(soft.effective_volume());
-                runtime.set_polyphony(limits.global_limit(), limits.per_key_limit());
-                runtime.set_adaptive_budget(soft.adaptive_budget);
+                let prev = self.runtime_key.as_ref();
+                if prev.is_none_or(|p| p.volume_bits != runtime_key.volume_bits) {
+                    runtime.set_master_volume(soft.effective_volume());
+                }
+                if prev.is_none_or(|p| {
+                    p.max_voices != runtime_key.max_voices
+                        || p.key_voice_limit != runtime_key.key_voice_limit
+                }) {
+                    runtime.set_polyphony(limits.global_limit(), limits.per_key_limit());
+                }
+                if prev.is_none_or(|p| p.adaptive_budget != runtime_key.adaptive_budget) {
+                    runtime.set_adaptive_budget(soft.adaptive_budget);
+                }
+                if prev.is_none_or(|p| p.soundfont_paths != runtime_key.soundfont_paths) {
+                    runtime
+                        .set_soundfont_paths(soundfont_paths.iter().map(PathBuf::from).collect());
+                }
                 self.runtime_key = Some(runtime_key);
             }
             if settings.ui_session.soft_synth_panic_request {
@@ -243,6 +261,8 @@ mod tests {
         started: AtomicUsize,
         stopped: AtomicUsize,
         panics: AtomicUsize,
+        started_configs: Mutex<Vec<SoftSynthConfig>>,
+        soundfonts: Mutex<Vec<Vec<PathBuf>>>,
         volumes: Mutex<Vec<f32>>,
         polyphony: Mutex<Vec<(usize, Option<usize>)>>,
         adaptive: Mutex<Vec<bool>>,
@@ -278,6 +298,13 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(enabled);
         }
+        fn set_soundfont_paths(&self, paths: Vec<PathBuf>) {
+            self.counters
+                .soundfonts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(paths);
+        }
         fn panic(&self) {
             self.counters.panics.fetch_add(1, Ordering::Relaxed);
         }
@@ -307,6 +334,7 @@ mod tests {
             pending_peak: 1,
             received_events: 4,
             rendered_blocks: 10,
+            soundfont_generation: 0,
             output_peak: 0.25,
             output_peak_max: 0.5,
             underrun_frames: 0,
@@ -316,9 +344,28 @@ mod tests {
     }
 
     fn enabled_settings() -> AudioSettings {
+        use yinhe_editor_core::config::{GlobalSfConfig, SfEntry};
         let mut settings = AudioSettings::default();
         settings.soft_synth.enabled = true;
-        settings.soft_synth.soundfont_path = "/tmp/tone.sfz".into();
+        settings.global_sf_config = GlobalSfConfig {
+            entries: vec![
+                SfEntry {
+                    path: "/global/a.sfz".into(),
+                    name: "A".into(),
+                    enabled: true,
+                },
+                SfEntry {
+                    path: "/global/disabled.sfz".into(),
+                    name: "Disabled".into(),
+                    enabled: false,
+                },
+                SfEntry {
+                    path: "/global/b.sf2".into(),
+                    name: "B".into(),
+                    enabled: true,
+                },
+            ],
+        };
         settings
     }
 
@@ -326,8 +373,13 @@ mod tests {
     fn host_starts_once_and_stops_on_disable() {
         let counters = Arc::new(FakeCounters::default());
         let counters_cb = Arc::clone(&counters);
-        let host_starter: SoftSynthStarter = Box::new(move |_cfg| {
+        let host_starter: SoftSynthStarter = Box::new(move |cfg| {
             counters_cb.started.fetch_add(1, Ordering::Relaxed);
+            counters_cb
+                .started_configs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(cfg);
             Ok(Box::new(FakeRuntime {
                 counters: Arc::clone(&counters_cb),
                 status: running_status(),
@@ -374,6 +426,14 @@ mod tests {
                 .copied(),
             Some(false)
         );
+        assert!(
+            counters
+                .soundfonts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "仅音量/复音/自适应变化不应重载音色库"
+        );
 
         // Panic 请求被消费且只在运行态调用。
         settings.ui_session.soft_synth_panic_request = true;
@@ -393,11 +453,16 @@ mod tests {
     }
 
     #[test]
-    fn host_restarts_on_port_or_soundfont_change_and_retry() {
+    fn host_restarts_on_port_or_interpolation_change_and_retry() {
         let counters = Arc::new(FakeCounters::default());
         let counters_cb = Arc::clone(&counters);
-        let host_starter: SoftSynthStarter = Box::new(move |_cfg| {
+        let host_starter: SoftSynthStarter = Box::new(move |cfg| {
             counters_cb.started.fetch_add(1, Ordering::Relaxed);
+            counters_cb
+                .started_configs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(cfg);
             Ok(Box::new(FakeRuntime {
                 counters: Arc::clone(&counters_cb),
                 status: running_status(),
@@ -408,13 +473,41 @@ mod tests {
         let ctx = egui::Context::default();
         host.sync(&ctx, &mut settings);
         assert_eq!(counters.started.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            counters.started_configs.lock().unwrap()[0].soundfont_paths,
+            vec![
+                PathBuf::from("/global/a.sfz"),
+                PathBuf::from("/global/b.sf2")
+            ],
+            "初始启动应使用全局音色库启用条目顺序"
+        );
 
-        settings.soft_synth.soundfont_path = "/tmp/another.sfz".into();
+        // 全局音色库变化走在线更新，端口/服务不重建。
+        settings.global_sf_config.entries[0].enabled = false;
+        settings.global_sf_config.entries[1].enabled = true;
+        host.sync(&ctx, &mut settings);
+        assert_eq!(counters.started.load(Ordering::Relaxed), 1);
+        assert_eq!(counters.stopped.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            counters
+                .soundfonts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last()
+                .cloned(),
+            Some(vec![
+                PathBuf::from("/global/disabled.sfz"),
+                PathBuf::from("/global/b.sf2")
+            ]),
+            "启停与顺序变化应在线下发"
+        );
+
+        settings.soft_synth.port_name = "Custom Synth".into();
         host.sync(&ctx, &mut settings);
         assert_eq!(counters.started.load(Ordering::Relaxed), 2);
         assert_eq!(counters.stopped.load(Ordering::Relaxed), 1);
 
-        settings.soft_synth.port_name = "Custom Synth".into();
+        settings.interpolation = yinhe_types::Interpolation::Nearest;
         host.sync(&ctx, &mut settings);
         assert_eq!(counters.started.load(Ordering::Relaxed), 3);
         assert_eq!(counters.stopped.load(Ordering::Relaxed), 2);

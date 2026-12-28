@@ -43,6 +43,23 @@ pub fn builtin_soundfont_path() -> Option<std::path::PathBuf> {
     candidates.into_iter().flatten().find(|path| path.exists())
 }
 
+/// 从音色库条目列表提取**已启用**路径，保持原有顺序（同 bank/preset 先加载者优先）。
+pub fn enabled_soundfont_paths(entries: &[SfEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| e.enabled)
+        .map(|e| e.path.clone())
+        .collect()
+}
+
+/// 空列表/全部禁用时的内置回退（存在则返回一条路径）。
+pub fn builtin_soundfont_paths() -> Vec<String> {
+    builtin_soundfont_path()
+        .map(|p| p.to_string_lossy().to_string())
+        .into_iter()
+        .collect()
+}
+
 /// 全局音色库（应用级默认）— 持久化到 `yinhe_settings.json`。
 ///
 /// 语义：所有未在工程内单独配置的源通道都使用此列表。
@@ -67,6 +84,21 @@ impl GlobalSfConfig {
         Self { entries }
     }
 
+    /// 启用条目路径（按列表顺序）；不包含内置回退。
+    pub fn enabled_paths(&self) -> Vec<String> {
+        enabled_soundfont_paths(&self.entries)
+    }
+
+    /// 生效路径：启用条目按顺序；若为空则回退内置 GeneralUser GS（存在时）。
+    pub fn resolved_paths(&self) -> Vec<String> {
+        let paths = self.enabled_paths();
+        if paths.is_empty() {
+            builtin_soundfont_paths()
+        } else {
+            paths
+        }
+    }
+
     /// 旧格式迁移：把旧的单路径默认值搬进条目列表（列表为空时）。
     pub fn with_fallback_path(mut self, old_path: &str) -> Self {
         if !old_path.is_empty() && self.entries.is_empty() {
@@ -88,5 +120,49 @@ impl GlobalSfConfig {
 impl Default for GlobalSfConfig {
     fn default() -> Self {
         Self::builtin_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soundfont_resolution_follows_enable_order_and_builtin_fallback() {
+        let cfg = GlobalSfConfig {
+            entries: vec![
+                SfEntry {
+                    path: "/a.sfz".into(),
+                    name: "A".into(),
+                    enabled: true,
+                },
+                SfEntry {
+                    path: "/off.sf2".into(),
+                    name: "Off".into(),
+                    enabled: false,
+                },
+                SfEntry {
+                    path: "/b.sf2".into(),
+                    name: "B".into(),
+                    enabled: true,
+                },
+            ],
+        };
+        assert_eq!(cfg.enabled_paths(), vec!["/a.sfz", "/b.sf2"]);
+        assert_eq!(cfg.resolved_paths(), vec!["/a.sfz", "/b.sf2"]);
+
+        let empty = GlobalSfConfig {
+            entries: vec![SfEntry {
+                path: "/off.sf2".into(),
+                name: "Off".into(),
+                enabled: false,
+            }],
+        };
+        assert!(empty.enabled_paths().is_empty());
+        assert_eq!(
+            empty.resolved_paths(),
+            builtin_soundfont_paths(),
+            "全部禁用/空列表遵循与工程相同的内置回退规则"
+        );
     }
 }

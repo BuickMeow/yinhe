@@ -115,17 +115,8 @@ impl App {
         doc: &yinhe_editor_core::document::Document,
     ) -> Vec<(u8, Vec<String>)> {
         let layout = yinhe_audio::channels_for_model(&doc.data.model);
-        let global = &self.settings.audio().global_sf_config;
+        let global_paths = self.settings.audio().global_sf_config.resolved_paths();
         let project = &doc.edit.project_sf;
-
-        let global_paths: Vec<String> = global
-            .entries
-            .iter()
-            .filter(|e| e.enabled)
-            .map(|e| e.path.clone())
-            .collect();
-        let builtin = yinhe_editor_core::config::builtin_soundfont_path()
-            .map(|p| p.to_string_lossy().to_string());
 
         let mut result: Vec<(u8, Vec<String>)> = Vec::new();
         // 注意：`num_channels().min(256) as u8` 在 256 时会截断为 0（全空）。
@@ -135,21 +126,17 @@ impl App {
             if !layout.is_active(ch as usize) {
                 continue;
             }
-            // 通道覆盖优先；无覆盖用全局。
+            // 通道覆盖优先；无覆盖用全局（解析规则只保留在 editor-core 一处）。
             let paths: Vec<String> = match project.overrides.iter().find(|(c, _)| *c == ch) {
-                Some((_, entries)) => entries
-                    .iter()
-                    .filter(|e| e.enabled)
-                    .map(|e| e.path.clone())
-                    .collect(),
+                Some((_, entries)) => {
+                    let paths = yinhe_editor_core::config::enabled_soundfont_paths(entries);
+                    if paths.is_empty() {
+                        yinhe_editor_core::config::builtin_soundfont_paths()
+                    } else {
+                        paths
+                    }
+                }
                 None => global_paths.clone(),
-            };
-            // 都为空：内置 fallback；仍然为空则下发**空路径**条目——引擎据此清空
-            // 该通道槽位（静音 + 释放旧库），而不是保留上一次的音色库。
-            let paths = if paths.is_empty() {
-                builtin.iter().cloned().collect()
-            } else {
-                paths
             };
             result.push((ch, paths));
         }
