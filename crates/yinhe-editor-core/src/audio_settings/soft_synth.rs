@@ -123,13 +123,15 @@ mod tests {
     #[test]
     fn old_independent_soundfont_path_is_ignored_and_never_overrides_global() {
         use crate::config::{GlobalSfConfig, SfEntry};
-        let mut settings = crate::audio_settings::AudioSettings::default();
-        settings.global_sf_config = GlobalSfConfig {
-            entries: vec![SfEntry {
-                path: "/global/a.sfz".into(),
-                name: "Global A".into(),
-                enabled: true,
-            }],
+        let settings = crate::audio_settings::AudioSettings {
+            global_sf_config: GlobalSfConfig {
+                entries: vec![SfEntry {
+                    path: "/global/a.sfz".into(),
+                    name: "Global A".into(),
+                    enabled: true,
+                }],
+            },
+            ..Default::default()
         };
         let mut v = serde_json::to_value(&settings).expect("serialize");
         v["soft_synth"]["soundfont_path"] = serde_json::json!("/old/independent.sf2");
