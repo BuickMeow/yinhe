@@ -400,6 +400,8 @@ fn run_progressive_frame(
         uniforms,
         content_sig: 1,
         data_sig: 1,
+        style_sig: 1,
+        dirty_note_edits: None,
         requested_physical: viewport,
         lod_enabled: false,
         selected_has_notes: false,
@@ -426,6 +428,8 @@ fn run_progressive_frame_sig(
         uniforms,
         content_sig,
         data_sig,
+        style_sig: content_sig,
+        dirty_note_edits: None,
         requested_physical: viewport,
         lod_enabled: false,
         selected_has_notes,
@@ -1901,6 +1905,8 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
             uniforms: &base,
             content_sig: 61,
             data_sig: 61,
+            style_sig: 61,
+            dirty_note_edits: None,
             requested_physical: viewport,
             lod_enabled: false,
             selected_has_notes: true,
@@ -1930,6 +1936,8 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
             uniforms: &panned,
             content_sig: 61,
             data_sig: 61,
+            style_sig: 61,
+            dirty_note_edits: None,
             requested_physical: viewport,
             lod_enabled: false,
             selected_has_notes: true,
@@ -1956,5 +1964,6 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
 
 mod latest_request;
 mod low_load;
+mod partial_refresh;
 mod visual_continuity;
 mod zoom_scheduling;

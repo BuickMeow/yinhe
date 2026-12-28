@@ -77,6 +77,7 @@ impl ProgressiveState {
                 req.uniforms,
                 req.content_sig,
                 req.data_sig,
+                req.style_sig,
             );
         }
         let ctx = FrameCtx::from_request(&req);
@@ -85,6 +86,20 @@ impl ProgressiveState {
                 paint: PaintPlan::Blank,
                 repaint: false,
             };
+        }
+
+        // 普通音符增量编辑：若当前只有音符几何变化且新旧范围在已绘制纹理内，
+        // 直接清空并重绘受影响的小矩形，避免整帧失效与重渲染。
+        if let Some(dirty) = req.dirty_note_edits
+            && self.try_partial_note_refresh(&mut *req.renderer, &ctx, dirty)
+        {
+            self.ctx = Some(ctx.clone());
+            self.last_content_sig = ctx.content_sig;
+            let scene = SceneKey::new(&ctx.uniforms);
+            self.prev_scene = Some(scene);
+            self.projection_changed = false;
+            self.prepare(&ctx);
+            return self.compose_output(&mut *req.renderer, &ctx);
         }
 
         self.ctx = Some(ctx.clone());
@@ -116,13 +131,16 @@ impl ProgressiveState {
         uniforms: &Uniforms,
         content_sig: u64,
         data_sig: u64,
+        style_sig: u64,
     ) {
         let Some(pending) = self.swap_pending.take() else {
             return;
         };
         let current_view = ViewParams::from_uniforms(uniforms);
         let generation_ok = pending.target_generation == render_ctx.target_generation();
-        let content_ok = pending.content_sig == content_sig && pending.data_sig == data_sig;
+        let content_ok = pending.content_sig == content_sig
+            && pending.data_sig == data_sig
+            && pending.style_sig == style_sig;
         let transform_ok = pending.scene.view.transform_compatible(&current_view);
         let scale_ok = pending.scene.view.same_projection_scale(&current_view);
         let tick_ok = tick_spans_overlap(&pending.uniforms, uniforms);
@@ -146,6 +164,7 @@ impl ProgressiveState {
                 self.front = Some(FrontInfo {
                     content_sig: pending.content_sig,
                     data_sig: pending.data_sig,
+                    style_sig: pending.style_sig,
                     scene: pending.scene,
                     quality,
                     uv_max: pending.uv_max,
@@ -160,6 +179,7 @@ impl ProgressiveState {
                     pending.uv_max,
                     pending.content_sig,
                     pending.data_sig,
+                    pending.style_sig,
                     quality,
                 );
                 if !pending.scene.eq_bits(&SceneKey::new(uniforms)) {
@@ -500,7 +520,7 @@ impl ProgressiveState {
         Some(self.horizontal_output(ctx, display, more))
     }
 
-    fn horizontal_pending(
+    pub(super) fn horizontal_pending(
         &self,
         canvas: &horizontal::HorizontalCanvas,
         uniforms: &Uniforms,

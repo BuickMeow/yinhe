@@ -23,6 +23,7 @@ mod detail;
 mod diag;
 mod feedback;
 mod horizontal;
+mod partial;
 mod placement;
 mod pump;
 mod state;
@@ -34,6 +35,17 @@ use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
 use placement::SceneKey;
 pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, texture_placement};
 pub(crate) use pump::{PrPumpHandle, PrRender};
+
+/// 单次普通音符编辑影响的保守世界范围（按 key 一行 + tick 区间）。
+///
+/// `tick_lo..tick_hi` 覆盖所有旧/新音符的视觉跨度，用于判断编辑是否落在
+/// 已绘制纹理覆盖区之外，以及局部重绘时的横向裁剪范围。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DirtyKeyRange {
+    pub key: u8,
+    pub tick_lo: u32,
+    pub tick_hi: u32,
+}
 
 /// 当前帧由 GPU Cull 路径返回给覆盖层的绘制计划。
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +72,8 @@ enum RenderedQuality {
 struct FrontInfo {
     content_sig: u64,
     data_sig: u64,
+    /// 不含音符几何/显隐数据的纯样式指纹；用于局部重绘时确认只有几何变化。
+    style_sig: u64,
     scene: SceneKey,
     quality: RenderedQuality,
     uv_max: (f32, f32),
@@ -68,6 +82,7 @@ struct FrontInfo {
 struct DetailFill {
     content_sig: u64,
     data_sig: u64,
+    style_sig: u64,
     /// 本任务锚定的视口（开始时的 scene/uniforms）；视口移动不清空任务，
     /// 继续按锚定视口分批绘制，完成后通过纹理重投影显示在最新视口。
     scene: SceneKey,
@@ -91,6 +106,7 @@ struct DetailFill {
 struct SwapPending {
     content_sig: u64,
     data_sig: u64,
+    style_sig: u64,
     scene: SceneKey,
     uniforms: Uniforms,
     uv_max: (f32, f32),
@@ -126,6 +142,10 @@ pub(crate) struct FrameRequest<'a> {
     pub content_sig: u64,
     /// 数据层指纹（文档/音符修订/显隐）；只有它变化才会让旧音符几何失效。
     pub data_sig: u64,
+    /// 纯样式指纹（选区/配色/幽灵/滤镜等），不含音符几何数据版本。
+    pub style_sig: u64,
+    /// 本轮若仅发生普通音符增量编辑，给出受影响范围；可尝试局部矩形重绘。
+    pub dirty_note_edits: Option<&'a [DirtyKeyRange]>,
     /// 请求的物理纹理尺寸（纹理被设备上限裁剪前）。
     pub requested_physical: (u32, u32),
     pub lod_enabled: bool,
@@ -146,6 +166,7 @@ pub(super) struct FrameCtx {
     pub uniforms: Uniforms,
     pub content_sig: u64,
     pub data_sig: u64,
+    pub style_sig: u64,
     pub requested_physical: (u32, u32),
     pub lod_enabled: bool,
     pub selected_has_notes: bool,
@@ -176,6 +197,7 @@ impl FrameCtx {
             uniforms: *req.uniforms,
             content_sig: req.content_sig,
             data_sig: req.data_sig,
+            style_sig: req.style_sig,
             requested_physical: req.requested_physical,
             lod_enabled: req.lod_enabled,
             selected_has_notes: req.selected_has_notes,
@@ -299,6 +321,11 @@ pub(crate) struct ProgressiveState {
     perf_gpu_submit_interval_ms: f32,
     perf_gpu_submit_interval_sum: f64,
     perf_gpu_submit_interval_count: u64,
+    // ── 局部矩形刷新（普通音符增量编辑）统计 ──
+    perf_partial_refreshes: u64,
+    perf_partial_refresh_rects: u64,
+    perf_partial_refresh_chunks: u64,
+    perf_partial_refresh_skipped: u64,
     // ── YIN_PERF=1 运行时调度诊断窗口 ──
     diag_progressive_starts: u64,
     diag_clear_only_frames: u64,
@@ -382,6 +409,10 @@ impl Default for ProgressiveState {
             perf_gpu_submit_interval_ms: 0.0,
             perf_gpu_submit_interval_sum: 0.0,
             perf_gpu_submit_interval_count: 0,
+            perf_partial_refreshes: 0,
+            perf_partial_refresh_rects: 0,
+            perf_partial_refresh_chunks: 0,
+            perf_partial_refresh_skipped: 0,
             diag_progressive_starts: 0,
             diag_clear_only_frames: 0,
             diag_partial_frames: 0,
@@ -555,10 +586,26 @@ impl ProgressiveState {
         self.perf_gpu_submit_interval_ms = 0.0;
         self.perf_gpu_submit_interval_sum = 0.0;
         self.perf_gpu_submit_interval_count = 0;
+        self.perf_partial_refreshes = 0;
+        self.perf_partial_refresh_rects = 0;
+        self.perf_partial_refresh_chunks = 0;
+        self.perf_partial_refresh_skipped = 0;
         self.diag_gpu_submit_interval_ms = 0.0;
         self.last_submit_at = None;
         self.last_frame_had_pending = false;
         self.front_changed_at = Some(Instant::now());
+    }
+
+    /// 局部矩形刷新统计：(成功次数, 重绘矩形数, 提交 chunk 数, 跳过/回退次数)。
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
+    pub(crate) fn partial_refresh_stats(&self) -> (u64, u64, u64, u64) {
+        (
+            self.perf_partial_refreshes,
+            self.perf_partial_refresh_rects,
+            self.perf_partial_refresh_chunks,
+            self.perf_partial_refresh_skipped,
+        )
     }
 
     pub(super) fn note_texture_update(&mut self) {

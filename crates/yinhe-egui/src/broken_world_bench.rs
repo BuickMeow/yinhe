@@ -668,6 +668,8 @@ impl PrDriver {
             uniforms,
             content_sig: 1,
             data_sig: 1,
+            style_sig: 1,
+            dirty_note_edits: None,
             requested_physical: self.viewport,
             lod_enabled: false,
             selected_has_notes: false,

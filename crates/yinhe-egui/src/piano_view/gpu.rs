@@ -141,6 +141,7 @@ pub(crate) fn upload_and_prepare(
     }
 
     // LOD 开关同步到主 renderer（决定 GPU cull 路径是否选摘要层）。
+    let lod_changed = pianoroll.lod_enabled() != lod_enabled;
     pianoroll.set_lod_enabled(lod_enabled);
     // ── AM 力度条 LOD 摘要：编辑/切轨后后台防抖重建 ──
     // 与 GPU cull 无关（AM 面板无论哪条路径都可能走摘要），放在 cull 分支外。
@@ -172,10 +173,11 @@ pub(crate) fn upload_and_prepare(
     }
 
     // ── Upload all notes to GPU cull buffer ──
+    let mut upload_outcome = gpu_upload::UploadOutcome::default();
     if use_gpu_cull {
         #[cfg(feature = "tracy")]
         let _upload_span = tracy_client::span!("PR::Upload");
-        gpu_upload::upload(gpu_upload::GpuUploadState {
+        upload_outcome = gpu_upload::upload(gpu_upload::GpuUploadState {
             pianoroll,
             midi,
             revision,
@@ -271,76 +273,82 @@ pub(crate) fn upload_and_prepare(
         data.bool(lod_enabled);
         let data_sig = data.finish();
 
-        // 内容指纹：除视口平移/缩放外，一切会改变纹理像素的输入都必须进入，
-        // 确保内容变化时不会把旧画面当预览贴在当前视口上。
-        let mut sig = ContentSignature::new();
-        sig.u64(doc_id);
-        sig.u64(note_sig);
-        sig.u64(tv_hash);
-        sig.u64(hidden_hash);
-        sig.u64(selected.state_hash());
+        // 样式指纹：除音符几何/显隐数据外，一切会改变纹理像素的输入。
+        // 与数据指纹分离后，局部音符编辑可以确认「样式未变」，只重绘受影响
+        // 矩形而不必整帧重画选区/配色/幽灵层。
+        let mut style = ContentSignature::new();
+        style.u64(selected.state_hash());
         let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
         z_sorted.sort_unstable();
-        sig.u64(z_sorted.len() as u64);
+        style.u64(z_sorted.len() as u64);
         for t in z_sorted {
-            sig.u32(u32::from(t));
+            style.u32(u32::from(t));
         }
-        sig.u64(track_colors.len() as u64);
+        style.u64(track_colors.len() as u64);
         for color in track_colors {
             for &c in color {
-                sig.f32(c);
+                style.f32(c);
             }
         }
-        sig.u32(exclude_mask);
-        sig.u64(exclude_table.len() as u64);
-        sig.u64(exclude_hash);
+        style.u32(exclude_mask);
+        style.u64(exclude_table.len() as u64);
+        style.u64(exclude_hash);
         for rect in &job.selection.rects {
             for &v in rect {
-                sig.u32(v);
+                style.u32(v);
             }
         }
-        sig.bool(lod_enabled);
-        sig.uniforms_content(&job.uniforms);
-        sig.u64(
+        style.uniforms_content(&job.uniforms);
+        style.u64(
             note_label_atlas
                 .as_ref()
                 .map(|a| Arc::as_ptr(a) as usize as u64)
                 .unwrap_or(0),
         );
-        sig.u64(ghost_notes.len() as u64);
+        style.u64(ghost_notes.len() as u64);
         for &(s, e, k, t, v) in ghost_notes {
-            sig.u32(s);
-            sig.u32(e);
-            sig.u32(u32::from(k));
-            sig.u32(u32::from(t));
-            sig.u32(u32::from(v));
+            style.u32(s);
+            style.u32(e);
+            style.u32(u32::from(k));
+            style.u32(u32::from(t));
+            style.u32(u32::from(v));
         }
-        sig.bool(ghost_selected);
-        sig.u64(erase_preview.len() as u64);
+        style.bool(ghost_selected);
+        style.u64(erase_preview.len() as u64);
         for &(s, e, k, t) in erase_preview {
-            sig.u32(s);
-            sig.u32(e);
-            sig.u32(u32::from(k));
-            sig.u32(u32::from(t));
+            style.u32(s);
+            style.u32(e);
+            style.u32(u32::from(k));
+            style.u32(u32::from(t));
         }
         if let Some(h) = velocity_hover {
-            sig.bool(true);
-            sig.u32(h.id);
-            sig.u32(u32::from(h.track));
-            sig.u32(u32::from(h.key));
-            sig.u32(h.start_tick);
-            sig.u32(h.end_tick);
-            sig.u32(u32::from(h.velocity));
+            style.bool(true);
+            style.u32(h.id);
+            style.u32(u32::from(h.track));
+            style.u32(u32::from(h.key));
+            style.u32(h.start_tick);
+            style.u32(h.end_tick);
+            style.u32(u32::from(h.velocity));
         } else {
-            sig.bool(false);
+            style.bool(false);
         }
+        let style_sig = style.finish();
+        // 完整内容指纹 = 数据指纹 ⊕ 样式指纹。
+        let mut sig = ContentSignature::new();
+        sig.u64(data_sig);
+        sig.u64(style_sig);
+        let content_sig = sig.finish();
+        let dirty_note_edits = (upload_outcome.partial_eligible && !lod_changed)
+            .then_some(upload_outcome.note_edits.as_slice());
         let selected_has_notes = selected_tracks_have_notes(midi_arc, &z_selected, track_visible);
         let out = progressive.frame(FrameRequest {
             render_ctx,
             renderer: pianoroll,
             uniforms: &job.uniforms,
-            content_sig: sig.finish(),
+            content_sig,
             data_sig,
+            style_sig,
+            dirty_note_edits,
             requested_physical: (pw, ph),
             lod_enabled,
             selected_has_notes,

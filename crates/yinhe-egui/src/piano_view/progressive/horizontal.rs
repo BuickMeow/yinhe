@@ -183,15 +183,16 @@ impl HorizontalPending {
 #[derive(Clone)]
 pub(super) struct HorizontalCanvas {
     key: HorizontalKey,
-    anchor_o: f64,
-    anchor_ppu: f32,
-    anchor_sx: f64,
+    pub(super) anchor_o: f64,
+    pub(super) anchor_ppu: f32,
+    pub(super) anchor_sx: f64,
     pub(super) kb_phys: i64,
-    p_px: i64,
+    pub(super) p_px: i64,
     pub(super) m_px: i64,
     pub(super) covered_floor: i64,
     pub(super) content_sig: u64,
     pub(super) data_sig: u64,
+    pub(super) style_sig: u64,
     pending: Option<HorizontalPending>,
 }
 
@@ -200,6 +201,7 @@ impl HorizontalCanvas {
         self.pending.is_some()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn seed(
         uniforms: &Uniforms,
         actual: (u32, u32),
@@ -207,6 +209,7 @@ impl HorizontalCanvas {
         uv_max: (f32, f32),
         content_sig: u64,
         data_sig: u64,
+        style_sig: u64,
         quality: RenderedQuality,
     ) -> Option<Self> {
         if quality != RenderedQuality::Raw
@@ -254,8 +257,15 @@ impl HorizontalCanvas {
             covered_floor: 0,
             content_sig,
             data_sig,
+            style_sig,
             pending: None,
         })
+    }
+
+    pub(super) fn update_signatures(&mut self, content_sig: u64, data_sig: u64, style_sig: u64) {
+        self.content_sig = content_sig;
+        self.data_sig = data_sig;
+        self.style_sig = style_sig;
     }
 
     pub(super) fn layout_compatible(&self, uniforms: &Uniforms, actual: (u32, u32)) -> bool {
@@ -278,7 +288,12 @@ impl HorizontalCanvas {
     }
 
     /// 仅用于 cull 候选区间计算：局部坐标 x = 规范像素 c - u0，宽度收窄到新增切片。
-    fn slice_work_uniforms(&self, base: &Uniforms, u0: i64, width_phys: u32) -> Option<Uniforms> {
+    pub(super) fn slice_work_uniforms(
+        &self,
+        base: &Uniforms,
+        u0: i64,
+        width_phys: u32,
+    ) -> Option<Uniforms> {
         if width_phys == 0 || self.anchor_sx <= 0.0 {
             return None;
         }
@@ -313,7 +328,12 @@ impl HorizontalCanvas {
 
     /// 用于实际绘制：保持完整视口宽度/缩放，使 NDC 量与整帧绘制一致；
     /// 平移整个世界坐标，使规范列 c 落到目标物理列 `physical_x + (c - u0)`。
-    fn slice_render_uniforms(&self, base: &Uniforms, u0: i64, physical_x: i64) -> Option<Uniforms> {
+    pub(super) fn slice_render_uniforms(
+        &self,
+        base: &Uniforms,
+        u0: i64,
+        physical_x: i64,
+    ) -> Option<Uniforms> {
         if self.anchor_sx <= 0.0 {
             return None;
         }
@@ -687,6 +707,7 @@ impl ProgressiveState {
         uv_max: (f32, f32),
         content_sig: u64,
         data_sig: u64,
+        style_sig: u64,
         quality: RenderedQuality,
     ) {
         self.horizontal = HorizontalCanvas::seed(
@@ -696,6 +717,7 @@ impl ProgressiveState {
             uv_max,
             content_sig,
             data_sig,
+            style_sig,
             quality,
         );
     }
@@ -735,6 +757,7 @@ impl ProgressiveState {
             self.front = Some(FrontInfo {
                 content_sig: ctx.content_sig,
                 data_sig: ctx.data_sig,
+                style_sig: ctx.style_sig,
                 scene: SceneKey::new(&ctx.uniforms),
                 quality: RenderedQuality::Raw,
                 uv_max: (1.0, 1.0),

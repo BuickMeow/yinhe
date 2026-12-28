@@ -61,6 +61,7 @@ impl ProgressiveState {
         self.front = Some(FrontInfo {
             content_sig: ctx.content_sig,
             data_sig: ctx.data_sig,
+            style_sig: ctx.style_sig,
             scene,
             quality,
             uv_max: ctx.uv_max,
@@ -85,6 +86,7 @@ impl ProgressiveState {
             ctx.uv_max,
             ctx.content_sig,
             ctx.data_sig,
+            ctx.style_sig,
             quality,
         );
         true
@@ -140,6 +142,7 @@ impl ProgressiveState {
             self.detail = Some(DetailFill {
                 content_sig: ctx.content_sig,
                 data_sig: ctx.data_sig,
+                style_sig: ctx.style_sig,
                 scene,
                 uniforms: ctx.uniforms,
                 uv_max: ctx.uv_max,
@@ -162,6 +165,7 @@ impl ProgressiveState {
         self.front = Some(FrontInfo {
             content_sig: ctx.content_sig,
             data_sig: ctx.data_sig,
+            style_sig: ctx.style_sig,
             scene,
             quality: RenderedQuality::Partial,
             uv_max: ctx.uv_max,
@@ -170,6 +174,7 @@ impl ProgressiveState {
         self.detail = Some(DetailFill {
             content_sig: ctx.content_sig,
             data_sig: ctx.data_sig,
+            style_sig: ctx.style_sig,
             scene,
             uniforms: ctx.uniforms,
             uv_max: ctx.uv_max,
@@ -221,6 +226,7 @@ impl ProgressiveState {
         let requested = detail.requested;
         let content_sig = detail.content_sig;
         let data_sig = detail.data_sig;
+        let style_sig = detail.style_sig;
         let segments = detail.work.next_batch(&mut detail.cursor, budget);
         let cursor_done = detail.cursor.is_finished(&detail.work);
         let switch_to_selected =
@@ -279,6 +285,7 @@ impl ProgressiveState {
                 self.swap_pending = Some(SwapPending {
                     content_sig,
                     data_sig,
+                    style_sig,
                     scene: anchor_scene,
                     uniforms,
                     uv_max: anchor_uv_max,
@@ -292,6 +299,7 @@ impl ProgressiveState {
             self.front = Some(FrontInfo {
                 content_sig,
                 data_sig,
+                style_sig,
                 scene: anchor_scene,
                 quality,
                 uv_max: anchor_uv_max,
@@ -304,6 +312,7 @@ impl ProgressiveState {
                 anchor_uv_max,
                 content_sig,
                 data_sig,
+                style_sig,
                 quality,
             );
             self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);

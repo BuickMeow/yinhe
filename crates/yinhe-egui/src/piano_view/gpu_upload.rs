@@ -12,6 +12,8 @@ pub(crate) mod plan;
 mod stream;
 pub(crate) use stream::StreamingLoadStats;
 
+use crate::piano_view::progressive::DirtyKeyRange;
+
 #[cfg(test)]
 mod architecture_bench;
 #[cfg(test)]
@@ -170,6 +172,28 @@ pub struct GpuUploadState<'a> {
     pub pending_note_deltas: Option<&'a mut Vec<yinhe_editor_core::history::NoteDelta>>,
 }
 
+/// 一次 GPU 上传的结果摘要：除完成状态外，向渲染调度层报告本轮变化是否
+/// 仅为可局部重绘的普通音符增量，以及是否发生全量回退（诊断/性能用）。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UploadOutcome {
+    /// `true` 表示本轮数据版本变化仅来自普通音符编辑且增量上传成功，
+    /// 且没有显隐/轨道/LOD 等会改变整个画面的变化；此时 `note_edits`
+    /// 给出受影响的世界范围，可尝试只重绘这些矩形。
+    pub partial_eligible: bool,
+    pub note_edits: Vec<DirtyKeyRange>,
+    /// 增量日志因失败而回退到全量上传。
+    pub incremental_fallback: bool,
+}
+
+impl UploadOutcome {
+    fn full_fallback(mut self) -> Self {
+        self.partial_eligible = false;
+        self.note_edits.clear();
+        self.incremental_fallback = true;
+        self
+    }
+}
+
 /// 同步全量构建 + 上传（所有兜底路径的统一入口）。
 fn full_upload(
     pianoroll: &mut InstanceRenderer,
@@ -256,11 +280,38 @@ fn upload_dirty_keys(
     true
 }
 
+/// 从合并后的增量编辑得到受影响 key 的保守 tick 范围（旧+新位置）。
+fn dirty_ranges_from_edits(edits: &[yinhe_wgpu::IncrementalKeyEdit]) -> Vec<DirtyKeyRange> {
+    let mut out = Vec::new();
+    for edit in edits {
+        let mut lo = u32::MAX;
+        let mut hi = 0u32;
+        for (note, _) in edit
+            .old_notes
+            .iter()
+            .map(|n| (*n, edit.key))
+            .chain(edit.new_notes.iter().map(|n| (*n, edit.key)))
+        {
+            lo = lo.min(note.start_tick);
+            hi = hi.max(note.end_tick.max(note.start_tick.saturating_add(1)));
+        }
+        if lo < hi {
+            out.push(DirtyKeyRange {
+                key: edit.key,
+                tick_lo: lo,
+                tick_hi: hi,
+            });
+        }
+    }
+    out
+}
+
 /// 执行 GPU cull buffer 上传（仅 `use_gpu_cull = true` 时调用）。
 ///
 /// 决策由纯函数 `plan::plan_upload` 给出；这里只负责按计划同步 mask、执行
 /// 原始/摘要上传与失败兜底，全部成功后才提交 `UploadSyncState` 版本。
-pub fn upload(state: GpuUploadState) {
+pub fn upload(state: GpuUploadState) -> UploadOutcome {
+    let mut outcome = UploadOutcome::default();
     let GpuUploadState {
         pianoroll,
         midi,
@@ -315,7 +366,7 @@ pub fn upload(state: GpuUploadState) {
     pianoroll.upload_track_selected(track_selected);
 
     if plan.action == UploadAction::Skip {
-        return;
+        return outcome;
     }
     // 只有真正需要上传时才取走并清空增量日志；跳过帧保留到同步完成。
     if let Some(pending) = pending_note_deltas {
@@ -323,7 +374,7 @@ pub fn upload(state: GpuUploadState) {
     }
     let Some(midi_src) = midi else {
         sync.commit(note_key_value, revision, hidden_hash, hidden_mask);
-        return;
+        return outcome;
     };
     let region_snapshot = midi_src.region_revisions().copied();
 
@@ -341,7 +392,7 @@ pub fn upload(state: GpuUploadState) {
                 lod_enabled,
                 cancel,
             ) {
-                return;
+                return outcome;
             }
             full_done = true;
         }
@@ -368,18 +419,24 @@ pub fn upload(state: GpuUploadState) {
                     lod_enabled,
                     cancel,
                 ) {
-                    return;
+                    return outcome;
                 }
                 full_done = true;
             }
         }
         UploadAction::Incremental => {
+            let note_edits = dirty_ranges_from_edits(&plan.edits);
+            let only_note_edits = !plan.tv_changed
+                && !plan.hidden_changed
+                && !plan.rebuild_all_summaries
+                && !note_edits.is_empty();
             if !pianoroll.try_incremental_edit_upload(
                 midi_src,
                 track_visible,
                 &plan.edits,
                 note_revisions,
             ) {
+                outcome = outcome.full_fallback();
                 if !full_upload(
                     pianoroll,
                     midi_src,
@@ -389,9 +446,12 @@ pub fn upload(state: GpuUploadState) {
                     lod_enabled,
                     cancel,
                 ) {
-                    return;
+                    return outcome;
                 }
                 full_done = true;
+            } else if only_note_edits {
+                outcome.partial_eligible = true;
+                outcome.note_edits = note_edits;
             }
         }
     }
@@ -415,7 +475,7 @@ pub fn upload(state: GpuUploadState) {
                 cancel,
             )
         {
-            return;
+            return outcome;
         }
     }
 
@@ -423,6 +483,7 @@ pub fn upload(state: GpuUploadState) {
     if let Some(region_revisions) = region_snapshot {
         sync.done_region_revisions = region_revisions;
     }
+    outcome
 }
 
 #[cfg(test)]

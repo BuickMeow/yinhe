@@ -1504,3 +1504,96 @@ fn track_visibility_summary_first_frame_matches_cpu_reference() {
         assert!(non_black > 0, "视口内应有可见摘要段");
     }
 }
+
+/// 上传结果摘要：普通音符增量上传报告受影响范围供局部重绘；撤销同样
+/// 报告旧范围；隐藏变化等非纯音符增量不得标记为可局部重绘。
+#[test]
+fn incremental_note_edit_reports_partial_ranges_and_undo() {
+    let Some((device, queue)) = headless_components() else {
+        return;
+    };
+    let pw = 640u32;
+    let ph = 400u32;
+    let colors = [[0.2, 0.7, 1.0, 1.0], [1.0, 0.3, 0.2, 1.0]];
+    let (job, _) = render_job_view(pw, ph, 0.1, 0.0, &colors);
+    let mut doc = Document::empty();
+    let tv = vec![true; 16];
+    let hidden: HashSet<(u16, u32, u8)> = HashSet::new();
+    let add = |doc: &mut Document, key: u8, start: u32, end: u32, vel: u8| {
+        let before = doc.capture_snapshot();
+        let ev = NoteEvent {
+            id: 0,
+            start_tick: start,
+            end_tick: end,
+            key,
+            velocity: vel,
+        };
+        let action = doc.add_note(1, ev).expect("add_note");
+        doc.push_undo(action, "add", before);
+    };
+    add(&mut doc, 60, 10, 90, 90);
+    let mut renderer = setup_renderer(&device, &queue, &job);
+    let mut cache = UploadSyncState::default();
+    let upload_doc = |renderer: &mut InstanceRenderer,
+                      doc: &mut Document,
+                      cache: &mut UploadSyncState,
+                      hidden: &HashSet<(u16, u32, u8)>| {
+        upload(GpuUploadState {
+            pianoroll: renderer,
+            midi: Some(doc.data.model.as_ref()),
+            revision: doc.data.revision,
+            note_revisions: &doc.data.model.note_revisions,
+            lod_enabled: false,
+            track_visible: &tv,
+            track_selected: &HashSet::new(),
+            hidden_notes: hidden,
+            tv_hash: yinhe_wgpu::hash_bools(&tv),
+            hidden_hash: yinhe_wgpu::hash_hidden(hidden),
+            sync: cache,
+            cancel: None,
+            pending_note_deltas: Some(&mut doc.data.pending_gpu_note_deltas),
+        })
+    };
+    let initial = upload_doc(&mut renderer, &mut doc, &mut cache, &hidden);
+    assert!(!initial.partial_eligible, "首次全量上传不是增量编辑");
+
+    let before = doc.capture_snapshot();
+    let ev = NoteEvent {
+        id: 0,
+        start_tick: 40,
+        end_tick: 120,
+        key: 60,
+        velocity: 100,
+    };
+    let action = doc.add_note(1, ev).expect("add_note");
+    doc.push_undo(action, "add", before);
+    doc.data.bump_revision();
+    let added = upload_doc(&mut renderer, &mut doc, &mut cache, &hidden);
+    assert!(added.partial_eligible, "单音符新增应可局部刷新");
+    assert_eq!(
+        added.note_edits,
+        vec![DirtyKeyRange {
+            key: 60,
+            tick_lo: 40,
+            tick_hi: 120
+        }]
+    );
+
+    doc.undo_with_sync();
+    doc.data.bump_revision();
+    let undone = upload_doc(&mut renderer, &mut doc, &mut cache, &hidden);
+    assert!(undone.partial_eligible, "撤销单音符应可局部刷新");
+    assert_eq!(
+        undone.note_edits,
+        vec![DirtyKeyRange {
+            key: 60,
+            tick_lo: 40,
+            tick_hi: 120
+        }]
+    );
+
+    // 隐藏阻断：隐藏当前 key 触发整键重建，不允许局部刷新。
+    let hidden_block: HashSet<(u16, u32, u8)> = [(1, 40, 60)].into_iter().collect();
+    let hidden_out = upload_doc(&mut renderer, &mut doc, &mut cache, &hidden_block);
+    assert!(!hidden_out.partial_eligible, "显隐变化不得局部刷新");
+}
