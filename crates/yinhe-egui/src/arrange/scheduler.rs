@@ -834,6 +834,7 @@ impl ArrScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{headless_render_state, read_rgba};
     use std::sync::atomic::AtomicBool;
 
     use yinhe_wgpu::NoteInstance;
@@ -852,103 +853,6 @@ mod tests {
             track_count: 1,
             ..Default::default()
         }
-    }
-
-    fn headless_render_state() -> Option<Arc<eframe::egui_wgpu::RenderState>> {
-        use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions};
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.flags = wgpu::InstanceFlags::from_build_config()
-            .difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-        let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        let mut required = adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE;
-        if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-            required |= wgpu::Features::TIMESTAMP_QUERY;
-            if adapter
-                .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
-            {
-                required |= wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-            }
-        }
-        let device_desc = wgpu::DeviceDescriptor {
-            required_features: required,
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 8192,
-                max_storage_buffers_per_shader_stage: 16,
-                ..wgpu::Limits::default()
-            },
-            ..Default::default()
-        };
-        let (device, queue) = pollster::block_on(adapter.request_device(&device_desc)).ok()?;
-        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        let renderer = Renderer::new(&device, format, RendererOptions::default());
-        Some(Arc::new(RenderState {
-            adapter,
-            available_adapters: Vec::new(),
-            instance,
-            device,
-            queue,
-            target_format: format,
-            renderer: Arc::new(eframe::egui::epaint::mutex::RwLock::new(renderer)),
-        }))
-    }
-
-    fn read_rgba(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        texture: &wgpu::Texture,
-        width: u32,
-        height: u32,
-    ) -> Vec<[u8; 4]> {
-        let bytes_per_row = width * 4;
-        let aligned_row = bytes_per_row.div_ceil(256) * 256;
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("arr_readback"),
-            size: u64::from(aligned_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(aligned_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit([enc.finish()]);
-        let done = Arc::new(AtomicBool::new(false));
-        let done2 = Arc::clone(&done);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| {
-            done2.store(true, Ordering::SeqCst);
-        });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        assert!(done.load(Ordering::SeqCst));
-        let mapped = buffer.slice(..).get_mapped_range().expect("readback map");
-        let mut out = Vec::with_capacity((width * height) as usize);
-        for row in 0..height {
-            let start = row as usize * aligned_row as usize;
-            let row_data = &mapped[start..start + bytes_per_row as usize];
-            for px in row_data.as_chunks::<4>().0 {
-                out.push(*px);
-            }
-        }
-        out
     }
 
     type ArFixture = (

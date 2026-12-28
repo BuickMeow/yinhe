@@ -182,53 +182,20 @@ pub(crate) fn load_scene() -> Scene {
 }
 
 pub(crate) fn gpu_device() -> Option<Arc<eframe::egui_wgpu::RenderState>> {
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.flags = wgpu::InstanceFlags::from_build_config()
-        .difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
-    let instance = wgpu::Instance::new(desc);
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    let mut required = adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE;
-    if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-        required |= wgpu::Features::TIMESTAMP_QUERY;
-        if adapter
-            .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
-        {
-            required |= wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        }
-    }
+    let state = crate::test_support::headless_render_state()?;
     eprintln!(
         "[bench] adapter={:?} ts_query={} ts_inside_encoders={}",
-        adapter.get_info().name,
-        adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),
-        adapter
+        state.adapter.get_info().name,
+        state
+            .adapter
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY),
+        state
+            .adapter
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
     );
-    let desc = wgpu::DeviceDescriptor {
-        required_features: required,
-        required_limits: wgpu::Limits {
-            max_texture_dimension_2d: 8192,
-            max_storage_buffers_per_shader_stage: 16,
-            ..wgpu::Limits::default()
-        },
-        ..Default::default()
-    };
-    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
-    let egui_renderer = eframe::egui_wgpu::Renderer::new(
-        &device,
-        VIEWPORT_FORMAT,
-        eframe::egui_wgpu::RendererOptions::default(),
-    );
-    Some(Arc::new(eframe::egui_wgpu::RenderState {
-        adapter,
-        available_adapters: Vec::new(),
-        instance,
-        device,
-        queue,
-        target_format: VIEWPORT_FORMAT,
-        renderer: Arc::new(eframe::egui::epaint::mutex::RwLock::new(egui_renderer)),
-    }))
+    Some(state)
 }
 
 pub(crate) fn track_colors(model: &YinModel) -> Vec<[f32; 4]> {
