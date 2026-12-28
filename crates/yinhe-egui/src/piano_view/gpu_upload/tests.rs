@@ -1497,9 +1497,8 @@ fn hidden_drag_release_move_and_undo_uploads() {
                 note.velocity,
             ));
         }
-        let (hide_out, hb, ha) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
+        let (_, hb, ha) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
         let hide_bytes = ha.note_bytes - hb.note_bytes;
-        let hide_summary = ha.summary_bytes - hb.summary_bytes;
 
         // 释放帧：解除隐藏并提交移动。
         hidden.clear();
@@ -1535,14 +1534,6 @@ fn hidden_drag_release_move_and_undo_uploads() {
                 "LOD 开启时摘要仍需增量修补"
             );
         }
-        eprintln!(
-            "[hidden_lod] lod={lod_enabled} hide action={:?} bytes={hide_bytes} summary={hide_summary} release action={:?} bytes={release_bytes} summary={release_summary} partial={} undo action={:?} bytes={undo_bytes} summary={undo_summary} partial={}",
-            hide_out.action,
-            release_out.action,
-            release_out.partial_eligible,
-            undo_out.action,
-            undo_out.partial_eligible
-        );
     }
 }
 
