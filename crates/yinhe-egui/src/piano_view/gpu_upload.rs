@@ -1,10 +1,10 @@
 //! GPU cull 模式下的音符与摘要 buffer 上传逻辑。
 //!
-//! 原始音符 buffer 不再按 `track_visible` 过滤：轨道显隐由 GPU `track_mask`
-//! 实时过滤，因此切轨不需要重传/重建原始音符，任意多轨隐藏与恢复都能首帧
-//! 精确生效。摘要段依赖可见轨道的票数/起止/最大力度，不能只靠主导轨 mask；
-//! 切轨时从音符源按完整块与当前显隐同步重算全部保留档位并替换，首帧即正确。
-//! `hidden_notes` 影响原始成员与摘要统计，按受影响 key 增量重建；
+//! 原始音符 buffer 按可见轨优先加载：初始只包含当前可见轨，后续首次可见轨
+//! 通过 `tracks_key_presence` 增量补建其有音符的 key；已上传过又隐藏的轨道
+//! 保留在 buffer 中由 GPU `track_mask` 屏蔽，来回切轨零重传。摘要段依赖可见
+//! 轨道的票数/起止/最大力度，不能只靠主导轨 mask，切轨时按当前显隐同步重算。
+//! 隐藏音符通过实例级标记局部更新，无法局部处理时回退受影响 key 重建；
 //! `revision` 变化按 key revisions 的脏 key 增量上传。
 
 mod edit_delta;
@@ -58,6 +58,7 @@ impl BuiltKey {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upload_all_with_summaries(
     pianoroll: &mut InstanceRenderer,
