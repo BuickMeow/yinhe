@@ -28,6 +28,7 @@ mod output_guard;
 mod playback_cursor;
 mod prepare_model;
 mod preview_engine;
+pub mod soft_synth;
 pub mod spawn;
 mod synth_events;
 mod voice_budget;
@@ -52,6 +53,10 @@ pub use live_queue::{
 pub use live_synth::{LiveSynth, MidiInputMessage};
 pub use live_timeline::{LiveBlockClock, LiveScheduleStats, OutputClockAnchor};
 pub use output_guard::OutputSafetyDiagnostics;
+pub use soft_synth::{
+    DEFAULT_SOFT_SYNTH_PORT_NAME, DEFAULT_SOFT_SYNTH_VOLUME, SoftSynthConfig, SoftSynthOutputMode,
+    SoftSynthService, SoftSynthState, SoftSynthStatus,
+};
 pub use spawn::{
     AudioCommand, AudioHandle, CpalAudioHandle, InsertTarget, PreviewNoteParams, PreviewSession,
     channels_for_model, discover_sample_rates, list_input_devices, list_output_devices,

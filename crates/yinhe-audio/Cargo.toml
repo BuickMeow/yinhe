@@ -26,13 +26,14 @@ yinhe-mixer = { path = "../yinhe-mixer" }
 yinhe-dsp = { path = "../yinhe-dsp" }
 yinhe-memtrace = { path = "../yinhe-memtrace" }
 yinhe-midi = { path = "../yinhe-midi" }
+yinhe-midi-io = { path = "../yinhe-midi-io" }
 
 [dev-dependencies]
 libc = "0.2"
 midly = { workspace = true }
+midir = "0.11"
 tempfile = { workspace = true }
 yinhe-editor-core = { path = "../yinhe-editor-core" }
-yinhe-midi-io = { path = "../yinhe-midi-io" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 coremidi = "0.9"

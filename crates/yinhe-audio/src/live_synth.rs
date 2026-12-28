@@ -638,6 +638,15 @@ impl LiveSynth {
         self.panic_count
     }
 
+    /// 手动 Panic：丢弃积压输入、清空所有声部/通道状态并复位调度时钟，
+    /// 保留已加载音色库与合成器线程池，随后可立即接受新音符。
+    pub fn panic(&mut self) {
+        self.input.discard_queue_and_clear();
+        self.core.reset();
+        self.due_scratch.clear();
+        self.panic_count = self.panic_count.saturating_add(1);
+    }
+
     pub fn active_voices(&self) -> usize {
         self.core.voice_count()
     }

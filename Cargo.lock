@@ -7533,6 +7533,7 @@ dependencies = [
  "crossbeam-channel",
  "hound",
  "libc",
+ "midir",
  "midly",
  "rayon",
  "rtrb",

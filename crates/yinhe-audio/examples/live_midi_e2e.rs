@@ -911,9 +911,9 @@ mod imp {
         let (mut tx, rx) = midi_live_queue(a.queue_capacity);
         let received = Arc::new(AtomicU64::new(0));
         let cb_received = Arc::clone(&received);
-        let input = MidiInputStream::open_virtual_with(
+        let input = MidiInputStream::open_virtual_live(
             &port_name,
-            Some(move |item: &yinhe_midi_io::TimedMidiEvent| {
+            move |item: &yinhe_midi_io::TimedMidiEvent| {
                 let Some(message) = midi_event_to_message(&item.event) else {
                     return;
                 };
@@ -922,7 +922,7 @@ mod imp {
                     at: item.instant,
                     message,
                 });
-            }),
+            },
         )
         .map_err(|e| format!("创建虚拟 CoreMIDI 目标失败: {e}"))?;
 

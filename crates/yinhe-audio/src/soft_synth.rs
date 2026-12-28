@@ -1,0 +1,1486 @@
+//! 应用级 Yinhe Synth 独立软音源服务（第一版：macOS 单端口 / 16 通道 / 独立输出流）。
+//!
+//! 生命周期独立于工程 `AudioEngine`：无工程、欢迎页、切换/关闭工程都不会停止它。
+//! 数据路径：
+//! `CoreMIDI 虚拟目的端 → 无锁实时队列 → LiveSynth（CpuSynth + 16 通道 DSP）→
+//!  主音量 → 限幅前输出防线 → VolumeLimiter → 限幅后防线 → 输出 ring → CoreAudio`。
+//! 渲染线程与设备回调不读取工程模型、不共享工程混音台，也不进入工程导出。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use yinhe_dsp::dsp::limiter::VolumeLimiter;
+use yinhe_types::Interpolation;
+
+use crate::audio_out::{self, BufferSize, OutputFormat, OutputTiming};
+use crate::live_queue::{MidiLiveReceiver, TimedLiveMidiMessage, midi_live_queue};
+use crate::live_synth::{LiveSynth, MidiInputMessage};
+use crate::live_timeline::{LiveClockProducer, LiveOutputClockShared};
+use crate::output_guard::{
+    OutputSafetyDiagnostics, OutputSafetyShared, OutputSafetyStats, guard_output_block,
+};
+
+/// 默认虚拟 MIDI 目的端名称。
+pub const DEFAULT_SOFT_SYNTH_PORT_NAME: &str = "Yinhe Synth";
+/// 实时 MIDI 无锁队列容量（与端到端实验一致；可吸收 60k 级突发）。
+pub(crate) const SOFT_SYNTH_QUEUE_CAPACITY: usize = 65_536;
+/// 渲染块长（与工程实时块 256 帧对齐，约 5.3ms @48k）。
+pub(crate) const SOFT_SYNTH_BLOCK_FRAMES: usize = 256;
+/// 输出 ring 预渲染目标（约 21ms @48k）：兼顾交互延迟与黑乐谱突发。
+pub(crate) const SOFT_SYNTH_TARGET_FRAMES: usize = 1024;
+/// 输出 ring 物理容量（帧）。
+pub(crate) const SOFT_SYNTH_RING_FRAMES: usize = 16_384;
+/// 默认主音量（线性；两路独立输出同时运行时留出系统混音余量）。
+pub const DEFAULT_SOFT_SYNTH_VOLUME: f32 = 0.5;
+
+/// 软音源启动配置（应用层从设置构造）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoftSynthConfig {
+    pub port_name: String,
+    pub soundfont_paths: Vec<PathBuf>,
+    pub master_volume: f32,
+    pub max_voices: usize,
+    pub key_voice_limit: Option<usize>,
+    pub adaptive_budget: bool,
+    pub interpolation: u32,
+}
+
+impl Default for SoftSynthConfig {
+    fn default() -> Self {
+        Self {
+            port_name: DEFAULT_SOFT_SYNTH_PORT_NAME.to_string(),
+            soundfont_paths: Vec::new(),
+            master_volume: DEFAULT_SOFT_SYNTH_VOLUME,
+            max_voices: yinhe_types::DEFAULT_MAX_VOICES,
+            key_voice_limit: Some(yinhe_types::DEFAULT_KEY_VOICE_LIMIT),
+            adaptive_budget: true,
+            interpolation: Interpolation::Linear.code(),
+        }
+    }
+}
+
+/// 软音源运行状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoftSynthState {
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
+
+impl SoftSynthState {
+    fn code(self) -> u8 {
+        match self {
+            Self::Stopped => 0,
+            Self::Starting => 1,
+            Self::Running => 2,
+            Self::Error => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Starting,
+            2 => Self::Running,
+            3 => Self::Error,
+            _ => Self::Stopped,
+        }
+    }
+}
+
+/// 软音源诊断快照（UI 显示 / 自动化测试读取）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoftSynthStatus {
+    pub state: SoftSynthState,
+    pub port_name: String,
+    pub sample_rate: u32,
+    pub error: Option<String>,
+    pub active_voices: usize,
+    pub fading_voices: usize,
+    pub effective_voice_budget: usize,
+    pub queue_capacity: usize,
+    pub queue_occupancy: usize,
+    pub queue_peak: usize,
+    pub dropped_total: u64,
+    pub overflow_count: u64,
+    pub panic_count: u64,
+    pub scheduled_events: u64,
+    pub late_events: u64,
+    pub late_max_frames: u64,
+    pub pending_peak: usize,
+    pub received_events: u64,
+    pub rendered_blocks: u64,
+    /// 最近一块最终输出的峰值（限幅/防线之后）。
+    pub output_peak: f32,
+    /// 运行以来最终输出峰值。
+    pub output_peak_max: f32,
+    pub underrun_frames: u64,
+    pub underrun_callbacks: u64,
+    pub output_safety: OutputSafetyDiagnostics,
+}
+
+impl SoftSynthStatus {
+    /// 正常路径：不处于错误状态且最终输出安全防线从未触发。
+    pub fn is_clean(&self) -> bool {
+        self.state != SoftSynthState::Error && self.output_safety.is_clean()
+    }
+}
+
+struct SoftSynthStatusShared {
+    state: AtomicU8,
+    port_name: Mutex<String>,
+    error: Mutex<Option<String>>,
+    sample_rate: AtomicU32,
+    active_voices: AtomicUsize,
+    fading_voices: AtomicUsize,
+    effective_voice_budget: AtomicUsize,
+    queue_capacity: AtomicUsize,
+    queue_occupancy: AtomicUsize,
+    queue_peak: AtomicUsize,
+    dropped_total: AtomicU64,
+    overflow_count: AtomicU64,
+    panic_count: AtomicU64,
+    scheduled_events: AtomicU64,
+    late_events: AtomicU64,
+    late_max_frames: AtomicU64,
+    pending_peak: AtomicUsize,
+    received_events: AtomicU64,
+    rendered_blocks: AtomicU64,
+    output_peak_bits: AtomicU32,
+    output_peak_max_bits: AtomicU32,
+    underrun_frames: AtomicU64,
+    underrun_callbacks: AtomicU64,
+    output_safety: Arc<OutputSafetyShared>,
+}
+
+impl SoftSynthStatusShared {
+    fn new(port_name: String, effective_budget: usize) -> Self {
+        Self {
+            state: AtomicU8::new(SoftSynthState::Starting.code()),
+            port_name: Mutex::new(port_name),
+            error: Mutex::new(None),
+            sample_rate: AtomicU32::new(0),
+            active_voices: AtomicUsize::new(0),
+            fading_voices: AtomicUsize::new(0),
+            effective_voice_budget: AtomicUsize::new(effective_budget),
+            queue_capacity: AtomicUsize::new(0),
+            queue_occupancy: AtomicUsize::new(0),
+            queue_peak: AtomicUsize::new(0),
+            dropped_total: AtomicU64::new(0),
+            overflow_count: AtomicU64::new(0),
+            panic_count: AtomicU64::new(0),
+            scheduled_events: AtomicU64::new(0),
+            late_events: AtomicU64::new(0),
+            late_max_frames: AtomicU64::new(0),
+            pending_peak: AtomicUsize::new(0),
+            received_events: AtomicU64::new(0),
+            rendered_blocks: AtomicU64::new(0),
+            output_peak_bits: AtomicU32::new(0.0f32.to_bits()),
+            output_peak_max_bits: AtomicU32::new(0.0f32.to_bits()),
+            underrun_frames: AtomicU64::new(0),
+            underrun_callbacks: AtomicU64::new(0),
+            output_safety: Arc::new(OutputSafetyShared::default()),
+        }
+    }
+
+    fn set_state(&self, state: SoftSynthState) {
+        self.state.store(state.code(), Ordering::Release);
+    }
+
+    fn state(&self) -> SoftSynthState {
+        SoftSynthState::from_code(self.state.load(Ordering::Acquire))
+    }
+
+    fn set_error(&self, message: String) {
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+        self.set_state(SoftSynthState::Error);
+    }
+
+    fn snapshot(&self) -> SoftSynthStatus {
+        SoftSynthStatus {
+            state: self.state(),
+            port_name: self
+                .port_name
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            sample_rate: self.sample_rate.load(Ordering::Relaxed),
+            error: self.error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            active_voices: self.active_voices.load(Ordering::Relaxed),
+            fading_voices: self.fading_voices.load(Ordering::Relaxed),
+            effective_voice_budget: self.effective_voice_budget.load(Ordering::Relaxed),
+            queue_capacity: self.queue_capacity.load(Ordering::Relaxed),
+            queue_occupancy: self.queue_occupancy.load(Ordering::Relaxed),
+            queue_peak: self.queue_peak.load(Ordering::Relaxed),
+            dropped_total: self.dropped_total.load(Ordering::Relaxed),
+            overflow_count: self.overflow_count.load(Ordering::Relaxed),
+            panic_count: self.panic_count.load(Ordering::Relaxed),
+            scheduled_events: self.scheduled_events.load(Ordering::Relaxed),
+            late_events: self.late_events.load(Ordering::Relaxed),
+            late_max_frames: self.late_max_frames.load(Ordering::Relaxed),
+            pending_peak: self.pending_peak.load(Ordering::Relaxed),
+            received_events: self.received_events.load(Ordering::Relaxed),
+            rendered_blocks: self.rendered_blocks.load(Ordering::Relaxed),
+            output_peak: f32::from_bits(self.output_peak_bits.load(Ordering::Relaxed)),
+            output_peak_max: f32::from_bits(self.output_peak_max_bits.load(Ordering::Relaxed)),
+            underrun_frames: self.underrun_frames.load(Ordering::Relaxed),
+            underrun_callbacks: self.underrun_callbacks.load(Ordering::Relaxed),
+            output_safety: self.output_safety.load(),
+        }
+    }
+}
+
+enum SoftSynthCmd {
+    SetMasterVolume(f32),
+    SetPolyphony {
+        max_voices: usize,
+        key_voice_limit: Option<usize>,
+    },
+    SetAdaptiveBudget(bool),
+    Panic,
+}
+
+/// 软音源输出后端：生产默认跟随系统默认输出设备；`Null` 用于受控离线验证。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoftSynthOutputMode {
+    SystemDefault,
+    Null,
+}
+
+enum ServiceInput {
+    VirtualPort,
+    #[cfg(test)]
+    ExternalQueue(MidiLiveReceiver),
+}
+
+/// 独立软音源渲染核心（无设备/无 MIDI 端口依赖，便于离线与并发测试）。
+pub(crate) struct SoftSynthEngine {
+    pub(crate) synth: LiveSynth,
+    limiter: VolumeLimiter,
+    master_volume: f32,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    interleaved: Vec<f32>,
+    safety: OutputSafetyStats,
+    last_peak: f32,
+    peak_max: f32,
+}
+
+impl SoftSynthEngine {
+    pub(crate) fn new(
+        sample_rate: u32,
+        config: &SoftSynthConfig,
+        pool: Option<Arc<rayon::ThreadPool>>,
+    ) -> Result<Self, String> {
+        if sample_rate == 0 {
+            return Err("采样率无效".to_string());
+        }
+        if config.soundfont_paths.is_empty() {
+            return Err("未选择音色库".to_string());
+        }
+        for path in &config.soundfont_paths {
+            if !path.is_file() {
+                return Err(format!("找不到音色库: {}", path.display()));
+            }
+        }
+        let mut synth = LiveSynth::new(sample_rate, config.interpolation, pool);
+        synth.load_soundfonts(&config.soundfont_paths)?;
+        synth.set_max_voices(config.max_voices.max(1));
+        synth.set_key_voice_limit(config.key_voice_limit);
+        synth.set_adaptive_budget(config.adaptive_budget);
+        Ok(Self {
+            synth,
+            limiter: VolumeLimiter::new(sample_rate),
+            master_volume: config.master_volume.clamp(0.0, 1.0),
+            left: Vec::new(),
+            right: Vec::new(),
+            interleaved: Vec::new(),
+            safety: OutputSafetyStats::default(),
+            last_peak: 0.0,
+            peak_max: 0.0,
+        })
+    }
+
+    pub(crate) fn attach_input_queue(&mut self, rx: MidiLiveReceiver) {
+        self.synth.attach_input_queue(rx);
+    }
+
+    pub(crate) fn set_block_clock(&mut self, clock: crate::live_timeline::LiveBlockClock) {
+        self.synth.set_block_clock(clock);
+    }
+
+    pub(crate) fn set_master_volume(&mut self, volume: f32) {
+        self.master_volume = volume.clamp(0.0, 1.0);
+    }
+
+    pub(crate) fn set_polyphony(&mut self, max_voices: usize, key_voice_limit: Option<usize>) {
+        self.synth.set_max_voices(max_voices.max(1));
+        self.synth.set_key_voice_limit(key_voice_limit);
+    }
+
+    pub(crate) fn set_adaptive_budget(&mut self, enabled: bool) {
+        self.synth.set_adaptive_budget(enabled);
+    }
+
+    /// 手动清音：清空声部、输入积压与 scheduler，保留音色库与线程池。
+    pub(crate) fn panic(&mut self) {
+        self.synth.panic();
+        self.limiter.reset();
+    }
+
+    /// 渲染一块并返回交错立体声最终输出（已应用主音量、限幅前后两道防线）。
+    pub(crate) fn render_block(&mut self, frames: usize, headroom: f32) -> &[f32] {
+        if frames == 0 {
+            return &[];
+        }
+        if self.left.len() < frames {
+            self.left.resize(frames, 0.0);
+            self.right.resize(frames, 0.0);
+            self.interleaved.resize(frames * 2, 0.0);
+        }
+        let left = &mut self.left[..frames];
+        let right = &mut self.right[..frames];
+        let _ = self.synth.render_block(frames, left, right, headroom);
+        let volume = self.master_volume;
+        for i in 0..frames {
+            self.interleaved[i * 2] = left[i] * volume;
+            self.interleaved[i * 2 + 1] = right[i] * volume;
+        }
+        self.process_final_output(frames);
+        &self.interleaved[..frames * 2]
+    }
+
+    /// 主音量之后的最终出口：限幅前防线 → VolumeLimiter → 限幅后防线。
+    fn process_final_output(&mut self, frames: usize) {
+        let out = &mut self.interleaved[..frames * 2];
+        // 限幅前防线：拦截 LiveSynth/通道 DSP 产生的非有限值与溢出级尖峰；
+        // 若只检查限幅后样本，限幅器会把异常尖峰压小并掩盖根因。
+        let pre = guard_output_block(out);
+        if !pre.is_clean() {
+            self.safety.record(pre);
+            self.limiter.reset();
+        } else {
+            self.limiter.limit(out);
+            let post = guard_output_block(out);
+            if !post.is_clean() {
+                self.safety.record(post);
+                self.limiter.reset();
+            }
+        }
+        self.last_peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        self.peak_max = self.peak_max.max(self.last_peak);
+    }
+
+    pub(crate) fn output_safety(&self) -> OutputSafetyStats {
+        self.safety
+    }
+
+    pub(crate) fn last_peak(&self) -> f32 {
+        self.last_peak
+    }
+
+    pub(crate) fn peak_max(&self) -> f32 {
+        self.peak_max
+    }
+}
+
+/// 设备回调/空输出线程共用的 ring 消费 + 时钟锚点 + 欠载统计 + 最终防线。
+struct AudioRingPlayer {
+    consumer: rtrb::Consumer<f32>,
+    clock: Arc<LiveOutputClockShared>,
+    scheduled_frames: u64,
+    shared: Arc<SoftSynthStatusShared>,
+}
+
+impl AudioRingPlayer {
+    fn process(&mut self, data: &mut [f32], timing: OutputTiming) {
+        let frames = (data.len() / 2) as u64;
+        self.clock.publish_anchor(
+            Instant::now() + timing.playback_delay,
+            self.scheduled_frames,
+        );
+        self.scheduled_frames = self.scheduled_frames.saturating_add(frames);
+
+        let mut popped = 0usize;
+        for slot in data.iter_mut() {
+            match self.consumer.pop() {
+                Ok(v) => {
+                    *slot = v;
+                    popped += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        if popped < data.len() {
+            let missing = data.len() - popped;
+            data[popped..].fill(0.0);
+            let missing_frames = (missing / 2) as u64;
+            self.shared
+                .underrun_frames
+                .fetch_add(missing_frames, Ordering::Relaxed);
+            self.shared
+                .underrun_callbacks
+                .fetch_add(1, Ordering::Relaxed);
+            self.clock.add_underrun_frames(missing_frames);
+        }
+        let fault = guard_output_block(data);
+        if !fault.is_clean() {
+            self.shared.output_safety.record_device(fault);
+        }
+    }
+}
+
+fn midi_event_to_message(ev: &yinhe_midi_io::MidiEvent) -> Option<MidiInputMessage> {
+    Some(match *ev {
+        yinhe_midi_io::MidiEvent::NoteOn {
+            channel,
+            key,
+            velocity,
+        } => MidiInputMessage::NoteOn {
+            channel,
+            key,
+            velocity,
+        },
+        yinhe_midi_io::MidiEvent::NoteOff { channel, key } => {
+            MidiInputMessage::NoteOff { channel, key }
+        }
+        yinhe_midi_io::MidiEvent::ControlChange {
+            channel,
+            controller,
+            value,
+        } => MidiInputMessage::ControlChange {
+            channel,
+            controller,
+            value,
+        },
+        yinhe_midi_io::MidiEvent::ProgramChange { channel, program } => {
+            MidiInputMessage::ProgramChange { channel, program }
+        }
+        yinhe_midi_io::MidiEvent::ChannelPressure { channel, value } => {
+            MidiInputMessage::ChannelPressure { channel, value }
+        }
+        yinhe_midi_io::MidiEvent::PolyphonicPressure {
+            channel,
+            key,
+            value,
+        } => MidiInputMessage::PolyphonicPressure {
+            channel,
+            key,
+            value,
+        },
+        yinhe_midi_io::MidiEvent::PitchBend { channel, value } => {
+            MidiInputMessage::PitchBend { channel, value }
+        }
+        yinhe_midi_io::MidiEvent::System { .. } => return None,
+    })
+}
+
+/// 生产级 Yinhe Synth 服务：持有虚拟 MIDI 目的端、独立输出流与渲染线程。
+///
+/// 启用/禁用由应用层管理；Drop/`stop` 会停止线程并完整释放端口、输出流与渲染资源。
+pub struct SoftSynthService {
+    shared: Arc<SoftSynthStatusShared>,
+    stop: Arc<AtomicBool>,
+    cmd_tx: Sender<SoftSynthCmd>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl SoftSynthService {
+    /// 启用软音源：立即返回控制句柄，音色加载/端口创建/输出流建立都在后台线程完成，
+    /// 进度与错误通过 [`Self::status`] 反馈。
+    pub fn start(config: SoftSynthConfig) -> Result<Self, String> {
+        Self::start_with_output(config, SoftSynthOutputMode::SystemDefault)
+    }
+
+    /// 按指定输出后端启动：`SystemDefault` 为正式输出设备，`Null` 为空输出（离线/受控验证）。
+    pub fn start_with_output(
+        config: SoftSynthConfig,
+        output_mode: SoftSynthOutputMode,
+    ) -> Result<Self, String> {
+        Self::start_inner(config, output_mode, ServiceInput::VirtualPort)
+    }
+
+    #[cfg(test)]
+    fn start_with_queue_for_test(
+        config: SoftSynthConfig,
+        output_mode: SoftSynthOutputMode,
+        rx: MidiLiveReceiver,
+    ) -> Result<Self, String> {
+        Self::start_inner(config, output_mode, ServiceInput::ExternalQueue(rx))
+    }
+
+    fn start_inner(
+        config: SoftSynthConfig,
+        output_mode: SoftSynthOutputMode,
+        input: ServiceInput,
+    ) -> Result<Self, String> {
+        let port_name = config.port_name.clone();
+        let shared = Arc::new(SoftSynthStatusShared::new(
+            port_name,
+            config.max_voices.max(1),
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (cmd_tx, cmd_rx) = unbounded();
+        let thread_shared = Arc::clone(&shared);
+        let thread_stop = Arc::clone(&stop);
+        let join = thread::Builder::new()
+            .name("yinhe-soft-synth".into())
+            .spawn(move || {
+                let result = run_service_inner(
+                    config,
+                    Arc::clone(&thread_shared),
+                    Arc::clone(&thread_stop),
+                    cmd_rx,
+                    output_mode,
+                    input,
+                );
+                match result {
+                    Ok(()) => {
+                        if thread_shared.state() != SoftSynthState::Error {
+                            thread_shared.set_state(SoftSynthState::Stopped);
+                        }
+                    }
+                    Err(e) => thread_shared.set_error(e),
+                }
+            })
+            .map_err(|e| format!("启动软音源线程失败: {e}"))?;
+        Ok(Self {
+            shared,
+            stop,
+            cmd_tx,
+            join: Some(join),
+        })
+    }
+
+    pub fn status(&self) -> SoftSynthStatus {
+        self.shared.snapshot()
+    }
+
+    pub fn set_master_volume(&self, volume: f32) {
+        let _ = self.cmd_tx.send(SoftSynthCmd::SetMasterVolume(volume));
+    }
+
+    pub fn set_polyphony(&self, max_voices: usize, key_voice_limit: Option<usize>) {
+        let _ = self.cmd_tx.send(SoftSynthCmd::SetPolyphony {
+            max_voices,
+            key_voice_limit,
+        });
+    }
+
+    pub fn set_adaptive_budget(&self, enabled: bool) {
+        let _ = self.cmd_tx.send(SoftSynthCmd::SetAdaptiveBudget(enabled));
+    }
+
+    /// 立即清音（Panic）。
+    pub fn panic(&self) {
+        let _ = self.cmd_tx.send(SoftSynthCmd::Panic);
+    }
+
+    /// 停止并同步释放虚拟 MIDI 端口、输出流、渲染线程与合成器资源。
+    pub fn stop(&mut self) {
+        let Some(join) = self.join.take() else {
+            return;
+        };
+        self.stop.store(true, Ordering::Release);
+        if join.join().is_err() {
+            self.shared.set_error("软音源线程异常退出".to_string());
+        } else if self.shared.state() != SoftSynthState::Error {
+            self.shared.set_state(SoftSynthState::Stopped);
+        }
+    }
+}
+
+impl Drop for SoftSynthService {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run_service_inner(
+    config: SoftSynthConfig,
+    shared: Arc<SoftSynthStatusShared>,
+    stop: Arc<AtomicBool>,
+    cmd_rx: Receiver<SoftSynthCmd>,
+    output_mode: SoftSynthOutputMode,
+    input: ServiceInput,
+) -> Result<(), String> {
+    let port_name = config.port_name.trim().to_string();
+    if port_name.is_empty() {
+        return Err("MIDI 端口名称不能为空".to_string());
+    }
+
+    let (device, sample_rate, buffer_size) = match output_mode {
+        SoftSynthOutputMode::SystemDefault => {
+            let device = audio_out::default_output_device()
+                .ok_or_else(|| "没有可用的输出设备".to_string())?;
+            let supported = device.default_format()?;
+            let sample_rate = supported.sample_rate.max(1);
+            let requested = BufferSize::Fixed(SOFT_SYNTH_BLOCK_FRAMES as u32);
+            let buffer_size = crate::spawn::negotiate_buffer_size(requested, device.buffer_range());
+            (Some(device), sample_rate, buffer_size)
+        }
+        SoftSynthOutputMode::Null => (
+            None,
+            48_000,
+            BufferSize::Fixed(SOFT_SYNTH_BLOCK_FRAMES as u32),
+        ),
+    };
+    shared.sample_rate.store(sample_rate, Ordering::Relaxed);
+
+    let mut engine = SoftSynthEngine::new(sample_rate, &config, None)?;
+    if stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
+
+    let ring_capacity_samples = SOFT_SYNTH_RING_FRAMES * 2;
+    let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(ring_capacity_samples);
+    let clock_shared = LiveOutputClockShared::new(sample_rate);
+    let mut clock_producer = LiveClockProducer::new(Arc::clone(&clock_shared));
+
+    // 预填 ring 目标帧数：同时推进块时钟，保证后续渲染块输出帧号与回调消费对齐。
+    let mut prefill_written = 0usize;
+    while prefill_written < SOFT_SYNTH_TARGET_FRAMES {
+        let n = (SOFT_SYNTH_TARGET_FRAMES - prefill_written).min(SOFT_SYNTH_BLOCK_FRAMES);
+        let _ = clock_producer.begin_block(n);
+        for _ in 0..n * 2 {
+            if producer.push(0.0).is_err() {
+                return Err("软音源输出 ring 初始化失败".to_string());
+            }
+        }
+        prefill_written += n;
+    }
+
+    let player = AudioRingPlayer {
+        consumer,
+        clock: Arc::clone(&clock_shared),
+        scheduled_frames: 0,
+        shared: Arc::clone(&shared),
+    };
+
+    let stream_error = Arc::new(AtomicBool::new(false));
+    let stream_error_msg: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let (stream, mut null_thread): (Option<crate::audio_out::Stream>, Option<JoinHandle<()>>) =
+        match output_mode {
+            SoftSynthOutputMode::SystemDefault => {
+                let device = device.ok_or_else(|| "没有可用的输出设备".to_string())?;
+                let format = OutputFormat {
+                    channels: 2,
+                    sample_rate,
+                };
+                let mut cb_player = player;
+                let err_flag = Arc::clone(&stream_error);
+                let err_msg = Arc::clone(&stream_error_msg);
+                let built = device.build_output(
+                    format,
+                    buffer_size,
+                    move |data, timing| cb_player.process(data, timing),
+                    move |err| {
+                        *err_msg.lock().unwrap_or_else(|e| e.into_inner()) = Some(err.to_string());
+                        err_flag.store(true, Ordering::Release);
+                    },
+                )?;
+                (Some(built), None)
+            }
+            SoftSynthOutputMode::Null => {
+                let mut cb_player = player;
+                let null_stop = Arc::clone(&stop);
+                let block_duration = Duration::from_secs_f64(
+                    SOFT_SYNTH_BLOCK_FRAMES as f64 / sample_rate.max(1) as f64,
+                );
+                let handle = thread::Builder::new()
+                    .name("yinhe-soft-synth-out".into())
+                    .spawn(move || {
+                        let mut buf = vec![0.0f32; SOFT_SYNTH_BLOCK_FRAMES * 2];
+                        while !null_stop.load(Ordering::Acquire) {
+                            let start = Instant::now();
+                            cb_player.process(
+                                &mut buf,
+                                OutputTiming {
+                                    playback_delay: block_duration,
+                                },
+                            );
+                            if let Some(rem) = block_duration.checked_sub(start.elapsed()) {
+                                thread::sleep(rem);
+                            }
+                        }
+                    })
+                    .map_err(|e| format!("启动软音源输出线程失败: {e}"))?;
+                (None, Some(handle))
+            }
+        };
+
+    // 建立输入队列/虚拟 MIDI 目的端（放在输出设备成功之后，失败时不留下端口）。
+    let (_input_guard, rx): (Option<yinhe_midi_io::MidiInputStream>, MidiLiveReceiver) = match input
+    {
+        ServiceInput::VirtualPort => {
+            #[cfg(unix)]
+            {
+                let (mut tx, rx) = midi_live_queue(SOFT_SYNTH_QUEUE_CAPACITY);
+                let shared_cb = Arc::clone(&shared);
+                let port = yinhe_midi_io::MidiInputStream::open_virtual_live(
+                    &port_name,
+                    move |item: &yinhe_midi_io::TimedMidiEvent| {
+                        let Some(message) = midi_event_to_message(&item.event) else {
+                            return;
+                        };
+                        shared_cb.received_events.fetch_add(1, Ordering::Relaxed);
+                        tx.send(TimedLiveMidiMessage {
+                            at: item.instant,
+                            message,
+                        });
+                    },
+                )
+                .map_err(|e| format!("创建虚拟 MIDI 端口 \"{port_name}\" 失败: {e}"))?;
+                (Some(port), rx)
+            }
+            #[cfg(not(unix))]
+            {
+                return Err("Yinhe Synth 虚拟 MIDI 端口第一版仅支持 macOS/Unix".to_string());
+            }
+        }
+        #[cfg(test)]
+        ServiceInput::ExternalQueue(rx) => (None, rx),
+    };
+    shared
+        .queue_capacity
+        .store(rx.stats().capacity, Ordering::Relaxed);
+    engine.attach_input_queue(rx);
+
+    // 启动设备输出/空输出线程；预填的 ring 保证启动阶段不欠载。
+    if let Some(s) = stream.as_ref() {
+        s.play().map_err(|e| format!("启动软音源输出流失败: {e}"))?;
+    }
+    shared.set_state(SoftSynthState::Running);
+
+    let mut rendered_blocks = 0u64;
+    let mut loop_result: Result<(), String> = Ok(());
+    while !stop.load(Ordering::Acquire) {
+        if stream_error.load(Ordering::Acquire) {
+            let msg = stream_error_msg
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| "输出设备流中断".to_string());
+            loop_result = Err(format!("音频输出设备错误: {msg}"));
+            break;
+        }
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                SoftSynthCmd::SetMasterVolume(v) => engine.set_master_volume(v),
+                SoftSynthCmd::SetPolyphony {
+                    max_voices,
+                    key_voice_limit,
+                } => engine.set_polyphony(max_voices, key_voice_limit),
+                SoftSynthCmd::SetAdaptiveBudget(enabled) => engine.set_adaptive_budget(enabled),
+                SoftSynthCmd::Panic => engine.panic(),
+            }
+        }
+        let free_samples = producer.slots();
+        let occupied_samples = ring_capacity_samples.saturating_sub(free_samples);
+        let occupied_frames = occupied_samples / 2;
+        if occupied_frames + SOFT_SYNTH_BLOCK_FRAMES > SOFT_SYNTH_TARGET_FRAMES {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let headroom = (occupied_frames as f32 / SOFT_SYNTH_TARGET_FRAMES as f32).clamp(0.0, 1.0);
+        let clock = clock_producer.begin_block(SOFT_SYNTH_BLOCK_FRAMES);
+        engine.set_block_clock(clock);
+        let out = engine.render_block(SOFT_SYNTH_BLOCK_FRAMES, headroom);
+        for &sample in out {
+            while producer.push(sample).is_err() {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::yield_now();
+            }
+        }
+        rendered_blocks = rendered_blocks.saturating_add(1);
+        publish_status(&shared, &engine, rendered_blocks);
+    }
+
+    if loop_result.is_err() {
+        stop.store(true, Ordering::Release);
+    }
+    if let Some(handle) = null_thread.take() {
+        let _ = handle.join();
+    }
+    if let Some(s) = stream.as_ref() {
+        let _ = s.pause();
+    }
+    drop(stream);
+    drop(engine);
+    drop(_input_guard);
+    loop_result
+}
+
+fn publish_status(shared: &SoftSynthStatusShared, engine: &SoftSynthEngine, rendered_blocks: u64) {
+    let stats = engine.synth.voice_stats();
+    shared.active_voices.store(stats.active, Ordering::Relaxed);
+    shared.fading_voices.store(stats.fading, Ordering::Relaxed);
+    shared
+        .effective_voice_budget
+        .store(engine.synth.effective_voice_budget(), Ordering::Relaxed);
+    if let Some(queue) = engine.synth.queue_stats() {
+        shared
+            .queue_capacity
+            .store(queue.capacity, Ordering::Relaxed);
+        shared
+            .queue_occupancy
+            .store(queue.occupancy, Ordering::Relaxed);
+        shared
+            .queue_peak
+            .store(queue.peak_occupancy, Ordering::Relaxed);
+        shared
+            .dropped_total
+            .store(queue.dropped_total, Ordering::Relaxed);
+    }
+    let sched = engine.synth.schedule_stats();
+    shared
+        .scheduled_events
+        .store(sched.scheduled_events, Ordering::Relaxed);
+    shared
+        .late_events
+        .store(sched.late_events, Ordering::Relaxed);
+    shared
+        .late_max_frames
+        .store(sched.late_max_frames, Ordering::Relaxed);
+    shared
+        .pending_peak
+        .store(sched.pending_peak, Ordering::Relaxed);
+    shared
+        .overflow_count
+        .store(engine.synth.overflow_count(), Ordering::Relaxed);
+    shared
+        .panic_count
+        .store(engine.synth.panic_count(), Ordering::Relaxed);
+    shared
+        .rendered_blocks
+        .store(rendered_blocks, Ordering::Relaxed);
+    let peak = engine.last_peak();
+    shared
+        .output_peak_bits
+        .store(peak.to_bits(), Ordering::Relaxed);
+    shared
+        .output_peak_max_bits
+        .fetch_max(engine.peak_max().max(0.0).to_bits(), Ordering::Relaxed);
+    shared.output_safety.store_render(engine.output_safety());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::AudioEngine;
+    use crate::live_queue::midi_live_queue;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    static NEXT_PORT: AtomicUsize = AtomicUsize::new(0);
+
+    fn write_tone(dir: &std::path::Path, sr: u32) -> PathBuf {
+        let wav = dir.join("tone.wav");
+        let sfz = dir.join("tone.sfz");
+        let frames = (sr as usize).min(9_600);
+        let left: Vec<f32> = (0..frames)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5)
+            .collect();
+        let right: Vec<f32> = (0..frames)
+            .map(|i| (2.0 * std::f32::consts::PI * 660.0 * i as f32 / sr as f32).sin() * 0.4)
+            .collect();
+        std::fs::write(
+            &wav,
+            crate::audio_source::encode_wav_bytes(&left, &right, sr).expect("wav"),
+        )
+        .expect("write wav");
+        std::fs::write(
+            &sfz,
+            "<region>\nsample=tone.wav loop_mode=loop_continuous\nloop_start=0\nloop_end=4000\nampeg_release=0.03\n",
+        )
+        .expect("write sfz");
+        sfz
+    }
+
+    fn test_config(sfz: &std::path::Path, port_name: &str) -> SoftSynthConfig {
+        SoftSynthConfig {
+            port_name: port_name.to_string(),
+            soundfont_paths: vec![sfz.to_path_buf()],
+            master_volume: 0.7,
+            max_voices: 2048,
+            key_voice_limit: Some(4),
+            adaptive_budget: false,
+            interpolation: Interpolation::Linear.code(),
+        }
+    }
+
+    fn wait_until(
+        service: &SoftSynthService,
+        mut predicate: impl FnMut(&SoftSynthStatus) -> bool,
+        timeout: Duration,
+    ) -> SoftSynthStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let status = service.status();
+            if predicate(&status) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "等待软音源状态超时: {status:?}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn send_note(tx: &mut crate::live_queue::MidiLiveSender, channel: u8, key: u8, velocity: u8) {
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: MidiInputMessage::NoteOn {
+                channel,
+                key,
+                velocity,
+            },
+        });
+    }
+
+    #[test]
+    fn engine_renders_16_channels_program_cc_pitch_bend_sustain_and_velocity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let config = test_config(&sfz, "test");
+        let mut engine = SoftSynthEngine::new(48_000, &config, None).expect("engine");
+        let (mut tx, rx) = midi_live_queue(1024);
+        engine.attach_input_queue(rx);
+        let at = Instant::now();
+        for ch in 0..16u8 {
+            tx.send(TimedLiveMidiMessage {
+                at,
+                message: MidiInputMessage::ProgramChange {
+                    channel: ch,
+                    program: 0,
+                },
+            });
+            tx.send(TimedLiveMidiMessage {
+                at,
+                message: MidiInputMessage::ControlChange {
+                    channel: ch,
+                    controller: 7,
+                    value: 100,
+                },
+            });
+            tx.send(TimedLiveMidiMessage {
+                at,
+                message: MidiInputMessage::NoteOn {
+                    channel: ch,
+                    key: 60 + (ch % 12),
+                    velocity: 100,
+                },
+            });
+        }
+        let mut peak = 0.0f32;
+        for _ in 0..12 {
+            let out = engine.render_block(256, 0.5);
+            assert!(out.iter().all(|v| v.is_finite()));
+            peak = peak.max(engine.last_peak());
+        }
+        assert!(peak > 1e-3, "16 通道应产生非静音 PCM，peak={peak}");
+        assert!(engine.synth.active_voices() >= 16);
+        assert!(engine.output_safety().muted_blocks == 0);
+
+        // 弯音不影响有限性；延音踏板保持 NoteOff 后的声部。
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: MidiInputMessage::ControlChange {
+                channel: 0,
+                controller: 64,
+                value: 127,
+            },
+        });
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: MidiInputMessage::PitchBend {
+                channel: 0,
+                value: 12_000,
+            },
+        });
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: MidiInputMessage::NoteOff {
+                channel: 0,
+                key: 60,
+            },
+        });
+        for _ in 0..4 {
+            let out = engine.render_block(256, 0.5);
+            assert!(out.iter().all(|v| v.is_finite()));
+        }
+        let held = engine.synth.active_voices();
+        tx.send(TimedLiveMidiMessage {
+            at: Instant::now(),
+            message: MidiInputMessage::ControlChange {
+                channel: 0,
+                controller: 64,
+                value: 0,
+            },
+        });
+        for _ in 0..30 {
+            let _ = engine.render_block(256, 0.5);
+        }
+        assert!(
+            engine.synth.active_voices() < held,
+            "松开踏板后声部应释放：held={held} now={}",
+            engine.synth.active_voices()
+        );
+
+        // Panic 清音后可恢复。
+        engine.panic();
+        assert_eq!(engine.synth.active_voices(), 0);
+        let (mut tx2, rx2) = midi_live_queue(1024);
+        engine.synth.attach_input_queue(rx2);
+        send_note(&mut tx2, 0, 60, 120);
+        let out = engine.render_block(256, 0.5);
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!(engine.last_peak() > 1e-3, "Panic 后新音符应恢复发声");
+        assert!(engine.output_safety().muted_blocks == 0);
+    }
+
+    #[test]
+    fn engine_velocity_affects_amplitude() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let render = |velocity: u8| -> f32 {
+            let cfg = test_config(&sfz, "vel");
+            let mut engine = SoftSynthEngine::new(48_000, &cfg, None).expect("engine");
+            let (mut tx, rx) = midi_live_queue(16);
+            engine.attach_input_queue(rx);
+            send_note(&mut tx, 0, 60, velocity);
+            let mut peak = 0.0f32;
+            for _ in 0..8 {
+                let out = engine.render_block(256, 0.5);
+                assert!(out.iter().all(|v| v.is_finite()));
+                peak = peak.max(engine.last_peak());
+            }
+            peak
+        };
+        let loud = render(127);
+        let soft = render(20);
+        assert!(loud > soft * 1.2, "重音应比弱音更响：{loud} vs {soft}");
+    }
+
+    #[test]
+    fn service_virtual_port_end_to_end_with_null_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let port_name = format!("Yinhe Synth Test {}-{id}", std::process::id());
+        let config = test_config(&sfz, &port_name);
+        let mut service = SoftSynthService::start_with_output(config, SoftSynthOutputMode::Null)
+            .expect("start service");
+        let status = wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Running,
+            Duration::from_secs(5),
+        );
+        assert_eq!(status.port_name, port_name);
+        assert_eq!(status.sample_rate, 48_000);
+        assert!(status.is_clean(), "正常启动不应触发安全防线：{status:?}");
+
+        // 通过真实 CoreMIDI 虚拟目的端发送（midir 输出连接端口名）。
+        let mut conn = connect_sender(&port_name);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.status().rendered_blocks < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        conn.send(&[0x90, 60, 110]).expect("NoteOn");
+        let status = wait_until(
+            &service,
+            |s| s.received_events > 0 && s.active_voices > 0 && s.output_peak_max > 1e-4,
+            Duration::from_secs(5),
+        );
+        assert!(status.dropped_total == 0);
+        assert!(
+            status.output_safety.is_clean(),
+            "正常音符不得触发输出安全静音：{status:?}"
+        );
+        assert!(
+            status.output_peak_max <= 0.96,
+            "限幅后输出峰值应受控：{}",
+            status.output_peak_max
+        );
+
+        // Panic 后立即可恢复。
+        service.panic();
+        let status = wait_until(&service, |s| s.active_voices == 0, Duration::from_secs(3));
+        assert!(status.panic_count >= 1);
+        conn.send(&[0x90, 64, 100]).expect("NoteOn after panic");
+        let status = wait_until(&service, |s| s.active_voices > 0, Duration::from_secs(3));
+        assert!(status.output_safety.is_clean());
+        conn.send(&[0x80, 64, 0]).expect("NoteOff");
+        wait_until(&service, |s| s.active_voices == 0, Duration::from_secs(3));
+        // 外部发送端断开/重连后虚拟目的端仍在，不丢新连接的消息。
+        drop(conn);
+        let mut conn2 = connect_sender(&port_name);
+        conn2.send(&[0x90, 67, 90]).expect("NoteOn after reconnect");
+        let status = wait_until(&service, |s| s.active_voices > 0, Duration::from_secs(3));
+        assert!(status.output_safety.is_clean());
+        service.stop();
+        assert_eq!(service.status().state, SoftSynthState::Stopped);
+
+        // 停止后端口已释放：同名端口可再次启动。
+        let config = test_config(&sfz, &port_name);
+        let mut service2 = SoftSynthService::start_with_output(config, SoftSynthOutputMode::Null)
+            .expect("restart");
+        wait_until(
+            &service2,
+            |s| s.state == SoftSynthState::Running,
+            Duration::from_secs(5),
+        );
+        service2.stop();
+    }
+
+    fn connect_sender(port_name: &str) -> midir::MidiOutputConnection {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let output = midir::MidiOutput::new("yinhe-soft-synth-test-out").expect("midi out");
+            let port = output
+                .ports()
+                .into_iter()
+                .find(|p| output.port_name(p).ok().as_deref() == Some(port_name));
+            if let Some(port) = port
+                && let Ok(conn) = output.connect(&port, "yinhe-soft-synth-test")
+            {
+                return conn;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "找不到虚拟 MIDI 目的端 {port_name}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn service_reports_invalid_config_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_config(&dir.path().join("missing.sfz"), "Yinhe Synth Err");
+        let mut service =
+            SoftSynthService::start_with_output(cfg.clone(), SoftSynthOutputMode::Null)
+                .expect("start");
+        let status = wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Error,
+            Duration::from_secs(3),
+        );
+        assert!(
+            status
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("找不到音色库")),
+            "错误信息应说明缺失音色库：{status:?}"
+        );
+        service.stop();
+
+        let sfz = write_tone(dir.path(), 48_000);
+        cfg = test_config(&sfz, "   ");
+        let mut service =
+            SoftSynthService::start_with_output(cfg, SoftSynthOutputMode::Null).expect("start");
+        let status = wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Error,
+            Duration::from_secs(3),
+        );
+        assert!(
+            status
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("端口名称")),
+            "空端口名应报错：{status:?}"
+        );
+        service.stop();
+    }
+
+    #[test]
+    fn service_overflow_and_panic_recover_with_external_queue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let config = test_config(&sfz, "overflow");
+        let (mut tx, rx) = midi_live_queue(16);
+        let service =
+            SoftSynthService::start_with_queue_for_test(config, SoftSynthOutputMode::Null, rx)
+                .expect("start");
+        wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Running,
+            Duration::from_secs(5),
+        );
+        // 同一瞬间塞满小队列：触发丢弃/溢出复位，不产生异常输出。
+        let at = Instant::now();
+        for i in 0..64u8 {
+            tx.send(TimedLiveMidiMessage {
+                at,
+                message: MidiInputMessage::NoteOn {
+                    channel: 0,
+                    key: 48 + i % 12,
+                    velocity: 100,
+                },
+            });
+        }
+        let status = wait_until(
+            &service,
+            |s| s.overflow_count > 0 && s.rendered_blocks > 2,
+            Duration::from_secs(5),
+        );
+        assert!(status.dropped_total > 0);
+        assert!(status.panic_count > 0);
+        assert!(status.output_safety.is_clean(), "溢出后不应输出异常样本");
+        // 溢出复位后新音符仍能正常发声。
+        send_note(&mut tx, 0, 60, 100);
+        let status = wait_until(
+            &service,
+            |s| s.active_voices > 0 && s.output_peak_max > 1e-4,
+            Duration::from_secs(3),
+        );
+        assert!(status.output_safety.is_clean());
+        service.panic();
+        let status = wait_until(&service, |s| s.active_voices == 0, Duration::from_secs(3));
+        assert!(status.panic_count >= 2);
+    }
+
+    #[test]
+    fn engine_output_guard_silences_abnormal_peak_and_non_finite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let cfg = test_config(&sfz, "guard");
+        let mut engine = SoftSynthEngine::new(48_000, &cfg, None).expect("engine");
+        let frames = 256usize;
+        engine.interleaved.resize(frames * 2, 0.0);
+
+        // 溢出级有限尖峰（旧版 +318 dB 量级）：整块静音并记异常样本。
+        engine.interleaved[..frames * 2].fill(8.5e15);
+        engine.process_final_output(frames);
+        assert!(engine.interleaved[..frames * 2].iter().all(|&v| v == 0.0));
+        let safety = engine.output_safety();
+        assert_eq!(safety.muted_blocks, 1);
+        assert_eq!(safety.abnormal_samples, (frames * 2) as u64);
+        assert_eq!(safety.non_finite_samples, 0);
+
+        // NaN/Inf 块同样整块静音。
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            engine.interleaved[..frames * 2].fill(bad);
+            engine.process_final_output(frames);
+            assert!(engine.interleaved[..frames * 2].iter().all(|&v| v == 0.0));
+        }
+        let safety = engine.output_safety();
+        assert_eq!(safety.muted_blocks, 4);
+        assert_eq!(safety.non_finite_samples, (frames * 2 * 3) as u64);
+
+        // 干净块不被改变（不 clamp/不降增益）：跳过 3ms 前瞻延迟后保持原幅度。
+        for _ in 0..3 {
+            engine.interleaved[..frames * 2].fill(0.25);
+            engine.process_final_output(frames);
+        }
+        assert!(
+            engine.interleaved[..frames * 2]
+                .iter()
+                .all(|v| v.is_finite())
+        );
+        assert!(
+            engine.interleaved[..frames * 2]
+                .iter()
+                .all(|&v| (v - 0.25).abs() < 1e-5),
+            "正常块不得被改变幅度"
+        );
+        assert_eq!(engine.output_safety().muted_blocks, 4);
+    }
+
+    fn project_engine(sr: u32, sfz: &std::path::Path) -> AudioEngine {
+        use crate::spawn::AudioCommand;
+        use yinhe_core::NoteEvent;
+        use yinhe_editor_core::document::Document;
+        let mut doc = Document::empty_new_project();
+        let layout = crate::spawn::channels_for_model(&doc.data.model);
+        let mut engine = AudioEngine::new(sr, layout);
+        engine.handle_command(AudioCommand::LoadModel {
+            model: Arc::clone(&doc.data.model),
+        });
+        engine
+            .synth
+            .cpu_synth
+            .load_dense_soundfonts(0, &[sfz.to_path_buf()])
+            .expect("load project tone");
+        let params = yinhe_editor_core::engine_mixer_params(
+            &doc.mixer,
+            yinhe_editor_core::profile::Profile::BlackMidi,
+        );
+        engine.set_mixer_params(params);
+        engine.sync_track_lc_routing();
+        let action = doc
+            .add_note(
+                1,
+                NoteEvent {
+                    start_tick: 0,
+                    end_tick: 480,
+                    key: 60,
+                    velocity: 100,
+                    id: 0,
+                },
+            )
+            .expect("add note");
+        doc.push_undo(action, "add", doc.capture_snapshot());
+        doc.data.bump_revision();
+        let (audio_model, yin_model, duration) =
+            crate::prepare_model::prepare_notes(&doc.data.model, sr);
+        engine.apply_notes_only(audio_model, yin_model, duration);
+        engine.handle_command(AudioCommand::Play { from_sample: 0 });
+        engine
+    }
+
+    fn project_render(sr: u32, sfz: &std::path::Path) -> Vec<f32> {
+        let mut engine = project_engine(sr, sfz);
+        let mut out = vec![0.0f32; 512 * 2];
+        let mut wave = Vec::new();
+        for _ in 0..4 {
+            engine.render(&mut out);
+            wave.extend_from_slice(&out);
+        }
+        assert!(wave.iter().all(|v| v.is_finite()));
+        assert!(engine.output_safety().muted_blocks == 0);
+        wave
+    }
+
+    fn project_export_samples(sr: u32, sfz: &std::path::Path, path: &std::path::Path) -> Vec<f32> {
+        use crate::export::{ExportJob, ExportProgress, WavBitDepth};
+        use std::sync::atomic::AtomicBool;
+        let mut engine = project_engine(sr, sfz);
+        let main_duration = engine.duration_samples().max(512);
+        let progress = ExportProgress::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
+        let mut job = ExportJob::new(
+            path,
+            WavBitDepth::Bit32Float,
+            sr,
+            main_duration,
+            512,
+            Arc::clone(&progress),
+            cancel,
+            pause,
+        )
+        .expect("export job");
+        let mut steps = 0u32;
+        while job.step(&mut engine).expect("export step") {
+            steps += 1;
+            assert!(steps < 500, "导出未收敛");
+        }
+        job.finalize().expect("finalize");
+        let mut reader = hound::WavReader::open(path).expect("open wav");
+        reader
+            .samples::<f32>()
+            .map(|s| s.expect("sample"))
+            .collect()
+    }
+
+    #[test]
+    fn project_render_and_export_are_isolated_from_soft_synth() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let baseline_wave = project_render(48_000, &sfz);
+        let baseline_path = dir.path().join("baseline.wav");
+        let baseline_export = project_export_samples(48_000, &sfz, &baseline_path);
+
+        // 启动独立软音源并持续发声，同时重新渲染/导出工程。
+        let cfg = test_config(&sfz, "isolation");
+        let (mut tx, rx) = midi_live_queue(1024);
+        let mut service =
+            SoftSynthService::start_with_queue_for_test(cfg, SoftSynthOutputMode::Null, rx)
+                .expect("start");
+        wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Running,
+            Duration::from_secs(5),
+        );
+        send_note(&mut tx, 0, 60, 110);
+        let status = wait_until(
+            &service,
+            |s| s.active_voices > 0 && s.output_peak_max > 1e-4,
+            Duration::from_secs(3),
+        );
+        assert!(status.output_safety.is_clean());
+
+        let active_wave = project_render(48_000, &sfz);
+        assert_eq!(
+            active_wave, baseline_wave,
+            "软音源发声时工程实时渲染不得被污染"
+        );
+        let active_path = dir.path().join("active.wav");
+        let active_export = project_export_samples(48_000, &sfz, &active_path);
+        assert_eq!(active_export, baseline_export, "外部 MIDI 不得进入工程导出");
+        service.stop();
+    }
+
+    #[test]
+    fn service_runtime_commands_apply_without_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let config = test_config(&sfz, "runtime");
+        let (mut tx, rx) = midi_live_queue(1024);
+        let mut service =
+            SoftSynthService::start_with_queue_for_test(config, SoftSynthOutputMode::Null, rx)
+                .expect("start");
+        let started = wait_until(
+            &service,
+            |s| s.state == SoftSynthState::Running,
+            Duration::from_secs(5),
+        );
+        assert_eq!(started.effective_voice_budget, 2048);
+        send_note(&mut tx, 0, 60, 100);
+        wait_until(
+            &service,
+            |s| s.active_voices > 0 && s.output_peak > 1e-4,
+            Duration::from_secs(3),
+        );
+
+        // 主音量降为 0：持续声部仍在，但输出块静音（不重启服务）。
+        service.set_master_volume(0.0);
+        wait_until(
+            &service,
+            |s| s.active_voices > 0 && s.output_peak == 0.0,
+            Duration::from_secs(3),
+        );
+        service.set_master_volume(0.7);
+        wait_until(&service, |s| s.output_peak > 1e-4, Duration::from_secs(3));
+
+        // 复音/自适应更新通过命令通道生效，服务不重启。
+        service.set_polyphony(64, Some(1));
+        wait_until(
+            &service,
+            |s| s.effective_voice_budget == 64,
+            Duration::from_secs(3),
+        );
+        service.set_adaptive_budget(true);
+        thread::sleep(Duration::from_millis(30));
+        let status = service.status();
+        assert_eq!(status.state, SoftSynthState::Running);
+        assert!(status.output_safety.is_clean());
+        service.stop();
+    }
+
+    #[test]
+    fn service_repeated_start_stop_releases_resources() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sfz = write_tone(dir.path(), 48_000);
+        let port = format!("Yinhe Synth Cycle {}", std::process::id());
+        for _ in 0..3 {
+            let config = test_config(&sfz, &port);
+            let mut service =
+                SoftSynthService::start_with_output(config, SoftSynthOutputMode::Null)
+                    .expect("start");
+            wait_until(
+                &service,
+                |s| s.state == SoftSynthState::Running,
+                Duration::from_secs(5),
+            );
+            service.stop();
+            assert_eq!(service.status().state, SoftSynthState::Stopped);
+        }
+    }
+}
