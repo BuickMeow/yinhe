@@ -39,14 +39,12 @@ pub fn show_soft_synth_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> b
 
         let port_title = t!("settings.soft_synth.port_name").to_string();
         set_row_plain(ui, &port_title, |ui| {
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut settings.soft_synth.port_name)
-                    .id(ui.make_persistent_id("soft_synth_port_name"))
-                    .font(egui::FontId::proportional(crate::scaling::scaled_font(
-                        ui.ctx(),
-                        crate::theme::BODY_FONT,
-                    )))
-                    .desired_width(200.0),
+            let resp = crate::ui_kit::compat::control_text_input(
+                ui,
+                &mut settings.soft_synth.port_name,
+                200.0,
+                "soft_synth_port_name",
+                Some(port_title.as_str()),
             );
             if resp.changed() {
                 changed = true;
