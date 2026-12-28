@@ -474,4 +474,42 @@ mod tests {
         let starts: Vec<u32> = full_notes.iter().map(|n| n.start_tick).collect();
         assert_eq!(starts, vec![0, 60, 120, 180]);
     }
+
+    #[test]
+    fn tracks_key_presence_uses_bucket_track_stats() {
+        let mut model = YinModel {
+            tracks: vec![
+                Arc::new(crate::TrackData::new(0, 0)),
+                Arc::new(crate::TrackData::new(1, 0)),
+                Arc::new(crate::TrackData::new(2, 0)),
+            ],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![
+            vec![crate::NoteEvent {
+                id: 0,
+                start_tick: 0,
+                end_tick: 120,
+                key: 60,
+                velocity: 100,
+            }],
+            vec![],
+            vec![crate::NoteEvent {
+                id: 0,
+                start_tick: 0,
+                end_tick: 120,
+                key: 61,
+                velocity: 100,
+            }],
+        ]);
+        model.rebuild();
+        let mut out = [true; yinhe_types::KEY_COUNT];
+        assert!(NoteSource::tracks_key_presence(&model, &[2], &mut out));
+        assert!(out[61]);
+        assert!(!out[60]);
+        assert!(NoteSource::tracks_key_presence(&model, &[0, 2], &mut out));
+        assert!(out[60] && out[61]);
+        assert!(!out[62]);
+    }
+
 }

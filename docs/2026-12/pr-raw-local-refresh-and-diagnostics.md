@@ -16,6 +16,7 @@
 | 隐藏音符手势触发整键重建 | `hidden_changed` 走 `DirtyKeys`，整 key 原始层重传 | GPU 原始层保留全部实例并用 `end_tick` bit31 隐藏标记，cull compute/压缩分类跳过；隐藏/恢复/提交帧只写受影响实例 12B/个 |
 | LOD 摘要横向平移不复用 | 横向画布 seed 仅接受 Raw | `HorizontalCanvas` 记录 layer/quality，支持 Summary 档位局部补列，摘要平移逐像素一致 |
 | AR/AM 自动化被无关编辑失效 | 自动化快照键含全局 `revision` | 可见自动化 lane 事件内容指纹 + (模型身份, revision) 缓存；无关音符编辑不再重建自动化曲线 |
+| 单轨显示仍准备全轨 raw | `upload_all_with_summaries` 原始层固定 `&[]` 全轨上传，`track_visible` 只影响摘要 | 初始 raw 仅包含当前可见轨；首次可见轨按 `tracks_key_presence` 只重建其有音符的 key；已上传轨道保留在 raw 中由 mask 屏蔽，来回切轨零重传；raw 不完整时增量路径安全回退脏 key |
 
 ## 二、改动明细
 
@@ -47,7 +48,7 @@
 | 屏外编辑零 GPU 工作、超预算旧画面预览、文档切换隔离 | 通过 | `partial_refresh` 对应断言 |
 | 上传结果摘要与 Undo 范围 | 通过 | `piano_view::gpu_upload::tests::incremental_note_edit_reports_partial_ranges_and_undo` |
 | 摘要增量分散脏区间语义 | 通过 | `yinhe-wgpu` `summary_plan_scattered_dirty_ranges_match_reference` 及既有 `cull::state::edit` 测试 |
-| 既有 PR 渐进/低负载/缩放/横向像素回归 | 通过 | `cargo test -p yinhe-egui --release piano_view`（250 passed，10 ignored） |
+| 既有 PR 渐进/低负载/缩放/横向像素回归 | 通过 | `cargo test -p yinhe-egui --release piano_view`（252 passed，10 ignored） |
 | Clippy（受影响 crate，含 tracer feature 检查） | 通过 | `cargo clippy -p yinhe-egui --tests --release`、`cargo clippy -p yinhe-wgpu --tests --release`、`cargo check -p yinhe-egui --features tracy` |
 | 核心快速性能回归 | 通过 | `cargo xtask bench quick --no-history --rounds 3`：全部 `correctness=true` / `workload_ok=true`，`undo_single` 中位 0.0156ms、`redo_single` 0.0136ms、`undo_3000` 0.0828ms、`redo_3000` 0.2943ms |
 | 44M Raw 工程 Tracy 调度基线（滚动/翻页/播放跟随/编辑/Undo/Redo） | 通过 | `target/perf/tracy/*.tracy` + `tracy-csvexport` CSV（见三点五节） |
@@ -75,6 +76,13 @@
 - `arrange/view_ui/render.rs` 用可见自动化 lane 事件内容指纹（tick/value/shape）替换全局 revision 参与 `am_key`；按 (模型身份, revision) 缓存指纹，关联编辑或无关编辑都不会误重建未改变的曲线。
 - 测试 `automation_content_signature_ignores_revision_and_tracks_event_changes` 覆盖稳定与事件/形状变化。
 
+### 单轨可见轨优先上传
+
+- `upload_all_with_summaries_masked` / `upload_key_with_summaries` 原始层按可见轨过滤；摘要仍按当前 `track_visible` 精确构建。
+- `NoteSource::tracks_key_presence`（`YinModel` 用 `bucket_track_stats` + 区域 key）定位新可见轨涉及的 key，只重建这些 key；`UploadSyncState.uploaded_tracks` 记录已上传轨道集合，已上传过的隐藏轨道保留在 raw 中由 GPU mask 屏蔽，切回零重传。
+- 原始层尚未覆盖全部轨道时，普通音符增量/隐藏快速路径自动回退受影响 key 重建，避免同位置索引/计数错配；所有轨道都隐藏时保留一份 raw 防止 cull 未就绪导致每帧空全量上传。
+- 回归：`single_track_priority_upload_and_track_switch_exact` 验证单轨初次仅写 24B（2 实例）、新增轨只重建相关 key（9×12B、6×12B）、隐藏已上传轨/切回已上传轨 0B，每步与全轨上传 + mask 逐像素一致；`new_visible_track_rebuilds_only_its_keys` 验证同帧编辑联合脏 key。`tracks_key_presence_uses_bucket_track_stats` 覆盖存在性索引。
+
 ### 44M Raw 工程 Tracy 实测（headless 生产调度器，非完整桌面 UI）
 
 - 源：`Broken World 44,444,444 Notes`，193 轨，关闭 LOD，可见 ~689,865 notes；Apple M5，release `--features tracy`。
@@ -89,7 +97,6 @@
 ## 四、尚未解决的问题（下一轮优先）
 
 1. **隐藏音符手势仍整键重建**：`hidden_changed` 走 `DirtyKeys`，`upload_dirty_keys` 重新构建整 key 原始层（LOD 关闭时不建摘要，但大热点 key 仍然昂贵）。需要让原始层保留全部实例并用 GPU 隐藏标记/局部实例补丁，避免选中 3000 音符在单 key 上触发整键上传。
-2. **单轨显示仍上传全轨原始数据**：`build_key_notes(..., hidden_notes, &[])` 不按可见轨裁剪，切轨靠 GPU mask。需要按可见轨优先/按 key 分块加载与局部重建设计，避免牺牲切轨首帧正确性。
 3. **选区/配色样式变化仍需整视口重绘**：已不再阻塞主线程（受预算渐变），但视觉内容确实需要全量重新着色；长期方案是把选区高亮做成独立叠加层或局部范围更新。
 4. **斜向/纵向滚动不进入横向环复用**：`HorizontalKey` 含 `scroll_y`/投影身份；斜向触控板移动会回退整帧投影/重绘。需要二维环或分层条带复用设计，不能靠忽略坐标变化换取假性能。
 5. **AR 音符层仍有全局 `note_sig`**：AR 音符构建缓存/取消仍由全局音符几何指纹驱动，屏外音符编辑可能取消在途 AR 窗口构建；需要按时间窗口拆分音符修订依赖。
