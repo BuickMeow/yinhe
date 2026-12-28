@@ -306,6 +306,47 @@ fn tick_window_overlap_cancels_only_when_old_job_left_screen() {
 }
 
 #[test]
+fn frame_status_separates_continue_use_from_pixel_exactness() {
+    let old = uniforms(0, 0.1, 0.0, 0.0, 12.0, 0);
+    let job = RenderJob {
+        version: ContentVersion::new(1, 1),
+        scene: ViewParams::from_uniforms(&old),
+        uniforms: old,
+        uv_max: (1.0, 1.0),
+        requested: (800, 600),
+        layer: yinhe_wgpu::ProgressiveLayer::Raw,
+    };
+    let version = ContentVersion::new(1, 1);
+    let mut panned = old;
+    panned.scroll_x = 100.0;
+    let status = job.status(version, &panned);
+    assert!(status.can_continue(), "纯平移且时间窗相交仍可继续使用");
+    assert!(!status.view_stale_only());
+
+    let mut zoomed = old;
+    zoomed.pixels_per_tick = 0.2;
+    let status = job.status(version, &zoomed);
+    assert!(!status.can_continue());
+    assert!(status.view_stale_only());
+
+    let mut far = old;
+    far.scroll_x = 100_000.0;
+    let status = job.status(version, &far);
+    assert!(!status.overlaps_view, "时间窗无交集");
+    assert!(!status.can_continue());
+    assert!(status.view_stale_only());
+
+    let status = job.status(ContentVersion::new(2, 1), &panned);
+    assert!(!status.can_continue() && !status.view_stale_only());
+
+    let mut vertical = old;
+    vertical.orientation = 1;
+    let status = job.status(version, &vertical);
+    assert!(!status.transform, "布局不可重投影");
+    assert!(!status.can_continue() && !status.view_stale_only());
+}
+
+#[test]
 fn content_signature_changes_when_appearance_changes_but_not_on_pan() {
     let base = uniforms(0, 0.1, 0.0, 100.0, 12.0, 0);
     let mut a = ContentSignature::new();

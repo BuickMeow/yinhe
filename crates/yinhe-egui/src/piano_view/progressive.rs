@@ -220,24 +220,27 @@ impl DisplayedFrame {
     }
 }
 
-/// 锚定绘制任务相对当前帧的兼容状态：数据/样式、视口重投影、投影比例与
-/// 可见覆盖范围只在这里比较，供隐藏渐进与待交换校验共用。
+/// 锚定绘制任务相对当前帧的兼容状态：数据/样式版本、布局是否可重投影、
+/// 投影比例是否一致、时间轴可见区间是否有交集。供隐藏渐进与待交换校验共用。
 #[derive(Clone, Copy, Debug)]
 struct FrameStatus {
     content: bool,
     transform: bool,
     projection: bool,
-    coverage: bool,
+    /// 新旧视口的可见 tick 区间有交集（不要求覆盖或包含，也不检查音高轴）。
+    overlaps_view: bool,
 }
 
 impl FrameStatus {
-    fn exact(self) -> bool {
-        self.content && self.transform && self.projection && self.coverage
+    /// 任务结果仍可使用：内容/布局可重投影、比例一致且可见时间轴仍有交集。
+    /// 允许纯平移；不包含目标代次、文档身份或当前像素是否逐点精确。
+    fn can_continue(self) -> bool {
+        self.content && self.transform && self.projection && self.overlaps_view
     }
 
-    /// 仅视口缩放/移出覆盖范围，结果仍属于当前内容与布局。
-    fn stale_view_only(self) -> bool {
-        self.content && self.transform && !(self.projection && self.coverage)
+    /// 仅比例变化或时间轴窗口无交集，结果仍属于当前内容与可重投影布局。
+    fn view_stale_only(self) -> bool {
+        self.content && self.transform && !(self.projection && self.overlaps_view)
     }
 }
 
@@ -270,7 +273,7 @@ impl RenderJob {
             content: self.version == version,
             transform: self.scene.transform_compatible(&current),
             projection: self.scene.same_projection_scale(&current),
-            coverage: tick_spans_overlap(&self.uniforms, uniforms),
+            overlaps_view: tick_spans_overlap(&self.uniforms, uniforms),
         }
     }
 

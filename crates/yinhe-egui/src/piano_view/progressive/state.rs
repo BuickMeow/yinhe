@@ -136,17 +136,17 @@ impl ProgressiveState {
         let status = job.status(version, uniforms);
         if std::env::var_os("YIN_VC_DEBUG").is_some() {
             eprintln!(
-                "[swap] gen={generation_ok} content={} transform={} scale={} tick={} back={} pending_ppu={} cur_ppu={}",
+                "[swap] gen={generation_ok} content={} transform={} scale={} overlaps_view={} back={} pending_ppu={} cur_ppu={}",
                 status.content,
                 status.transform,
                 status.projection,
-                status.coverage,
+                status.overlaps_view,
                 render_ctx.back_buffer_stats_dbg(),
                 job.scene.pixels_per_tick,
                 current_view.pixels_per_tick
             );
         }
-        if generation_ok && status.exact() {
+        if generation_ok && status.can_continue() {
             if render_ctx.swap_and_release_back() {
                 if std::env::var_os("YIN_VC_DEBUG").is_some() {
                     eprintln!("[swap] SWAPPED");
@@ -165,9 +165,9 @@ impl ProgressiveState {
             }
             return;
         }
-        if generation_ok && status.stale_view_only() {
-            // 视图又缩放/移出旧任务范围：结果已过时，保留 back 给最新任务
-            // 复用，避免连续缩放时反复申请释放纹理；旧前缓冲预览继续显示。
+        if generation_ok && status.view_stale_only() {
+            // 比例变化或旧任务时间窗已离开当前视口：结果已过时，保留 back 给
+            // 最新任务复用，避免连续缩放时反复申请释放纹理；旧前缓冲预览继续显示。
             return;
         }
         // 数据/样式/布局或目标代次已失效：丢弃过时后缓冲，绝不交换。
@@ -187,11 +187,11 @@ impl ProgressiveState {
         // 由后续隐藏渐进在预算内重建并原子交换；不要清成空白或可见撕裂。
         // 文档切换已在 frame 入口显式清空，不会跨文档显示旧内容。
         if let Some(RenderTask::Detail(detail)) = &self.task
-            && !detail.job.status(ctx.version, &ctx.uniforms).exact()
+            && !detail.job.status(ctx.version, &ctx.uniforms).can_continue()
         {
-            // Latest Request Wins：缩放/布局变化后旧锚定任务不可能再产出当前
-            // 视口的精确像素，立即丢弃未提交的旧工作；已提交的一批仍由
-            // in_flight 正常完成，不再排队等待旧全曲扫描。
+            // Latest Request Wins：内容/布局/比例变化或可见时间轴不再相交时，
+            // 旧锚定任务已无法服务当前视口，立即丢弃未提交的旧工作；已提交的
+            // 一批仍由 in_flight 正常完成，不再排队等待旧全曲扫描。
             self.task = None;
         }
         let horizontal_invalidation = self.front.as_ref().and_then(|front| {
