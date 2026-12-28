@@ -8,7 +8,10 @@ use yinhe_core::YinModel;
 use yinhe_types::HiddenNotes;
 use yinhe_wgpu::{InstanceRenderer, Uniforms};
 
-use super::{env_usize, log_memory, max_of, memory_fields, percentile_of, select_range_notes};
+use super::{
+    bench_undo, commit_bench_edit, env_usize, log_memory, max_of, memory_fields, percentile_of,
+    select_range_notes,
+};
 use crate::broken_world_bench::{
     KEY_HEIGHT, PR_KW, gpu_device, load_scene, track_colors, wait_gpu,
 };
@@ -766,15 +769,14 @@ fn undo_then_drag_bench() {
     let baseline_img = driver.renderer.gpu_upload_stats();
     let edit_started = Instant::now();
     let before = driver.doc.capture_snapshot();
-    if let Some(action) = driver.doc.set_note_end_tick(
+    let action = driver.doc.set_note_end_tick(
         key,
         note.start_tick,
         note.track,
         note.id,
         note.end_tick.saturating_add(60),
-    ) {
-        driver.doc.push_undo(action, "ghost-undo-drag", before);
-    }
+    );
+    commit_bench_edit(&mut driver.doc, action, "ghost-undo-drag", before);
     let edit_command_ms = edit_started.elapsed().as_secs_f64() * 1000.0;
     let edit_settle_started = Instant::now();
     let Some(_) = driver.settle_base(&device) else {
@@ -813,7 +815,7 @@ fn undo_then_drag_bench() {
     let mut overlay_write_bytes = 0u64;
     let mut overlay_instances = 0usize;
     let undo_started = Instant::now();
-    driver.doc.undo_with_sync();
+    bench_undo(&mut driver.doc);
     let undo_command_ms = undo_started.elapsed().as_secs_f64() * 1000.0;
     let mut undo_version = None;
     let mut last_ghost = ghost_base[0];

@@ -360,6 +360,47 @@ impl BenchDriver {
     }
 }
 
+/// 对齐桌面 `App::with_undo_result`：push history 后统一收尾修订号与重绘。
+fn commit_bench_edit(
+    doc: &mut yinhe_editor_core::Document,
+    action: Option<yinhe_editor_core::history::UndoAction>,
+    label: &str,
+    before: yinhe_editor_core::EditSnapshot,
+) -> bool {
+    let Some(action) = action else {
+        return false;
+    };
+    doc.push_undo(action, label, before);
+    doc.finish_history_change();
+    true
+}
+
+/// 对齐桌面 `App::apply_history_change`：Undo 后推进修订号/重绘，并确认
+/// 纯音符操作仍走轻量的 notes-only 音频同步（实际音频通知在桌面 App）。
+fn bench_undo(doc: &mut yinhe_editor_core::Document) -> yinhe_editor_core::history::HistoryChange {
+    let effect = doc.undo_with_sync();
+    if effect.changed {
+        doc.finish_history_change();
+        assert!(
+            effect.notes_only,
+            "基准 Undo 的纯音符编辑应走 notes-only 同步"
+        );
+    }
+    effect
+}
+
+fn bench_redo(doc: &mut yinhe_editor_core::Document) -> yinhe_editor_core::history::HistoryChange {
+    let effect = doc.redo_with_sync();
+    if effect.changed {
+        doc.finish_history_change();
+        assert!(
+            effect.notes_only,
+            "基准 Redo 的纯音符编辑应走 notes-only 同步"
+        );
+    }
+    effect
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct OperationMetrics {
     command_ms: f64,
@@ -524,15 +565,14 @@ fn single_track_ab_bench() {
         "edit",
         Box::new(move |d| {
             let before = d.doc.capture_snapshot();
-            if let Some(action) = d.doc.set_note_end_tick(
+            let action = d.doc.set_note_end_tick(
                 edit_key,
                 note_now.start_tick,
                 note_now.track,
                 note_now.id,
                 note_now.end_tick.saturating_add(20),
-            ) {
-                d.doc.push_undo(action, "bench-edit", before);
-            }
+            );
+            commit_bench_edit(&mut d.doc, action, "bench-edit", before);
         }),
     );
     run_op(
@@ -540,7 +580,7 @@ fn single_track_ab_bench() {
         &single_u,
         "undo",
         Box::new(|d| {
-            d.doc.undo_with_sync();
+            bench_undo(&mut d.doc);
         }),
     );
     run_op(
@@ -548,7 +588,7 @@ fn single_track_ab_bench() {
         &single_u,
         "redo",
         Box::new(|d| {
-            d.doc.redo_with_sync();
+            bench_redo(&mut d.doc);
         }),
     );
 
@@ -640,7 +680,7 @@ fn single_track_ab_bench() {
             full_target.end_tick.saturating_add(20),
         )
         .expect("full edit");
-    full.doc.push_undo(action, "bench-full-edit", before);
+    commit_bench_edit(&mut full.doc, Some(action), "bench-full-edit", before);
     let command_ms = started.elapsed().as_secs_f64() * 1000.0;
     let s = full.frame(&full_u, true);
     wait_gpu(&device);
@@ -1111,7 +1151,7 @@ fn interaction_ab_bench() {
         let edit_metrics = operation_latency(driver, &base_u, &format!("{case}_edit_settle"), op);
         assert!(edit_metrics.exact, "{case}: 编辑后应精确收敛");
         let undo_started = Instant::now();
-        driver.doc.undo_with_sync();
+        bench_undo(&mut driver.doc);
         let undo_command_ms = undo_started.elapsed().as_secs_f64() * 1000.0;
         let immediate = run_scroll_trajectory_timed(
             driver,
@@ -1131,7 +1171,7 @@ fn interaction_ab_bench() {
         let cleared = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
         cleared.print(case, "undo_clear_selection_scroll");
         let redo_started = Instant::now();
-        driver.doc.redo_with_sync();
+        bench_redo(&mut driver.doc);
         let redo_command_ms = redo_started.elapsed().as_secs_f64() * 1000.0;
         let redo = run_scroll_trajectory_timed(
             driver,
@@ -1146,8 +1186,8 @@ fn interaction_ab_bench() {
         redo.print(case, "redo_immediate_scroll");
         let repeat_started = Instant::now();
         for _ in 0..2 {
-            driver.doc.undo_with_sync();
-            driver.doc.redo_with_sync();
+            bench_undo(&mut driver.doc);
+            bench_redo(&mut driver.doc);
         }
         let repeat_command_ms = repeat_started.elapsed().as_secs_f64() * 1000.0;
         let repeat = run_scroll_trajectory_timed(
@@ -1166,7 +1206,7 @@ fn interaction_ab_bench() {
             &base_u,
             &format!("{case}_final_undo_settle"),
             Box::new(|d| {
-                d.doc.undo_with_sync();
+                bench_undo(&mut d.doc);
             }),
         );
         assert!(final_undo.exact, "{case}: 最终 Undo 后应精确收敛");
@@ -1181,15 +1221,14 @@ fn interaction_ab_bench() {
         "single_note",
         Box::new(move |d| {
             let before = d.doc.capture_snapshot();
-            if let Some(a) = d.doc.set_note_end_tick(
+            let action = d.doc.set_note_end_tick(
                 base_key,
                 note.start_tick,
                 note.track,
                 note.id,
                 note.end_tick.saturating_add(20),
-            ) {
-                d.doc.push_undo(a, "ab-single", before);
-            }
+            );
+            commit_bench_edit(&mut d.doc, action, "ab-single", before);
         }),
     );
 
@@ -1215,9 +1254,8 @@ fn interaction_ab_bench() {
         "notes_3000",
         Box::new(move |d| {
             let before = d.doc.capture_snapshot();
-            if let Some(a) = d.doc.adjust_selected_velocity(10) {
-                d.doc.push_undo(a, "ab-3000", before);
-            }
+            let action = d.doc.adjust_selected_velocity(10);
+            commit_bench_edit(&mut d.doc, action, "ab-3000", before);
         }),
     );
 
@@ -1240,9 +1278,8 @@ fn interaction_ab_bench() {
         "explicit_members",
         Box::new(move |d| {
             let before = d.doc.capture_snapshot();
-            if let Some(a) = d.doc.adjust_selected_velocity(-10) {
-                d.doc.push_undo(a, "ab-explicit", before);
-            }
+            let action = d.doc.adjust_selected_velocity(-10);
+            commit_bench_edit(&mut d.doc, action, "ab-explicit", before);
         }),
     );
 
@@ -1260,9 +1297,8 @@ fn interaction_ab_bench() {
         "cross_key_move",
         Box::new(move |d| {
             let before = d.doc.capture_snapshot();
-            if let Some(a) = d.doc.move_selected_notes(0, 1) {
-                d.doc.push_undo(a, "ab-move", before);
-            }
+            let action = d.doc.move_selected_notes(0, 1);
+            commit_bench_edit(&mut d.doc, action, "ab-move", before);
         }),
     );
     driver.doc.edit.allow_overlapping_notes = false;
@@ -1282,20 +1318,19 @@ fn interaction_ab_bench() {
         "zoom_edit_settle",
         Box::new(move |d| {
             let before = d.doc.capture_snapshot();
-            if let Some(a) = d.doc.set_note_end_tick(
+            let action = d.doc.set_note_end_tick(
                 base_key,
                 zoom_note.start_tick,
                 zoom_note.track,
                 zoom_note.id,
                 zoom_note.end_tick.saturating_add(20),
-            ) {
-                d.doc.push_undo(a, "ab-zoom-edit", before);
-            }
+            );
+            commit_bench_edit(&mut d.doc, action, "ab-zoom-edit", before);
         }),
     );
     assert!(zoom_edit.exact, "zoom: 编辑后应精确收敛");
     let undo_started = Instant::now();
-    driver.doc.undo_with_sync();
+    bench_undo(&mut driver.doc);
     let undo_command_ms = undo_started.elapsed().as_secs_f64() * 1000.0;
     let zoom_after = run_scroll_trajectory_timed(
         &mut driver,
@@ -1309,7 +1344,7 @@ fn interaction_ab_bench() {
     );
     zoom_after.print("zoom", "undo_immediate_zoom_scroll");
     let redo_started = Instant::now();
-    driver.doc.redo_with_sync();
+    bench_redo(&mut driver.doc);
     let redo_command_ms = redo_started.elapsed().as_secs_f64() * 1000.0;
     let zoom_redo = run_scroll_trajectory_timed(
         &mut driver,
@@ -1327,7 +1362,7 @@ fn interaction_ab_bench() {
         &base_u,
         "zoom_restore_undo_settle",
         Box::new(|d| {
-            d.doc.undo_with_sync();
+            bench_undo(&mut d.doc);
         }),
     );
     assert!(zoom_restore.exact, "zoom: 恢复 Undo 后应精确收敛");
@@ -1345,9 +1380,8 @@ fn interaction_ab_bench() {
         "delete_restore",
         Box::new(move |d| {
             let before = d.doc.capture_snapshot();
-            if let Some(a) = d.doc.delete_selected() {
-                d.doc.push_undo(a, "ab-delete", before);
-            }
+            let action = d.doc.delete_selected();
+            commit_bench_edit(&mut d.doc, action, "ab-delete", before);
         }),
     );
 
@@ -1358,15 +1392,14 @@ fn interaction_ab_bench() {
         .find(|n| n.id == base_note.id)
         .unwrap();
     let before = driver.doc.capture_snapshot();
-    if let Some(a) = driver.doc.set_note_end_tick(
+    let action = driver.doc.set_note_end_tick(
         base_key,
         cont_note.start_tick,
         cont_note.track,
         cont_note.id,
         cont_note.end_tick.saturating_add(30),
-    ) {
-        driver.doc.push_undo(a, "ab-continuous", before);
-    }
+    );
+    commit_bench_edit(&mut driver.doc, action, "ab-continuous", before);
     let _ = driver.settle_exact(&base_u, 600, true);
     driver.state.reset_perf_window();
     let perf_before = driver.state.perf_snapshot();
@@ -1384,9 +1417,9 @@ fn interaction_ab_bench() {
         let cmd_start = Instant::now();
         last_command_started = cmd_start;
         if i % 2 == 0 {
-            driver.doc.undo_with_sync();
+            bench_undo(&mut driver.doc);
         } else {
-            driver.doc.redo_with_sync();
+            bench_redo(&mut driver.doc);
         }
         let cmd_ms = cmd_start.elapsed().as_secs_f64() * 1000.0;
         command_ms.push(cmd_ms);
@@ -1467,9 +1500,9 @@ fn interaction_ab_bench() {
             &label,
             Box::new(move |d| {
                 if i % 2 == 0 {
-                    d.doc.undo_with_sync();
+                    bench_undo(&mut d.doc);
                 } else {
-                    d.doc.redo_with_sync();
+                    bench_redo(&mut d.doc);
                 }
             }),
         );
@@ -1496,6 +1529,8 @@ fn interaction_ab_bench() {
 #[test]
 #[ignore = "需要本地 Broken World 44M MIDI 与真实 GPU（release 运行，可能较长）"]
 fn undo_single_track_pair_bench() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
     let scene = load_scene();
     let Some(wgpu_state) = gpu_device() else {
         eprintln!("[ab][undo_pair] no wgpu adapter; skipped");
@@ -1592,25 +1627,26 @@ fn undo_single_track_pair_bench() {
         m.print("undo_pair", label);
         m
     };
+    let run_pan = |driver: &mut BenchDriver, label: &str| {
+        let m = run_scroll_trajectory(driver, base_scroll, ppu, false, traj_frames, pace_ms);
+        m.print("undo_pair", &format!("{label}_pan"));
+        m
+    };
     let move_selected = |driver: &mut BenchDriver| -> bool {
         let before = driver.doc.capture_snapshot();
-        let Some(action) = driver.doc.move_selected_notes(20, 0) else {
-            return false;
-        };
-        driver.doc.push_undo(action, "undo-pair-move", before);
-        driver.doc.edit.pianoroll_view.base.dirty = true;
-        true
+        let action = driver.doc.move_selected_notes(20, 0);
+        commit_bench_edit(&mut driver.doc, action, "undo-pair-move", before)
     };
+    // 与桌面 `App::apply_history_change` 共用 Document 收尾；音频通知在桌面
+    // App 触发，headless GPU 基准断言 notes-only 分类并记录文档侧工作量。
     let undo_desktop = |driver: &mut BenchDriver| {
-        let _ = driver.doc.undo_with_sync();
-        // 对齐桌面 apply_history_change；音频通知未在 headless GPU 驱动内启动。
-        driver.doc.data.bump_revision();
-        driver.doc.edit.pianoroll_view.base.dirty = true;
+        bench_undo(&mut driver.doc);
     };
 
     // A：原始状态基线。
     state(&mut driver, "A_before");
     let _ = run_phase(&mut driver, "A_baseline");
+    let _ = run_pan(&mut driver, "A_baseline");
     let _ = run_phase(&mut driver, "A_warm_repeat");
     state(&mut driver, "A_after");
 
@@ -1624,8 +1660,10 @@ fn undo_single_track_pair_bench() {
         driver.doc.data.model.note_revisions[move_key as usize] != 0,
     );
     let b = run_phase(&mut driver, "B_immediate_undo");
+    let _ = run_pan(&mut driver, "B_immediate_undo");
     state(&mut driver, "B_after");
     let b_after = run_phase(&mut driver, "B_after_settle");
+    let _ = run_pan(&mut driver, "B_after_settle");
     state(&mut driver, "B_after_settle");
 
     // C：移动收敛后 Undo，再等撤销收敛，执行相同轨迹。
@@ -1664,8 +1702,10 @@ fn undo_single_track_pair_bench() {
         driver.doc.data.pending_gpu_note_deltas.len(),
     );
     let c = run_phase(&mut driver, "C_settled_undo");
+    let _ = run_pan(&mut driver, "C_settled_undo");
     state(&mut driver, "C_after");
     let c_after = run_phase(&mut driver, "C_after_settle");
+    let _ = run_pan(&mut driver, "C_after_settle");
     state(&mut driver, "C_after_settle");
 
     // D：模拟 Ghost 拖动期间隐藏源音符、释放帧解除隐藏并提交移动，再 Undo。
@@ -1740,7 +1780,9 @@ fn undo_single_track_pair_bench() {
     );
     assert!(d_undo_settle_ok, "D 组撤销应精确收敛");
     let d = run_phase(&mut driver, "D_after_drag_undo");
+    let _ = run_pan(&mut driver, "D_after_drag_undo");
     let _ = run_phase(&mut driver, "A_final_repeat");
+    let _ = run_pan(&mut driver, "A_final_repeat");
     state(&mut driver, "D_after");
     let _ = (b, b_after, c, c_after, d);
     log_memory("undo_pair_end");
