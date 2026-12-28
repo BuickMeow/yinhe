@@ -87,6 +87,15 @@ impl ProgressiveState {
                 repaint: false,
             };
         }
+        if self.doc_id.is_some_and(|d| d != ctx.doc_id) {
+            req.render_ctx.release_back();
+            self.front = None;
+            self.detail = None;
+            self.horizontal = None;
+            self.preview_horizontal = None;
+            self.swap_pending = None;
+        }
+        self.doc_id = Some(ctx.doc_id);
 
         // 普通音符增量编辑：若当前只有音符几何变化且新旧范围在已绘制纹理内，
         // 直接清空并重绘受影响的小矩形，避免整帧失效与重渲染。
@@ -210,14 +219,9 @@ impl ProgressiveState {
             self.prev_scene = None;
             self.front_changed_at = None;
         }
-        // 数据层变化：旧音符几何立即失效。
-        if self
-            .front
-            .as_ref()
-            .is_some_and(|f| f.data_sig != ctx.data_sig)
-        {
-            self.front = None;
-        }
+        // 数据层变化：旧音符几何不再精确，但保留前缓冲作为旧画面预览，
+        // 由后续隐藏渐进在预算内重建并原子交换；不要清成空白或可见撕裂。
+        // 文档切换已在 frame 入口显式清空，不会跨文档显示旧内容。
         if self
             .detail
             .as_ref()
@@ -427,13 +431,13 @@ impl ProgressiveState {
         let scene = SceneKey::new(&ctx.uniforms);
         let placed_after_detail = std::mem::take(&mut self.placed_after_detail);
         if placed_after_detail && self.horizontal.is_some() {
-            let paint = self.paint_for_current(ctx.data_sig, &scene, ctx);
+            let paint = self.paint_for_current(&scene, ctx);
             return self.output(paint, true);
         }
         if self.detail.is_some() {
             let visible = self.detail.as_ref().is_some_and(|d| d.visible);
             let paint = if visible {
-                self.paint_for_current(ctx.data_sig, &scene, ctx)
+                self.paint_for_current(&scene, ctx)
             } else {
                 self.preview_paint(ctx, &scene)
             };
@@ -448,33 +452,9 @@ impl ProgressiveState {
         {
             return out;
         }
-        if let Some(front) = self.front {
-            if front.data_sig != ctx.data_sig {
-                return self.output(
-                    PaintPlan::Blank,
-                    self.more_work_pending(renderer, ctx, &scene),
-                );
-            }
-            let scene_exact = front.scene.eq_bits(&scene);
-            let content_ok = front.content_sig == ctx.content_sig;
-            let desired = natural_summary_level(renderer, &ctx.uniforms, ctx.lod_enabled);
-            let quality_ok = match desired {
-                Some(level) => matches!(front.quality, RenderedQuality::Summary(q) if q == level),
-                None => front.quality == RenderedQuality::Raw,
-            };
-            if scene_exact && content_ok && quality_ok {
-                let placement = TexturePlacement::identity(
-                    &ViewParams::from_uniforms(&ctx.uniforms),
-                    front.uv_max,
-                );
-                return self.output(PaintPlan::Preview(placement), false);
-            }
-            let paint = self.paint_for_current(ctx.data_sig, &scene, ctx);
-            let repaint = self.more_work_pending(renderer, ctx, &scene);
-            return self.output(paint, repaint);
-        }
+        let paint = self.paint_for_current(&scene, ctx);
         let repaint = self.more_work_pending(renderer, ctx, &scene);
-        self.output(PaintPlan::Blank, repaint)
+        self.output(paint, repaint)
     }
 
     /// 隐藏渐进/等待交换期间显示的旧完整画面：旧横向环画布优先，
@@ -485,7 +465,7 @@ impl ProgressiveState {
         {
             return PaintPlan::Horizontal(display);
         }
-        self.paint_for_current(ctx.data_sig, scene, ctx)
+        self.paint_for_current(scene, ctx)
     }
 
     fn compose_horizontal(
@@ -608,18 +588,10 @@ impl ProgressiveState {
         chunks <= budget_chunks(self.gpu_ms_per_chunk)
     }
 
-    pub(super) fn paint_for_current(
-        &self,
-        data_sig: u64,
-        scene: &SceneKey,
-        ctx: &FrameCtx,
-    ) -> PaintPlan {
+    pub(super) fn paint_for_current(&self, scene: &SceneKey, ctx: &FrameCtx) -> PaintPlan {
         let Some(front) = self.front else {
             return PaintPlan::Blank;
         };
-        if front.data_sig != data_sig {
-            return PaintPlan::Blank;
-        }
         let current = ViewParams::from_uniforms(&ctx.uniforms);
         if front.scene.eq_bits(scene) {
             return PaintPlan::Preview(TexturePlacement::identity(&current, front.uv_max));

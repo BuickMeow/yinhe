@@ -348,6 +348,7 @@ pub(crate) fn upload_and_prepare(
             content_sig,
             data_sig,
             style_sig,
+            doc_id,
             dirty_note_edits,
             requested_physical: (pw, ph),
             lod_enabled,

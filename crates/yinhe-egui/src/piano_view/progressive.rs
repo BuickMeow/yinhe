@@ -144,6 +144,8 @@ pub(crate) struct FrameRequest<'a> {
     pub data_sig: u64,
     /// 纯样式指纹（选区/配色/幽灵/滤镜等），不含音符几何数据版本。
     pub style_sig: u64,
+    /// 当前文档身份：文档切换必须立即丢弃旧纹理预览，不能当作过期内容展示。
+    pub doc_id: u64,
     /// 本轮若仅发生普通音符增量编辑，给出受影响范围；可尝试局部矩形重绘。
     pub dirty_note_edits: Option<&'a [DirtyKeyRange]>,
     /// 请求的物理纹理尺寸（纹理被设备上限裁剪前）。
@@ -167,6 +169,7 @@ pub(super) struct FrameCtx {
     pub content_sig: u64,
     pub data_sig: u64,
     pub style_sig: u64,
+    pub doc_id: u64,
     pub requested_physical: (u32, u32),
     pub lod_enabled: bool,
     pub selected_has_notes: bool,
@@ -198,6 +201,7 @@ impl FrameCtx {
             content_sig: req.content_sig,
             data_sig: req.data_sig,
             style_sig: req.style_sig,
+            doc_id: req.doc_id,
             requested_physical: req.requested_physical,
             lod_enabled: req.lod_enabled,
             selected_has_notes: req.selected_has_notes,
@@ -274,6 +278,8 @@ pub(crate) struct ProgressiveState {
     /// 基准/测试显式锁定的 chunk 预算（None = 使用实测预算）。
     forced_budget_chunks: Option<u64>,
     target_generation: u64,
+    /// 已建立纹理对应的文档身份；切换文档时用于丢弃旧文档预览。
+    doc_id: Option<u64>,
     prev_scene: Option<SceneKey>,
     /// 投影比例/布局是否发生变化（缩放/布局切换）；纯平移不置位，
     /// 避免连续滚动或播放时被误判为永不稳定而无限等待。
@@ -367,6 +373,7 @@ impl Default for ProgressiveState {
             gpu_ms_per_chunk: 0.0,
             forced_budget_chunks: None,
             target_generation: 0,
+            doc_id: None,
             prev_scene: None,
             projection_changed: false,
             last_frame_start: None,

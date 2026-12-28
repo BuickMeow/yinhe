@@ -24,6 +24,7 @@ fn custom_frame(
         content_sig,
         data_sig,
         style_sig,
+        doc_id: 1,
         dirty_note_edits: dirty,
         requested_physical: viewport,
         lod_enabled: false,
@@ -242,4 +243,124 @@ fn offscreen_note_edit_keeps_texture_and_skips_gpu_work() {
         viewport.1,
     );
     assert_eq!(before, after, "屏外编辑不得改变当前纹理像素");
+}
+
+/// 数据变化超出单帧预算时保留旧前缓冲作重投影预览并隐藏渐进重建；
+/// 文档切换则必须丢弃旧文档预览，不得把上一文档画面贴到新文档。
+#[test]
+fn data_change_keeps_stale_preview_but_doc_switch_discards_it() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    let old_front_sig = state.front.expect("初始前缓冲").data_sig;
+    state.force_chunk_budget(1);
+    let out = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        20,
+        20,
+        11,
+        None,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        matches!(out.paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_)),
+        "数据变化超预算时应继续显示旧画面预览，实际 {:?}",
+        out.paint
+    );
+    let detail = state.detail.as_ref().expect("应启动隐藏渐进重建");
+    assert!(!detail.visible, "旧画面可预览时必须在后缓冲隐藏重建");
+    assert_eq!(
+        state.front.expect("保留旧前缓冲").data_sig,
+        old_front_sig,
+        "交换前的前缓冲仍是旧数据版本"
+    );
+
+    // 等待隐藏重建完成并交换到新数据版本。
+    let mut swapped = false;
+    for _ in 0..5000 {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            20,
+            20,
+            11,
+            None,
+        );
+        if state
+            .front
+            .as_ref()
+            .is_some_and(|f| f.data_sig == 20 && f.content_sig == 20)
+        {
+            swapped = true;
+            break;
+        }
+    }
+    assert!(swapped, "隐藏渐进应在有限帧内交换到新数据版本");
+
+    // 文档切换：即使视口/数据指纹之外没有其他差异，也必须丢弃旧前缓冲，
+    // 直接进入新文档的新绘制（不得复用隐藏预览）。
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let out = {
+        budget.begin_frame();
+        renderer.upload_uniforms(base);
+        state.frame(FrameRequest {
+            render_ctx: &mut render_ctx,
+            renderer: &mut renderer,
+            uniforms: &base,
+            content_sig: 30,
+            data_sig: 30,
+            style_sig: 11,
+            doc_id: 2,
+            dirty_note_edits: None,
+            requested_physical: viewport,
+            lod_enabled: false,
+            selected_has_notes: true,
+        })
+    };
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(
+        state.detail.as_ref().is_some_and(|d| d.visible),
+        "文档切换后应在可见前缓冲重建，不能隐藏复用旧文档画面"
+    );
+    assert!(
+        !matches!(out.paint, PaintPlan::Horizontal(_)),
+        "文档切换不得继续使用上一文档的横向画布"
+    );
 }

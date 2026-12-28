@@ -113,16 +113,11 @@ impl ProgressiveState {
                 && c.content_sig == ctx.content_sig
                 && c.layout_compatible(&ctx.uniforms, ctx.actual)
         });
-        let front_preview_ok = self
-            .front
-            .as_ref()
-            .is_some_and(|f| f.data_sig == ctx.data_sig)
-            && (self.preview_horizontal.is_some()
-                || horizontal_preview_ok
-                || matches!(
-                    self.paint_for_current(ctx.data_sig, &scene, ctx),
-                    PaintPlan::Preview(_)
-                ));
+        // 旧前缓冲即使数据已过期也可作为渐进重建期间的重投影预览；
+        // 只有布局身份不兼容或完全没有前缓冲时才显示空白。
+        let front_preview_ok = self.preview_horizontal.as_ref().is_some()
+            || horizontal_preview_ok
+            || matches!(self.paint_for_current(&scene, ctx), PaintPlan::Preview(_));
         // 有可复用旧画面时把渐进绘制藏到按需后缓冲，旧前缓冲原样显示并
         // 跟随最新视口重投影；连续缩放取消旧任务时 ensure_back_view 直接
         // 复用已有 back，不反复申请释放。
