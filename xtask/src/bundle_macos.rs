@@ -71,30 +71,67 @@ pub fn run() -> ExitCode {
 
 /// 快速本地构建：只产出 `.app`（build + cargo bundle + Info.plist 修补），
 /// 不做 codesign / xattr / dmg。约 2~3 秒（增量 build 时）。
-pub fn run_app() -> ExitCode {
-    match run_app_inner() {
+/// `--tracy` 额外编出启用 Tracy 埋点的可执行文件并替换进 `.app`。
+pub fn run_app(args: &[String]) -> ExitCode {
+    let mut tracy = false;
+    for arg in args {
+        match arg.as_str() {
+            "--tracy" => tracy = true,
+            "--help" | "-h" => {
+                println!("用法: cargo xtask app [--tracy]");
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("未知参数: {other}\n用法: cargo xtask app [--tracy]");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    match run_app_inner(tracy) {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => code,
     }
 }
 
-fn run_app_inner() -> Result<(), ExitCode> {
+fn run_app_inner(tracy: bool) -> Result<(), ExitCode> {
     let app = format!("{BUNDLE_DIR}/{APP_NAME}.app");
     let plist = format!("{app}/Contents/Info.plist");
-    build_and_bundle()?;
+    build_and_bundle(tracy)?;
     patch_info_plist(&app, &plist)?;
     println!(
-        "已生成: {app}（{}）",
-        crate::version::version_info().crash_report_version()
+        "已生成: {app}（{}{}）",
+        crate::version::version_info().crash_report_version(),
+        if tracy { "，Tracy enabled" } else { "" }
     );
     println!("控制台运行: {app}/Contents/MacOS/{EXEC_NAME}");
+    if tracy {
+        println!("Tracy 采集: 先启动 tracy-capture，再运行上述可执行文件");
+    }
     Ok(())
 }
 
 /// `cargo build --release` + `cargo bundle`（增量时 bundle 约 1.9s）。
-fn build_and_bundle() -> Result<(), ExitCode> {
-    status(cargo().args(["build", "--release", "-p", "yinhe-egui"]))?;
+/// Tracy 构建先做普通 bundle 生成资源结构，再用 `--features tracy` 编译并
+/// 替换 bundle 内可执行文件，避免 cargo-bundle 不传 feature 时覆盖回普通版。
+fn build_and_bundle(tracy: bool) -> Result<(), ExitCode> {
+    if !tracy {
+        status(cargo().args(["build", "--release", "-p", "yinhe-egui"]))?;
+    }
     status(cargo().args(["bundle", "--release", "--format", "osx", "-p", "yinhe-egui"]))?;
+    if tracy {
+        status(cargo().args([
+            "build",
+            "--release",
+            "-p",
+            "yinhe-egui",
+            "--features",
+            "tracy",
+        ]))?;
+        let src = format!("target/release/{EXEC_NAME}");
+        let dst = format!("{BUNDLE_DIR}/{APP_NAME}.app/Contents/MacOS/{EXEC_NAME}");
+        fs::copy(&src, &dst).map_err(|e| report_io("复制 Tracy 可执行文件", &dst, &e))?;
+        println!("Tracy 可执行文件已写入 bundle: {dst}");
+    }
     Ok(())
 }
 
@@ -173,7 +210,7 @@ fn run_inner() -> Result<(), ExitCode> {
     let plist = format!("{app}/Contents/Info.plist");
 
     // 1) 构建 + cargo-bundle + Info.plist（本地化/文档类型/UTI）。
-    build_and_bundle()?;
+    build_and_bundle(false)?;
     patch_info_plist(&app, &plist)?;
 
     // 6) 整体重签名（--force 覆盖链接器的部分签名，--deep 递归签嵌套内容），

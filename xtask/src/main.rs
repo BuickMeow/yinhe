@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     match cmd {
         Some("android") => android::run(&args[1..]),
         Some("bench") => bench::run(&args[1..]),
-        Some("app") => bundle_macos::run_app(),
+        Some("app") => bundle_macos::run_app(&args[1..]),
         Some("bundle-macos") => bundle_macos::run(),
         Some("emulator") => emulator::run(&args[1..]),
         Some("ios") => ios::run(&args[1..]),
