@@ -246,6 +246,29 @@ impl HorizontalCanvas {
         self.actual == actual && layout.same_layout(&ViewParams::from_uniforms(uniforms))
     }
 
+    /// 当前纹理像素是否仍与 `scene` 的固定坐标一一对应（未发生环偏移、
+    /// 未平移/纵向移动且锚点完全一致）。只有此时才能把旧前缓冲当普通纹理
+    /// 用 `TexturePlacement` 重投影；否则必须继续按环画布映射采样。
+    pub(super) fn is_fixed_identity(&self, scene: &ViewParams) -> bool {
+        if self.covered_floor != 0
+            || self.covered_y_floor != 0
+            || scene.width <= 0.0
+            || scene.height <= 0.0
+        {
+            return false;
+        }
+        let sx = f64::from(self.actual.0) / f64::from(scene.width);
+        let ppu = f64::from(scene.pixels_per_tick);
+        let origin = f64::from(scene.tick_origin);
+        let scroll = f64::from(scene.scroll_x);
+        let anchor = sx * (origin * ppu + scroll);
+        anchor.is_finite()
+            && ppu > 0.0
+            && anchor.to_bits() == self.anchor_o.to_bits()
+            && scene.pixels_per_tick.to_bits() == self.anchor_ppu.to_bits()
+            && scene.scroll_y.to_bits() == self.anchor_scroll_y.to_bits()
+    }
+
     pub(super) fn pan_compatible(
         &self,
         layout: &ViewParams,
@@ -479,13 +502,35 @@ impl ProgressiveState {
         }
     }
 
-    /// 记录横向画布失效原因并清空（诊断/Tracy 用）。
-    pub(super) fn drop_horizontal(&mut self, reason: InvalidateReason) {
+    /// 记录横向画布失效原因（诊断/Tracy 用）。
+    pub(super) fn note_horizontal_invalidation(&mut self, reason: InvalidateReason) {
         self.metrics.horizontal_invalidations[reason as usize] =
             self.metrics.horizontal_invalidations[reason as usize].saturating_add(1);
         #[cfg(feature = "tracy")]
         tracy_client::plot!("PR horizontal invalidated code", reason as usize as f64);
+    }
+
+    /// 记录横向画布失效原因并清空（PanMiss/回退等确实不能再显示旧环纹理时用）。
+    pub(super) fn drop_horizontal(&mut self, reason: InvalidateReason) {
+        self.note_horizontal_invalidation(reason);
         self.clear_horizontal();
+    }
+
+    /// 丢弃环画布但保留旧前缓冲：仅当纹理仍是固定坐标布局时才能保留；
+    /// 已发生环偏移的纹理失去画布后无法按普通纹理采样，必须整帧预览置空。
+    pub(super) fn discard_horizontal_keeping_frame_valid(&mut self) {
+        let Some(front) = self.front.as_ref() else {
+            return;
+        };
+        let non_identity = front
+            .horizontal
+            .as_ref()
+            .is_some_and(|slot| !slot.canvas.is_fixed_identity(&front.scene));
+        if non_identity {
+            self.front = None;
+        } else if let Some(front) = self.front.as_mut() {
+            front.horizontal = None;
+        }
     }
 
     fn set_active_canvas(&mut self, canvas: HorizontalCanvas) {

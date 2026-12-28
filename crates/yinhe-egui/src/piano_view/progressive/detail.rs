@@ -101,14 +101,19 @@ impl ProgressiveState {
             }
         });
         if let Some(back_view) = back_view {
-            if let Some(front) = self.front.as_mut()
-                && let Some(slot) = front.horizontal.as_mut()
-                && slot.active
-            {
-                if horizontal_preview_ok {
-                    slot.active = false;
+            let demote = self.front.as_ref().and_then(|front| {
+                let slot = front.horizontal.as_ref()?;
+                slot.active.then_some(horizontal_preview_ok)
+            });
+            if let Some(demote) = demote {
+                if demote {
+                    if let Some(front) = self.front.as_mut()
+                        && let Some(slot) = front.horizontal.as_mut()
+                    {
+                        slot.active = false;
+                    }
                 } else {
-                    front.horizontal = None;
+                    self.discard_horizontal_keeping_frame_valid();
                 }
             }
             self.task = Some(RenderTask::Detail(DetailFill {

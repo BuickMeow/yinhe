@@ -174,6 +174,13 @@ impl DisplayedFrame {
         self.quality.layer()
     }
 
+    /// 前缓冲纹理是否仍能按固定坐标采样（没有未完成/已发生的环偏移）。
+    fn can_sample_as_fixed(&self) -> bool {
+        self.horizontal
+            .as_ref()
+            .is_none_or(|slot| slot.canvas.is_fixed_identity(&self.scene))
+    }
+
     /// 横向画布失效原因唯一判定：数据变化优先于样式，其次布局。
     fn horizontal_invalidation(&self, ctx: &FrameCtx) -> Option<horizontal::InvalidateReason> {
         let canvas = &self.horizontal.as_ref()?.canvas;

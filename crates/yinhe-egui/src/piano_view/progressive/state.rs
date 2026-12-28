@@ -172,9 +172,7 @@ impl ProgressiveState {
         }
         // 数据/样式/布局或目标代次已失效：丢弃过时后缓冲，绝不交换。
         render_ctx.release_back();
-        if let Some(front) = self.front.as_mut() {
-            front.horizontal = None;
-        }
+        self.discard_horizontal_keeping_frame_valid();
     }
 
     /// 校验/失效旧任务（只在 UI 帧参数变化或后台推进前调用）。
@@ -197,18 +195,34 @@ impl ProgressiveState {
             self.task = None;
         }
         let horizontal_invalidation = self.front.as_ref().and_then(|front| {
-            front.horizontal_invalidation(ctx).map(|reason| {
-                (
-                    reason,
-                    front.horizontal.as_ref().is_some_and(|slot| slot.active),
-                )
-            })
+            let slot = front.horizontal.as_ref()?;
+            if slot.active {
+                front
+                    .horizontal_invalidation(ctx)
+                    .map(|reason| (true, reason))
+            } else if !slot
+                .canvas
+                .layout_compatible(&front.scene, &ctx.uniforms, ctx.actual)
+            {
+                Some((false, horizontal::InvalidateReason::Layout))
+            } else {
+                None
+            }
         });
-        if let Some((reason, active)) = horizontal_invalidation {
+        if let Some((active, reason)) = horizontal_invalidation {
             if active {
-                self.drop_horizontal(reason);
-            } else if let Some(front) = self.front.as_mut() {
-                front.horizontal = None;
+                self.note_horizontal_invalidation(reason);
+                if reason == horizontal::InvalidateReason::Layout {
+                    self.discard_horizontal_keeping_frame_valid();
+                } else if let Some(front) = self.front.as_mut()
+                    && let Some(slot) = front.horizontal.as_mut()
+                {
+                    // 数据/样式过期但布局仍可映射：降为只读环预览，隐藏重建期间
+                    // 继续按正确环坐标显示旧画面，避免把旋转纹理当固定纹理采样。
+                    slot.active = false;
+                }
+            } else {
+                self.discard_horizontal_keeping_frame_valid();
             }
         }
     }
@@ -368,7 +382,15 @@ impl ProgressiveState {
         {
             return out;
         }
-        let paint = self.paint_for_current(&scene, ctx);
+        let has_preview_canvas = self
+            .front
+            .as_ref()
+            .is_some_and(|front| front.preview_canvas().is_some());
+        let paint = if has_preview_canvas {
+            self.preview_paint(ctx, &scene)
+        } else {
+            self.paint_for_current(&scene, ctx)
+        };
         let repaint = self.more_work_pending(renderer, ctx, &scene);
         self.output(paint, repaint)
     }
@@ -377,9 +399,12 @@ impl ProgressiveState {
     /// 否则按旧前缓冲的 placement 重投影到最新视口。
     fn preview_paint(&self, ctx: &FrameCtx, scene: &ViewParams) -> PaintPlan {
         if let Some(front) = self.front.as_ref()
-            && let Some(display) = front.preview_horizontal_display(&ctx.uniforms, ctx.actual)
+            && front.preview_canvas().is_some()
         {
-            return PaintPlan::Horizontal(display);
+            return match front.preview_horizontal_display(&ctx.uniforms, ctx.actual) {
+                Some(display) => PaintPlan::Horizontal(display),
+                None => PaintPlan::Blank,
+            };
         }
         self.paint_for_current(scene, ctx)
     }
@@ -462,6 +487,9 @@ impl ProgressiveState {
         let Some(front) = self.front.as_ref() else {
             return PaintPlan::Blank;
         };
+        if !front.can_sample_as_fixed() {
+            return PaintPlan::Blank;
+        }
         let current = ViewParams::from_uniforms(&ctx.uniforms);
         if front.scene.bits_eq(scene) {
             return PaintPlan::Preview(TexturePlacement::identity(&current, front.uv_max));

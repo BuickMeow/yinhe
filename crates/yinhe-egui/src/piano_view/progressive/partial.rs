@@ -65,7 +65,10 @@ impl ProgressiveState {
             }
             true
         } else {
-            if !front.scene.bits_eq(&scene) {
+            if front.horizontal.is_some()
+                || !front.scene.bits_eq(&scene)
+                || !front.can_sample_as_fixed()
+            {
                 return self.skip_partial_refresh();
             }
             false
