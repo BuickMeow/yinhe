@@ -441,3 +441,113 @@ fn horizontal_diag_records_seed_reject_and_style_invalidation() {
     );
     assert!(fresh.horizontal.is_none());
 }
+
+/// 横向画布已平移且覆盖区发生环偏移后，局部重绘必须按环地址写入并
+/// 与完整重绘在屏幕采样上逐像素一致（含跨纹理物理边界回绕）。
+#[test]
+fn partial_refresh_on_panned_ring_canvas_matches_reference() {
+    use super::low_load::compare_plan_with_reference;
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    // 向右滚动 200 逻辑像素：横向画布环覆盖区发生偏移。
+    let mut panned = base;
+    panned.scroll_x += 200.0;
+    for _ in 0..200 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &panned,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if let Some(target) = state.horizontal_test_shift_floor(&panned, viewport)
+            && state
+                .horizontal_test_status()
+                .is_some_and(|(covered, pending)| covered == target && !pending)
+            && !state.has_in_flight()
+        {
+            break;
+        }
+    }
+    assert!(state.horizontal.is_some(), "平移后应保持横向画布");
+
+    // tick 460..470 在平移后的可见区内，且规范列回绕跨越物理纹理边界。
+    let mut notes = key48_notes();
+    notes.push(yinhe_wgpu::NoteInstance {
+        start_tick: 460,
+        end_tick: 470,
+        packed: yinhe_wgpu::NoteInstance::pack(48, 0, 120),
+    });
+    notes.sort_by_key(|n| n.start_tick);
+    assert!(renderer.try_incremental_key_upload(48, &notes, 2));
+    let dirty = [super::super::DirtyKeyRange {
+        key: 48,
+        tick_lo: 460,
+        tick_hi: 470,
+    }];
+    let refreshes_before = state.partial_refresh_stats().0;
+    let out = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &panned,
+        viewport,
+        12,
+        12,
+        11,
+        Some(&dirty),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let (refreshes, rects, _, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0, "平移后单音符编辑仍应走局部刷新");
+    assert_eq!(refreshes, refreshes_before + 1);
+    assert!(rects >= 1, "回绕脏区至少产生一个物理矩形");
+    let raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &panned);
+    let (mismatches, _keyboard_cols) =
+        compare_plan_with_reference(&out.paint, &panned, viewport, &raw, &reference);
+    assert_eq!(mismatches, 0, "平移后局部刷新必须与完整重绘逐像素一致");
+}
