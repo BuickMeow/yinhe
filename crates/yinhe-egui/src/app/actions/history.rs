@@ -31,9 +31,7 @@ impl App {
         let notes_only = action_is_notes_only(&action);
         let doc = &mut self.docs.workspace_mut().documents[idx];
         doc.push_undo(action, label, before);
-        doc.data.bump_revision();
-        doc.edit.pianoroll_view.base.dirty = true;
-        doc.edit.arrange_view.base.dirty = true;
+        doc.finish_history_change();
         // 按实际 undo action 判断；AR 音符操作可能把自动化 delta 合并进 Composite。
         if notes_only {
             self.notify_notes_changed();
@@ -65,9 +63,7 @@ impl App {
         let notes_only = action_is_notes_only(&action);
         let doc = &mut self.docs.workspace_mut().documents[idx];
         doc.push_undo(action, label, before);
-        doc.data.bump_revision();
-        doc.edit.pianoroll_view.base.dirty = true;
-        doc.edit.arrange_view.base.dirty = true;
+        doc.finish_history_change();
         if notes_only {
             self.notify_notes_changed();
         } else {
@@ -96,8 +92,7 @@ impl App {
         };
         if effect.changed {
             let doc = &mut self.docs.workspace_mut().documents[idx];
-            doc.data.bump_revision();
-            doc.edit.pianoroll_view.base.dirty = true;
+            doc.finish_history_change();
             if effect.notes_only {
                 self.notify_notes_changed();
             } else {

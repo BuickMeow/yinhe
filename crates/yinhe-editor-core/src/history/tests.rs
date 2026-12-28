@@ -759,6 +759,17 @@ fn move_notes_uses_operational_undo_and_roundtrips() {
 ///（rects 的 tick/key/track 范围 + 属性筛选），且移动后桶内保持有序。
 #[test]
 fn operational_undo_actions_emit_gpu_note_deltas() {
+    // 增量前后列表是各自独立的集合，按 key/选择遍历顺序可能不同，比较时排序。
+    let starts = |notes: &[(yinhe_types::Note, u8)]| {
+        let mut v: Vec<u32> = notes.iter().map(|(n, _)| n.start_tick).collect();
+        v.sort_unstable();
+        v
+    };
+    let ends = |notes: &[(yinhe_types::Note, u8)]| {
+        let mut v: Vec<u32> = notes.iter().map(|(n, _)| n.end_tick).collect();
+        v.sort_unstable();
+        v
+    };
     // MoveNotes：前进/撤销/重做都要产出 GPU 可消费的旧→新音符增量。
     let mut doc = make_doc_with_notes();
     doc.edit
@@ -770,8 +781,8 @@ fn operational_undo_actions_emit_gpu_note_deltas() {
     let forward = &doc.data.pending_gpu_note_deltas[0];
     assert_eq!(forward.before.len(), 2);
     assert_eq!(forward.after.len(), 2);
-    assert_eq!(forward.before[0].0.start_tick, 100);
-    assert_eq!(forward.after[0].0.start_tick, 400);
+    assert_eq!(starts(&forward.before), vec![100, 400]);
+    assert_eq!(starts(&forward.after), vec![400, 700]);
     doc.push_undo(action, "move", doc.capture_snapshot());
     assert_eq!(
         doc.data.pending_gpu_note_deltas.len(),
@@ -779,17 +790,25 @@ fn operational_undo_actions_emit_gpu_note_deltas() {
         "push_undo 不应重复收集操作式 delta"
     );
     doc.data.pending_gpu_note_deltas.clear();
-    assert!(doc.undo());
+    let effect = doc.undo_with_sync();
+    assert!(
+        effect.changed && effect.notes_only,
+        "操作式 MoveNotes Undo 应走桌面轻量 notes 同步"
+    );
     assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
     let backward = &doc.data.pending_gpu_note_deltas[0];
-    assert_eq!(backward.before[0].0.start_tick, 400);
-    assert_eq!(backward.after[0].0.start_tick, 100);
+    assert_eq!(starts(&backward.before), vec![400, 700]);
+    assert_eq!(starts(&backward.after), vec![100, 400]);
     doc.data.pending_gpu_note_deltas.clear();
-    assert!(doc.redo());
+    let effect = doc.redo_with_sync();
+    assert!(
+        effect.changed && effect.notes_only,
+        "操作式 MoveNotes Redo 应走桌面轻量 notes 同步"
+    );
     assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
     let again = &doc.data.pending_gpu_note_deltas[0];
-    assert_eq!(again.before[0].0.start_tick, 100);
-    assert_eq!(again.after[0].0.start_tick, 400);
+    assert_eq!(starts(&again.before), vec![100, 400]);
+    assert_eq!(starts(&again.after), vec![400, 700]);
 
     // ResizeNotes：快速路径同样记录单边拉伸增量。
     let mut doc = make_doc_with_notes();
@@ -802,19 +821,29 @@ fn operational_undo_actions_emit_gpu_note_deltas() {
     assert!(matches!(action, UndoAction::ResizeNotes { .. }));
     assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
     assert_eq!(
-        doc.data.pending_gpu_note_deltas[0].before[0].0.end_tick,
-        200
+        ends(&doc.data.pending_gpu_note_deltas[0].before),
+        vec![200, 500]
     );
-    assert_eq!(doc.data.pending_gpu_note_deltas[0].after[0].0.end_tick, 250);
+    assert_eq!(
+        ends(&doc.data.pending_gpu_note_deltas[0].after),
+        vec![250, 550]
+    );
     doc.push_undo(action, "resize", doc.capture_snapshot());
     doc.data.pending_gpu_note_deltas.clear();
-    assert!(doc.undo());
+    let effect = doc.undo_with_sync();
+    assert!(
+        effect.changed && effect.notes_only,
+        "操作式 ResizeNotes Undo 应走桌面轻量 notes 同步"
+    );
     assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
     assert_eq!(
-        doc.data.pending_gpu_note_deltas[0].before[0].0.end_tick,
-        250
+        ends(&doc.data.pending_gpu_note_deltas[0].before),
+        vec![250, 550]
     );
-    assert_eq!(doc.data.pending_gpu_note_deltas[0].after[0].0.end_tick, 200);
+    assert_eq!(
+        ends(&doc.data.pending_gpu_note_deltas[0].after),
+        vec![200, 500]
+    );
 
     // FlipNotes：自逆翻转也要记录增量。
     let mut doc = make_doc_with_notes();
@@ -826,24 +855,30 @@ fn operational_undo_actions_emit_gpu_note_deltas() {
         .expect("flip 应成功");
     assert!(matches!(action, UndoAction::FlipNotes { .. }));
     assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
-    let mut flipped_starts: Vec<u32> = doc.data.pending_gpu_note_deltas[0]
-        .after
-        .iter()
-        .map(|(n, _)| n.start_tick)
-        .collect();
-    flipped_starts.sort_unstable();
-    assert_eq!(flipped_starts, vec![101, 401]);
+    assert_eq!(
+        starts(&doc.data.pending_gpu_note_deltas[0].before),
+        vec![100, 400]
+    );
+    assert_eq!(
+        starts(&doc.data.pending_gpu_note_deltas[0].after),
+        vec![101, 401]
+    );
     doc.push_undo(action, "flip", doc.capture_snapshot());
     doc.data.pending_gpu_note_deltas.clear();
-    assert!(doc.undo());
+    let effect = doc.undo_with_sync();
+    assert!(
+        effect.changed && effect.notes_only,
+        "操作式 FlipNotes Undo 应走桌面轻量 notes 同步"
+    );
     assert_eq!(doc.data.pending_gpu_note_deltas.len(), 1);
-    let mut restored_starts: Vec<u32> = doc.data.pending_gpu_note_deltas[0]
-        .after
-        .iter()
-        .map(|(n, _)| n.start_tick)
-        .collect();
-    restored_starts.sort_unstable();
-    assert_eq!(restored_starts, vec![100, 400]);
+    assert_eq!(
+        starts(&doc.data.pending_gpu_note_deltas[0].before),
+        vec![101, 401]
+    );
+    assert_eq!(
+        starts(&doc.data.pending_gpu_note_deltas[0].after),
+        vec![100, 400]
+    );
 }
 
 #[test]

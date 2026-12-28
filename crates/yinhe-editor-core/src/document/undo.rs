@@ -54,6 +54,15 @@ impl Document {
         }
     }
 
+    /// 历史或编辑成功改变文档后统一收尾：推进数据修订号，并标记 PR/AR
+    /// 视图重绘。桌面普通编辑、Undo/Redo 与性能基准共用同一入口，避免
+    /// 某个路径漏掉修订号导致 GPU 增量/画面判定失配。
+    pub fn finish_history_change(&mut self) {
+        self.data.bump_revision();
+        self.edit.pianoroll_view.base.dirty = true;
+        self.edit.arrange_view.base.dirty = true;
+    }
+
     /// 用编辑**前**快照 push 一个 undo entry。
     ///
     /// `YIN_PERF=1` 时顺带记录一次编辑提交耗时（history push + 快照入栈），
