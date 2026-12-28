@@ -51,6 +51,22 @@ pub struct MidiInputStream {
     dropped: Arc<AtomicU64>,
 }
 
+/// 把后端微秒时间戳锚定到墙钟 `Instant`：首条事件锚定当前时刻，
+/// 后续按微秒差平移（不依赖 UI drain 节奏）。
+fn map_timestamp(anchor: &mut Option<(u64, Instant)>, timestamp_us: u64) -> Instant {
+    let now = Instant::now();
+    match anchor {
+        Some((base_ts, base_at)) if timestamp_us >= *base_ts => {
+            *base_at + Duration::from_micros(timestamp_us - *base_ts)
+        }
+        Some(_) => now,
+        None => {
+            *anchor = Some((timestamp_us, now));
+            now
+        }
+    }
+}
+
 /// 构造 midir 回调：解析事件、按流内时间戳锚定 `Instant`、先旁路实时 sink 再入 UI 队列。
 fn make_callback<F>(
     mut producer: rtrb::Producer<TimedMidiEvent>,
@@ -65,22 +81,9 @@ where
         let Some(event) = parse_event(data) else {
             return;
         };
-        // 后端时间戳只用于同流内相对时序：首条事件锚定到当前 Instant，
-        // 后续按微秒差平移。这样即使 UI 掉帧、批量 drain，事件间隔仍保留。
-        let now = Instant::now();
-        let event_instant = match anchor {
-            Some((base_ts, base_at)) if timestamp_us >= base_ts => {
-                base_at + Duration::from_micros(timestamp_us - base_ts)
-            }
-            Some(_) => now,
-            None => {
-                anchor = Some((timestamp_us, now));
-                now
-            }
-        };
         let event = TimedMidiEvent {
             timestamp_us,
-            instant: event_instant,
+            instant: map_timestamp(&mut anchor, timestamp_us),
             event,
         };
         if let Some(sink) = live_sink.as_mut() {
@@ -89,6 +92,25 @@ where
         if producer.push(event).is_err() {
             dropped.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// 只走实时旁路回调的虚拟目的端回调：不分配 UI 队列、不写入无人消费的 ring。
+fn make_live_only_callback<F>(mut live_sink: F) -> impl FnMut(u64, &[u8], &mut ()) + Send + 'static
+where
+    F: FnMut(&TimedMidiEvent) + Send + 'static,
+{
+    let mut anchor: Option<(u64, Instant)> = None;
+    move |timestamp_us: u64, data: &[u8], _: &mut ()| {
+        let Some(event) = parse_event(data) else {
+            return;
+        };
+        let event = TimedMidiEvent {
+            timestamp_us,
+            instant: map_timestamp(&mut anchor, timestamp_us),
+            event,
+        };
+        live_sink(&event);
     }
 }
 
@@ -149,6 +171,29 @@ impl MidiInputStream {
             _conn: conn,
             consumer,
             dropped,
+        })
+    }
+
+    /// 创建一个**仅实时旁路**的虚拟 MIDI 输入目的端。
+    ///
+    /// 与 [`Self::open_virtual_with`] 相同地注册实时回调，但不分配也不写入
+    /// UI 消费队列：独立软音源（无人调用 `drain`）不会因队列满产生无意义的
+    /// 丢弃计数与内存写入。仅在 Unix/macOS 上可用。
+    #[cfg(unix)]
+    pub fn open_virtual_live<F>(port_name: &str, live_sink: F) -> Result<Self, MidiIoError>
+    where
+        F: FnMut(&TimedMidiEvent) + Send + 'static,
+    {
+        use midir::os::unix::VirtualInput;
+        let input = MidiInput::new("yinhe")?;
+        // 保留一个永不写入的 consumer 占位（接口形状与普通输入流一致）。
+        let (_producer, consumer) = rtrb::RingBuffer::new(1);
+        let callback = make_live_only_callback(live_sink);
+        let conn = input.create_virtual(port_name, callback, ())?;
+        Ok(Self {
+            _conn: conn,
+            consumer,
+            dropped: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -274,5 +319,61 @@ mod tests {
             "Instant 映射不应倒退"
         );
         assert_eq!(input.dropped(), 0, "低速率测试不应触发队列丢弃");
+    }
+    #[test]
+    fn virtual_live_destination_forwards_without_ui_queue() {
+        let id = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("yinhe-midi-io-live-{}-{id}", std::process::id());
+        let seen: Arc<std::sync::Mutex<Vec<MidiEvent>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_cb = Arc::clone(&seen);
+        let mut live = MidiInputStream::open_virtual_live(&name, move |item| {
+            seen_cb
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(item.event.clone());
+        })
+        .expect("创建 live-only 虚拟目的端");
+
+        let mut conn = None;
+        for _ in 0..200 {
+            let output = MidiOutput::new("yinhe-midi-io-live-out").expect("创建 MIDI 输出");
+            let port = output
+                .ports()
+                .into_iter()
+                .find(|p| output.port_name(p).ok().as_deref() == Some(name.as_str()));
+            if let Some(port) = port
+                && let Ok(c) = output.connect(&port, "yinhe-live-test")
+            {
+                conn = Some(c);
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mut conn = conn.expect("应能连接到 live-only 虚拟目的端");
+        conn.send(&[0x90, 60, 100]).expect("发送 NoteOn");
+        conn.send(&[0x80, 60, 0]).expect("发送 NoteOff");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while seen.lock().unwrap().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            vec![
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    key: 60,
+                    velocity: 100
+                },
+                MidiEvent::NoteOff {
+                    channel: 0,
+                    key: 60
+                },
+            ]
+        );
+        assert_eq!(live.dropped(), 0);
+        assert!(live.drain().is_empty(), "live-only 不写 UI 队列");
     }
 }
