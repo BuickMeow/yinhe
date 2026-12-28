@@ -481,6 +481,8 @@ fn run_ghost_scenario(
             driver.view.base.pixels_per_tick = zoomed_ppu;
         }
         let input_at = Instant::now();
+        #[cfg(feature = "tracy")]
+        let input_span = tracy_client::span!("GhostBench::InputBuild");
         let offset_px = ((step % 8) as i64 - 4) * 6;
         let current_ppu = driver.view.base.pixels_per_tick;
         let offset_ticks = (offset_px as f64 / current_ppu).round() as i64;
@@ -493,7 +495,13 @@ fn run_ghost_scenario(
             })
             .collect();
         let built_at = Instant::now();
+        #[cfg(feature = "tracy")]
+        drop(input_span);
+        #[cfg(feature = "tracy")]
+        let prepare_span = tracy_client::span!("GhostBench::Prepare");
         let prepared = driver.prepare(&ghost, true, &[], None);
+        #[cfg(feature = "tracy")]
+        drop(prepare_span);
         let prepared_at = Instant::now();
         if !scenario.dynamic_view() {
             assert_eq!(
@@ -519,6 +527,8 @@ fn run_ghost_scenario(
             "{}: 叠加层实例数应与 Ghost 数一致",
             scenario.name()
         );
+        #[cfg(feature = "tracy")]
+        let submit_span = tracy_client::span!("GhostBench::Submit");
         let mut enc = device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -542,8 +552,14 @@ fn run_ghost_scenario(
             overlay.paint(&mut pass);
         }
         queue.submit([enc.finish()]);
+        #[cfg(feature = "tracy")]
+        drop(submit_span);
         let submitted_at = Instant::now();
+        #[cfg(feature = "tracy")]
+        let wait_span = tracy_client::span!("GhostBench::WaitGPU");
         wait_gpu(&device);
+        #[cfg(feature = "tracy")]
+        drop(wait_span);
         let presented_at = Instant::now();
         input_build_ms.push((built_at - input_at).as_secs_f64() * 1000.0);
         prepare_ms.push((prepared_at - built_at).as_secs_f64() * 1000.0);
@@ -552,6 +568,7 @@ fn run_ghost_scenario(
         total_ms.push((presented_at - input_at).as_secs_f64() * 1000.0);
         last_ghost = ghost;
     }
+
     let final_uniforms = driver.uniforms();
     let pixel = last_ghost
         .iter()

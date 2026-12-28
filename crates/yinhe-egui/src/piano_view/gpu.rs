@@ -321,6 +321,8 @@ pub(crate) fn upload_and_prepare(
     if cull_ready {
         pianoroll.upload_uniforms(job.uniforms);
 
+        #[cfg(feature = "tracy")]
+        let _style_hash_span = tracy_client::span!("PR::StyleHash");
         // 数据层指纹：只包含会改变音符几何/显隐的数据；幽灵预览、选区高亮、
         // 轨道配色等样式变化只进完整指纹，不使旧几何立即失效。文档全局
         // revision 还随轨道名/混音等变化，不应让音符几何失效；音符与区域
@@ -401,6 +403,8 @@ pub(crate) fn upload_and_prepare(
             track_colors,
             nonlocal_style_sig,
         );
+        #[cfg(feature = "tracy")]
+        drop(_style_hash_span);
         let note_edit_dirty = upload_outcome.partial_eligible && !lod_changed;
         let dirty_ranges: Option<&[DirtyKeyRange]> = if note_edit_dirty {
             Some(upload_outcome.note_edits.as_slice())
