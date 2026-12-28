@@ -11,14 +11,14 @@ impl ProgressiveState {
         renderer: &mut yinhe_wgpu::InstanceRenderer,
         ctx: &FrameCtx,
         summary_level: Option<usize>,
-        render_ctx: Option<&mut RenderContext>,
+        mut render_ctx: Option<&mut RenderContext>,
     ) -> bool {
         #[cfg(feature = "tracy")]
         let _draw_full_span = tracy_client::span!("PR::DrawFull");
         let (width, height) = ctx.actual;
         self.clear_horizontal();
         self.task = None;
-        if let Some(rc) = render_ctx {
+        if let Some(rc) = render_ctx.as_deref_mut() {
             rc.release_back();
         }
         let layer = if let Some(level) = summary_level {
@@ -56,6 +56,10 @@ impl ProgressiveState {
         // 预算只由占满预算的渐进批次校准。
         self.watch_submit(ctx, chunks, false, gpu_timed, true);
         self.seed_horizontal(&job.uniforms, ctx.actual, job.requested, job.uv_max);
+        if let Some(rc) = render_ctx {
+            // 整帧同步提交完成：新目标已有有效画面，结束尺寸交接预览。
+            rc.adopt_target();
+        }
         true
     }
 
@@ -128,13 +132,17 @@ impl ProgressiveState {
             self.note_progressive_start();
             return self.render_detail_batch(renderer, ctx, true, budget);
         }
-        if let Some(rc) = render_ctx {
+        if let Some(rc) = render_ctx.as_deref_mut() {
             rc.release_back();
         }
         self.clear_horizontal();
         let mut partial_front = job.into_frame();
         partial_front.quality = RenderedQuality::Partial;
         self.front = Some(partial_front);
+        if let Some(rc) = render_ctx {
+            // 直接往可见目标写下首批画面：旧尺寸交接预览立即退休。
+            rc.adopt_target();
+        }
         self.task = Some(RenderTask::Detail(DetailFill {
             job,
             target: ctx.target.clone(),

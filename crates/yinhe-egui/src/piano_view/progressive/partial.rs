@@ -31,6 +31,10 @@ impl ProgressiveState {
         if self.in_flight.is_some() || self.task.is_some() {
             return self.skip_partial_refresh();
         }
+        // 尺寸切换后旧前缓冲元数据描述的是交接中的旧纹理，不能局部重绘新目标。
+        if self.target_generation != ctx.generation {
+            return self.skip_partial_refresh();
+        }
         let Some(front) = self.front.as_ref() else {
             return self.skip_partial_refresh();
         };

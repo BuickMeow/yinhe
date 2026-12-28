@@ -225,6 +225,145 @@ fn hidden_rebuild_preserves_old_pixels_for_horizontal_vertical_and_dual_zoom() {
     );
 }
 
+/// 尺寸切换（如面板展开收起）由共享呈现层保留旧纹理预览：GPU 在途或新画面
+/// 尚未提交时不得变空白，新目标提交后再交接并释放旧纹理；连续缩放只保留
+/// 最初显示的那张旧纹理。
+#[test]
+fn size_change_keeps_retired_preview_until_new_target_ready() {
+    use crate::paint_budget::SharedFrameBudget;
+    use std::sync::atomic::AtomicBool;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        mut base,
+    } = fx;
+    base.width = viewport.0 as f32;
+    base.height = viewport.1 as f32;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+
+    for _ in 0..2 {
+        let _ = run_progressive_frame_sig(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            false,
+        );
+    }
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let old_raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    assert!(
+        old_raw.iter().any(|p| p[0] > 8 || p[1] > 8 || p[2] > 8),
+        "初始画面应有音符"
+    );
+    let old_texture_id = render_ctx.preview_texture_id();
+
+    // 模拟上一帧提交仍在途：尺寸切换当帧无法提交新目标画面。
+    state.in_flight = Some(InFlight {
+        done: std::sync::Arc::new(AtomicBool::new(false)),
+        done_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        started: Instant::now(),
+        chunks: 1,
+        update_budget: false,
+        waited_frames: 0,
+    });
+
+    // 面板展开/收起连续两帧改变尺寸：交接预览始终是最初那张有效画面。
+    render_ctx.ensure_size(viewport.0, 150);
+    assert!(render_ctx.has_retired());
+    assert_eq!(render_ctx.preview_texture_id(), old_texture_id);
+    render_ctx.ensure_size(viewport.0, 160);
+    assert!(render_ctx.has_retired());
+    assert_eq!(
+        render_ctx.preview_texture_id(),
+        old_texture_id,
+        "连续缩放不得释放正在交接显示的旧纹理"
+    );
+
+    let mut resized = base;
+    resized.height = 160.0;
+    let new_viewport = (viewport.0, 160);
+    let out = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &resized,
+        new_viewport,
+        11,
+        11,
+        false,
+    );
+    let PaintPlan::Preview(placement) = &out.paint else {
+        panic!("尺寸切换当帧应保留旧画面预览，实际 {:?}", out.paint);
+    };
+    assert!((placement.min_x).abs() < 1e-3);
+    assert!((placement.min_y).abs() < 1e-3);
+    assert!((placement.size_x - viewport.0 as f32).abs() < 1e-3);
+    assert!((placement.size_y - viewport.1 as f32).abs() < 1e-3);
+    assert_eq!(render_ctx.preview_texture_id(), old_texture_id);
+    let shown = read_rgba(
+        &device,
+        &queue,
+        render_ctx.display_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    assert_eq!(shown, old_raw, "交接预览应仍是旧尺寸完整画面");
+
+    // GPU 完成后新目标同步整帧绘制并在当帧完成交接。
+    state.in_flight = None;
+    let out = run_progressive_frame_sig(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &resized,
+        new_viewport,
+        11,
+        11,
+        false,
+    );
+    assert!(
+        matches!(out.paint, PaintPlan::Preview(_)),
+        "新画面提交后应显示新目标，实际 {:?}",
+        out.paint
+    );
+    assert!(!render_ctx.has_retired(), "交接完成后应释放旧纹理");
+    assert_ne!(render_ctx.preview_texture_id(), old_texture_id);
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        new_viewport.0,
+        new_viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, new_viewport, &resized);
+    let (mismatches, _) =
+        compare_plan_with_reference(&out.paint, &resized, new_viewport, &raw, &reference);
+    assert_eq!(mismatches, 0, "交接后的新尺寸画面应与完整绘制逐像素一致");
+}
+
 /// 连续缩放取消旧任务时直接复用已有 back，不反复申请/释放纹理；
 /// 过时视口结果不得覆盖新画面，最终只交换最新视口结果。
 #[test]

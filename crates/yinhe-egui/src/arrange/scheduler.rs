@@ -517,9 +517,9 @@ impl ArrScheduler {
         let target_generation = req.render_ctx.target_generation();
         if self.target_generation != target_generation {
             self.target_generation = target_generation;
-            self.front = None;
+            // 尺寸切换：共享呈现层保留上一张有效纹理作为过渡预览；保留
+            // front 元数据继续重投影显示，只解除旧目标上的在途阻塞。
             self.in_flight = None;
-            self.front_updated_at = None;
         }
 
         let (actual_w, actual_h) = req.render_ctx.actual_size();
@@ -528,6 +528,10 @@ impl ArrScheduler {
                 paint: PaintPlan::Blank,
                 repaint: false,
             };
+        }
+        if self.front.is_none() {
+            // 画面已被显式丢弃（文档切换/重置）：旧尺寸交接预览也不得继续显示。
+            req.render_ctx.adopt_target();
         }
 
         let current_note_meta = note_request.as_ref().map(|request| request.meta);
@@ -722,6 +726,7 @@ impl ArrScheduler {
         {
             self.front = None;
             self.front_updated_at = None;
+            req.render_ctx.adopt_target();
         }
 
         let gpu_note_key = req.renderer.note_layer_cache_key(0).unwrap_or(0);
@@ -845,6 +850,8 @@ impl ArrScheduler {
             note_key: gpu_note_key,
             note_meta: self.gpu_note_meta,
         });
+        // 整帧已提交到当前目标：结束尺寸切换预览，显示新纹理。
+        req.render_ctx.adopt_target();
         self.front_updated_at = Some(Instant::now());
         self.perf.draws = self.perf.draws.saturating_add(1);
         self.perf.texture_updates = self.perf.texture_updates.saturating_add(1);
@@ -1405,6 +1412,187 @@ mod tests {
             repaint_ctx: repaint,
         });
         (out, t.elapsed())
+    }
+
+    /// 面板展开/收起改变尺寸时，新视口窗口尚未被旧 GPU 音符层覆盖：
+    /// 共享呈现层应继续显示旧尺寸预览，而不是因目标代次变化清成空白；
+    /// 新音符层就绪并整帧提交后再交接显示新尺寸纹理。
+    #[test]
+    fn resize_keeps_old_preview_until_new_window_layer_ready() {
+        let Some((wgpu_state, mut renderer, mut ctx, base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let device = wgpu_state.device.clone();
+        let queue = wgpu_state.queue.clone();
+        assert!(renderer.upload_owned_notes(0, 999, Vec::new()));
+        let model = Arc::new(yinhe_test_helpers::make_test_model());
+        let hidden = yinhe_types::HiddenNotes::default();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let repaint = eframe::egui::Context::default();
+        let old_view = async_view_from_uniforms(&base);
+        let old_w = old_view.base.left_panel_width + 260.0;
+        let old_sig = super::super::note_build::arr_window_note_signature(&model, &old_view, old_w);
+        let build_old_request = || {
+            super::super::note_build::plan_arr_note_build_request(
+                Arc::clone(&model),
+                &old_view,
+                old_w,
+                (0, 1),
+                (0, 1),
+                &[true],
+                &hidden,
+                1,
+                11,
+                old_sig,
+            )
+        };
+        let old_key = build_old_request().meta.key;
+
+        // 旧尺寸画面完成后等待 GPU 空闲。
+        let mut settled_old = false;
+        for _ in 0..500 {
+            let (out, _) = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &base,
+                viewport,
+                Some(build_old_request()),
+                Some(repaint.clone()),
+            );
+            if renderer.note_layer_cache_key(0) == Some(old_key)
+                && scheduler.perf_snapshot().draws >= 1
+                && matches!(out.paint, PaintPlan::Preview(_))
+            {
+                settled_old = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(settled_old, "旧尺寸音符层应完成并绘制");
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let old_pixels = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        let old_texture_id = ctx.preview_texture_id();
+
+        // 展开面板：目标尺寸变宽，旧 GPU 层窗口（预取到 tick 520）不再覆盖新可见范围。
+        let new_viewport = (800u32, viewport.1);
+        ctx.ensure_size(new_viewport.0, new_viewport.1);
+        assert!(ctx.has_retired(), "尺寸切换应保留旧纹理预览");
+        let mut grown = base;
+        grown.width = new_viewport.0 as f32;
+        let new_view = async_view_from_uniforms(&grown);
+        let new_w = new_viewport.0 as f32;
+        let new_sig = super::super::note_build::arr_window_note_signature(&model, &new_view, new_w);
+        let build_new_request = || {
+            super::super::note_build::plan_arr_note_build_request(
+                Arc::clone(&model),
+                &new_view,
+                new_w,
+                (0, 1),
+                (0, 1),
+                &[true],
+                &hidden,
+                1,
+                11,
+                new_sig,
+            )
+        };
+        let new_key = build_new_request().meta.key;
+        let (out, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &grown,
+            new_viewport,
+            Some(build_new_request()),
+            Some(repaint.clone()),
+        );
+        let PaintPlan::Preview(placement) = &out.paint else {
+            panic!("尺寸切换当帧不得变空白，实际 {:?}", out.paint);
+        };
+        assert!(
+            (placement.min_x).abs() < 1e-3 && (placement.min_y).abs() < 1e-3,
+            "旧画面应按原像素位置锚定，不做缩放"
+        );
+        assert!((placement.size_x - viewport.0 as f32).abs() < 1e-3);
+        assert!((placement.view_w - new_viewport.0 as f32).abs() < 1e-3);
+        assert_eq!(
+            ctx.preview_texture_id(),
+            old_texture_id,
+            "新窗口层未就绪前应继续显示旧纹理"
+        );
+        let shown = read_rgba(
+            &device,
+            &queue,
+            ctx.display_texture(),
+            viewport.0,
+            viewport.1,
+        );
+        assert_eq!(shown, old_pixels, "交接预览应保持旧尺寸完整画面");
+
+        // 新窗口音符层构建、上传并整帧提交后完成交接。
+        let mut settled_new = false;
+        for _ in 0..500 {
+            let (out, _) = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &grown,
+                new_viewport,
+                Some(build_new_request()),
+                Some(repaint.clone()),
+            );
+            let preview_new = matches!(
+                &out.paint,
+                PaintPlan::Preview(p) if (p.view_w - new_viewport.0 as f32).abs() < 1e-3
+            );
+            if preview_new && !ctx.has_retired() {
+                settled_new = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(settled_new, "新尺寸音符层应完成并接管显示");
+        assert_eq!(
+            renderer.note_layer_cache_key(0),
+            Some(new_key),
+            "应上传覆盖新可见范围的新窗口层"
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let got = read_rgba(
+            &device,
+            &queue,
+            ctx.front_texture(),
+            new_viewport.0,
+            new_viewport.1,
+        );
+        let reference = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ar_resize_reference"),
+            size: wgpu::Extent3d {
+                width: new_viewport.0,
+                height: new_viewport.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu_state.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let ref_view = reference.create_view(&Default::default());
+        renderer.upload_uniforms(grown);
+        let mut enc = device.create_command_encoder(&Default::default());
+        renderer.draw(&mut enc, &ref_view, new_viewport.0, new_viewport.1);
+        queue.submit([enc.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let want = read_rgba(&device, &queue, &reference, new_viewport.0, new_viewport.1);
+        let diff = got.iter().zip(want.iter()).filter(|(a, b)| a != b).count();
+        assert_eq!(diff, 0, "交接后的新尺寸 AR 画面应与完整绘制一致");
     }
 
     #[test]

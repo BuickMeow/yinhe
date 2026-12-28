@@ -430,6 +430,7 @@ pub(crate) fn upload_and_prepare(
         repaint = out.repaint;
     } else {
         render_ctx.release_back();
+        render_ctx.adopt_target();
         progressive.invalidate_texture();
     }
 

@@ -58,6 +58,7 @@ impl ProgressiveState {
 
         if !req.renderer.supports_progressive_batches() {
             req.render_ctx.release_back();
+            req.render_ctx.adopt_target();
             self.invalidate_texture();
             return FrameOutput {
                 paint: PaintPlan::LegacyDraw,
@@ -78,6 +79,8 @@ impl ProgressiveState {
         }
         if self.doc_id.is_some_and(|d| d != ctx.doc_id) {
             req.render_ctx.release_back();
+            // 切换文档必须立即丢弃旧文档纹理，交接预览也不能继续显示。
+            req.render_ctx.adopt_target();
             self.clear_frame();
         }
         self.doc_id = Some(ctx.doc_id);
@@ -148,6 +151,8 @@ impl ProgressiveState {
         }
         if generation_ok && status.can_continue() {
             if render_ctx.swap_and_release_back() {
+                // 新尺寸新画面已就位：释放旧尺寸交接预览，切换显示对象。
+                render_ctx.adopt_target();
                 if std::env::var_os("YIN_VC_DEBUG").is_some() {
                     eprintln!("[swap] SWAPPED");
                 }
@@ -179,9 +184,9 @@ impl ProgressiveState {
     fn prepare(&mut self, ctx: &FrameCtx) {
         if self.target_generation != ctx.generation {
             self.target_generation = ctx.generation;
-            self.clear_frame();
-            self.prev_scene = None;
-            self.front_changed_at = None;
+            // 尺寸切换：共享呈现层保留上一帧纹理作为过渡预览。保留 front
+            // 元数据继续按旧场景重投影显示，只作废旧目标上的渐进任务。
+            self.task = None;
         }
         // 数据层变化：旧音符几何不再精确，但保留前缓冲作为旧画面预览，
         // 由后续隐藏渐进在预算内重建并原子交换；不要清成空白或可见撕裂。

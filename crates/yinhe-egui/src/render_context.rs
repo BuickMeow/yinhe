@@ -110,8 +110,12 @@ fn preview_uv_max(
 /// Manages the wgpu device/queue shared with eframe, and an offscreen render target.
 pub struct RenderContext {
     wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
-    /// 当前显示/渲染的前缓冲（常态仅此一张纹理）。
+    /// 当前渲染目标（尺寸为最新请求尺寸）。
     front: RenderTarget,
+    /// 尺寸切换后尚未被新画面接管的上一张已显示纹理。内容层在新目标画出
+    /// 有效画面（或明确清空）后调用 `adopt_target` 释放；交接期间显示它，
+    /// 避免面板展开收起/窗口缩放出现空白帧。
+    retired: Option<RenderTarget>,
     /// 按需后缓冲：仅超预算整帧重建且需要隐藏渐进绘制时临时创建；
     /// 交换后释放，稳态不常驻。连续缩放取消旧任务时复用已有 back。
     back: Option<RenderTarget>,
@@ -165,6 +169,7 @@ impl RenderContext {
         Self {
             wgpu_state,
             front,
+            retired: None,
             back: None,
             target_generation: 1,
             width,
@@ -203,6 +208,7 @@ impl RenderContext {
         Self {
             wgpu_state,
             front,
+            retired: None,
             back: None,
             target_generation: 1,
             width,
@@ -290,18 +296,31 @@ impl RenderContext {
             let format = self.wgpu_state.target_format;
             let device = &self.wgpu_state.device;
             let mut egui_renderer = self.wgpu_state.renderer.write();
-            egui_renderer.free_texture(&self.front.texture_id);
-            let mut old_size_bytes = self.front.size_bytes;
+
+            let mut freed_size_bytes = 0u64;
             if let Some(back) = self.back.take() {
                 egui_renderer.free_texture(&back.texture_id);
-                old_size_bytes = old_size_bytes.saturating_add(back.size_bytes);
+                freed_size_bytes = freed_size_bytes.saturating_add(back.size_bytes);
+                drop(back);
             }
 
-            // The old textures are about to be dropped; subtract their tracked
-            // size before the new one is created.
-            yinhe_memtrace::sub_gpu_resource(old_size_bytes);
+            let new_front = Self::create_target(device, &mut egui_renderer, format, width, height);
+            let old_front = std::mem::replace(&mut self.front, new_front);
 
-            self.front = Self::create_target(device, &mut egui_renderer, format, width, height);
+            // 尺寸切换先保留当前显示纹理作为交接预览，直到内容层确认新目标
+            // 已画出有效画面（`adopt_target`）或明确清空。若上次交接尚未完成
+            // 又再次缩放，中间目标从未显示过，直接释放。
+            if self.retired.is_none() {
+                self.retired = Some(old_front);
+            } else {
+                egui_renderer.free_texture(&old_front.texture_id);
+                freed_size_bytes = freed_size_bytes.saturating_add(old_front.size_bytes);
+                drop(old_front);
+            }
+            if freed_size_bytes > 0 {
+                yinhe_memtrace::sub_gpu_resource(freed_size_bytes);
+            }
+
             self.width = width;
             self.height = height;
             self.needs_render = true; // fresh texture, must re-render
@@ -313,9 +332,8 @@ impl RenderContext {
     /// Resize the offscreen texture if needed.
     ///
     /// 尺寸双向跟随：GUI 缩放（zoom_factor）或窗口 resize 改变 ppp 后，
-    /// 视口像素尺寸可能变大也可能变小，必须双向重建。旧实现用
-    /// `shrink_to_fit_on_next_size` 延迟缩小，但该 flag 从未被置位，
-    /// 导致纹理只增不减——GUI 缩放调小后 uv_max < 1，内容被放大显示。
+    /// 视口像素尺寸可能变大也可能变小，必须双向重建。旧纹理不会立刻释放，
+    /// 而是保留为交接预览，直到内容层调用 `adopt_target`。
     pub fn ensure_size(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -342,8 +360,27 @@ impl RenderContext {
         self.target_generation
     }
 
+    /// 当前应显示纹理的 egui id：尺寸交接期间仍是上一张有效画面。
     pub fn preview_texture_id(&self) -> egui::TextureId {
-        self.front.texture_id
+        self.display_target().texture_id
+    }
+
+    /// 采用当前渲染目标作为显示对象并释放尺寸交接保留的旧纹理。
+    ///
+    /// 内容层在新目标提交了有效画面后调用；切换文档/内容明确清空时也可调用，
+    /// 让旧画面立刻退休而不是继续占用显存。
+    pub fn adopt_target(&mut self) {
+        let Some(retired) = self.retired.take() else {
+            return;
+        };
+        let mut egui_renderer = self.wgpu_state.renderer.write();
+        egui_renderer.free_texture(&retired.texture_id);
+        yinhe_memtrace::sub_gpu_resource(retired.size_bytes);
+        drop(retired);
+    }
+
+    fn display_target(&self) -> &RenderTarget {
+        self.retired.as_ref().unwrap_or(&self.front)
     }
 
     #[cfg_attr(not(feature = "tracy"), allow(unused_variables))]
@@ -458,10 +495,21 @@ impl RenderContext {
         &self.front.view
     }
 
-    /// 测试读取单纹理像素用。
+    /// 测试读取单纹理像素用（当前渲染目标）。
     #[cfg(test)]
     pub(crate) fn front_texture(&self) -> &wgpu::Texture {
         &self.front.texture
+    }
+
+    /// 测试读取当前实际显示纹理像素用（尺寸交接期间可能是旧纹理）。
+    #[cfg(test)]
+    pub(crate) fn display_texture(&self) -> &wgpu::Texture {
+        &self.display_target().texture
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_retired(&self) -> bool {
+        self.retired.is_some()
     }
 
     /// Render to the offscreen texture and paint it into egui.
@@ -508,6 +556,8 @@ impl RenderContext {
             self.queue().submit(std::iter::once(encoder.finish()));
             renderer.notify_submitted();
             self.needs_render = false;
+            // 同步绘制当帧即完成交接：新目标已含有效画面，释放旧尺寸预览。
+            self.adopt_target();
         }
 
         painter.image(
@@ -523,12 +573,15 @@ impl RenderContext {
     /// Used when a `RenderThreadHandle` is performing the GPU rendering
     /// asynchronously.  This method only displays the latest texture content.
     pub fn paint_texture_only(
-        &self,
+        &mut self,
         width: u32,
         height: u32,
         painter: &egui::Painter,
         rect: egui::Rect,
     ) {
+        // 异步 CPU/render_thread 路径不保留旧尺寸预览，直接显示当前目标；
+        // 与 GPU Cull 渐进路径的画面交接分开，避免旧纹理一直不退役。
+        self.adopt_target();
         let uv_max = preview_uv_max(width, height, self.width, self.height);
         let uv_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), uv_max);
         self.paint_front_placed(painter, painter.clip_rect(), rect, uv_rect);
