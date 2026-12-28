@@ -64,6 +64,7 @@ impl eframe::App for App {
         if clear {
             self.clear_autosave();
         }
+        self.soft_synth.shutdown();
     }
 
     /// macOS: 把 Ctrl+左键改写为右键（系统惯例，Finder/多数原生应用如此）。
@@ -116,6 +117,8 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
             self.frame_rate.pause();
         }
+        // 软音源生命周期只跟随全局设置，不依赖活动文档；欢迎页/无工程时也运行。
+        self.soft_synth.sync(ctx, self.settings.audio_mut());
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, _output: &mut egui::FullOutput) {

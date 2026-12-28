@@ -37,6 +37,7 @@ pub(crate) mod plugin_automation;
 pub(crate) mod poll;
 pub(crate) mod render_host;
 pub(crate) mod rescale_state;
+pub(crate) mod soft_synth;
 pub(crate) mod splash;
 pub(crate) mod startup;
 pub(crate) mod ui_wake;
@@ -175,6 +176,8 @@ pub struct App {
 
     // ── 全局设置 ──
     pub(crate) settings: hosts::SettingsHost,
+    /// 应用级 Yinhe Synth 软音源服务（独立于工程音频引擎）。
+    pub(crate) soft_synth: soft_synth::SoftSynthHost,
     /// 布局拖拽结束帧置位，帧末统一写盘（拖拽中不写，避免每帧刷盘）。
     pub(crate) layout_needs_save: bool,
     /// 应用级窗口置顶（会话级，不写工程/设置；子窗口继承同一层级）。
@@ -424,6 +427,7 @@ impl App {
             audio: audio_host::AudioHost::default(),
 
             settings: hosts::SettingsHost::new(audio_settings),
+            soft_synth: soft_synth::SoftSynthHost::default(),
             layout_needs_save: false,
             window_pinned: false,
             last_midi_encoding: yinhe_midi::MidiImportEncoding::Utf8,
