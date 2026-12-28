@@ -174,8 +174,11 @@ pub(crate) fn plan_upload(input: &PlanInput<'_>) -> UploadPlan {
         // 混合编辑同一 key 若只套增量会把区域留在旧位置。
         // 隐藏变化 + 编辑同帧：纯隐藏（无增量日志或日志不完整）会在下面退回
         // DirtyKeys；有关闭 LOD 且日志覆盖时由 upload 层校验隐藏清空覆盖后
-        // 走增量，避免手势提交帧整键重建。
-        let try_incremental = !(tv_changed && input.lod_enabled)
+        // 走增量，避免手势提交帧整键重建。隐藏集合仍非空时摘要增量构建
+        // 不包含 hidden 过滤，必须保守走整键重建。
+        let hidden_known_empty = input.hidden_mask.iter().all(|&w| w == 0);
+        let try_incremental = hidden_known_empty
+            && !(tv_changed && input.lod_enabled)
             && !region_dirty_any
             && (revision_changed || hidden_changed);
         let mut incremental_done = false;
