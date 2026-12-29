@@ -9,44 +9,6 @@ use crate::chrome::playback_bar;
 use crate::chrome::status_bar;
 use yinhe_editor_core::profile::Cap;
 
-/// 会改动文档选择或内容的编辑/选区类原生菜单命令。
-/// 文本输入框聚焦时这些命令必须让位给文本编辑（例如 macOS 的 ⌘A/⌘C/⌘V）。
-fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
-    use crate::platform::MenuAction as M;
-    matches!(
-        action,
-        M::Undo
-            | M::Redo
-            | M::Cut
-            | M::Copy
-            | M::Paste
-            | M::PasteAtOriginal
-            | M::PasteFlipped
-            | M::SelectAll
-            | M::Deselect
-            | M::SelectNotesOnly
-            | M::FilterSelection
-            | M::Duplicate
-            | M::Delete
-            | M::TransposeUp
-            | M::TransposeDown
-            | M::OverlapRemover
-            | M::Humanize
-            | M::FillGaps
-            | M::MergeNotes
-            | M::LengthDouble
-            | M::LengthHalf
-            | M::FlipHorizontal
-            | M::FlipVertical
-            | M::GridSplit
-            | M::RasterizeRegions
-            | M::MirrorCopyHorizontal
-            | M::MirrorCopyVertical
-            | M::TrackGroup
-            | M::Insert(_)
-    )
-}
-
 impl eframe::App for App {
     /// 正常退出：清理自动保存备份（异常退出时保留，供下次启动恢复）。
     ///
@@ -177,114 +139,7 @@ impl eframe::App for App {
             let has_input = ui.ctx().input(|i| !i.raw.events.is_empty());
             yinhe_memtrace::perf_probe::begin_frame(has_input);
         }
-        if perf_on && let Some(audio) = self.audio.state.handle.as_ref() {
-            // 欠载累计（cpal 回调补零样本数），随 perf 汇总行输出。
-            yinhe_memtrace::perf_probe::set_audio_underruns(audio.handle.underrun_samples());
-            // 测试用自动开播：YIN_PERF_AUTOPLAY=1 时，音频就绪后播放一次。
-            static AUTOPLAY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-            // 跳转压测：YIN_PERF_JUMP=1 时每 2 s 发一次 Seek（验证跳转下的欠载）。
-            if std::env::var("YIN_PERF_JUMP").as_deref() == Ok("1") && audio.handle.is_playing() {
-                static NEXT_JUMP: std::sync::Mutex<Option<std::time::Instant>> =
-                    std::sync::Mutex::new(None);
-                static JUMP_SEQ: std::sync::atomic::AtomicU64 =
-                    std::sync::atomic::AtomicU64::new(0);
-                if let Ok(mut next) = NEXT_JUMP.lock() {
-                    let due = next.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
-                    if due {
-                        *next = Some(std::time::Instant::now());
-                        let seq = JUMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let sample = (seq % 3 + 1) * 10 * u64::from(audio.sample_rate);
-                        audio
-                            .handle
-                            .send(yinhe_audio::AudioCommand::Seek { sample });
-                    }
-                }
-            }
-            if std::env::var("YIN_PERF_AUTOPLAY").as_deref() == Ok("1")
-                && audio.handle.audio_ready()
-                && AUTOPLAY.set(()).is_ok()
-            {
-                self.handle_playback(true, false, false);
-            }
-        }
-        // 测试用自动试听：YIN_PERF_PREVIEW=1 时，音频就绪后试听一次首轨音符。
-        if perf_on
-            && std::env::var("YIN_PERF_PREVIEW").as_deref() == Ok("1")
-            && let Some(audio) = self.audio.state.handle.as_ref()
-            && audio.handle.audio_ready()
-        {
-            static PREVIEW: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-            if PREVIEW.set(()).is_ok()
-                && let Some(idx) = self.docs.workspace().active_doc
-            {
-                let doc = &self.docs.workspace().documents[idx];
-                let target = doc.data.model.tracks.iter().enumerate().find(|(i, t)| {
-                    t.kind == yinhe_core::TrackKind::Midi
-                        && doc
-                            .data
-                            .model
-                            .track_note_count
-                            .get(*i)
-                            .copied()
-                            .unwrap_or(0)
-                            > 0
-                });
-                if let Some((track_idx, track)) = target {
-                    let channel = track.global_channel();
-                    eprintln!("[yin_perf] auto preview track={track_idx} channel={channel} key=60");
-                    audio.handle.send(yinhe_audio::AudioCommand::PreviewNotes {
-                        session: u64::MAX - 1,
-                        notes: vec![yinhe_audio::PreviewNoteParams {
-                            track: track_idx as u16,
-                            channel,
-                            key: 60,
-                            velocity: 100,
-                            target_tick: 0,
-                            duration_ticks: doc.data.model.meta.ppq.max(1),
-                        }],
-                    });
-                }
-            }
-        }
-
-        // ── 前台工作时间：窗口失焦即暂停 ──
-        self.tick_work_time(ui.ctx());
-
-        // 编辑延迟压测：YIN_PERF_EDIT=1 时每 500 ms 注入一次真实编辑
-        // （走 add_note_with_undo 的完整提交路径），用于测「输入→提交→呈现」。
-        // 这是应用内合成输入，不含 OS 事件队列之前的延迟，见探针字段说明。
-        if perf_on && std::env::var("YIN_PERF_EDIT").as_deref() == Ok("1") {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT_EDIT: std::sync::Mutex<Option<std::time::Instant>> =
-                std::sync::Mutex::new(None);
-            static EDIT_SEQ: AtomicU64 = AtomicU64::new(0);
-            let due = NEXT_EDIT.lock().ok().is_some_and(|mut next| {
-                if next.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500)) {
-                    *next = Some(std::time::Instant::now());
-                    true
-                } else {
-                    false
-                }
-            });
-            if due
-                && !self.jobs.file_loader.is_loading()
-                && self.docs.workspace_mut().active_doc.is_some()
-            {
-                let seq = EDIT_SEQ.fetch_add(1, Ordering::Relaxed);
-                let start_tick = 100_000 + (seq as u32 % 64) * 1_000;
-                yinhe_memtrace::perf_probe::begin_episode("edit");
-                self.add_note_with_undo(
-                    1,
-                    yinhe_core::NoteEvent {
-                        id: 0,
-                        start_tick,
-                        end_tick: start_tick + 120,
-                        key: 120,
-                        velocity: 100,
-                    },
-                );
-            }
-        }
+        self.run_perf_auto_actions(ui, perf_on);
 
         // ── MIDI 输入（直通试听/录音），每帧消费 ──
         self.poll_midi_input();
@@ -326,281 +181,7 @@ impl eframe::App for App {
         crate::platform::disable_background_window_drag(frame);
 
         // ── macOS: poll native menu bar actions ──
-        // 输入焦点与编辑命令目标统一判定：
-        // - 文本输入（含独立设置窗口）、快捷键录制、模态弹窗期间暂停原生菜单加速键；
-        // - 已到达的菜单事件也按同一目标过滤：
-        //   · 录制器/模态：除退出外全部忽略（命令属于弹窗/录制器内部）；
-        //   · 文本输入框：编辑/选区类命令让位给文本编辑（全选/复制/粘贴文本）；
-        //   · 没有有效编辑器目标：编辑命令由 dispatch 直接 no-op，绝不默认落到 AR/PR。
-        let command_target = self.command_target(ui.ctx());
-        let suspend_menu_accels = command_target.blocks_application_commands();
-        // 播放菜单触发的播放/暂停/停止（与键盘、transport bar 合并处理）
-        let mut menu_toggle_play = false;
-        let mut menu_pause_return = false;
-        let mut menu_stop = false;
-        let mut menu_record = false;
-        let mut menu_step = false;
-        let mut menu_toggle_loop = false;
-        let mut menu_loop_selection = false;
-        // 视图菜单（macOS 原生）同步：卷帘方向、自动化面板显隐、有无活动文档。
-        let (pr_vertical, show_automation_panels, loop_enabled) = self
-            .docs
-            .workspace_mut()
-            .active_doc
-            .and_then(|idx| self.docs.workspace_mut().documents.get(idx))
-            .map(|d| {
-                (
-                    d.edit.pianoroll_view.is_vertical(),
-                    d.edit.show_controller_panels,
-                    d.edit.playback.loop_enabled(),
-                )
-            })
-            .unwrap_or((false, false, false));
-        let has_active_doc = self.docs.workspace_mut().active_doc.is_some();
-        let view_menu_state = crate::platform::ViewMenuState {
-            profile: self.settings.audio_mut().profile,
-            pr_vertical,
-            show_automation_panels,
-            has_active_doc,
-            loop_enabled,
-        };
-        for action in self.platform.menu_bar.poll(
-            &self.settings.audio().keybindings,
-            suspend_menu_accels,
-            &self.settings.audio().recent_files,
-            self.follow_mode,
-            self.active_tool,
-            view_menu_state,
-        ) {
-            use crate::platform::MenuAction;
-            // 录制器/模态除退出外全部拦截；文本输入框聚焦时编辑/选区类动作
-            // 让位给文本编辑。双保险：加速键暂停依据上一帧焦点状态，菜单事件
-            // 仍可能本帧到达。
-            if !crate::app::input_target::allow_native_menu_action(
-                command_target,
-                is_editor_menu_action(&action),
-                matches!(action, MenuAction::Exit),
-            ) {
-                continue;
-            }
-            let ui_ctx = ui.ctx();
-            let file_action = match action {
-                MenuAction::NewProject => action_bar::FileAction::NewProject,
-                MenuAction::Open => action_bar::FileAction::Open,
-                MenuAction::ImportAudio => action_bar::FileAction::ImportAudio,
-                MenuAction::ImportMidi => action_bar::FileAction::ImportMidi,
-                MenuAction::Welcome => action_bar::FileAction::Welcome,
-                MenuAction::Save => action_bar::FileAction::Save,
-                MenuAction::SaveAs => action_bar::FileAction::SaveAs,
-                MenuAction::CloseDocument => action_bar::FileAction::CloseDocument,
-                MenuAction::ExportAudio => action_bar::FileAction::ExportAudio,
-                MenuAction::ExportMidi => action_bar::FileAction::ExportMidi,
-                MenuAction::ExportMidi7z => action_bar::FileAction::ExportMidi7z,
-                MenuAction::ExportMidiMerge => action_bar::FileAction::ExportMidiMerge,
-                MenuAction::ExportFlp => action_bar::FileAction::ExportFlp,
-                MenuAction::ProjectSettings => action_bar::FileAction::ProjectSettings,
-                MenuAction::Undo => {
-                    self.handle_edit_action(action_bar::EditAction::Undo, ui_ctx);
-                    continue;
-                }
-                MenuAction::Redo => {
-                    self.handle_edit_action(action_bar::EditAction::Redo, ui_ctx);
-                    continue;
-                }
-                MenuAction::Cut => {
-                    self.handle_edit_action(action_bar::EditAction::Cut, ui_ctx);
-                    continue;
-                }
-                MenuAction::Copy => {
-                    self.handle_edit_action(action_bar::EditAction::Copy, ui_ctx);
-                    continue;
-                }
-                MenuAction::Paste => {
-                    self.handle_edit_action(action_bar::EditAction::Paste, ui_ctx);
-                    continue;
-                }
-                MenuAction::PasteAtOriginal => {
-                    self.handle_edit_action(action_bar::EditAction::PasteAtOriginal, ui_ctx);
-                    continue;
-                }
-                MenuAction::PasteFlipped => {
-                    self.handle_edit_action(action_bar::EditAction::PasteFlipped, ui_ctx);
-                    continue;
-                }
-                MenuAction::SelectAll => {
-                    self.handle_edit_action(action_bar::EditAction::SelectAll, ui_ctx);
-                    continue;
-                }
-                MenuAction::Deselect => {
-                    self.handle_edit_action(action_bar::EditAction::Deselect, ui_ctx);
-                    continue;
-                }
-                MenuAction::SelectNotesOnly => {
-                    self.handle_edit_action(action_bar::EditAction::SelectNotesOnly, ui_ctx);
-                    continue;
-                }
-                MenuAction::FilterSelection => {
-                    self.handle_edit_action(action_bar::EditAction::FilterSelection, ui_ctx);
-                    continue;
-                }
-                MenuAction::Duplicate => {
-                    self.handle_edit_action(action_bar::EditAction::Duplicate, ui_ctx);
-                    continue;
-                }
-                MenuAction::Delete => {
-                    self.handle_edit_action(action_bar::EditAction::Delete, ui_ctx);
-                    continue;
-                }
-                MenuAction::TransposeUp => {
-                    self.handle_edit_action(action_bar::EditAction::TransposeUp, ui_ctx);
-                    continue;
-                }
-                MenuAction::TransposeDown => {
-                    self.handle_edit_action(action_bar::EditAction::TransposeDown, ui_ctx);
-                    continue;
-                }
-                MenuAction::OverlapRemover => {
-                    self.handle_edit_action(action_bar::EditAction::OverlapRemover, ui_ctx);
-                    continue;
-                }
-                MenuAction::Humanize => {
-                    self.handle_edit_action(action_bar::EditAction::Humanize, ui_ctx);
-                    continue;
-                }
-                MenuAction::FillGaps => {
-                    self.handle_edit_action(action_bar::EditAction::FillGaps, ui_ctx);
-                    continue;
-                }
-                MenuAction::MergeNotes => {
-                    self.handle_edit_action(action_bar::EditAction::MergeNotes, ui_ctx);
-                    continue;
-                }
-                MenuAction::LengthDouble => {
-                    self.handle_edit_action(action_bar::EditAction::LengthDouble, ui_ctx);
-                    continue;
-                }
-                MenuAction::LengthHalf => {
-                    self.handle_edit_action(action_bar::EditAction::LengthHalf, ui_ctx);
-                    continue;
-                }
-                MenuAction::FlipHorizontal => {
-                    self.handle_edit_action(action_bar::EditAction::FlipHorizontal, ui_ctx);
-                    continue;
-                }
-                MenuAction::FlipVertical => {
-                    self.handle_edit_action(action_bar::EditAction::FlipVertical, ui_ctx);
-                    continue;
-                }
-                MenuAction::GridSplit => {
-                    self.handle_edit_action(action_bar::EditAction::GridSplit, ui_ctx);
-                    continue;
-                }
-                MenuAction::RasterizeRegions => {
-                    self.handle_edit_action(action_bar::EditAction::RasterizeRegions, ui_ctx);
-                    continue;
-                }
-                MenuAction::MirrorCopyHorizontal => {
-                    self.handle_edit_action(action_bar::EditAction::MirrorCopyHorizontal, ui_ctx);
-                    continue;
-                }
-                MenuAction::MirrorCopyVertical => {
-                    self.handle_edit_action(action_bar::EditAction::MirrorCopyVertical, ui_ctx);
-                    continue;
-                }
-                MenuAction::TrackGroup => {
-                    self.handle_context_action(
-                        yinhe_editor_core::shortcuts::ACTION_TRACK_GROUP,
-                        ui_ctx,
-                    );
-                    continue;
-                }
-                MenuAction::Insert(action) => {
-                    self.handle_insert_action(action, ui.ctx());
-                    continue;
-                }
-                MenuAction::TogglePlay => {
-                    let is_playing = self
-                        .audio
-                        .state
-                        .handle
-                        .as_ref()
-                        .map(|a| a.handle.is_playing())
-                        .unwrap_or(false);
-                    if is_playing {
-                        menu_pause_return = true;
-                    } else {
-                        menu_toggle_play = true;
-                    }
-                    continue;
-                }
-                MenuAction::Stop => {
-                    menu_stop = true;
-                    continue;
-                }
-                MenuAction::ToggleRecord => {
-                    menu_record = true;
-                    continue;
-                }
-                MenuAction::ToggleStepInput => {
-                    menu_step = true;
-                    continue;
-                }
-                MenuAction::TapTempo => {
-                    self.open_tap_tempo_dialog(ui.ctx());
-                    continue;
-                }
-                MenuAction::ToggleLoop => {
-                    menu_toggle_loop = true;
-                    continue;
-                }
-                MenuAction::LoopSelection => {
-                    menu_loop_selection = true;
-                    continue;
-                }
-                MenuAction::SetFollowMode(mode) => {
-                    self.follow_mode = mode;
-                    continue;
-                }
-                MenuAction::SetOrientation(orientation) => {
-                    self.set_pr_orientation(orientation);
-                    continue;
-                }
-                MenuAction::ToggleAutomationPanels => {
-                    // 与工具栏开关同款切换语义（本帧初值取反）。
-                    self.set_automation_panels(!show_automation_panels);
-                    continue;
-                }
-                MenuAction::SetTool(tool) => {
-                    self.active_tool = tool;
-                    continue;
-                }
-                MenuAction::SetProfile(profile) => {
-                    self.switch_profile(profile, ui.ctx());
-                    continue;
-                }
-                MenuAction::OpenRecent(path) => {
-                    self.open_recent_file(&path);
-                    continue;
-                }
-                MenuAction::Settings => {
-                    self.settings.audio_mut().ui_session.show_settings = true;
-                    crate::chrome::dialog::raise_viewport(
-                        ui.ctx(),
-                        egui::ViewportId::from_hash_of("settings_dialog"),
-                    );
-                    continue;
-                }
-                MenuAction::About => {
-                    // 自定义关于窗口（替代 macOS 系统标准关于面板）。
-                    self.handle_file_action(action_bar::FileAction::About, ui.ctx());
-                    continue;
-                }
-                MenuAction::Exit => action_bar::FileAction::Exit,
-                // 系统级动作（Hide 等）已在平台层就地处理，不会到达这里
-                MenuAction::Hide | MenuAction::HideOthers | MenuAction::ShowAll => continue,
-            };
-            self.handle_file_action(file_action, ui.ctx());
-        }
+        let native_menu = self.poll_native_menu(ui);
 
         // ── macOS: Finder/桌面双击或"打开方式"传入的文件（Apple Events）──
         let dropped_files: Vec<String> = ui.ctx().input(|i| {
@@ -627,50 +208,7 @@ impl eframe::App for App {
             );
         }
 
-        // ── Detect document switch → invalidate GPU caches ──
-        if self.docs.workspace().active_doc != self.docs.workspace().prev_active_doc {
-            let prev_doc = self.docs.workspace().prev_active_doc;
-            if let Some(prev) = prev_doc
-                && let Some(doc) = self.docs.workspace_mut().documents.get_mut(prev)
-            {
-                doc.cancel_region_gesture();
-            }
-            if let Some(doc) = self.docs.workspace_mut().active_doc_mut() {
-                doc.cancel_region_gesture();
-                doc.edit.arrange_view.base.dirty = true;
-                doc.edit.pianoroll_view.base.dirty = true;
-            }
-            // 筛选弹窗绑定当前文档的选区，切换文档时关闭避免作用错对象。
-            self.dialogs.filter.open = false;
-            // 拖动中的相对手势绑定旧文档，切换后异常结束，不把指针拉回。
-            crate::widgets::relative_drag::cancel_all(ui.ctx());
-            // 文档绑定的编辑弹窗全部取消；旧草稿不得写入新文档。
-            self.cancel_doc_bound_modals(ui.ctx());
-            // 旧文档上打开的弹层/右键菜单立即关闭，避免点击执行到新文档。
-            egui::Popup::close_all(ui.ctx());
-            // 全局 GPU cull buffer 是跨文档共享的，切换后必须清空 + 重置跟踪键，
-            // 否则下一个文档首帧可能因 revision/track_visible 巧合相等而跳过
-            // upload，渲染出上一个文档的音符（见 close_document 同根修复）。
-            self.invalidate_cull_state();
-            self.docs.workspace_mut().prev_active_doc = self.docs.workspace_mut().active_doc;
-            // 编辑器焦点绑定上一份文档：切文档后不能沿用旧目标把命令落到新文档。
-            self.view_focus = crate::app::ViewFocus::None;
-            self.automation_focus = None;
-            // 三视图选框互斥：切换文档后把 prev 计数对齐到新文档当前状态，
-            // 避免把"已有选框"误判为"新创建的选框"而清除其他视图。
-            // 选框本身都存于 doc.edit，切文档后状态自然随文档走。
-            self.prev_sel = match self.docs.workspace_mut().active_doc {
-                Some(i) => crate::app::view_state::PrevSelection::capture(
-                    &self.docs.workspace_mut().documents[i],
-                ),
-                None => Default::default(),
-            };
-            // 切到某文档时，若该文档在其它工作区被加载过而机架为空，
-            // 从工程配置补齐（只补当前文档，避免切换时批量实例化插件）。
-            if let Some(i) = self.docs.workspace_mut().active_doc {
-                self.ensure_active_profile_racks(i);
-            }
-        }
+        self.handle_document_switch(ui.ctx());
 
         // ── Conductor 颜色随主文字切换 + 刷新 AM 曲线 GPU（烘焙色需重建）──
         let cur_conductor = crate::theme::conductor_color_f32();
@@ -1084,7 +622,7 @@ impl eframe::App for App {
         }
 
         // ── 循环：菜单 / 走带按钮 / LOOP 行拖拽统一落到文档状态 ──
-        if menu_toggle_loop {
+        if native_menu.toggle_loop {
             self.toggle_loop();
         }
         if let Some(enabled) = transport_response.set_loop {
@@ -1093,7 +631,7 @@ impl eframe::App for App {
         if let Some(enabled) = playback_response.set_loop {
             self.set_loop_enabled(enabled);
         }
-        if transport_response.loop_selection || menu_loop_selection {
+        if transport_response.loop_selection || native_menu.loop_selection {
             self.loop_to_selection();
         }
         // 拖拽 LOOP 行会直接改 `doc.edit.playback`：每帧对比后推引擎。
@@ -1103,20 +641,20 @@ impl eframe::App for App {
         self.handle_playback(
             kb.toggle_play
                 || transport_response.toggle_play
-                || menu_toggle_play
+                || native_menu.toggle_play
                 || playback_response.toggle_play,
             kb.pause_return
                 || transport_response.pause_return
-                || menu_pause_return
+                || native_menu.pause_return
                 || playback_response.pause,
             kb.stop_play
                 || transport_response.stop_play
-                || menu_stop
+                || native_menu.stop
                 || playback_response.stop_play,
         );
 
         // ── 步进输入模式切换 ──
-        if transport_response.step_toggle || menu_step {
+        if transport_response.step_toggle || native_menu.step {
             self.audio.step_input = !self.audio.step_input;
         }
 
@@ -1150,7 +688,7 @@ impl eframe::App for App {
 
         // ── MIDI/音频录音切换（REC 按钮 / macOS 播放菜单；DAW 专属）──
         if self.cap(Cap::Recording)
-            && (transport_response.record_toggle || menu_record || playback_response.record)
+            && (transport_response.record_toggle || native_menu.record || playback_response.record)
         {
             if self.audio.midi_recording.is_some() || self.audio.recorder.is_some() {
                 self.stop_recording();
@@ -1172,7 +710,10 @@ impl eframe::App for App {
         }
 
         // 停止播放时同步结束录音，避免音频缓冲无限增长。
-        if transport_response.stop_play || kb.stop_play || menu_stop || playback_response.stop_play
+        if transport_response.stop_play
+            || kb.stop_play
+            || native_menu.stop
+            || playback_response.stop_play
         {
             if self.audio.midi_recording.is_some() {
                 self.stop_recording();
@@ -1328,30 +869,5 @@ impl eframe::App for App {
             yinhe_memtrace::perf_probe::record_ui_total(t0.elapsed());
             yinhe_memtrace::perf_probe::record_ui_end();
         }
-    }
-}
-
-impl App {
-    /// 累计当前工程的前台工作时间；不触发模型 revision/渲染。
-    fn tick_work_time(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.raw.focused);
-        if !focused || self.docs.workspace_mut().active_doc.is_none() {
-            self.work_time_accum = 0.0;
-            return;
-        }
-        // 不用 stable_dt：egui 在 reactive 模式下会把「上一帧没有立即重绘」
-        // 的间隔替换成 predicted_dt（约 1/60s），而本计时器正是每 0.5s
-        // 主动唤醒一次，用 stable_dt 会漏计绝大部分时间。
-        let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 1.0);
-        self.work_time_accum += dt;
-        if self.work_time_accum >= 1.0 {
-            let secs = self.work_time_accum.floor() as u64;
-            self.work_time_accum -= secs as f32;
-            if let Some(idx) = self.docs.workspace_mut().active_doc {
-                let doc = &mut self.docs.workspace_mut().documents[idx];
-                doc.data.work_time_secs = doc.data.work_time_secs.saturating_add(secs);
-            }
-        }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 }
