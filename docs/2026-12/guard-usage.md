@@ -34,7 +34,7 @@ cargo xtask guard hooks status|install|uninstall [pre-commit|pre-push|all]
 | 改动 | 入选行为与主要检查 |
 |---|---|
 | `docs/**`、`*.md`、`AGENTS.md` | 只跑 `docs-diff`（git diff --check）与 `docs-links`（Markdown 相对链接/引用目标） |
-| 公共 GPU / 呈现（`render_context`、`gpu_view`、`progressive`、`gpu_upload`、`wgpu/renderer`、`render_thread`、shader 等） | 同时覆盖 PR/AR/AM：`egui-progressive`、`egui-arrange`、`egui-automation`、`wgpu-pr`、`wgpu-pianoroll`、`wgpu-arr`、`wgpu-am`、`wgpu-shader`、`wgpu-common` 与 `bench-quick` |
+| 公共 GPU / 呈现（`render_context`、`gpu_view`、`paint_budget`、`immediate_overlay`、`progressive`、`gpu_upload`、`wgpu/renderer`、`render_thread`、shader 等） | 同时覆盖 PR/AR/AM：自身三组 `egui-gpu-view`、`egui-render-context`、`egui-paint-budget`，以及 `egui-progressive`、`egui-arrange`、`egui-automation`、`wgpu-pr`、`wgpu-pianoroll`、`wgpu-arr`、`wgpu-am`、`wgpu-shader`、`wgpu-common` 与 `bench-quick` |
 | AR / AM 模块 | `egui-arrange`、`egui-automation`、`wgpu-arr`、`wgpu-pianoroll`、`wgpu-am`、`wgpu-common` |
 | 编辑历史 / 选区 / NoteBucket | 历史或选区覆盖 `editor-history`、`editor-lib`、`core-selection`/`core-lib`、`types-note-bucket`、`egui-actions`、`egui-progressive`（Ghost/局部刷新）、`audio-correctness`（Undo/Redo 播放同步）、`document-edit` 与 `bench-edit`；生产改动默认加 `bench-quick` |
 | 音频 / 合成器 / 加载 | `audio-correctness`、`audio-lib`、`synth-lib`、`synth-tests`、条件项 `synth-sfz-samples`、`egui-audio` 与 `bench-quick` |

@@ -262,6 +262,9 @@ fn add_ar_am_checks(planner: &mut Planner, reason: &str) {
 }
 
 fn add_gpu_shared(planner: &mut Planner, reason: &str) {
+    for id in ["egui-gpu-view", "egui-render-context", "egui-paint-budget"] {
+        add_group(planner, id, reason);
+    }
     add_pr_checks(planner, reason);
     add_ar_am_checks(planner, reason);
 }
@@ -461,6 +464,7 @@ fn add_crate_path(
             if rel.contains("gpu_view")
                 || rel.contains("render_context")
                 || rel.contains("paint_budget")
+                || rel.contains("immediate_overlay")
                 || rel.contains("piano_view/gpu.rs")
                 || rel.contains("piano_view/ghost_handoff")
                 || rel.contains("piano_view/progressive")
@@ -816,6 +820,45 @@ mod tests {
             "wgpu-shader",
         ] {
             assert!(ids.contains(&required), "缺少 {required}: {ids:?}");
+        }
+    }
+
+    #[test]
+    fn public_gpu_layer_changes_select_own_tests_and_wgpu_downstream() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for path in [
+            "crates/yinhe-egui/src/gpu_view.rs",
+            "crates/yinhe-egui/src/render_context.rs",
+            "crates/yinhe-egui/src/paint_budget.rs",
+            "crates/yinhe-egui/src/immediate_overlay.rs",
+        ] {
+            let plan = build_plan(root, &ws(), &scope_for(vec![modified(path)]));
+            let ids = ids(&plan);
+            for required in [
+                "egui-gpu-view",
+                "egui-render-context",
+                "egui-paint-budget",
+                "egui-progressive",
+                "egui-arrange",
+                "egui-automation",
+                "wgpu-pr",
+                "wgpu-arr",
+                "wgpu-am",
+                "wgpu-shader",
+                "bench-quick",
+            ] {
+                assert!(
+                    ids.contains(&required),
+                    "{path} 计划缺少 {required}: {ids:?}"
+                );
+            }
+            assert!(
+                plan.hits
+                    .iter()
+                    .any(|h| h.behavior.contains("公共 GPU") && h.paths.contains(&path.to_string())),
+                "{path} 应命中公共 GPU 行为: {:?}",
+                plan.hits
+            );
         }
     }
 

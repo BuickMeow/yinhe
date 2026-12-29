@@ -613,6 +613,30 @@ pub fn test_spec(id: &str) -> Option<TestSpec> {
         )
         .cargo_args(["--bin", "yinhe-egui"])
         .filters(["piano_view::progressive::", "piano_view::gpu_upload::"]),
+        "egui-gpu-view" => TestSpec::new(
+            "egui-gpu-view",
+            "公共 GPU 视图：恒等放置/唤醒/呈现计划",
+            "yinhe-egui",
+            Requirement::Required,
+        )
+        .cargo_args(["--bin", "yinhe-egui"])
+        .filters(["gpu_view::tests::"]),
+        "egui-render-context" => TestSpec::new(
+            "egui-render-context",
+            "公共 GPU 目标：纹理代次/UV/提交完成信号",
+            "yinhe-egui",
+            Requirement::Conditional,
+        )
+        .cargo_args(["--bin", "yinhe-egui"])
+        .filters(["render_context::tests::"]),
+        "egui-paint-budget" => TestSpec::new(
+            "egui-paint-budget",
+            "公共绘制预算：跨帧采样/耗时归属",
+            "yinhe-egui",
+            Requirement::Required,
+        )
+        .cargo_args(["--bin", "yinhe-egui"])
+        .filters(["paint_budget::tests::"]),
         "egui-menu" => TestSpec::new(
             "egui-menu",
             "菜单/快捷键/上下文菜单回归",
@@ -833,6 +857,9 @@ pub fn crate_group_ids(crate_name: &str) -> Vec<&'static str> {
             "egui-automation",
             "egui-arrange",
             "egui-progressive",
+            "egui-gpu-view",
+            "egui-render-context",
+            "egui-paint-budget",
             "egui-menu",
             "egui-save",
             "egui-audio",
@@ -852,5 +879,53 @@ pub fn crate_group_ids(crate_name: &str) -> Vec<&'static str> {
         "yinhe-cli" => vec!["cli-tests"],
         "xtask" => vec!["guard-self-test"],
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guard::exec::{Status, TestCounts, classify_test_result};
+
+    #[test]
+    fn public_gpu_test_groups_keep_distinct_filters() {
+        for (id, filter) in [
+            ("egui-gpu-view", "gpu_view::tests::"),
+            ("egui-render-context", "render_context::tests::"),
+            ("egui-paint-budget", "paint_budget::tests::"),
+        ] {
+            let spec = test_spec(id).unwrap_or_else(|| panic!("缺少检查目录 {id}"));
+            assert_eq!(spec.filters, vec![filter.to_string()]);
+            assert_eq!(spec.package, "yinhe-egui");
+            assert_eq!(
+                spec.cargo_args,
+                vec!["--bin".to_string(), "yinhe-egui".to_string()]
+            );
+        }
+        assert!(crate_group_ids("yinhe-egui").contains(&"egui-gpu-view"));
+        assert!(crate_group_ids("yinhe-egui").contains(&"egui-render-context"));
+        assert!(crate_group_ids("yinhe-egui").contains(&"egui-paint-budget"));
+    }
+
+    #[test]
+    fn one_typo_filter_group_cannot_be_masked_by_other_groups() {
+        // gpu_view 过滤器拼错时这一组零命中，其他公共 GPU 组即使通过也不能掩盖。
+        let mut typo = test_spec("egui-gpu-view").expect("gpu-view spec");
+        typo.filters = vec!["gpu_veiw::tests::".into()];
+        let zero_hit = TestCounts {
+            suites: 1,
+            filtered_out: 2,
+            ..Default::default()
+        };
+        let (status, reason) = classify_test_result(
+            Some(0),
+            false,
+            None,
+            &zero_hit,
+            typo.requirement,
+            typo.timeout_secs,
+        );
+        assert_eq!(status, Status::Failed);
+        assert!(reason.unwrap().contains("零命中"));
     }
 }
