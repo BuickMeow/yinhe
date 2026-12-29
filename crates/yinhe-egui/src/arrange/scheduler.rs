@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use yinhe_types::HiddenFilter;
 use yinhe_wgpu::{GpuTimingPoll, InstanceRenderer, NoteInstance, Uniforms};
 
 use super::note_build::{
@@ -124,6 +125,8 @@ struct ArrFront {
     data_sig: u64,
     scene: ViewParams,
     uv_max: (f32, f32),
+    /// 前缓冲像素所在目标代次；尺寸切换后的旧画面不能原地重画到新目标。
+    target_generation: u64,
     /// 前缓冲像素绘制时使用的 GPU 音符层键。
     note_key: u64,
     /// 实际绘制该前纹理时的音符层元数据；后续 GPU 层被上传替换不改这里。
@@ -318,6 +321,24 @@ impl ArrScheduler {
             return true;
         };
         candidate_still_valid(&meta, &current, model)
+    }
+
+    /// 当前 GPU 音符层内容在当前模型上仍有效（按该层自己的窗口/身份校验），
+    /// 不要求它覆盖当前视口；不覆盖时可重画旧投影作为连续预览。
+    fn gpu_layer_valid(
+        &self,
+        renderer: &InstanceRenderer,
+        current: Option<ArrNoteBuildMeta>,
+        model: Option<&yinhe_core::YinModel>,
+    ) -> bool {
+        let Some(meta) = self.gpu_note_meta else {
+            return false;
+        };
+        let Some(current) = current else {
+            return false;
+        };
+        renderer.note_layer_cache_key(0) == Some(meta.key)
+            && candidate_still_valid(&meta, &current, model)
     }
 
     fn take_completed_with_key(&self, key: u64) -> Option<ArrNoteBuildOutput> {
@@ -538,12 +559,11 @@ impl ArrScheduler {
             return false;
         };
         let current = request.meta;
+        // 局部重建只依赖 GPU 层自己的窗口与构建参数；预取窗口随缩放变化
+        // 时，只要旧窗口仍覆盖当前视口，就可先在旧窗口上局部修正再立即重画，
+        // 无需等新窗口整层构建（也避免 Defer 的旧覆盖层被误判失效）。
         if current.doc_id != gpu.doc_id
             || current.tv_hash != gpu.tv_hash
-            || current.win_lo != gpu.win_lo
-            || current.win_hi != gpu.win_hi
-            || current.track_range != gpu.track_range
-            || current.merge_gap_ticks != gpu.merge_gap_ticks
             || renderer.note_layer_cache_key(0) != Some(gpu.key)
         {
             return false;
@@ -566,11 +586,13 @@ impl ArrScheduler {
         if !any {
             return false;
         }
+        let hidden_empty = request.hidden_notes.is_empty_hidden();
         let mut updated = ArrNoteBuildMeta {
             note_sig: arr_window_note_signature_at(&request.model, gpu.win_lo, gpu.win_hi),
             hidden_hash: current.hidden_hash,
-            summary_block: current.summary_block,
-            merge_gap_ticks: current.merge_gap_ticks,
+            // 隐藏集合非空时无法在摘要段上按音符过滤，受影响 key 必须按原始层
+            // 重建并标记为 0 档；其余 key 保持旧层自身的构建参数与窗口。
+            summary_block: if hidden_empty { gpu.summary_block } else { 0 },
             ..gpu
         };
         updated.key = arr_note_layer_key_for_meta(&updated, request.hidden_notes.len());
@@ -580,7 +602,8 @@ impl ArrScheduler {
             self.applied_note_revisions = Some(revisions);
             return true;
         }
-        let summary_block = (updated.summary_block != 0).then_some(updated.summary_block as u32);
+        let summary_block =
+            (hidden_empty && gpu.summary_block != 0).then_some(gpu.summary_block as u32);
         let mut built: Vec<Option<Vec<NoteInstance>>> =
             (0..yinhe_types::KEY_COUNT).map(|_| None).collect();
         for (key, &is_affected) in affected.iter().enumerate() {
@@ -636,6 +659,42 @@ impl ArrScheduler {
         true
     }
 
+    /// 向当前 front 目标提交一次完整 AR 绘制并更新前帧元数据；只有新画面
+    /// 真正提交后才结束尺寸交接预览（`adopt_target`）。
+    #[allow(clippy::too_many_arguments)]
+    fn submit_full_draw(
+        &mut self,
+        render_ctx: &mut RenderContext,
+        renderer: &mut InstanceRenderer,
+        mut uniforms: Uniforms,
+        actual: (u32, u32),
+        wake: &UiWake,
+        front: ArrFront,
+    ) {
+        #[cfg(feature = "tracy")]
+        let _draw_span = tracy_client::span!("AR::Draw");
+        uniforms.automation_tick_origin = renderer.automation_curve_tick_origin();
+        renderer.upload_uniforms(uniforms);
+        let mut enc = render_ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("arrangement_frame"),
+            });
+        renderer.draw(&mut enc, render_ctx.preview_view(), actual.0, actual.1);
+        render_ctx.submit_commands(enc, renderer);
+        let completion = GpuCompletion::watch(render_ctx.queue(), Some(wake), false);
+        self.in_flight = Some(completion);
+        self.front = Some(front);
+        // 整帧已提交到当前目标：结束尺寸切换预览，显示新纹理。
+        render_ctx.adopt_target();
+        self.front_updated_at = Some(Instant::now());
+        self.perf.draws = self.perf.draws.saturating_add(1);
+        self.perf.texture_updates = self.perf.texture_updates.saturating_add(1);
+        #[cfg(feature = "tracy")]
+        tracy_client::plot!("AR texture draws", self.perf.draws as f64);
+        self.record_effective_display();
+    }
+
     pub(crate) fn frame(&mut self, req: ArrFrameRequest<'_>) -> FrameOutput {
         #[cfg(feature = "tracy")]
         let _sched_span = tracy_client::span!("AR::Scheduler");
@@ -648,7 +707,8 @@ impl ArrScheduler {
         self.finish_in_flight();
 
         let frame = req.render_ctx.frame_info(req.requested_physical);
-        if self.target_generation != frame.generation {
+        let resized = self.target_generation != frame.generation;
+        if resized {
             self.target_generation = frame.generation;
             // 尺寸切换：共享呈现层保留上一张有效纹理作为过渡预览；保留
             // front 元数据继续重投影显示，只解除旧目标上的在途阻塞。
@@ -815,19 +875,64 @@ impl ArrScheduler {
 
         let uv_max = frame.uv_max;
         let scene = ViewParams::from_uniforms(req.uniforms);
-
-        // 数据/布局/显隐失效，或前纹理窗口内音符在当前模型上已有变化：
-        // 旧纹理不可再展示。窗口外编辑不影响前纹理自有窗口的内容校验。
-        if self.front.is_some()
-            && !self.front_data_valid(req.data_sig, current_note_meta, current_model)
-        {
-            self.front = None;
-            self.front_updated_at = None;
-            req.render_ctx.adopt_target();
-        }
-
         let gpu_note_key = req.renderer.note_layer_cache_key(0).unwrap_or(0);
         let layer_can_cover = current_note_meta.is_none_or(|_| gpu_cover_after.is_some());
+
+        // 数据/布局/显隐失效，或前纹理窗口内音符在当前模型上已有变化：
+        // 旧纹理像素不再对应当前内容，不能原样当作前帧显示。但若新音符层
+        // 已就绪/可在旧投影上补画，应先重画再交接，而不是先清空整层等待。
+        let front_invalid = self.front.is_some()
+            && !self.front_data_valid(req.data_sig, current_note_meta, current_model);
+        let mut draw_now = false;
+        if front_invalid {
+            if current_note_meta.is_some() && gpu_cover_after.is_some() {
+                // 新层覆盖当前视口：本帧直接整帧重画到当前目标（即使上一提交
+                // 仍在途，队列顺序保证新命令在旧命令之后执行，画面不会先清空）。
+                draw_now = true;
+            } else if let Some(front) = self.front
+                && !resized
+                && front.target_generation == frame.generation
+                && front.scene.same_layout(&scene)
+                && front.scene.transform_compatible(&scene)
+                && self.gpu_layer_valid(req.renderer, current_note_meta, current_model)
+            {
+                // 新层暂未覆盖新视口，但旧层内容已有效：按旧投影重画旧尺寸画面
+                // 更新受影响区域，再按 TexturePlacement 重投影作为过渡预览。
+                let mut draw_uniforms = *req.uniforms;
+                front.scene.apply_to_uniforms(&mut draw_uniforms);
+                let new_front = ArrFront {
+                    content_sig: req.content_sig,
+                    data_sig: req.data_sig,
+                    scene: front.scene,
+                    uv_max: front.uv_max,
+                    target_generation: frame.generation,
+                    note_key: gpu_note_key,
+                    note_meta: self.gpu_note_meta,
+                };
+                self.submit_full_draw(
+                    req.render_ctx,
+                    req.renderer,
+                    draw_uniforms,
+                    (actual_w, actual_h),
+                    &wake,
+                    new_front,
+                );
+                let preview = self
+                    .preview_for(&scene)
+                    .map(PaintPlan::Preview)
+                    .unwrap_or(PaintPlan::Blank);
+                return FrameOutput {
+                    paint: preview,
+                    repaint: false,
+                };
+            } else {
+                // 没有可安全替代的画面（文档切换/布局不兼容/新层未就绪）：
+                // 旧几何不得重现，显式失效并释放尺寸交接预览。
+                self.front = None;
+                self.front_updated_at = None;
+                req.render_ctx.adopt_target();
+            }
+        }
 
         let preview = self.preview_for(&scene);
         let preview_paint = preview.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
@@ -848,7 +953,9 @@ impl ArrScheduler {
         #[cfg(feature = "tracy")]
         tracy_client::plot!("AR waiting note layer", 0.0);
 
-        let front_matches_gpu = !req.force_redraw
+        let front_matches_gpu = !draw_now
+            && !front_invalid
+            && !req.force_redraw
             && self.front.is_some_and(|f| {
                 f.content_sig == req.content_sig
                     && f.data_sig == req.data_sig
@@ -873,7 +980,7 @@ impl ArrScheduler {
             };
         }
 
-        if self.in_flight.is_some() {
+        if self.in_flight.is_some() && !draw_now {
             #[cfg(feature = "tracy")]
             let _busy_span = tracy_client::span!("AR::BusyReuse");
             self.perf.busy_reuse_frames = self.perf.busy_reuse_frames.saturating_add(1);
@@ -888,41 +995,24 @@ impl ArrScheduler {
             };
         }
 
-        // 重投影只负责显示：GPU 空闲且音符层能覆盖当前视口时必须立即推进绘制。
-
-        // 绘制整帧：更新失败不存在半途回退路径，直接写入唯一目标纹理。
-        #[cfg(feature = "tracy")]
-        let _draw_span = tracy_client::span!("AR::Draw");
-        let mut draw_uniforms = *req.uniforms;
-        draw_uniforms.automation_tick_origin = req.renderer.automation_curve_tick_origin();
-        req.renderer.upload_uniforms(draw_uniforms);
-        let mut enc =
-            req.render_ctx
-                .device()
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("arrangement_frame"),
-                });
-        req.renderer
-            .draw(&mut enc, req.render_ctx.preview_view(), actual_w, actual_h);
-        req.render_ctx.submit_commands(enc, req.renderer);
-        let completion = GpuCompletion::watch(req.render_ctx.queue(), Some(&wake), false);
-        self.in_flight = Some(completion);
-        self.front = Some(ArrFront {
+        // 重投影只负责显示：GPU 空闲或前帧已失效且新层可覆盖时必须立即推进绘制。
+        let new_front = ArrFront {
             content_sig: req.content_sig,
             data_sig: req.data_sig,
             scene,
             uv_max,
+            target_generation: frame.generation,
             note_key: gpu_note_key,
             note_meta: self.gpu_note_meta,
-        });
-        // 整帧已提交到当前目标：结束尺寸切换预览，显示新纹理。
-        req.render_ctx.adopt_target();
-        self.front_updated_at = Some(Instant::now());
-        self.perf.draws = self.perf.draws.saturating_add(1);
-        self.perf.texture_updates = self.perf.texture_updates.saturating_add(1);
-        #[cfg(feature = "tracy")]
-        tracy_client::plot!("AR texture draws", self.perf.draws as f64);
-        self.record_effective_display();
+        };
+        self.submit_full_draw(
+            req.render_ctx,
+            req.renderer,
+            *req.uniforms,
+            (actual_w, actual_h),
+            &wake,
+            new_front,
+        );
         FrameOutput {
             paint: PaintPlan::Preview(TexturePlacement::identity(&scene, uv_max)),
             repaint: false,
@@ -3019,12 +3109,14 @@ mod tests {
         assert!(has_note(&commit_px, 133, 30), "松手后目标位置应正确");
         assert_eq!(bystander_box(&commit_px), bystander_before);
 
-        // GPU 忙且新数据已就绪：当帧不能提交绘制，GPU 空闲后无需等待后台层。
+        // GPU 忙且新数据已就绪：不得因旧前帧失效而整层消失，也不得重画旧几何；
+        // 新音符层已覆盖当前视口，应直接提交新画面并由新像素接管。
         let mut moved_third = (*moved_again).clone();
         moved_third
             .move_note_at(30, 700, note.track, note_id, 30, 900)
             .expect("move tick 700 -> 900");
         let moved_third = Arc::new(moved_third);
+        let draws_before_busy = scheduler.perf_snapshot().draws;
         scheduler.in_flight = Some(GpuCompletion {
             done: Arc::new(AtomicBool::new(false)),
             done_at: None,
@@ -3039,8 +3131,28 @@ mod tests {
             Some(make_req(&moved_third, &base, &hidden)),
             Some(repaint.clone()),
         );
-        assert!(matches!(out_busy.paint, PaintPlan::Blank));
+        assert!(
+            matches!(out_busy.paint, PaintPlan::Preview(_)),
+            "GPU 忙但新音符层已覆盖视口时不得返回 Blank: {:?}",
+            out_busy.paint
+        );
+        assert!(
+            scheduler.perf_snapshot().draws > draws_before_busy,
+            "新内容已就绪时应直接绘制，而不是等待旧提交空转"
+        );
         scheduler.in_flight = None;
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let busy_px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(
+            !has_note(&busy_px, 133, 30),
+            "GPU 忙编辑后旧目标位置不得残留"
+        );
+        assert!(
+            has_note(&busy_px, 153, 30),
+            "GPU 忙编辑后新目标位置应立即显示"
+        );
+        assert_eq!(bystander_box(&busy_px), bystander_before);
+
         let (out_ready, _) = step_async_frame(
             &mut scheduler,
             &mut renderer,
@@ -3053,13 +3165,419 @@ mod tests {
         );
         assert!(
             matches!(out_ready.paint, PaintPlan::Preview(_)),
-            "GPU 空闲后应直接绘制已就绪的新数据"
+            "GPU 空闲后应继续显示新数据画面"
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let final_px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
         assert!(!has_note(&final_px, 133, 30));
         assert!(has_note(&final_px, 153, 30));
         assert_eq!(bystander_box(&final_px), bystander_before);
+    }
+
+    /// 预取窗口已随缩放变化、旧 GPU 层仍覆盖当前视口且旧窗口仍在邮箱/使用中，
+    /// 此时发生窗口内编辑：应在旧 GPU 窗口上局部重建受影响 key 并立即重画，
+    /// 不因“预取窗口不相等”失去覆盖而清空整层。
+    #[test]
+    fn ar_edit_after_zoom_keeps_covering_old_gpu_window() {
+        use yinhe_types::HiddenNotes;
+        let Some((wgpu_state, mut renderer, mut ctx, mut base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let device = wgpu_state.device.clone();
+        let queue = wgpu_state.queue.clone();
+        base.pixels_per_tick = 0.26;
+        renderer.upload_track_offsets(&[0.0]);
+        renderer.upload_row_heights(&[40.0]);
+        let mut model = (*two_note_model()).clone();
+        let second = model.notes[90].first().copied().expect("tick 1800 note");
+        model
+            .move_note_at(90, second.start_tick, second.track, second.id, 90, 0)
+            .expect("move tick 1800 -> 0 for visible bystander");
+        let model = Arc::new(model);
+        let visible = [true, true];
+        let hidden = HiddenNotes::default();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let repaint = eframe::egui::Context::default();
+        let make_req = |model: &Arc<yinhe_core::YinModel>, u: &Uniforms| {
+            let view = async_view_from_uniforms(u);
+            async_request_real(model, &view, &visible, &hidden, 7)
+        };
+        let has_note = |pixels: &[[u8; 4]], x: u32, y: u32| {
+            for yy in y.saturating_sub(6)..=y + 6 {
+                for xx in x.saturating_sub(6)..=x + 6 {
+                    let px = pixels[(yy * viewport.0 + xx) as usize];
+                    if px[0] > 16 || px[1] > 16 || px[2] > 16 || px[3] > 16 {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        let bystander_box = |pixels: &[[u8; 4]]| -> Vec<[u8; 4]> {
+            let mut out = Vec::new();
+            for y in 7..15 {
+                for x in 61..72 {
+                    out.push(pixels[(y * viewport.0 + x) as usize]);
+                }
+            }
+            out
+        };
+
+        let initial_req = make_req(&model, &base);
+        let initial_key = initial_req.meta.key;
+        let initial_win_hi = initial_req.meta.win_hi;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(initial_req),
+            Some(repaint.clone()),
+        );
+        let mut drawn = false;
+        for _ in 0..1000 {
+            let (out, _) = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &base,
+                viewport,
+                Some(make_req(&model, &base)),
+                Some(repaint.clone()),
+            );
+            if renderer.note_layer_cache_key(0) == Some(initial_key)
+                && scheduler.perf_snapshot().draws >= 1
+                && matches!(out.paint, PaintPlan::Preview(_))
+            {
+                drawn = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(drawn, "初始 AR 层应上传并绘制");
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let before = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(has_note(&before, 86, 30), "目标旧位置初始应可见");
+        assert!(has_note(&before, 63, 11), "旁观目标初始应可见");
+        let bystander_before = bystander_box(&before);
+
+        // 缩放到 ppu=0.325：预取窗口从 0..2000 变为 0..1600，旧 GPU 层窗口仍
+        // 覆盖当前可见范围；随后立即编辑，且旧请求仍在使用中（Defer 场景）。
+        let mut zoomed = base;
+        zoomed.pixels_per_tick = 0.325;
+        let zoomed_req = make_req(&model, &zoomed);
+        assert_ne!(zoomed_req.meta.win_hi, initial_win_hi);
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &zoomed,
+            viewport,
+            Some(zoomed_req),
+            Some(repaint.clone()),
+        );
+        let mut edited = (*model).clone();
+        let target = edited.notes[30].first().copied().expect("tick 100 note");
+        edited
+            .move_note_at(30, target.start_tick, target.track, target.id, 30, 300)
+            .expect("move tick 100 -> 300");
+        let edited = Arc::new(edited);
+        let (out, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &zoomed,
+            viewport,
+            Some(make_req(&edited, &zoomed)),
+            Some(repaint.clone()),
+        );
+        assert!(
+            matches!(out.paint, PaintPlan::Preview(_)),
+            "缩放窗口变化后编辑不得整层 Blank: {:?}",
+            out.paint
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let after = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(
+            !has_note(&after, 92, 30),
+            "旧目标位置不得残留（窗口变化 + 编辑）"
+        );
+        assert!(
+            has_note(&after, 157, 30),
+            "编辑后的新位置应立即显示（窗口变化 + 编辑）"
+        );
+        assert_eq!(
+            bystander_box(&after),
+            bystander_before,
+            "旁观区域像素应保持连续"
+        );
+    }
+
+    /// 删除最后一个音符是合法空内容：应提交一张空底图并继续返回可见预览纹理，
+    /// 不能沿用旧音符或把空内容当成等待中的 Blank 状态。
+    #[test]
+    fn ar_delete_last_notes_draws_legal_empty_scene() {
+        let Some((wgpu_state, mut renderer, mut ctx, base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let device = wgpu_state.device.clone();
+        let queue = wgpu_state.queue.clone();
+        let model = two_note_model();
+        let visible = [true, true];
+        let hidden = yinhe_types::HiddenNotes::default();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let repaint = eframe::egui::Context::default();
+        let make_req = |model: &Arc<yinhe_core::YinModel>| {
+            let view = async_view_from_uniforms(&base);
+            async_request_real(model, &view, &visible, &hidden, 7)
+        };
+        let initial_key = make_req(&model).meta.key;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(make_req(&model)),
+            Some(repaint.clone()),
+        );
+        let mut drawn = false;
+        for _ in 0..1000 {
+            let (out, _) = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &base,
+                viewport,
+                Some(make_req(&model)),
+                Some(repaint.clone()),
+            );
+            if renderer.note_layer_cache_key(0) == Some(initial_key)
+                && matches!(out.paint, PaintPlan::Preview(_))
+            {
+                drawn = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(drawn);
+        let mut empty = (*model).clone();
+        for key in [30u8, 90u8] {
+            while let Some(note) = empty.notes[key as usize].iter().next().copied() {
+                empty
+                    .remove_note_at(key, note.start_tick, note.track, note.id)
+                    .expect("remove note");
+            }
+        }
+        let empty = Arc::new(empty);
+        assert_eq!(empty.note_count, 0);
+        let (out, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(make_req(&empty)),
+            Some(repaint.clone()),
+        );
+        assert!(
+            matches!(out.paint, PaintPlan::Preview(_)),
+            "合法空画面应显示已提交的空纹理，而非 Blank: {:?}",
+            out.paint
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(
+            px.iter().all(|p| p[3] == 0),
+            "删除最后一个音符后画布必须为空，不得残留旧几何"
+        );
+    }
+
+    /// 旧 GPU 窗口不再覆盖缩小后的新可见范围、且同帧发生旧窗口内编辑：
+    /// 应先按旧投影重画更新后的旧层并重投影预览，等新窗口层就绪再交接，
+    /// 不能因为新层未到就清空整层或残留旧目标。
+    #[test]
+    fn ar_zoom_out_edit_redraws_old_projection_until_new_window_ready() {
+        use yinhe_types::HiddenNotes;
+        let Some((wgpu_state, mut renderer, mut ctx, mut base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let device = wgpu_state.device.clone();
+        let queue = wgpu_state.queue.clone();
+        base.pixels_per_tick = 0.26;
+        renderer.upload_track_offsets(&[0.0]);
+        renderer.upload_row_heights(&[40.0]);
+        let mut model = (*two_note_model()).clone();
+        let second = model.notes[90].first().copied().expect("tick 1800 note");
+        model
+            .move_note_at(90, second.start_tick, second.track, second.id, 90, 500)
+            .expect("move tick 1800 -> 500 for visible bystander");
+        let model = Arc::new(model);
+        let visible = [true, true];
+        let hidden = HiddenNotes::default();
+        let mut scheduler = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let repaint = eframe::egui::Context::default();
+        let make_req = |model: &Arc<yinhe_core::YinModel>, u: &Uniforms, visible: &[bool]| {
+            let view = async_view_from_uniforms(u);
+            async_request_real(model, &view, visible, &hidden, 7)
+        };
+        let has_note = |pixels: &[[u8; 4]], x: u32, y: u32| {
+            for yy in y.saturating_sub(6)..=y + 6 {
+                for xx in x.saturating_sub(6)..=x + 6 {
+                    let px = pixels[(yy * viewport.0 + xx) as usize];
+                    if px[0] > 16 || px[1] > 16 || px[2] > 16 || px[3] > 16 {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        let bystander_box = |pixels: &[[u8; 4]]| -> Vec<[u8; 4]> {
+            let mut out = Vec::new();
+            for y in 7..15 {
+                for x in 186..196 {
+                    out.push(pixels[(y * viewport.0 + x) as usize]);
+                }
+            }
+            out
+        };
+
+        let initial_req = make_req(&model, &base, &visible);
+        let initial_key = initial_req.meta.key;
+        let _ = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(initial_req),
+            Some(repaint.clone()),
+        );
+        let mut drawn = false;
+        for _ in 0..1000 {
+            let (out, _) = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &base,
+                viewport,
+                Some(make_req(&model, &base, &visible)),
+                Some(repaint.clone()),
+            );
+            if renderer.note_layer_cache_key(0) == Some(initial_key)
+                && scheduler.perf_snapshot().draws >= 1
+                && matches!(out.paint, PaintPlan::Preview(_))
+            {
+                drawn = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(drawn, "初始 AR 层应上传并绘制");
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let before = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(has_note(&before, 86, 30));
+        assert!(has_note(&before, 190, 11));
+        let bystander_before = bystander_box(&before);
+
+        // 缩小到 ppu=0.12：新可见范围 0..2166 超出旧 GPU 窗口 0..2000，
+        // 同帧把窗口内目标从 tick100 移到 300（新窗口后台构建尚未返回）。
+        let mut zoomed = base;
+        zoomed.pixels_per_tick = 0.12;
+        let mut edited = (*model).clone();
+        let target = edited.notes[30].first().copied().expect("tick 100 note");
+        edited
+            .move_note_at(30, target.start_tick, target.track, target.id, 30, 300)
+            .expect("move tick 100 -> 300");
+        let edited = Arc::new(edited);
+        let (out, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &zoomed,
+            viewport,
+            Some(make_req(&edited, &zoomed, &visible)),
+            Some(repaint.clone()),
+        );
+        let PaintPlan::Preview(placement) = &out.paint else {
+            panic!("新窗口未就绪时应显示旧投影重投影预览，实际 {:?}", out.paint);
+        };
+        assert!(
+            placement.size_x < viewport.0 as f32,
+            "旧投影预览应按 ppu 比例缩小而不是拉伸填满"
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let mid = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(!has_note(&mid, 86, 30), "旧投影重画后旧目标不得残留");
+        assert!(has_note(&mid, 138, 30), "旧投影重画应更新到编辑后的新位置");
+        assert_eq!(bystander_box(&mid), bystander_before, "旁观区域保持连续");
+
+        // 新窗口层完成后按当前投影整帧绘制并与完整重绘一致。
+        let desired_key = make_req(&edited, &zoomed, &visible).meta.key;
+        let mut settled = false;
+        for _ in 0..1000 {
+            let (out, _) = step_async_frame(
+                &mut scheduler,
+                &mut renderer,
+                &mut ctx,
+                &mut budget,
+                &zoomed,
+                viewport,
+                Some(make_req(&edited, &zoomed, &visible)),
+                Some(repaint.clone()),
+            );
+            let full_width = matches!(
+                &out.paint,
+                PaintPlan::Preview(p) if p.size_x >= viewport.0 as f32 - 1e-3
+            );
+            if renderer.note_layer_cache_key(0) == Some(desired_key)
+                && full_width
+                && matches!(out.paint, PaintPlan::Preview(_))
+            {
+                settled = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(settled, "新窗口层应完成并显示");
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let got = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        let reference = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ar_old_projection_reference"),
+            size: wgpu::Extent3d {
+                width: viewport.0,
+                height: viewport.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu_state.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let ref_view = reference.create_view(&Default::default());
+        renderer.upload_uniforms(zoomed);
+        let mut enc = device.create_command_encoder(&Default::default());
+        renderer.draw(&mut enc, &ref_view, viewport.0, viewport.1);
+        queue.submit([enc.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let want = read_rgba(&device, &queue, &reference, viewport.0, viewport.1);
+        assert_eq!(got, want, "新窗口交接后应与完整绘制逐像素一致");
     }
 
     #[test]

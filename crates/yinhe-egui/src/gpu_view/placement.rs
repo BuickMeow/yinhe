@@ -493,6 +493,26 @@ impl ViewParams {
             && self.tick_origin == o.tick_origin
     }
 
+    /// 把该视口的投影参数写回一份绘制 uniforms（样式/内容字段沿用目标帧）。
+    /// 用于旧纹理仍按原投影重画、再通过 [`TexturePlacement`] 重投影到当前视口。
+    pub(crate) fn apply_to_uniforms(&self, u: &mut Uniforms) {
+        u.width = self.width;
+        u.height = self.height;
+        u.scroll_x = self.scroll_x;
+        u.scroll_y = self.scroll_y;
+        u.pixels_per_tick = self.pixels_per_tick;
+        u.key_height = self.key_height;
+        u.lane_height = self.lane_height;
+        u.keyboard_width = self.keyboard_width;
+        u.tick_origin = self.tick_origin;
+        u.orientation = self.orientation;
+        u.mode = self.mode;
+        u.key_count = self.key_count;
+        u.key_offset = self.key_offset;
+        u.row_count = self.row_count;
+        u.layout_hash = self.layout_hash;
+    }
+
     /// 平移/缩放旧纹理只在这组布局身份不变时才线性成立；音高布局折叠、横竖切换
     /// 会改变行/轴的对应关系，必须重新渲染而不是硬套旧纹理。
     /// 最新视口是否保持同一投影比例/音高布局。纯平移允许继续锚定任务，
