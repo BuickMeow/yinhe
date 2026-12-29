@@ -157,7 +157,6 @@ pub(crate) struct ArrScheduler {
     front: Option<ArrFront>,
     in_flight: Option<GpuCompletion>,
     target_epoch: TargetEpoch,
-    last_scene: Option<ViewParams>,
     perf: ArrPerfSnapshot,
     prep_window: ArrPrepAccum,
     note_worker: Option<NoteWorker<ArrNoteBuildInputs>>,
@@ -333,7 +332,6 @@ impl ArrScheduler {
     pub(crate) fn reset(&mut self) {
         self.front = None;
         self.in_flight = None;
-        self.last_scene = None;
         self.target_epoch.reset();
         self.gpu_note_meta = None;
         self.front_updated_at = None;
@@ -798,7 +796,6 @@ impl ArrScheduler {
 
         let uv_max = frame.uv_max;
         let scene = ViewParams::from_uniforms(req.uniforms);
-        self.last_scene = Some(scene);
 
         // 数据/布局/显隐失效，或前纹理窗口内音符在当前模型上已有变化：
         // 旧纹理不可再展示。窗口外编辑不影响前纹理自有窗口的内容校验。

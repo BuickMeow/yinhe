@@ -342,38 +342,6 @@ pub(crate) fn upload_and_prepare(
         data.bool(lod_enabled);
         let data_sig = data.finish();
 
-        // 样式指纹：除音符几何/显隐数据外，一切会改变底图纹理像素的输入。
-        // 即时叠加层（Ghost/擦除/悬停）不参与底图样式，避免拖动触发整帧重建。
-        let mut style = ContentSignature::new();
-        style.u64(selected.state_hash());
-        let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
-        z_sorted.sort_unstable();
-        style.u64(z_sorted.len() as u64);
-        for &t in &z_sorted {
-            style.u32(u32::from(t));
-        }
-        style.u64(track_colors.len() as u64);
-        for color in track_colors {
-            for &c in color {
-                style.f32(c);
-            }
-        }
-        style.u32(exclude_mask);
-        style.u64(exclude_table.len() as u64);
-        style.u64(exclude_hash);
-        for rect in &job.selection.rects {
-            for &v in rect {
-                style.u32(v);
-            }
-        }
-        style.uniforms_content(&job.uniforms);
-        style.u64(
-            note_label_atlas
-                .as_ref()
-                .map(|a| Arc::as_ptr(a) as usize as u64)
-                .unwrap_or(0),
-        );
-        let style_sig = style.finish();
         // 选区样式子指纹：只含影响高亮判定的输入（矩形/键限制/属性筛选/
         // 成员位图/排除表），与轨道配色一起判断能否做 key 行局部刷新。
         let mut sel_style = ContentSignature::new();
@@ -390,6 +358,8 @@ pub(crate) fn upload_and_prepare(
         let selection_keys = selection_highlight_key_mask(selected, exclude_table);
         // 非局部样式子指纹：除选区高亮与轨道配色以外的全部底图样式输入
         // （主题/描边/轨道置顶等），变化时回退整帧渐进。
+        let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
+        z_sorted.sort_unstable();
         let mut nonlocal = ContentSignature::new();
         nonlocal.u64(z_sorted.len() as u64);
         for &t in &z_sorted {
@@ -403,6 +373,20 @@ pub(crate) fn upload_and_prepare(
                 .unwrap_or(0),
         );
         let nonlocal_style_sig = nonlocal.finish();
+        // 完整样式指纹只组合三个已构建事实，避免再次遍历选区矩形/置顶轨/颜色。
+        let mut color_style = ContentSignature::new();
+        color_style.u64(track_colors.len() as u64);
+        for color in track_colors {
+            for &c in color {
+                color_style.f32(c);
+            }
+        }
+        let color_style_sig = color_style.finish();
+        let mut style = ContentSignature::new();
+        style.u64(selection_sig);
+        style.u64(nonlocal_style_sig);
+        style.u64(color_style_sig);
+        let style_sig = style.finish();
         let style_dirty = progressive.plan_style_dirty(
             midi_arc,
             selection_sig,

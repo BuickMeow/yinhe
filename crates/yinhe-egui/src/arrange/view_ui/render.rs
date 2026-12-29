@@ -593,26 +593,23 @@ pub(crate) fn collect_folded_previews<'a>(
 /// 可见自动化 lane 的事件内容指纹（不含轨道名/音符等其他文档数据）。
 /// 用于让无关的全局 revision 变化不再触发自动化曲线重建。
 fn am_lane_content_signature(lanes: &[yinhe_wgpu::ArrAutomationLane<'_>]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mut mix = |v: u64| {
-        hash = (hash ^ v).wrapping_mul(0x0000_0100_0000_01B3);
-    };
-    mix(lanes.len() as u64);
+    let mut sig = crate::gpu_view::ContentSignature::new();
+    sig.u64(lanes.len() as u64);
     for l in lanes {
-        mix(l.lane.events.len() as u64);
+        sig.u64(l.lane.events.len() as u64);
         for e in &l.lane.events {
-            mix(u64::from(e.tick) | (u64::from(e.value.to_bits()) << 32));
+            sig.u64(u64::from(e.tick) | (u64::from(e.value.to_bits()) << 32));
             match e.shape {
-                yinhe_types::SegmentShape::Step => mix(0),
+                yinhe_types::SegmentShape::Step => sig.u64(0),
                 yinhe_types::SegmentShape::Curve { x1, y1, x2, y2 } => {
-                    mix(1);
-                    mix(u64::from(x1.to_bits()) | (u64::from(y1.to_bits()) << 32));
-                    mix(u64::from(x2.to_bits()) | (u64::from(y2.to_bits()) << 32));
+                    sig.u64(1);
+                    sig.u64(u64::from(x1.to_bits()) | (u64::from(y1.to_bits()) << 32));
+                    sig.u64(u64::from(x2.to_bits()) | (u64::from(y2.to_bits()) << 32));
                 }
             }
         }
     }
-    hash
+    sig.finish()
 }
 
 /// 准备自动化曲线渲染层（layer 2 数据 + layer 3 ghost）。
@@ -627,8 +624,6 @@ pub(crate) fn prepare_automation(
     am_ghost: Option<(yinhe_wgpu::AutomationGhost, f32, f32, f32)>,
     w: f32,
     h: f32,
-    vh: u64,
-    wh: u64,
     tv_hash: u64,
     offsets_hash: u64,
     revision: u64,
@@ -640,8 +635,6 @@ pub(crate) fn prepare_automation(
         active_tool,
         Tool::Pencil | Tool::Select | Tool::SelectVertical
     );
-    let _ = (vh, wh);
-    let _ = (vh, wh);
     let repaint_ctx = wake.context();
     let mut am_render: Vec<yinhe_wgpu::ArrAutomationLane<'_>> = Vec::new();
     for r in am_rows {

@@ -212,20 +212,7 @@ pub fn show(
         hidden_notes = yinhe_types::HiddenNotes::default();
         drag_rect = None;
     }
-    let vh = view.render_hash();
-    let wh = {
-        let mut hash: u64 = 0;
-        hash = hash.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(w as u64);
-        hash = hash.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(h as u64);
-        hash
-    };
-    let tv_hash = {
-        let mut h = 0u64;
-        for &v in data.track_visible {
-            h = h.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(v as u64);
-        }
-        h
-    };
+    let tv_hash = yinhe_wgpu::hash_bools(data.track_visible);
     let lh = view.lane_height();
     let scroll_y = view.base.scroll_y;
     let (first_row, last_row) = row_layout.visible_row_range(scroll_y as f32, h as f32, lh);
@@ -235,13 +222,10 @@ pub fn show(
     renderer.upload_track_offsets(&track_offsets);
     // 轨道 AR 每行均为全行高：上传全 lane_height，shader 行为与 row_heights 引入前一致。
     renderer.upload_uniform_row_heights(row_layout.total_rows(), lh);
-    let offsets_hash = track_offsets.iter().fold(0u64, |acc, &o| {
-        acc.wrapping_mul(0x9e3779b97f4a7c15)
-            .wrapping_add(o.to_bits() as u64)
-    });
+    let offsets_hash = yinhe_wgpu::hash_f32s(&track_offsets);
     #[cfg(feature = "tracy")]
     let _sig_data_span = tracy_client::span!("AR::Signatures");
-    let hidden_hash = yinhe_types::HiddenFilter::hidden_hash(&hidden_notes);
+    let hidden_hash = yinhe_wgpu::hash_hidden(&hidden_notes);
     // 音符内容属于“候选窗口是否仍有效”，由调度器按候选自己的窗口重算
     // 校验；这里不把随窗口变化的指纹混进文档/布局身份，避免缩放时误清前纹理。
     let window_note_sig = data.model_arc.map_or(0, |model_arc| {
@@ -257,7 +241,6 @@ pub fn show(
     data_sig.u64(tv_hash);
     data_sig.u64(layout_identity);
     data_sig.u64(hidden_hash);
-    data_sig.u64(yinhe_wgpu::hash_bools(data.track_visible));
     data_sig.u32(uniforms.mode);
     data_sig.u32(uniforms.key_count);
     data_sig.u32(uniforms.row_count);
@@ -357,8 +340,6 @@ pub fn show(
             am_ghost,
             w as f32,
             h as f32,
-            vh,
-            wh,
             tv_hash,
             offsets_hash,
             cfg.revision,
