@@ -101,4 +101,23 @@ mod tests {
         b.add_gpu_observation(CanvasKind::Am, 2.0);
         assert!((b.available_ms(CanvasKind::Ar) - (b.budget_ms() - 3.5)).abs() < 0.01);
     }
+
+    #[test]
+    fn timing_poll_records_only_ready_samples() {
+        let mut b = SharedFrameBudget::default();
+        b.begin_frame();
+        let ready = yinhe_wgpu::GpuPassTiming {
+            chunks: 1,
+            total_ms: 2.5,
+            compute_ms: 1.0,
+            render_ms: 1.5,
+        };
+        b.record_timing_poll(CanvasKind::Am, yinhe_wgpu::GpuTimingPoll::Ready(ready));
+        assert!((b.available_ms(CanvasKind::Ar) - (b.budget_ms() - 2.5)).abs() < 0.01);
+        b.begin_frame();
+        b.record_timing_poll(CanvasKind::Am, yinhe_wgpu::GpuTimingPoll::Pending);
+        b.record_timing_poll(CanvasKind::Am, yinhe_wgpu::GpuTimingPoll::Idle);
+        b.record_timing_poll(CanvasKind::Am, yinhe_wgpu::GpuTimingPoll::Invalid);
+        assert!((b.available_ms(CanvasKind::Ar) - b.budget_ms()).abs() < 0.01);
+    }
 }

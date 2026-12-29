@@ -659,6 +659,41 @@ mod tests {
         }
     }
 
+    /// 公共目标几何/代次/UV 与提交完成信号的 GPU 核心回归。
+    #[test]
+    fn frame_info_tracks_generation_uv_and_completion() {
+        let Some(state) = crate::test_support::headless_render_state() else {
+            return;
+        };
+        let mut ctx = RenderContext::from_render_state(state.clone(), 120, 80);
+        let info = ctx.frame_info((240, 40));
+        assert_eq!(info.actual, (120, 80));
+        assert_eq!(info.generation, 1);
+        assert_eq!(info.uv_max, (1.0, 0.5));
+        assert_eq!(ctx.uv_max_for((60, 160)), (0.5, 1.0));
+
+        let old_id = ctx.preview_texture_id();
+        ctx.ensure_size(60, 40);
+        let info = ctx.frame_info((60, 40));
+        assert_eq!(info.actual, (60, 40));
+        assert_eq!(info.generation, 2);
+        assert!(ctx.has_retired());
+        assert_eq!(ctx.preview_texture_id(), old_id);
+        ctx.adopt_target();
+        assert!(!ctx.has_retired());
+        ctx.ensure_size(60, 40);
+        assert_eq!(ctx.target_generation(), 2);
+        ctx.ensure_size(0, 0);
+        assert_eq!(ctx.actual_size(), (60, 40));
+
+        let completion = GpuCompletion::watch(&state.queue, None, true);
+        let encoder = state.device.create_command_encoder(&Default::default());
+        state.queue.submit([encoder.finish()]);
+        let _ = state.device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(completion.is_done());
+        assert!(completion.take_done_at().is_some());
+    }
+
     #[test]
     fn texture_byte_size_rgba8() {
         let size = texture_byte_size(wgpu::TextureFormat::Rgba8Unorm, 100, 100, 1);
