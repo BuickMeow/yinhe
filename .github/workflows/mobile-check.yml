@@ -17,6 +17,11 @@ on:
       - 'Cargo.*'
       - '.github/workflows/mobile-check.yml'
   workflow_dispatch:
+    inputs:
+      base:
+        description: '手动触发比较基点（留空使用默认分支或 HEAD^）'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -26,41 +31,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust-core:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - name: 安装构建依赖
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config
-      - name: 编译移动端核心
-        run: cargo test --locked -p yinhe-mobile-core --lib --no-run
-      - name: 移动端核心用例（单项 120s 上限）
-        shell: bash
-        run: |
-          set -euo pipefail
-          timeout 120s cargo test --locked -p yinhe-mobile-core --lib | tee "$RUNNER_TEMP/mobile-core.log"
-          # 同桌面工作流：过滤后 0 个用例也算失败，避免空过。
-          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/mobile-core.log"
-
   flutter:
     runs-on: ubuntu-latest
+    env:
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PUSH_BEFORE_SHA: ${{ github.event.before }}
+      MANUAL_BASE: ${{ inputs.base }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - name: 依赖
-        working-directory: flutter
-        run: flutter pub get
-      - name: 静态检查
-        working-directory: flutter
-        run: flutter analyze
-      - name: 手势与交互测试
-        working-directory: flutter
-        run: flutter test
+      - name: 计算比较基点
+        id: range
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            base="${PR_BASE_SHA}"
+            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "${base}"
+            fi
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            base="${PUSH_BEFORE_SHA}"
+          else
+            base="${MANUAL_BASE}"
+            if [[ -z "${base}" ]]; then
+              branch="${DEFAULT_BRANCH:-master}"
+              git fetch --no-tags origin "${branch}:refs/remotes/origin/${branch}" || true
+              if git rev-parse --verify --quiet "refs/remotes/origin/${branch}" >/dev/null; then
+                base="origin/${branch}"
+                if [[ "$(git rev-parse HEAD)" == "$(git rev-parse "refs/remotes/origin/${branch}")" ]]; then
+                  if git rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+                    base="HEAD^"
+                  else
+                    base="0000000000000000000000000000000000000000"
+                  fi
+                fi
+              elif git rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+                base="HEAD^"
+              else
+                base="0000000000000000000000000000000000000000"
+              fi
+            fi
+          fi
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+          echo "guard 比较基点: ${base}"
+      - name: 自动选测 Flutter 检查
+        run: cargo xtask guard --base "${{ steps.range.outputs.base }}" --profile flutter
+      - name: 上传 guard 报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guard-mobile-report
+          path: target/guard/run-*
+          if-no-files-found: warn

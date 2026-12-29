@@ -2,19 +2,14 @@ name: 桌面编辑回归
 
 on:
   pull_request:
-    paths:
-      - 'crates/**'
-      - 'Cargo.*'
-      - '.cargo/**'
-      - '.github/workflows/editor-check.yml'
   push:
     branches: [master]
-    paths:
-      - 'crates/**'
-      - 'Cargo.*'
-      - '.cargo/**'
-      - '.github/workflows/editor-check.yml'
   workflow_dispatch:
+    inputs:
+      base:
+        description: '手动触发比较基点（留空使用默认分支或 HEAD^）'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -26,51 +21,63 @@ concurrency:
 jobs:
   regression:
     runs-on: ubuntu-latest
+    env:
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PUSH_BEFORE_SHA: ${{ github.event.before }}
+      MANUAL_BASE: ${{ inputs.base }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v4
         with:
+          # 完整历史：guard 需要 merge-base(基点, HEAD)，浅克隆会明确拒绝而不是误判空差异。
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - name: 安装桌面构建依赖
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config
-      - name: 检查编辑模块格式
-        run: cargo fmt -p yinhe-core -p yinhe-editor-core -p yinhe-egui --check
-      - name: 静态检查
-        run: cargo clippy --locked -p yinhe-core -p yinhe-editor-core -p yinhe-egui
-      - name: 单独编译测试，避免把编译时间算入用例时限
-        run: |
-          cargo test --locked -p yinhe-core -p yinhe-editor-core --lib --no-run
-          cargo test --locked -p yinhe-egui --bin yinhe-egui --no-run
-          cargo test --locked -p yinhe-mobile-core --lib --no-run
-          cargo test --locked -p yinhe-tests --test yin_save_load_repro --no-run
-          cargo test --locked -p yinhe-tests --test document_edit --no-run
-      - name: 验证编辑、撤销、剪贴板、力度与工程回读
+      - name: 计算比较基点
+        id: range
         shell: bash
         run: |
           set -euo pipefail
-          # 一次只跑一个测试二进制，逐份检查通过数：
-          # 多个 -p 混跑时「任一二进制通过」曾让过滤后 0 个用例的 crate 也判绿。
-          run_tests() {
-            local target="$1"
-            shift
-            local log="$RUNNER_TEMP/editor-tests-${target}.log"
-            timeout 120s cargo test --locked "$@" 2>&1 | tee "$log"
-            local results
-            results=$(grep -Ec 'test result: ok\. [1-9][0-9]* passed' "$log")
-            if [ "$results" -ne 1 ]; then
-              echo "::error::${target} 未产生唯一的通过结果（实际 ${results} 条）"
-              return 1
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            base="${PR_BASE_SHA}"
+            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "${base}"
             fi
-          }
-          run_tests core -p yinhe-core --lib
-          run_tests editor-core -p yinhe-editor-core --lib
-          run_tests egui -p yinhe-egui --bin yinhe-egui -- app::actions:: app::clipboard_sync:: piano_view::automation_panel::velocity:: piano_view::drag::tests::
-          run_tests mobile-core -p yinhe-mobile-core --lib
-          run_tests document-edit -p yinhe-tests --test document_edit
-          run_tests save-reopen -p yinhe-tests --test yin_save_load_repro -- --nocapture
-          if grep -q 'MISSING MIDI SAMPLE' "$RUNNER_TEMP/editor-tests-save-reopen.log"; then
-            echo "::warning::真实 MIDI 样本缺失，real_midi_save_and_reopen_roundtrip 未执行"
-            grep 'MISSING MIDI SAMPLE' "$RUNNER_TEMP/editor-tests-save-reopen.log"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            base="${PUSH_BEFORE_SHA}"
+          else
+            base="${MANUAL_BASE}"
+            if [[ -z "${base}" ]]; then
+              branch="${DEFAULT_BRANCH:-master}"
+              git fetch --no-tags origin "${branch}:refs/remotes/origin/${branch}" || true
+              if git rev-parse --verify --quiet "refs/remotes/origin/${branch}" >/dev/null; then
+                base="origin/${branch}"
+                if [[ "$(git rev-parse HEAD)" == "$(git rev-parse "refs/remotes/origin/${branch}")" ]]; then
+                  if git rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+                    base="HEAD^"
+                  else
+                    base="0000000000000000000000000000000000000000"
+                  fi
+                fi
+              elif git rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+                base="HEAD^"
+              else
+                base="0000000000000000000000000000000000000000"
+              fi
+            fi
           fi
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+          echo "guard 比较基点: ${base}"
+      - name: 自动选测并运行编辑回归
+        run: cargo xtask guard --base "${{ steps.range.outputs.base }}" --profile editor
+      - name: 上传 guard 报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guard-editor-report
+          path: target/guard/run-*
+          if-no-files-found: warn
