@@ -78,7 +78,7 @@ pub(crate) fn frame(
     let id = ui.scope_id().with("quick_erase_stroke");
     let mut preview = Vec::new();
     let mut commit = None;
-    let cancel_escape = crate::app::escape::gesture_cancel_requested(ui.ctx());
+    let cancel_escape = crate::escape::gesture_cancel_requested(ui.ctx());
     let mut escape_cancelled = false;
     // 就地借用状态，避免每帧 clone 整笔命中集合（黑乐谱里右键划一下可能命中海量音符）。
     ui.data_mut(|d| {
@@ -134,7 +134,7 @@ pub(crate) fn frame(
         }
     });
     if escape_cancelled {
-        crate::app::escape::mark_gesture_cancelled(ui.ctx());
+        crate::escape::mark_gesture_cancelled(ui.ctx());
         preview.clear();
         commit = None;
     }

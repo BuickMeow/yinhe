@@ -191,7 +191,7 @@ mod tests {
     use rust_i18n::t;
 
     use super::*;
-    use crate::ui_kit::settings_page::show_category_page;
+    use crate::dialogs::settings::page::show_category_page;
 
     struct State {
         settings: AudioSettings,

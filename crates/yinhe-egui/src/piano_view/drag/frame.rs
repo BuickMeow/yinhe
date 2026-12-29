@@ -65,10 +65,7 @@ pub(crate) fn sel_drag_frame(
         )
         .is_some_and(|drag| drag.is_some())
     });
-    if crate::app::escape::cancel_gesture_if_requested(
-        ui.ctx(),
-        state.is_dragging() || marquee_active,
-    ) {
+    if crate::escape::cancel_gesture_if_requested(ui.ctx(), state.is_dragging() || marquee_active) {
         state.cancel_all(ui, sel_rect);
         return (
             Vec::new(),

@@ -103,7 +103,7 @@ pub(crate) fn frame(
     let state_id = ui.scope_id().with(id_suffix);
     let mut drag: Option<AnchorDrag> = ui.data_mut(|d| d.get_persisted(state_id)).unwrap_or(None);
 
-    if crate::app::escape::cancel_gesture_if_requested(ui.ctx(), drag.is_some() || line.is_some()) {
+    if crate::escape::cancel_gesture_if_requested(ui.ctx(), drag.is_some() || line.is_some()) {
         ui.data_mut(|d| d.insert_persisted(state_id, Option::<AnchorDrag>::None));
         *line = None;
         return;

@@ -6,11 +6,9 @@ use rust_i18n::t;
 
 use crate::audio_settings::AudioSettings;
 
-use super::animation;
-use super::controls;
-use super::tokens::Tokens;
-use super::typography::TypeStyle;
-use super::{components, typography};
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::TypeStyle;
+use crate::ui_kit::{animation, components, controls, typography};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SettingsSlots {

@@ -448,7 +448,7 @@ pub(crate) fn show(
                 }
             }
             if popup_state.open {
-                crate::app::escape::mark_overlay_visible(ui.ctx());
+                crate::escape::mark_overlay_visible(ui.ctx());
             }
             let _ = popup_was_open;
 

@@ -54,7 +54,7 @@ pub(crate) fn marquee_drag_frame(
         drag = None;
     }
 
-    if drag.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+    if drag.is_some() && crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
         ui.data_mut(|d| {
             d.insert_persisted(sel_id, Option::<((f64, f32), egui::Pos2, egui::Pos2)>::None)
         });

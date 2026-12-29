@@ -108,7 +108,7 @@ pub(crate) fn frame(
     // ── 拖动中：写实时预览 / 松手提交 ──
     let drag_state = ui.data(|d| d.get_temp::<DragState>(drag_id()));
     if let Some(state) = drag_state {
-        if crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        if crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
             ui.data_mut(|d| {
                 d.remove::<DragState>(drag_id());
                 d.remove::<DragPreview>(preview_id());

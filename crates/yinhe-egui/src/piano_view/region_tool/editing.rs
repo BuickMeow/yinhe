@@ -300,7 +300,7 @@ pub(crate) fn frame(
     }
 
     // Esc：拖动中恢复拖动前状态；否则取消草稿/解除激活（不得只清一半状态）。
-    if crate::app::escape::cancel_gesture_if_requested(
+    if crate::escape::cancel_gesture_if_requested(
         ui.ctx(),
         mem.drag.is_some() || draft.is_some() || active_region_id.is_some() || region.is_some(),
     ) {

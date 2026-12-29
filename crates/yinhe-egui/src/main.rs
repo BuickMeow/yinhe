@@ -16,6 +16,7 @@ mod chrome;
 mod cli;
 mod context_menu_target;
 mod dialogs;
+mod escape;
 mod file_dialog;
 mod file_loader;
 mod fonts;

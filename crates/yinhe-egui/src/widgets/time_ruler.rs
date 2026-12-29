@@ -247,7 +247,7 @@ pub(crate) fn interactive_ruler(
         .is_some_and(|p| ruler_rect.contains(p));
     let pointer_down = ui.input(|i| i.pointer.primary_down());
     let escape_requested = ui.input(|i| i.key_pressed(egui::Key::Escape))
-        || crate::app::escape::gesture_cancel_requested(ui.ctx());
+        || crate::escape::gesture_cancel_requested(ui.ctx());
 
     if press_on_ruler && ruler_resp.dragged() {
         let existing = ui.data_mut(|d| d.get_temp::<RulerDragMode>(mode_id));

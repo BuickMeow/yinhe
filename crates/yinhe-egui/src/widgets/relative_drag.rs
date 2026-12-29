@@ -103,7 +103,7 @@ impl RelativeDrag {
         let viewport = ctx.viewport_id();
         let pass = ctx.cumulative_pass_nr_for(viewport);
         let root_frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-        let escape_layer = crate::app::escape::gesture_cancel_requested(ctx);
+        let escape_layer = crate::escape::gesture_cancel_requested(ctx);
         let (primary_down, any_pressed, focused, escape_direct) = ui.input(|i| {
             (
                 i.pointer.primary_down(),
@@ -131,7 +131,7 @@ impl RelativeDrag {
             let cancelled = !focused || escape_direct || escape_layer;
             if cancelled {
                 if escape_layer {
-                    crate::app::escape::mark_gesture_cancelled(ctx);
+                    crate::escape::mark_gesture_cancelled(ctx);
                 }
                 if let Some(active) = state.active.take() {
                     state.suppress_until_release = true;
@@ -267,7 +267,7 @@ fn end_pass(ctx: &egui::Context) {
         }
         return;
     }
-    crate::app::escape::cancel_gesture_if_requested(ctx, true);
+    crate::escape::cancel_gesture_if_requested(ctx, true);
     let Some(active) = state.active.take() else {
         return;
     };

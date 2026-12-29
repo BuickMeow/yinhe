@@ -43,7 +43,7 @@ pub(crate) fn show_shell(
         press_origin.is_some_and(|p| !crate::view_interaction::overlay_at(ctx, p));
     let close = esc || clicked_outside;
     if !close {
-        crate::app::escape::mark_overlay_visible(ctx);
+        crate::escape::mark_overlay_visible(ctx);
     }
     close
 }

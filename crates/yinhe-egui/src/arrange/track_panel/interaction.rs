@@ -385,7 +385,7 @@ pub fn handle_interactions(
         }
     }
 
-    if drag.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+    if drag.is_some() && crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
         *drag = None;
     }
     if let Some(drag_state) = drag {

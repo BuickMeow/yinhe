@@ -4679,7 +4679,7 @@ fn escape_cancels_active_selection_drag_and_restores_rect() {
         Some(0),
     );
     let before = sel_rect.rects.clone();
-    crate::app::escape::request(&ctx);
+    crate::escape::request(&ctx);
     let (_, escape_previews, _) = run_sel_frame(
         &ctx,
         drag_event(egui::pos2(450.0, 375.0)),
@@ -4700,7 +4700,7 @@ fn escape_cancels_active_selection_drag_and_restores_rect() {
         "Esc 取消手势必须结束当前试听会话"
     );
     assert!(
-        !crate::app::escape::finish_frame(&ctx),
+        !crate::escape::finish_frame(&ctx),
         "活动拖动手势应消费 Esc 第 ④ 层"
     );
     assert_eq!(sel_rect.rects, before, "Esc 应恢复拖动前的选框");

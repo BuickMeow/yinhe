@@ -793,7 +793,7 @@ impl Notifications {
             self.tasks_open = false;
         }
         if self.tasks_open {
-            crate::app::escape::mark_overlay_visible(ui.ctx());
+            crate::escape::mark_overlay_visible(ui.ctx());
         }
     }
 }

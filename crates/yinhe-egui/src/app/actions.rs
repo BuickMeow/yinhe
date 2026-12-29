@@ -70,12 +70,12 @@ impl App {
         // 自绘菜单/弹层仍打开时把 Esc 留给它关闭（第 ① 层），本帧不触发其它快捷键；
         // 到这里的无修饰 Esc 先进入分层状态（④ 手势取消 → ⑤ 清除选区）。
         if ui.input(|i| i.key_pressed(egui::Key::Escape))
-            && crate::app::escape::overlay_visible(ui.ctx())
+            && crate::escape::overlay_visible(ui.ctx())
         {
             return actions;
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            crate::app::escape::request(ui.ctx());
+            crate::escape::request(ui.ctx());
             return actions;
         }
 

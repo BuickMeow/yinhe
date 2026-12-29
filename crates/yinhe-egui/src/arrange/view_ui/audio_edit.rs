@@ -158,7 +158,7 @@ pub(crate) fn frame(
 ) -> bool {
     // ── 拖动中：画 ghost / 松手提交 ──
     if let Some(state) = ui.data(|d| d.get_temp::<DragState>(drag_id())) {
-        if crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        if crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
             ui.data_mut(|d| d.remove::<DragState>(drag_id()));
             return true;
         }

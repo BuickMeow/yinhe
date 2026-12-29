@@ -248,7 +248,7 @@ pub(crate) fn handle_velocity_interaction(
     let in_grid = pos.is_some_and(|p| grid_area.contains(p));
 
     let mut stroke: Option<VelocityStroke> = ui.ctx().data(|d| d.get_temp(stroke_id));
-    if stroke.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+    if stroke.is_some() && crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
         ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id));
         return (Vec::new(), None, None, None);
     }
@@ -887,7 +887,7 @@ pub(crate) fn handle_velocity_marker_interaction(
 
     // 仅在结束手势时核对选区。版本或选区已变时不能恢复旧选区覆盖新状态。
     let escape_cancel =
-        drag.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true);
+        drag.is_some() && crate::escape::cancel_gesture_if_requested(ui.ctx(), true);
     if let Some(d) = &drag {
         let stale = d.revision != revision
             || ((released || escape_cancel)

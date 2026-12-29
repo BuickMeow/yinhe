@@ -1281,7 +1281,7 @@ impl eframe::App for App {
         self.apply_pending_editor_focus(ui.ctx());
         // 分层 Esc：若本帧没有活动手势被取消，则清除当前编辑器选区；
         // 手势取消、菜单/模态/文本三层已在各自入口消费 Esc。
-        if crate::app::escape::finish_frame(ui.ctx()) {
+        if crate::escape::finish_frame(ui.ctx()) {
             self.cancel_selection();
         }
         #[cfg(feature = "tracy")]

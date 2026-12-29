@@ -6,7 +6,6 @@ pub(crate) mod compat;
 pub(crate) mod components;
 pub(crate) mod controls;
 pub(crate) mod layout;
-pub(crate) mod settings_page;
 pub(crate) mod tokens;
 pub(crate) mod typography;
 

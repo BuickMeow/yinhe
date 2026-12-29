@@ -60,7 +60,7 @@ pub(crate) fn sel_drag_frame_arrange(
     let mut move_blank: bool = ui
         .data_mut(|d| d.get_persisted(move_blank_id))
         .unwrap_or(false);
-    if crate::app::escape::cancel_gesture_if_requested(
+    if crate::escape::cancel_gesture_if_requested(
         ui.ctx(),
         drag.is_some() || move_drag.is_some() || scale_state.is_some() || riff_state.is_some(),
     ) {
@@ -718,7 +718,7 @@ pub(crate) fn eraser_drag_frame_arrange(
     let drag_id = ui.scope_id().with("eraser_drag_arr");
     let mut drag: Option<((f64, f32), egui::Pos2)> =
         ui.data_mut(|d| d.get_persisted(drag_id)).unwrap_or(None);
-    if drag.is_some() && crate::app::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+    if drag.is_some() && crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
         ui.data_mut(|d| d.insert_persisted(drag_id, Option::<((f64, f32), egui::Pos2)>::None));
         *edit.arr_eraser_rect = None;
         return;

@@ -13,6 +13,7 @@ mod keyboard_layout;
 mod language;
 mod layout;
 mod midi_export;
+mod page;
 mod render;
 mod saving;
 mod search;
@@ -135,9 +136,8 @@ pub(crate) fn show_viewport(
                     .show(vctx, |ui| {
                         let tokens =
                             crate::ui_kit::Tokens::new(&main_ctx, crate::theme::dark_mode());
-                        let changed = crate::ui_kit::settings_page::show_category_page(
-                            ui, s, &main_ctx, &tokens, &mut close,
-                        );
+                        let changed =
+                            page::show_category_page(ui, s, &main_ctx, &tokens, &mut close);
                         if changed {
                             changed_cb.set(true);
                             s.save();

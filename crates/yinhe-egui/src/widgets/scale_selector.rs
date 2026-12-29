@@ -148,7 +148,7 @@ pub(crate) fn show(
     }
     let mut adopt_clicked = false;
     if popup.open {
-        crate::app::escape::mark_overlay_visible(ui.ctx());
+        crate::escape::mark_overlay_visible(ui.ctx());
         let factor = tokens_factor(ui);
         let popup_w = POPUP_W * factor;
         let popup_h = 276.0 * factor;
