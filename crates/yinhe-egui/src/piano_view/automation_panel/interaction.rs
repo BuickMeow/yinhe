@@ -1,5 +1,6 @@
 //! Automation panel mouse interaction logic (pencil tool, right-click).
 
+mod double_click;
 mod drag;
 mod eraser;
 mod ghost;

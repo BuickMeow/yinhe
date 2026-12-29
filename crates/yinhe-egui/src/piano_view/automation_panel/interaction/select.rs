@@ -1,9 +1,9 @@
 use crate::piano_view::automation_panel::constants::MARQUEE_THRESHOLD;
 
+use super::double_click::handle_double_click;
 use super::drag::{AutoDrag, commit_anchor_or_ctrl_release};
 use super::hit_test::hit_line_on_lane;
 use super::hover::CtrlEnd;
-use super::push_line_insertion;
 use super::selection::{SelOp, SelRectOp, union_anchor_sel_rect};
 use super::{InteractionCtx, ToolResult};
 use crate::widgets::tools_panel::Tool;
@@ -16,52 +16,7 @@ pub(crate) fn handle_select(
 ) -> ToolResult {
     let vertical = matches!(ctx.active_tool, Tool::SelectVertical);
 
-    if ctx.pointer_double_clicked && ctx.in_grid {
-        // 双击立即结束任何按下态残留拖拽，避免加点后线段仍粘在鼠标上。
-        ctx.egui_ctx.data_mut(|d| {
-            d.remove::<AutoDrag>(ctx.drag_id);
-            d.remove::<(i64, f32)>(ctx.move_offset_id);
-        });
-        if let Some((_, tick)) = ctx.hit_anchor {
-            if let Some(lidx) = ctx.lane_idx {
-                edits.push(yinhe_types::AutomationEdit::Delete {
-                    track_idx: ctx.track_idx,
-                    lane_idx: lidx,
-                    target: ctx.target.clone(),
-                    tick,
-                });
-            }
-        } else if ctx.hit_ctrl.is_none()
-            && let Some((_, tick, mouse_value)) = ctx.mouse_info
-        {
-            let inserted = ctx
-                .lane
-                .filter(|l| {
-                    hit_line_on_lane(
-                        l,
-                        tick,
-                        mouse_value,
-                        ctx.ppu,
-                        ctx.scroll_x,
-                        ctx.grid_area.min.x,
-                        ctx.panel_rect.min.y,
-                        ctx.panel,
-                        ctx.max_val,
-                    )
-                })
-                .and_then(|l| {
-                    push_line_insertion(edits, ctx.lane_idx, ctx.track_idx, &ctx.target, l, tick)
-                });
-            if inserted.is_none() {
-                edits.push(yinhe_types::AutomationEdit::Add {
-                    track_idx: ctx.track_idx,
-                    target: ctx.target.clone(),
-                    tick,
-                    value: mouse_value,
-                    shape: ctx.target.default_shape(),
-                });
-            }
-        }
+    if handle_double_click(ctx, edits) {
         return ToolResult::Break(None);
     }
 

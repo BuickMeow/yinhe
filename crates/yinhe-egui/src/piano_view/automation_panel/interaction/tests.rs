@@ -531,6 +531,147 @@ fn select_tool_curve_segment_drag_commits_on_release() {
     );
 }
 
+fn double_click_frames(
+    ctx: &egui::Context,
+    panel: &AutomationPanelView,
+    lane: &AutomationLane,
+    pos: egui::Pos2,
+    tool: Tool,
+) -> Vec<AutomationEdit> {
+    let _ = run_frame_full(ctx, press_event(pos), panel, lane, tool);
+    let _ = run_frame_full(ctx, release_event(pos), panel, lane, tool);
+    let _ = run_frame_full(ctx, press_event(pos), panel, lane, tool);
+    run_frame_full(ctx, release_event(pos), panel, lane, tool).0
+}
+
+/// 铅笔与选择工具共用双击事务：锚点删除/控制柄不插入/空白新增/线段插点
+/// 的动作序列一致，且各自只产生一笔编辑。
+#[test]
+fn double_click_shared_transaction_matrix_for_pencil_and_select() {
+    for tool in [Tool::Pencil, Tool::Select] {
+        // 锚点：删除一个锚点，不额外插入。
+        let ctx = egui::Context::default();
+        let panel = tempo_panel();
+        let lane = tempo_lane(vec![(120, 120.0)]);
+        let edits = double_click_frames(&ctx, &panel, &lane, egui::pos2(120.0, 0.0), tool);
+        assert_eq!(edits.len(), 1, "{tool:?} 锚点双击应只有一笔编辑: {edits:?}");
+        assert!(
+            matches!(edits[0], AutomationEdit::Delete { tick: 120, .. }),
+            "{tool:?} 应删除锚点: {edits:?}"
+        );
+
+        // 控制柄：双击消费手势但不删除/插点。
+        let mut lane = tempo_lane(vec![(0, 100.0), (200, 0.0)]);
+        lane.events[0].shape = SegmentShape::Curve {
+            x1: 0.1,
+            y1: 0.1,
+            x2: 0.1,
+            y2: 0.1,
+        };
+        let ctx = egui::Context::default();
+        let edits = double_click_frames(&ctx, &panel, &lane, egui::pos2(80.0, 32.0), tool);
+        assert!(
+            edits.is_empty(),
+            "{tool:?} 双击控制柄不应产生编辑: {edits:?}"
+        );
+
+        // 空白：新增默认形状锚点。
+        let ctx = egui::Context::default();
+        let lane = linear_lane(vec![(0, 100.0), (200, 0.0)]);
+        let edits = double_click_frames(&ctx, &panel, &lane, egui::pos2(100.0, 70.0), tool);
+        assert_eq!(edits.len(), 1, "{tool:?} 空白双击应新增一个锚点: {edits:?}");
+        assert!(
+            matches!(edits[0], AutomationEdit::Add { tick: 120, .. }),
+            "{tool:?} 空白双击应在吸附 tick 新增: {edits:?}"
+        );
+
+        // 线段：插入新锚点（一笔 Add，保持原形状不额外改形状）。
+        let ctx = egui::Context::default();
+        let edits = double_click_frames(&ctx, &panel, &lane, egui::pos2(120.0, 48.0), tool);
+        assert_eq!(edits.len(), 1, "{tool:?} 线段双击应只插点: {edits:?}");
+        assert!(
+            matches!(edits[0], AutomationEdit::Add { tick: 120, .. }),
+            "{tool:?} 线段双击应在落点新增锚点: {edits:?}"
+        );
+    }
+
+    // 无 lane：Tempo 目标无 tempo lane 时直接返回，不产生编辑也不 panic。
+    let ctx = egui::Context::default();
+    let panel = tempo_panel();
+    let mut edits = Vec::new();
+    for raw in [
+        press_event(egui::pos2(120.0, 20.0)),
+        release_event(egui::pos2(120.0, 20.0)),
+        press_event(egui::pos2(120.0, 20.0)),
+        release_event(egui::pos2(120.0, 20.0)),
+    ] {
+        let mut current = Vec::new();
+        let mut output = ctx.run_ui(raw, |ui| {
+            let mut info: Option<InfoContent> = None;
+            let mut right_tab: Option<RightTab> = None;
+            current = handle_automation_interaction(
+                ui,
+                panel_rect(),
+                panel_rect(),
+                &panel,
+                &[],
+                None,
+                0,
+                None,
+                &edit_ctx(),
+                ui.scope_id().with(0),
+                &[[0.8, 0.8, 0.8, 1.0]],
+                &mut info,
+                &mut right_tab,
+                false,
+            )
+            .0;
+        });
+        output.textures_delta.clear();
+        edits.extend(current);
+    }
+    assert!(
+        edits.is_empty(),
+        "无 Tempo lane 的双击不应产生编辑: {edits:?}"
+    );
+}
+
+/// 双击锚点删除在文档中只提交一笔可撤销动作。
+#[test]
+fn double_click_anchor_delete_produces_single_history_action() {
+    use yinhe_editor_core::document::Document;
+    for tool in [Tool::Pencil, Tool::Select] {
+        let panel = tempo_panel();
+        let lane = tempo_lane(vec![(120, 120.0), (240, 120.0)]);
+        let ctx = egui::Context::default();
+        let edits = double_click_frames(&ctx, &panel, &lane, egui::pos2(120.0, 0.8), tool);
+        assert_eq!(edits.len(), 1, "{tool:?}: {edits:?}");
+
+        let mut doc = Document::empty();
+        for tick in [120u32, 240] {
+            doc.add_automation_event(
+                0,
+                AutomationTarget::Tempo,
+                AutomationEvent {
+                    id: 0,
+                    tick,
+                    value: 120.0,
+                    shape: SegmentShape::Step,
+                },
+            )
+            .expect("添加 Tempo 事件");
+        }
+        let before = doc.data.model.conductor.tempo.events.len();
+        let actions = doc.apply_automation_edits(edits);
+        assert_eq!(actions.len(), 1, "{tool:?} 应只产生一笔历史动作");
+        assert_eq!(
+            doc.data.model.conductor.tempo.events.len(),
+            before - 1,
+            "{tool:?} 应只删除一个锚点"
+        );
+    }
+}
+
 /// 回归：双击线段插入新点后不得残留 DragSegment，否则鼠标空闲移动时线段仍跟随鼠标。
 #[test]
 fn double_click_line_insert_clears_segment_drag() {
