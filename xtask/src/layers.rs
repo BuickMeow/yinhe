@@ -168,34 +168,7 @@ fn audit() -> Result<Report, String> {
 
 /// 读根 `Cargo.toml` 的 `members` 列表，返回 crate 名。
 fn workspace_members(root: &Path) -> Result<Vec<String>, String> {
-    let text = std::fs::read_to_string(root.join("Cargo.toml"))
-        .map_err(|e| format!("读取根 Cargo.toml 失败: {e}"))?;
-    let mut names = Vec::new();
-    let mut in_members = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with("members") {
-            in_members = true;
-            continue;
-        }
-        if in_members {
-            if line.starts_with(']') {
-                break;
-            }
-            let Some(start) = line.find('"') else {
-                continue;
-            };
-            let Some(end) = line[start + 1..].find('"') else {
-                continue;
-            };
-            let path = &line[start + 1..start + 1 + end];
-            // "crates/yinhe-core" → "yinhe-core"
-            if let Some(name) = Path::new(path).file_name() {
-                names.push(name.to_string_lossy().into_owned());
-            }
-        }
-    }
-    Ok(names)
+    crate::workspace::member_names(root)
 }
 
 /// 解析单个 crate 的 Cargo.toml。

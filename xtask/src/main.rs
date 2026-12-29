@@ -15,12 +15,14 @@ mod bench;
 mod bundle_macos;
 mod cmd;
 mod emulator;
+mod guard;
 mod ios;
 mod layers;
 mod ohos;
 mod tracy;
 mod verify;
 mod version;
+mod workspace;
 
 use std::process::ExitCode;
 
@@ -36,6 +38,7 @@ fn main() -> ExitCode {
         Some("tracy") => tracy::run(&args[1..]),
         Some("emulator") => emulator::run(&args[1..]),
         Some("ios") => ios::run(&args[1..]),
+        Some("guard") => guard::run(&args[1..]),
         Some("layers") => layers::run(&args[1..]),
         Some("ohos") => ohos::run(&args[1..]),
         Some("verify") => verify::run(&args[1..]),
@@ -59,6 +62,8 @@ fn print_help() {
          cargo xtask tracy             一条命令启动 Tracy 采集并导出 CSV（--seconds/--out/--keep-app）\n  \
          cargo xtask bundle-macos       打包 macOS .app 并生成 .dmg\n  \
          cargo xtask verify [crate..]   fmt --check + clippy + test + release\n  \
+         cargo xtask guard [选项]       自动选择并运行受影响回归检查（--plan/--staged/--base）\n  \
+         cargo xtask guard hooks ...    可选安装/卸载 pre-commit 与 pre-push（仓库级）\n  \
          cargo xtask bench <name>       release 导出/加载性能基准（--help 看列表）\n  \
          cargo xtask android [选项]      构建 Android APK（--debug/--install）\n  \
          cargo xtask emulator [选项]     启动/连接 Android 模拟器（--help 看选项）\n  \
