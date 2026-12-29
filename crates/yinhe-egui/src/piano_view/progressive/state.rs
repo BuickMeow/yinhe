@@ -134,28 +134,12 @@ impl ProgressiveState {
             None => return,
         };
         let job = pending.job;
-        let current_view = ViewParams::from_uniforms(uniforms);
         let generation_ok = pending.target_generation == render_ctx.target_generation();
         let status = job.status(version, uniforms);
-        if std::env::var_os("YIN_VC_DEBUG").is_some() {
-            eprintln!(
-                "[swap] gen={generation_ok} content={} transform={} scale={} overlaps_view={} back={} pending_ppu={} cur_ppu={}",
-                status.content,
-                status.transform,
-                status.projection,
-                status.overlaps_view,
-                render_ctx.back_buffer_stats_dbg(),
-                job.scene.pixels_per_tick,
-                current_view.pixels_per_tick
-            );
-        }
         if generation_ok && status.can_continue() {
             if render_ctx.swap_and_release_back() {
                 // 新尺寸新画面已就位：释放旧尺寸交接预览，切换显示对象。
                 render_ctx.adopt_target();
-                if std::env::var_os("YIN_VC_DEBUG").is_some() {
-                    eprintln!("[swap] SWAPPED");
-                }
                 self.front = Some(job.into_frame());
                 self.front_changed_at = Some(Instant::now());
                 self.seed_horizontal(

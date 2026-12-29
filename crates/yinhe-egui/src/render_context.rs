@@ -448,10 +448,6 @@ impl RenderContext {
         true
     }
 
-    pub(crate) fn back_buffer_stats_dbg(&self) -> bool {
-        self.back.is_some()
-    }
-
     #[cfg(test)]
     pub(crate) fn back_buffer_stats(&self) -> (bool, u64) {
         (
