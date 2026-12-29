@@ -1116,36 +1116,31 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
             &mut prep,
         )
     };
+
+    macro_rules! frame {
+        ($midi:expr, $hidden:expr, $revs:expr, $revision:expr, $ghost:expr) => {
+            frame(
+                &mut renderer,
+                &mut ctx,
+                &mut progressive,
+                &mut note_cache,
+                &mut upload_sync,
+                $midi,
+                $hidden,
+                $revs,
+                $revision,
+                $ghost,
+            )
+        };
+    }
     let poll = || {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     };
 
     // 初始底图：静止帧建立 Raw 前缓冲，源音符出现。
-    let _ = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &old_midi,
-        &empty_hidden,
-        &old_revs,
-        1,
-        Vec::new(),
-    );
+    let _ = frame!(&old_midi, &empty_hidden, &old_revs, 1, Vec::new());
     poll();
-    let _ = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &old_midi,
-        &empty_hidden,
-        &old_revs,
-        1,
-        Vec::new(),
-    );
+    let _ = frame!(&old_midi, &empty_hidden, &old_revs, 1, Vec::new());
     poll();
     let base = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
     assert!(is_red(
@@ -1153,17 +1148,12 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     ));
 
     // 拖动帧：同帧隐藏源音符并显示新位置 Ghost（与生产拖动帧一致）。
-    let dragged = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
+    let dragged = frame!(
         &old_midi,
         &hidden_drag,
         &old_revs,
         1,
-        vec![(60, 90, 60, 0, 100)],
+        vec![(60, 90, 60, 0, 100)]
     );
     poll();
     let drag_overlay = dragged.ghost_overlay.expect("拖动帧应有 Ghost 叠加层");
@@ -1187,18 +1177,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     // 模型提交后 GPU 仍在途：底图尚未更新，必须继续显示保留 Ghost 补位。
     let fake_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     progressive.in_flight = Some(InFlight::test_pending(std::sync::Arc::clone(&fake_done)));
-    let busy = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &new_midi,
-        &empty_hidden,
-        &new_revs,
-        2,
-        Vec::new(),
-    );
+    let busy = frame!(&new_midi, &empty_hidden, &new_revs, 2, Vec::new());
     let busy_overlay = busy
         .ghost_overlay
         .expect("底图未更新且模型已接受 Ghost 时应保留叠加层");
@@ -1221,18 +1200,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
 
     // GPU 空闲后真实底图提交：同一帧立即撤掉 Ghost，由真实音符接管。
     progressive.in_flight = None;
-    let settled = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &new_midi,
-        &empty_hidden,
-        &new_revs,
-        2,
-        Vec::new(),
-    );
+    let settled = frame!(&new_midi, &empty_hidden, &new_revs, 2, Vec::new());
     poll();
     assert!(
         settled.ghost_overlay.is_none(),
@@ -1249,31 +1217,15 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     );
 
     // 未被模型接受的预览（取消或被重叠规则拒绝）必须立即丢弃，不残留在底图上。
-    let preview = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
+    let preview = frame!(
         &new_midi,
         &empty_hidden,
         &new_revs,
         2,
-        vec![(100, 130, 60, 0, 100)],
+        vec![(100, 130, 60, 0, 100)]
     );
     assert!(preview.ghost_overlay.is_some(), "取消前应有预览");
-    let canceled = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &new_midi,
-        &empty_hidden,
-        &new_revs,
-        2,
-        Vec::new(),
-    );
+    let canceled = frame!(&new_midi, &empty_hidden, &new_revs, 2, Vec::new());
     poll();
     assert!(
         canceled.ghost_overlay.is_none(),
@@ -1281,18 +1233,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     );
 
     // Undo：模型回到原位置后保留 Ghost 必须失效，底图恢复旧音符且目标位置无残留。
-    let undone = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &old_midi,
-        &empty_hidden,
-        &old_revs,
-        3,
-        Vec::new(),
-    );
+    let undone = frame!(&old_midi, &empty_hidden, &old_revs, 3, Vec::new());
     poll();
     assert!(undone.ghost_overlay.is_none());
     let base = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
@@ -1303,18 +1244,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
         base[(target_px.1 * viewport.0 + target_px.0) as usize]
     ));
     // Redo 回到新位置，底图精确且无 Ghost。
-    let redone = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &new_midi,
-        &empty_hidden,
-        &new_revs,
-        4,
-        Vec::new(),
-    );
+    let redone = frame!(&new_midi, &empty_hidden, &new_revs, 4, Vec::new());
     poll();
     assert!(redone.ghost_overlay.is_none());
     let base = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
@@ -1325,32 +1255,16 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     // 取消（源音符已隐藏进底图）：预览不属于模型，取消帧立即丢弃 Ghost 并恢复源音符。
     let mut hidden_new = HiddenNotes::default();
     hidden_new.insert_entry(HiddenNoteEntry::from_note(1, 60, 60, 90, 0, 100));
-    let drag_again = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
+    let drag_again = frame!(
         &new_midi,
         &hidden_new,
         &new_revs,
         4,
-        vec![(10, 40, 60, 0, 100)],
+        vec![(10, 40, 60, 0, 100)]
     );
     poll();
     assert!(drag_again.ghost_overlay.is_some());
-    let canceled_hidden = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &new_midi,
-        &empty_hidden,
-        &new_revs,
-        4,
-        Vec::new(),
-    );
+    let canceled_hidden = frame!(&new_midi, &empty_hidden, &new_revs, 4, Vec::new());
     poll();
     assert!(canceled_hidden.ghost_overlay.is_none());
     let base = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
@@ -1362,30 +1276,14 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     ));
 
     // 连续手势：第二次拖动提交，交接旧预览不得覆盖新预览，底图最终只留最新位置。
-    let _ = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
+    let _ = frame!(
         &new_midi,
         &hidden_new,
         &new_revs,
         4,
-        vec![(10, 40, 60, 0, 100)],
+        vec![(10, 40, 60, 0, 100)]
     );
-    let committed = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &third_midi,
-        &empty_hidden,
-        &third_revs,
-        5,
-        Vec::new(),
-    );
+    let committed = frame!(&third_midi, &empty_hidden, &third_revs, 5, Vec::new());
     let committed_display = match committed.ghost_overlay.as_ref() {
         Some(overlay) => copy_and_composite_overlay(
             &device,
@@ -1406,18 +1304,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
         "连续手势提交首帧不得残留旧位置双影"
     );
     poll();
-    let committed_settled = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &third_midi,
-        &empty_hidden,
-        &third_revs,
-        5,
-        Vec::new(),
-    );
+    let committed_settled = frame!(&third_midi, &empty_hidden, &third_revs, 5, Vec::new());
     poll();
     assert!(committed_settled.ghost_overlay.is_none());
     let base = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
@@ -1429,31 +1316,15 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     ));
 
     // 切页：预览尚未交接时切换文档，保留 Ghost 必须立即清空，不污染新文档画面。
-    let _ = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
+    let _ = frame!(
         &third_midi,
         &empty_hidden,
         &third_revs,
         5,
-        vec![(20, 30, 60, 0, 100)],
+        vec![(20, 30, 60, 0, 100)]
     );
     current_doc_id.set(2);
-    let switched = frame(
-        &mut renderer,
-        &mut ctx,
-        &mut progressive,
-        &mut note_cache,
-        &mut upload_sync,
-        &third_midi,
-        &empty_hidden,
-        &third_revs,
-        5,
-        Vec::new(),
-    );
+    let switched = frame!(&third_midi, &empty_hidden, &third_revs, 5, Vec::new());
     poll();
     assert!(switched.ghost_overlay.is_none());
     assert!(!ghost_handoff.has_retained());
