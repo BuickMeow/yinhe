@@ -2,6 +2,7 @@
 
 use super::low_load::{LowLoadFixture, LowLoadScene, low_load_fixture};
 use super::*;
+use crate::piano_view::ghost_handoff::GhostHandoff;
 use std::sync::atomic::AtomicBool;
 
 fn normalized_base(mut base: Uniforms, viewport: (u32, u32)) -> Uniforms {
@@ -695,16 +696,17 @@ fn ghost_changes_do_not_touch_base_version_or_work() {
     let exclude_table: [[u32; 2]; 0] = [];
     let note_revisions = [0u64; yinhe_types::KEY_COUNT];
     let tv_hash = yinhe_wgpu::hash_bools(&track_visible);
-    let frame = |r: &mut yinhe_wgpu::InstanceRenderer,
-                 c: &mut RenderContext,
-                 p: &mut ProgressiveState,
-                 n: &mut yinhe_wgpu::NoteLayerCache,
-                 u: &mut UploadSyncState,
-                 d: &mut Vec<yinhe_editor_core::history::NoteDelta>,
-                 ghost: &[(u32, u32, u8, u16, u8)],
-                 ghost_selected: bool,
-                 erase: &[(u32, u32, u8, u16)],
-                 hover: Option<crate::piano_view::automation_panel::VelocityHoverNote>|
+    let mut ghost_handoff = GhostHandoff::default();
+    let mut frame = |r: &mut yinhe_wgpu::InstanceRenderer,
+                     c: &mut RenderContext,
+                     p: &mut ProgressiveState,
+                     n: &mut yinhe_wgpu::NoteLayerCache,
+                     u: &mut UploadSyncState,
+                     d: &mut Vec<yinhe_editor_core::history::NoteDelta>,
+                     ghost: &[(u32, u32, u8, u16, u8)],
+                     ghost_selected: bool,
+                     erase: &[(u32, u32, u8, u16)],
+                     hover: Option<crate::piano_view::automation_panel::VelocityHoverNote>|
      -> GpuPrepared {
         let mut prep = None;
         upload_and_prepare(
@@ -712,6 +714,7 @@ fn ghost_changes_do_not_touch_base_version_or_work() {
             n,
             c,
             p,
+            &mut ghost_handoff,
             None,
             &view,
             Some(&midi),
@@ -1050,16 +1053,17 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     hidden_drag.insert_entry(HiddenNoteEntry::from_note(1, 60, 10, 40, 0, 100));
     let empty_hidden = HiddenNotes::default();
     let current_doc_id = std::cell::Cell::new(1u64);
-    let frame = |r: &mut yinhe_wgpu::InstanceRenderer,
-                 c: &mut RenderContext,
-                 p: &mut ProgressiveState,
-                 cache: &mut yinhe_wgpu::NoteLayerCache,
-                 sync: &mut UploadSyncState,
-                 midi: &dyn yinhe_types::NoteSource,
-                 hidden: &HiddenNotes,
-                 revs: &[u64; yinhe_types::KEY_COUNT],
-                 revision: u64,
-                 ghost: Vec<(u32, u32, u8, u16, u8)>|
+    let mut ghost_handoff = GhostHandoff::default();
+    let mut frame = |r: &mut yinhe_wgpu::InstanceRenderer,
+                     c: &mut RenderContext,
+                     p: &mut ProgressiveState,
+                     cache: &mut yinhe_wgpu::NoteLayerCache,
+                     sync: &mut UploadSyncState,
+                     midi: &dyn yinhe_types::NoteSource,
+                     hidden: &HiddenNotes,
+                     revs: &[u64; yinhe_types::KEY_COUNT],
+                     revision: u64,
+                     ghost: Vec<(u32, u32, u8, u16, u8)>|
      -> crate::piano_view::gpu::GpuPrepared {
         let mut pending = Vec::new();
         let mut prep = None;
@@ -1068,6 +1072,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
             cache,
             c,
             p,
+            &mut ghost_handoff,
             None,
             &view,
             Some(midi),
@@ -1451,5 +1456,5 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     );
     poll();
     assert!(switched.ghost_overlay.is_none());
-    assert!(progressive.ghost_handoff().is_none());
+    assert!(!ghost_handoff.has_retained());
 }

@@ -686,11 +686,15 @@ impl App {
                 drop(pr_wait_lock_span);
                 #[cfg(feature = "tracy")]
                 let pr_hold_lock_span = tracy_client::span!("PR::HoldLock");
-                let pr = &mut *pr_guard;
+                let crate::piano_view::progressive::PrRender {
+                    renderer,
+                    progressive,
+                    ghost_handoff,
+                } = &mut *pr_guard;
                 event = piano_view::show(
                     ui,
                     ui.available_size(),
-                    &mut pr.renderer,
+                    renderer,
                     &mut gpu.pr_cache,
                     &mut gpu.pr_ctx,
                     &mut gpu.paint_budget,
@@ -700,7 +704,8 @@ impl App {
                     &mut doc.edit.playback,
                     doc.edit.pr_clip_mode,
                     &mut gpu.upload_sync,
-                    &mut pr.progressive,
+                    progressive,
+                    ghost_handoff,
                     Some(doc.data.model.as_ref()),
                     Some(&doc.data.model),
                     &mut doc.edit.selected,

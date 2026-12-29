@@ -11,6 +11,7 @@ use std::time::Instant;
 use yinhe_core::YinModel;
 use yinhe_types::{HiddenFilter, KEY_COUNT, PianoRollView};
 
+use super::ghost_handoff::{GhostHandoff, GhostHandoffChoice, GhostHandoffFacts};
 use super::gpu_upload;
 use super::progressive::{DirtyKeyRange, FrameRequest, ProgressiveState};
 use crate::gpu_view::{ContentSignature, PaintPlan};
@@ -66,42 +67,6 @@ pub(crate) fn build_pr_ghost_layer(
     {
         yinhe_wgpu::build_hover_note(out, h.start_tick, h.end_tick, h.key, h.track);
     }
-}
-
-/// 保留的 Ghost 内容是否已在当前模型中按相同几何/轨道/力度存在（含重复次数）。
-///
-/// 松手提交后模型包含预览目标；取消、提交被拦或目标变化时则不一致，应立刻
-/// 丢弃保留 Ghost，不能把过期预览留在新底图上。
-fn ghost_notes_match_model(
-    midi: Option<&dyn yinhe_types::NoteSource>,
-    notes: &[(u32, u32, u8, u16, u8)],
-) -> bool {
-    use std::collections::HashMap;
-    let Some(midi) = midi else {
-        return false;
-    };
-    if notes.is_empty() {
-        return false;
-    }
-    let mut needed: HashMap<(u32, u32, u8, u16, u8), usize> = HashMap::new();
-    for &note in notes {
-        *needed.entry(note).or_insert(0) += 1;
-    }
-    needed
-        .into_iter()
-        .all(|((start, end, key, track, velocity), count)| {
-            midi.key_notes(key)
-                .range(start, start.saturating_add(1))
-                .filter(|n| {
-                    n.start_tick == start
-                        && n.end_tick == end
-                        && n.track == track
-                        && n.velocity == velocity
-                })
-                .take(count)
-                .count()
-                == count
-        })
 }
 
 /// 选区高亮可能影响的 key 集合（矩形键域 ∪ 排除表键）。
@@ -162,6 +127,7 @@ pub(crate) fn upload_and_prepare(
     note_cache: &mut yinhe_wgpu::NoteLayerCache,
     render_ctx: &mut crate::render_context::RenderContext,
     progressive: &mut ProgressiveState,
+    ghost_handoff: &mut GhostHandoff,
     render_thread: Option<&yinhe_wgpu::RenderThreadHandle>,
     view: &PianoRollView,
     midi: Option<&dyn yinhe_types::NoteSource>,
@@ -481,48 +447,39 @@ pub(crate) fn upload_and_prepare(
     // 源音符在前缓冲隐藏且底图尚未追平当前数据版本，则沿用最后一份 Ghost；
     // 底图一旦完整呈现当前数据版本立即撤掉，取消/拒绝/切页立即失效。
     if cull_ready {
-        let progressive_display = matches!(paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_));
-        if !progressive_display {
-            progressive.clear_ghost_handoff();
-        } else if !ghost_notes.is_empty() {
-            let source_safe = hidden_notes.is_empty_hidden()
-                || version.is_some_and(|v| progressive.front_shows_raw_data(v.data));
-            progressive.retain_ghost_handoff(ghost_notes, ghost_selected, source_safe);
-        } else {
-            let retained_valid = progressive.ghost_handoff().is_some_and(|ghost| {
-                ghost.source_safe && ghost_notes_match_model(midi, &ghost.notes)
-            });
-            if !retained_valid || version.is_some_and(|v| progressive.front_shows_raw_data(v.data))
-            {
-                progressive.clear_ghost_handoff();
-            } else if let Some(ghost) = progressive.ghost_handoff() {
-                let mut handoff_overlay = None;
-                if let Some(overlay) = pianoroll.prepare_immediate_note_overlay(
-                    &job.uniforms,
-                    overlay_viewport_px,
-                    overlay_viewport_origin_px,
-                    |out| {
-                        build_pr_ghost_layer(
-                            out,
-                            view,
-                            &ghost.notes,
-                            ghost.selected,
-                            erase_preview,
-                            velocity_hover,
-                        );
-                    },
-                ) {
-                    handoff_overlay = Some(overlay);
-                }
-                if let Some(overlay) = handoff_overlay {
-                    ghost_overlay = Some(overlay);
-                } else {
-                    progressive.clear_ghost_handoff();
-                }
+        let facts = GhostHandoffFacts {
+            doc_id,
+            display_active: matches!(paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_)),
+            hidden_empty: hidden_notes.is_empty_hidden(),
+            front_shows_data: version.is_some_and(|v| progressive.front_shows_raw_data(v.data)),
+        };
+        let choice = ghost_handoff.update(facts, ghost_notes, ghost_selected, midi);
+        if choice == GhostHandoffChoice::Retained
+            && let Some((retained_notes, retained_selected)) = ghost_handoff.retained()
+        {
+            let handoff_overlay = pianoroll.prepare_immediate_note_overlay(
+                &job.uniforms,
+                overlay_viewport_px,
+                overlay_viewport_origin_px,
+                |out| {
+                    build_pr_ghost_layer(
+                        out,
+                        view,
+                        retained_notes,
+                        retained_selected,
+                        erase_preview,
+                        velocity_hover,
+                    );
+                },
+            );
+            if let Some(overlay) = handoff_overlay {
+                ghost_overlay = Some(overlay);
+            } else {
+                ghost_handoff.clear();
             }
         }
     } else {
-        progressive.clear_ghost_handoff();
+        ghost_handoff.clear();
     }
 
     if !cull_ready && let Some(rt) = render_thread {

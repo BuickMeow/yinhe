@@ -12,11 +12,13 @@ use eframe::egui;
 
 use super::ProgressiveState;
 use crate::gpu_view::UiWake;
+use crate::piano_view::ghost_handoff::GhostHandoff;
 
 /// PR 渲染器与渐进状态放在同一个锁内：UI 帧与后台推进器互斥访问。
 pub(crate) struct PrRender {
     pub renderer: yinhe_wgpu::InstanceRenderer,
     pub progressive: ProgressiveState,
+    pub ghost_handoff: GhostHandoff,
 }
 
 struct PumpShared {
@@ -118,6 +120,7 @@ fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, wake: UiW
                 let PrRender {
                     renderer,
                     progressive,
+                    ghost_handoff: _,
                 } = &mut *pr;
                 #[cfg(feature = "tracy")]
                 let pump_work_span = tracy_client::span!("Pump::Work");

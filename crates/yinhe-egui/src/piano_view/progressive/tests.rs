@@ -2317,6 +2317,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
     let pr = Arc::new(Mutex::new(PrRender {
         renderer,
         progressive: ProgressiveState::default(),
+        ghost_handoff: Default::default(),
     }));
     let pump = PrPumpHandle::spawn(&pr, eframe::egui::Context::default());
     {
@@ -2327,6 +2328,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
         let PrRender {
             renderer,
             progressive,
+            ghost_handoff: _,
         } = &mut *guard;
         renderer.upload_uniforms(base);
         let _ = progressive.frame(FrameRequest {
@@ -2355,6 +2357,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
         let PrRender {
             renderer,
             progressive,
+            ghost_handoff: _,
         } = &mut *guard;
         assert!(progressive.horizontal().is_some());
         progressive.force_chunk_budget(1);

@@ -15,7 +15,7 @@ impl ProgressiveState {
     ) -> bool {
         #[cfg(feature = "tracy")]
         let _draw_full_span = tracy_client::span!("PR::DrawFull");
-        let (width, height) = ctx.actual;
+        let (width, height) = ctx.frame.actual;
         self.clear_horizontal();
         self.task = None;
         if let Some(rc) = render_ctx.as_deref_mut() {
@@ -55,7 +55,7 @@ impl ProgressiveState {
         // 整帧绘制常在极小可见块上执行，固定提交延迟会严重高估每 chunk 成本；
         // 预算只由占满预算的渐进批次校准。
         self.watch_submit(ctx, chunks, false, gpu_timed, true);
-        self.seed_horizontal(&job.uniforms, ctx.actual, job.requested, job.uv_max);
+        self.seed_horizontal(&job.uniforms, ctx.frame.actual, job.requested, job.uv_max);
         if let Some(rc) = render_ctx {
             // 整帧同步提交完成：新目标已有有效画面，结束尺寸交接预览。
             rc.adopt_target();
@@ -174,7 +174,7 @@ impl ProgressiveState {
     ) -> bool {
         #[cfg(feature = "tracy")]
         let _draw_detail_span = tracy_client::span!("PR::DrawDetail");
-        let (width, height) = ctx.actual;
+        let (width, height) = ctx.frame.actual;
         let mut detail = match self.task.take() {
             Some(RenderTask::Detail(detail)) => detail,
             other => {
@@ -243,7 +243,7 @@ impl ProgressiveState {
                 // 交换 front/back；本帧继续显示旧前缓冲，不提前宣告完成。
                 self.task = Some(RenderTask::WaitingSwap(SwapPending {
                     job,
-                    target_generation: ctx.generation,
+                    target_generation: ctx.frame.generation,
                 }));
                 self.watch_submit(ctx, chunks, update_budget, gpu_timed, false);
                 return true;

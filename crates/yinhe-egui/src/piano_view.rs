@@ -16,6 +16,7 @@ mod brush;
 pub(crate) mod context_menu;
 pub(crate) mod drag;
 mod follow;
+pub(crate) mod ghost_handoff;
 pub(crate) mod gpu;
 pub(crate) mod gpu_upload;
 mod interaction;
@@ -75,6 +76,7 @@ pub fn show(
     clip_mode: bool,
     upload_sync: &mut crate::piano_view::gpu_upload::UploadSyncState,
     progressive: &mut progressive::ProgressiveState,
+    ghost_handoff: &mut ghost_handoff::GhostHandoff,
     midi: Option<&dyn yinhe_types::NoteSource>,
     midi_arc: Option<&std::sync::Arc<yinhe_core::YinModel>>,
     selected: &mut yinhe_core::Selection,
@@ -502,6 +504,7 @@ pub fn show(
             note_cache,
             render_ctx,
             progressive,
+            ghost_handoff,
             render_thread,
             view,
             midi,

@@ -58,6 +58,7 @@ impl RenderHost {
             };
             pr.renderer.clear_cull();
             pr.progressive.reset();
+            pr.ghost_handoff.clear();
         }
         self.arr_renderer.clear_cull();
         self.float_arr_renderer.clear_cull();

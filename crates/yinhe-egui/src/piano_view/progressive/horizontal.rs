@@ -582,7 +582,7 @@ impl ProgressiveState {
         // 不能把 front.scene 记成当前视口，否则停稳后整帧重绘判断会误判已是最新。
         let pan_compatible = self.front.as_ref().is_some_and(|front| {
             front.active_canvas().is_some_and(|canvas| {
-                canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.actual)
+                canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.frame.actual)
             })
         });
         if pan_compatible && let Some(front) = self.front.as_mut() {
@@ -608,7 +608,12 @@ impl ProgressiveState {
         let ok = {
             #[cfg(feature = "tracy")]
             let _draw_rects_span = tracy_client::span!("PR::DrawRects");
-            renderer.render_progressive_rect_batches(&ctx.target, ctx.actual, &ctx.uniforms, tasks)
+            renderer.render_progressive_rect_batches(
+                &ctx.target,
+                ctx.frame.actual,
+                &ctx.uniforms,
+                tasks,
+            )
         };
         if !ok {
             return false;
@@ -640,7 +645,7 @@ impl ProgressiveState {
                 front.scene,
             )
         };
-        if !canvas.pan_compatible(&layout, &ctx.uniforms, ctx.actual) {
+        if !canvas.pan_compatible(&layout, &ctx.uniforms, ctx.frame.actual) {
             // 单纹理内混合「旧画面拉伸」与「新比例区域」会覆盖旧画面在其它屏幕
             // 位置需要的源像素；缩放只在 GPU 空闲时整帧原子重绘，忙时由 compose
             // 继续显示旧纹理拉伸。后台推进器不在剩余小窗口里启动整帧，交给下一 UI 帧。
@@ -679,7 +684,7 @@ impl ProgressiveState {
             let ok = self.draw_full_to_front(renderer, ctx, None, render_ctx.as_deref_mut());
             return Some(ok);
         }
-        let shift = match canvas.shift(&layout, &ctx.uniforms, ctx.actual) {
+        let shift = match canvas.shift(&layout, &ctx.uniforms, ctx.frame.actual) {
             Some(s) => s,
             None => {
                 self.drop_horizontal(horizontal::InvalidateReason::PanMiss);

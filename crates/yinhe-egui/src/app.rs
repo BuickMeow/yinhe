@@ -311,6 +311,7 @@ impl App {
             crate::piano_view::progressive::PrRender {
                 renderer: yinhe_wgpu::InstanceRenderer::new(device.clone(), queue.clone(), format),
                 progressive: Default::default(),
+                ghost_handoff: Default::default(),
             },
         ));
         let pr_pump =

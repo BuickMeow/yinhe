@@ -413,18 +413,6 @@ impl FrameCtx {
     }
 }
 
-/// 松手后等待真实底图接管时保留的最后一份音符 Ghost 内容。
-///
-/// 只有内容与当前模型音符一致、源音符已在前缓冲隐藏且底图尚未呈现新数据时
-/// 才继续合成；底图版本追平或被取消/拒绝时立即清除，不依赖固定帧延迟。
-#[derive(Clone, Debug)]
-pub(crate) struct RetainedGhost {
-    pub notes: Vec<(u32, u32, u8, u16, u8)>,
-    pub selected: bool,
-    /// 绘制该 Ghost 的那一帧，前缓冲已包含隐藏源音符或源音符本就未隐藏。
-    pub source_safe: bool,
-}
-
 /// 前缓冲尚未合入的局部脏范围及完整性跟踪。
 ///
 /// GPU 数据已更新但局部刷新因在途提交、预算或样式变化暂缓时，脏范围必须
@@ -514,8 +502,6 @@ pub(crate) struct ProgressiveState {
     style_sync: StyleSyncSnapshot,
     /// 前缓冲版本之后尚未合入的局部脏范围（按数据/样式分开累积）。
     pending_dirty: PendingPartialDirty,
-    /// 松手交接期间保留的最后一份音符 Ghost。
-    retained_ghost: Option<RetainedGhost>,
     /// 原地渐进在锚定视口补完而当前视口已移动：下一 UI 帧先按重投影显示锚定画面。
     placed_after_detail: bool,
     metrics: PrMetrics,
@@ -590,33 +576,6 @@ impl ProgressiveState {
         self.front = None;
         self.task = None;
         self.pending_dirty.reset_tracking();
-        self.retained_ghost = None;
-    }
-
-    /// 记录/替换最近一份音符 Ghost 作为松手交接候选；空列表清空。
-    pub(crate) fn retain_ghost_handoff(
-        &mut self,
-        notes: Vec<(u32, u32, u8, u16, u8)>,
-        selected: bool,
-        source_safe: bool,
-    ) {
-        if notes.is_empty() {
-            self.retained_ghost = None;
-        } else {
-            self.retained_ghost = Some(RetainedGhost {
-                notes,
-                selected,
-                source_safe,
-            });
-        }
-    }
-
-    pub(crate) fn ghost_handoff(&self) -> Option<&RetainedGhost> {
-        self.retained_ghost.as_ref()
-    }
-
-    pub(crate) fn clear_ghost_handoff(&mut self) {
-        self.retained_ghost = None;
     }
 
     /// 前缓冲是否已完整呈现指定数据版本（任意完整质量；忽略样式与临时叠加）。
