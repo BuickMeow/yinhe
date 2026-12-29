@@ -88,7 +88,13 @@ impl TestRendererKeyUpload for crate::InstanceRenderer {
 /// which skips the test.
 pub(crate) fn headless_device() -> Option<(Device, Queue)> {
     let instance = Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
+        Ok(adapter) => adapter,
+        Err(_) => {
+            eprintln!("GUARD_SKIP: 无可用 headless GPU 适配器");
+            return None;
+        }
+    };
     // cull 已改为 CPU 读回 args + 直接 draw_indexed（Adreno indirect
     // draw 失效），draw 路径不再需要 INDIRECT_FIRST_INSTANCE feature。
     let mut required = adapter.features() & Features::INDIRECT_FIRST_INSTANCE;
@@ -105,7 +111,13 @@ pub(crate) fn headless_device() -> Option<(Device, Queue)> {
         required_features: required,
         ..Default::default()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+    let (device, queue) = match pollster::block_on(adapter.request_device(&desc)) {
+        Ok(pair) => pair,
+        Err(_) => {
+            eprintln!("GUARD_SKIP: headless GPU 设备创建失败");
+            return None;
+        }
+    };
     Some((device, queue))
 }
 
@@ -975,7 +987,7 @@ fn cull_real_midi_vs_cpu() {
         "GPU/CPU 输出比例异常: {bad_ratios:?}"
     );
     if !tested_any {
-        eprintln!("没有可用的 MIDI 文件，测试跳过");
+        eprintln!("GUARD_SKIP: 缺少 MIDI 样本，测试跳过");
     }
 }
 
@@ -1283,7 +1295,7 @@ fn cull_real_midi_sequence() {
         assert!(s2 <= s1, "切轨后输出不应增加: s1={s1} s2={s2}");
     }
     if !tested_any {
-        eprintln!("无可用 MIDI 文件，跳过");
+        eprintln!("GUARD_SKIP: 缺少 MIDI 样本，测试跳过");
     }
 }
 
@@ -1472,7 +1484,7 @@ fn cull_real_large_midi_relative_viewport() {
     for path in paths {
         let t0 = std::time::Instant::now();
         let Ok(model) = yinhe_midi::parse_path(path) else {
-            println!("{path}: 不存在或解析失败，跳过");
+            println!("GUARD_SKIP: 缺少 MIDI 样本或解析失败: {path}");
             continue;
         };
         tested_any = true;
@@ -1642,7 +1654,7 @@ fn cull_real_large_midi_relative_viewport() {
 fn cull_multi_frame_interaction_sequence() {
     let path = "/Users/jieneng/Music/MIDIs/test.mid";
     if !std::path::Path::new(path).exists() {
-        eprintln!("test.mid 不存在，跳过");
+        eprintln!("GUARD_SKIP: 缺少 MIDI 样本: test.mid");
         return;
     }
     let Some((device, queue)) = headless_device() else {
@@ -1997,7 +2009,7 @@ fn cull_multi_frame_interaction_sequence() {
 fn cull_render_pixel_check() {
     let path = "/Users/jieneng/Music/MIDIs/tau2.5.9.mid";
     if !std::path::Path::new(path).exists() {
-        eprintln!("tau2.5.9.mid 不存在，跳过");
+        eprintln!("GUARD_SKIP: 缺少 MIDI 样本: tau2.5.9.mid");
         return;
     }
     let Some((device, queue)) = headless_device() else {
@@ -2332,7 +2344,7 @@ fn cull_render_pixel_check() {
 fn cull_visible_buffer_content_check() {
     let path = "/Users/jieneng/Music/MIDIs/tau2.5.9.mid";
     if !std::path::Path::new(path).exists() {
-        eprintln!("tau2.5.9.mid 不存在，跳过");
+        eprintln!("GUARD_SKIP: 缺少 MIDI 样本: tau2.5.9.mid");
         return;
     }
     let Some((device, queue)) = headless_device() else {
@@ -3043,7 +3055,7 @@ fn cull_bench_vs_cpu_start_mid() {
     );
 
     let Some((device, queue)) = headless_device() else {
-        eprintln!("无可用 GPU 适配器，跳过");
+        eprintln!("GUARD_SKIP: 无可用 headless GPU 适配器");
         return;
     };
     let mut cull = CullState::new(&device);
@@ -3284,7 +3296,7 @@ fn cached_uniforms(
 fn cull_arr_mode_lane_height_vs_cpu() {
     let path = "/Users/jieneng/Music/MIDIs/APT.mid";
     if !std::path::Path::new(path).exists() {
-        eprintln!("APT.mid 不存在，跳过");
+        eprintln!("GUARD_SKIP: 缺少 MIDI 样本: APT.mid");
         return;
     }
     let Some((device, queue)) = headless_device() else {
@@ -4119,7 +4131,7 @@ fn progressive_raw_batches_match_single_dispatch_pixels() {
     let (pw, ph) = (800u32, 400u32);
     let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
     if !renderer.supports_progressive_batches() {
-        eprintln!("adapter 不支持 indirect 渐进分批，跳过");
+        eprintln!("GUARD_SKIP: headless GPU 不支持 progressive batches");
         return;
     }
     let uniforms = Uniforms {
@@ -4380,7 +4392,7 @@ fn progressive_summary_level_budget_and_visible_work() {
     let (pw, ph) = (800u32, 400u32);
     let mut renderer = crate::InstanceRenderer::new(device.clone(), queue.clone(), format);
     if !renderer.supports_progressive_batches() {
-        eprintln!("adapter 不支持 indirect 渐进分批，跳过");
+        eprintln!("GUARD_SKIP: headless GPU 不支持 progressive batches");
         return;
     }
     let uniforms = Uniforms {

@@ -687,6 +687,7 @@ fn early_key_reject_matches_reference_state_and_audio() {
 #[test]
 fn channel_mask_keeps_voices_that_finish_in_block() {
     let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") else {
+        eprintln!("GUARD_SKIP: 缺少 YINHE_TEST_SFZ 音色库");
         return; // 无测试音色库时跳过（CI）
     };
     let mut synth = CpuSynth::new(48_000);
@@ -782,6 +783,7 @@ fn channel_mask_uses_own_lc_routed_dense() {
 #[test]
 fn track_peak_accumulates_across_segments() {
     let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") else {
+        eprintln!("GUARD_SKIP: 缺少 YINHE_TEST_SFZ 音色库");
         return; // 无测试音色库时跳过（CI）
     };
     let mut synth = CpuSynth::new(48_000);
@@ -814,6 +816,7 @@ fn track_peak_accumulates_across_segments() {
 #[test]
 fn note_on_starts_at_event_frame() {
     let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") else {
+        eprintln!("GUARD_SKIP: 缺少 YINHE_TEST_SFZ 音色库");
         return; // 无测试音色库时跳过（CI）
     };
     let mut synth = CpuSynth::new(48_000);
@@ -840,6 +843,7 @@ fn note_on_starts_at_event_frame() {
 #[test]
 fn overlapping_notes_end_precisely() {
     let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") else {
+        eprintln!("GUARD_SKIP: 缺少 YINHE_TEST_SFZ 音色库");
         return;
     };
     let mut synth = CpuSynth::new(48_000);
@@ -884,6 +888,7 @@ fn overlapping_notes_end_precisely() {
 #[test]
 fn duplicate_note_on_batches_into_one_voice() {
     let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") else {
+        eprintln!("GUARD_SKIP: 缺少 YINHE_TEST_SFZ 音色库");
         return;
     };
     let load = || {
@@ -931,6 +936,7 @@ fn duplicate_note_on_batches_into_one_voice() {
 #[test]
 fn batched_voice_needs_all_note_offs_to_release() {
     let Some(sfz) = std::env::var_os("YINHE_TEST_SFZ") else {
+        eprintln!("GUARD_SKIP: 缺少 YINHE_TEST_SFZ 音色库");
         return;
     };
     let load = || {

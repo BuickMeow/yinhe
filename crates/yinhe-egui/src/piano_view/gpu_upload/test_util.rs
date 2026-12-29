@@ -7,12 +7,24 @@ use wgpu::{Device, Queue, Texture, TextureFormat, TextureUsages, TextureView};
 
 pub(super) fn headless_device() -> Option<(Device, Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
+        Ok(adapter) => adapter,
+        Err(_) => {
+            eprintln!("GUARD_SKIP: 无可用 headless GPU 适配器");
+            return None;
+        }
+    };
     let desc = wgpu::DeviceDescriptor {
         required_features: adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE,
         ..Default::default()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+    let (device, queue) = match pollster::block_on(adapter.request_device(&desc)) {
+        Ok(pair) => pair,
+        Err(_) => {
+            eprintln!("GUARD_SKIP: headless GPU 设备创建失败");
+            return None;
+        }
+    };
     Some((device, queue))
 }
 

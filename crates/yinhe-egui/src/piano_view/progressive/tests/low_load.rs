@@ -30,6 +30,7 @@ pub(super) fn low_load_fixture(
         wgpu_state.target_format,
     );
     if !renderer.supports_progressive_batches() {
+        eprintln!("GUARD_SKIP: headless GPU 不支持 progressive batches");
         return None;
     }
     renderer.begin_streaming_cull_upload();

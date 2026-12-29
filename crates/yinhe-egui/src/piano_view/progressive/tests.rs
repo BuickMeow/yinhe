@@ -537,6 +537,7 @@ fn single_texture_fixture(viewport: (u32, u32)) -> Option<SingleTextureFixture> 
         wgpu_state.target_format,
     );
     if !renderer.supports_progressive_batches() {
+        eprintln!("GUARD_SKIP: headless GPU 不支持 progressive batches");
         return None;
     }
     renderer.begin_streaming_cull_upload();
@@ -636,6 +637,7 @@ fn rich_fixture(viewport: (u32, u32)) -> Option<RichFixture> {
         wgpu_state.target_format,
     );
     if !renderer.supports_progressive_batches() {
+        eprintln!("GUARD_SKIP: headless GPU 不支持 progressive batches");
         return None;
     }
     renderer.begin_streaming_cull_upload();
@@ -1574,6 +1576,7 @@ fn vertical_wrap_pan_matches_full_render_pixel_exact() {
         wgpu_state.target_format,
     );
     if !renderer.supports_progressive_batches() {
+        eprintln!("GUARD_SKIP: headless GPU 不支持 progressive batches");
         return;
     }
     renderer.begin_streaming_cull_upload();

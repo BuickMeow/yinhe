@@ -4100,7 +4100,7 @@ fn hit_test_note_uses_shared_window_and_scope() {
 fn perf_scale_group_drag_large_model() {
     use std::time::Instant;
     let Ok(path) = std::env::var("YIN_PR_PERF_MODEL") else {
-        eprintln!("未设置 YIN_PR_PERF_MODEL，跳过");
+        eprintln!("GUARD_SKIP: 未设置 YIN_PR_PERF_MODEL");
         return;
     };
     let t0 = Instant::now();

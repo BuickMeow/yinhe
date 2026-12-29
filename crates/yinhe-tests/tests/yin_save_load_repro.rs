@@ -180,7 +180,7 @@ fn real_midi_save_and_reopen_roundtrip() {
         let midi_path = format!("{midi_dir}/{f}");
         if !std::path::Path::new(&midi_path).exists() {
             // 统一标记：CI 据此单列「未测」，而不是把缺失样本当成通过。
-            eprintln!("MISSING MIDI SAMPLE: {midi_path}");
+            eprintln!("GUARD_SKIP: MISSING MIDI SAMPLE: {midi_path}");
             missing.push(midi_path);
             continue;
         }
@@ -240,6 +240,8 @@ fn real_midi_save_and_reopen_roundtrip() {
         eprintln!("{f}: {note_count} notes 保存→重开 OK");
     }
     if missing.len() == files.len() {
-        eprintln!("MISSING MIDI SAMPLE: 真实 MIDI 目录整体缺失，本用例未覆盖任何大工程");
+        eprintln!(
+            "GUARD_SKIP: MISSING MIDI SAMPLE: 真实 MIDI 目录整体缺失，本用例未覆盖任何大工程"
+        );
     }
 }

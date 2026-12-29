@@ -264,6 +264,7 @@ mod tests {
         let instance = Instance::default();
         let Some(adapter) = pollster::block_on(instance.request_adapter(&Default::default())).ok()
         else {
+            eprintln!("GUARD_SKIP: 无可用 headless GPU 适配器");
             return;
         };
         let supported = adapter.features().contains(Features::TIMESTAMP_QUERY);
@@ -276,6 +277,7 @@ mod tests {
             ..Default::default()
         };
         let Some((device, queue)) = pollster::block_on(adapter.request_device(&desc)).ok() else {
+            eprintln!("GUARD_SKIP: headless GPU 设备创建失败");
             return;
         };
         let timer = GpuPassTimer::new(&device, &queue);

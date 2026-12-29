@@ -84,7 +84,13 @@ pub(crate) fn headless_render_state() -> Option<std::sync::Arc<eframe::egui_wgpu
     desc.flags = wgpu::InstanceFlags::from_build_config()
         .difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
     let instance = wgpu::Instance::new(desc);
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
+        Ok(adapter) => adapter,
+        Err(_) => {
+            eprintln!("GUARD_SKIP: 无可用 headless GPU 适配器");
+            return None;
+        }
+    };
     let mut required = adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE;
     if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         required |= wgpu::Features::TIMESTAMP_QUERY;
@@ -104,7 +110,13 @@ pub(crate) fn headless_render_state() -> Option<std::sync::Arc<eframe::egui_wgpu
         },
         ..Default::default()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&device_desc)).ok()?;
+    let (device, queue) = match pollster::block_on(adapter.request_device(&device_desc)) {
+        Ok(pair) => pair,
+        Err(_) => {
+            eprintln!("GUARD_SKIP: headless GPU 设备创建失败");
+            return None;
+        }
+    };
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let renderer = Renderer::new(&device, format, RendererOptions::default());
     Some(std::sync::Arc::new(RenderState {
