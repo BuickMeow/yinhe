@@ -131,6 +131,23 @@ pub(crate) fn arr_note_layer_key(
     ])
 }
 
+/// 由已更新的元数据与当前隐藏音符数重算音符层缓存键（局部编辑后使用）。
+pub(crate) fn arr_note_layer_key_for_meta(meta: &ArrNoteBuildMeta, hidden_count: u64) -> u64 {
+    yinhe_wgpu::layer_cache_key(&[
+        meta.win_lo.to_bits(),
+        meta.win_hi.to_bits(),
+        meta.summary_block,
+        u64::from(meta.merge_gap_ticks),
+        meta.track_range.0 as u64,
+        meta.track_range.1 as u64,
+        meta.tv_hash,
+        meta.doc_id,
+        meta.note_sig,
+        hidden_count,
+        meta.hidden_hash,
+    ])
+}
+
 /// 按明确窗口边界计算 AR 音符内容指纹（统一 tick 取整）。
 ///
 /// 直接使用模型按块修订汇总的窗口指纹，窗口外音符编辑不会改变它。

@@ -799,6 +799,14 @@ impl InstanceRenderer {
         }
     }
 
+    /// 借出指定音符层当前 CPU 实例快照（与 GPU 内容一致），供局部层更新。
+    pub fn note_layer_instances(&self, index: usize) -> Option<&[NoteInstance]> {
+        match self.layers.get(index)? {
+            AnyLayer::Note(slot) => Some(slot.instances()),
+            _ => None,
+        }
+    }
+
     /// 查询指定音符层当前内容对应的缓存键；层尚未建立或不是 Note 层返回 None。
     pub fn note_layer_cache_key(&self, index: usize) -> Option<u64> {
         match self.layers.get(index)? {

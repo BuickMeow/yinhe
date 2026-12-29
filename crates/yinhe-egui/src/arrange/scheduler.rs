@@ -12,11 +12,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use yinhe_wgpu::{GpuTimingPoll, InstanceRenderer, Uniforms};
+use yinhe_wgpu::{GpuTimingPoll, InstanceRenderer, NoteInstance, Uniforms};
 
 use super::note_build::{
-    ArrNoteBuildInputs, ArrNoteBuildMeta, ArrNoteBuildOutput, candidate_still_valid,
-    upload_arr_note_instances,
+    ArrNoteBuildInputs, ArrNoteBuildMeta, ArrNoteBuildOutput, arr_note_layer_key_for_meta,
+    arr_window_note_signature_at, candidate_still_valid, upload_arr_note_instances,
 };
 use super::note_worker::NoteWorker;
 
@@ -132,6 +132,9 @@ struct ArrFront {
     note_meta: Option<ArrNoteBuildMeta>,
 }
 
+const KEY_WORDS: usize = yinhe_types::KEY_COUNT.div_ceil(64);
+type NoteKeyMask = [u64; KEY_WORDS];
+
 struct ArrInFlight {
     done: Arc<AtomicBool>,
 }
@@ -174,6 +177,10 @@ pub(crate) struct ArrScheduler {
     note_submitted_meta: Option<ArrNoteBuildMeta>,
     last_worker_builds_completed: u64,
     note_deferred_key: Option<u64>,
+    /// 当前 GPU 音符层已包含的隐藏 key 掩码，用于局部隐藏/恢复更新。
+    gpu_hidden_keys: NoteKeyMask,
+    /// 当前 GPU 音符层已包含的各 key 音符修订快照。
+    applied_note_revisions: Option<[u64; yinhe_types::KEY_COUNT]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -304,6 +311,8 @@ impl ArrScheduler {
         self.front_updated_at = None;
         self.note_submitted_meta = None;
         self.note_deferred_key = None;
+        self.gpu_hidden_keys = [0; KEY_WORDS];
+        self.applied_note_revisions = None;
         if let Some(worker) = &self.note_worker {
             worker.reset();
         }
@@ -410,6 +419,7 @@ impl ArrScheduler {
         renderer: &mut InstanceRenderer,
         current: ArrNoteBuildMeta,
         model: Option<&yinhe_core::YinModel>,
+        hidden_keys: NoteKeyMask,
         output: ArrNoteBuildOutput,
     ) {
         self.note_received();
@@ -469,6 +479,8 @@ impl ArrScheduler {
                 self.prep_window.record_note_ready(ready);
             }
             self.gpu_note_meta = Some(meta);
+            self.gpu_hidden_keys = hidden_keys;
+            self.applied_note_revisions = model.map(|m| m.note_revisions);
             #[cfg(feature = "tracy")]
             {
                 let exact = meta.key == current.key;
@@ -480,6 +492,115 @@ impl ArrScheduler {
         } else {
             self.reject_note_result(NoteRejectReason::Upload);
         }
+    }
+
+    /// 编辑/隐藏变化发生在当前音符层同窗口内时，只按受影响 key 重建聚合片段，
+    /// 其余 key/轨道保持旧实例不变；失败则交回后台整层构建路径。
+    fn try_local_note_patch(
+        &mut self,
+        renderer: &mut InstanceRenderer,
+        request: &ArrNoteBuildInputs,
+    ) -> bool {
+        let (Some(gpu), Some(applied)) = (self.gpu_note_meta, self.applied_note_revisions) else {
+            return false;
+        };
+        let current = request.meta;
+        if current.doc_id != gpu.doc_id
+            || current.tv_hash != gpu.tv_hash
+            || current.win_lo != gpu.win_lo
+            || current.win_hi != gpu.win_hi
+            || current.track_range != gpu.track_range
+            || current.merge_gap_ticks != gpu.merge_gap_ticks
+            || renderer.note_layer_cache_key(0) != Some(gpu.key)
+        {
+            return false;
+        }
+        let hidden_keys = request.hidden_notes.key_mask();
+        let revisions = request.model.note_revisions;
+        let hidden_changed = gpu.hidden_hash != current.hidden_hash;
+        let mut affected = [false; yinhe_types::KEY_COUNT];
+        let mut any = false;
+        for key in 0..yinhe_types::KEY_COUNT {
+            let bit = 1u64 << (key % 64);
+            let hidden_touched = hidden_changed
+                && ((self.gpu_hidden_keys[key / 64] & bit) != 0
+                    || (hidden_keys[key / 64] & bit) != 0);
+            if applied[key] != revisions[key] || hidden_touched {
+                affected[key] = true;
+                any = true;
+            }
+        }
+        if !any {
+            return false;
+        }
+        let mut updated = ArrNoteBuildMeta {
+            note_sig: arr_window_note_signature_at(&request.model, gpu.win_lo, gpu.win_hi),
+            hidden_hash: current.hidden_hash,
+            summary_block: current.summary_block,
+            merge_gap_ticks: current.merge_gap_ticks,
+            ..gpu
+        };
+        updated.key = arr_note_layer_key_for_meta(&updated, request.hidden_notes.len());
+        if updated.key == gpu.key {
+            self.gpu_note_meta = Some(updated);
+            self.gpu_hidden_keys = hidden_keys;
+            self.applied_note_revisions = Some(revisions);
+            return true;
+        }
+        let summary_block = (updated.summary_block != 0).then_some(updated.summary_block as u32);
+        let mut built: Vec<Option<Vec<NoteInstance>>> =
+            (0..yinhe_types::KEY_COUNT).map(|_| None).collect();
+        for (key, &is_affected) in affected.iter().enumerate() {
+            if !is_affected {
+                continue;
+            }
+            let mut notes = Vec::new();
+            yinhe_wgpu::build_arr_notes_culled_in_window_for_key(
+                &mut notes,
+                &*request.model,
+                key as u8,
+                gpu.win_lo,
+                gpu.win_hi,
+                gpu.track_range,
+                &request.track_visible,
+                &request.hidden_notes,
+                summary_block,
+                updated.merge_gap_ticks,
+            );
+            built[key] = Some(notes);
+        }
+        let Some(old_layer) = renderer.note_layer_instances(0) else {
+            return false;
+        };
+        let mut new_layer = Vec::with_capacity(old_layer.len());
+        let mut old_iter = old_layer.iter().peekable();
+        for key_idx in 0..yinhe_types::KEY_COUNT {
+            let key = key_idx as u8;
+            if let Some(notes) = built[key_idx].take() {
+                new_layer.extend(notes);
+            }
+            let affected_key = affected[key_idx];
+            while let Some(inst) = old_iter.peek() {
+                let inst = **inst;
+                if inst.key() != key {
+                    break;
+                }
+                old_iter.next();
+                if !affected_key {
+                    new_layer.push(inst);
+                }
+            }
+        }
+        if old_iter.peek().is_some() {
+            return false;
+        }
+        if !upload_arr_note_instances(renderer, updated.key, new_layer) {
+            return false;
+        }
+        self.gpu_note_meta = Some(updated);
+        self.gpu_hidden_keys = hidden_keys;
+        self.applied_note_revisions = Some(revisions);
+        true
     }
 
     pub(crate) fn frame(&mut self, req: ArrFrameRequest<'_>) -> ArrFrameOutput {
@@ -514,6 +635,9 @@ impl ArrScheduler {
         }
 
         let current_note_meta = note_request.as_ref().map(|request| request.meta);
+        let current_hidden_keys = note_request
+            .as_ref()
+            .map_or([0; KEY_WORDS], |request| request.hidden_notes.key_mask());
         // 候选校验统一用本帧当前请求持有的模型（不复制模型）；请求在
         // 提交点被 move 后仍在后续校验中使用。
         let model_arc = note_request
@@ -581,7 +705,13 @@ impl ArrScheduler {
                         self.note_deferred(meta);
                     } else if let Some(output) = self.take_completed_with_key(meta.key) {
                         self.note_deferred_key = None;
-                        self.handle_note_output(req.renderer, current, current_model, output);
+                        self.handle_note_output(
+                            req.renderer,
+                            current,
+                            current_model,
+                            current_hidden_keys,
+                            output,
+                        );
                     }
                 } else if !meta.covers(&current) {
                     if let Some(output) = self.take_completed_with_key(meta.key) {
@@ -592,7 +722,13 @@ impl ArrScheduler {
                     }
                 } else if let Some(output) = self.take_completed_with_key(meta.key) {
                     self.note_deferred_key = None;
-                    self.handle_note_output(req.renderer, current, current_model, output);
+                    self.handle_note_output(
+                        req.renderer,
+                        current,
+                        current_model,
+                        current_hidden_keys,
+                        output,
+                    );
                 }
             } else if let Some(output) = self.take_completed_with_key(meta.key) {
                 drop(output);
@@ -613,6 +749,9 @@ impl ArrScheduler {
             // 最新提交的请求可能仍是 pending（被后续请求覆盖），只有真实
             // running 的 key 与它一致时才协作取消。
             worker.cancel_running_if_key(old.key);
+        }
+        if let Some(request) = note_request.as_ref() {
+            self.try_local_note_patch(req.renderer, request);
         }
         // 本帧统一计算一次上传后 GPU 层的覆盖/内容有效性，后续预取、精确判定
         // 与层可用性共用同一结果，避免重复按候选窗口重算内容指纹。
@@ -2399,14 +2538,14 @@ mod tests {
                     id: 0,
                     start_tick: 100,
                     end_tick: 160,
-                    key: 60,
+                    key: 30,
                     velocity: 100,
                 },
                 NoteEvent {
                     id: 0,
                     start_tick: 1800,
                     end_tick: 1860,
-                    key: 61,
+                    key: 90,
                     velocity: 100,
                 },
             ],
@@ -2607,7 +2746,9 @@ mod tests {
         };
         let device = wgpu_state.device.clone();
         let queue = wgpu_state.queue.clone();
-        base.pixels_per_tick = 0.26;
+        base.pixels_per_tick = 0.1;
+        renderer.upload_track_offsets(&[0.0]);
+        renderer.upload_row_heights(&[40.0]);
         let model = two_note_model();
         let visible = [true, true];
         let hidden = HiddenNotes::default();
@@ -2617,6 +2758,27 @@ mod tests {
         let make_req = |model: &Arc<yinhe_core::YinModel>, u: &Uniforms, hidden: &HiddenNotes| {
             let view = async_view_from_uniforms(u);
             async_request_real(model, &view, &visible, hidden, 7)
+        };
+        let has_note = |pixels: &[[u8; 4]], x: u32, y: u32| {
+            let mut found = false;
+            for yy in y.saturating_sub(2)..=y + 2 {
+                for xx in x.saturating_sub(2)..=x + 2 {
+                    let px = pixels[(yy * viewport.0 + xx) as usize];
+                    if px[0] > 16 || px[1] > 16 || px[2] > 16 || px[3] > 16 {
+                        found = true;
+                    }
+                }
+            }
+            found
+        };
+        let bystander_box = |pixels: &[[u8; 4]]| -> Vec<[u8; 4]> {
+            let mut out = Vec::new();
+            for y in 8..16 {
+                for x in 236..250 {
+                    out.push(pixels[(y * viewport.0 + x) as usize]);
+                }
+            }
+            out
         };
 
         // 初始层绘制。
@@ -2655,11 +2817,14 @@ mod tests {
         assert!(drawn);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let before = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
-        assert!(before.iter().any(|p| p[3] > 8));
+        let bystander_before = bystander_box(&before);
+        assert!(has_note(&before, 73, 30), "目标旧位置初始应可见");
+        assert!(has_note(&before, 242, 11), "旁观音符初始应可见");
+        assert!(bystander_before.iter().any(|p| p[3] > 8));
 
         // 制造一个旧窗口的后台结果（缩小到旧 GPU 窗口不能覆盖的视口，
         // 否则预取会被“已精确覆盖”逻辑留在邮箱不提交），随后在它完成前
-        // 编辑 tick 100（位于旧候选窗口内）。
+        // 移动目标音符。
         let old_zoomed = {
             let mut u = base;
             u.pixels_per_tick = 0.12;
@@ -2680,12 +2845,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
 
         let mut edited = (*model).clone();
-        let note = edited.notes[60].first().copied().expect("tick 100 note");
+        let note = edited.notes[30].first().copied().expect("tick 100 note");
+        let note_id = note.id;
         edited
-            .update_note_at(60, note.start_tick, note.track, note.id, |n| {
-                n.end_tick += 300;
-            })
-            .expect("edit tick 100");
+            .move_note_at(30, note.start_tick, note.track, note.id, 30, 500)
+            .expect("move tick 100 -> 500");
         let edited = Arc::new(edited);
         let rejected_before = scheduler.perf_snapshot().note_results_rejected;
         let (out, _) = step_async_frame(
@@ -2699,16 +2863,26 @@ mod tests {
             Some(repaint.clone()),
         );
         assert!(
-            matches!(out.paint, PaintPlan::Blank),
-            "修改候选窗口内音符后不得继续展示旧几何"
+            matches!(out.paint, PaintPlan::Preview(_)),
+            "窗口内编辑后不得清空整层，实际 {:?}",
+            out.paint
         );
         assert!(
             scheduler.perf_snapshot().note_results_rejected > rejected_before,
             "编辑后晚到的旧结果必须被拒收"
         );
         assert_ne!(renderer.note_layer_cache_key(0), Some(old_key));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let after_edit = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(!has_note(&after_edit, 73, 30), "旧目标位置不得残留");
+        assert!(has_note(&after_edit, 113, 30), "移动后的目标应立即正确显示");
+        assert_eq!(
+            bystander_box(&after_edit),
+            bystander_before,
+            "旁观音符像素应保持连续"
+        );
 
-        // 新层完成后恢复显示且像素变化。
+        // 新层完成后保持正确像素。
         let new_key = make_req(&edited, &base, &hidden).meta.key;
         let mut recovered = false;
         for _ in 0..1000 {
@@ -2735,10 +2909,13 @@ mod tests {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let after = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
         assert_ne!(after, before, "编辑后画面应更新");
+        assert!(has_note(&after, 113, 30));
+        assert!(!has_note(&after, 73, 30));
+        assert_eq!(bystander_box(&after), bystander_before);
 
-        // 隐藏音符身份变化：旧层立即失效，不得复用。
+        // 隐藏音符身份变化：隐藏目标不可见，旁观像素连续。
         let mut hidden2 = HiddenNotes::default();
-        hidden2.insert(1, 60);
+        hidden2.insert(note_id, 30);
         let (out_hidden, _) = step_async_frame(
             &mut scheduler,
             &mut renderer,
@@ -2750,9 +2927,110 @@ mod tests {
             Some(repaint.clone()),
         );
         assert!(
-            matches!(out_hidden.paint, PaintPlan::Blank),
-            "隐藏身份变化后旧层不得继续显示"
+            matches!(out_hidden.paint, PaintPlan::Preview(_)),
+            "隐藏变化不得清空整层，实际 {:?}",
+            out_hidden.paint
         );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let hidden_px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(!has_note(&hidden_px, 113, 30), "隐藏目标不得可见");
+        assert_eq!(bystander_box(&hidden_px), bystander_before);
+
+        // 取消隐藏：目标恢复，旁观像素仍连续。
+        let (out_restore, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(make_req(&edited, &base, &hidden)),
+            Some(repaint.clone()),
+        );
+        assert!(matches!(out_restore.paint, PaintPlan::Preview(_)));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let restored_px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(has_note(&restored_px, 113, 30), "取消隐藏后目标应恢复");
+        assert_eq!(bystander_box(&restored_px), bystander_before);
+
+        // 拖动隐藏后松手提交：源位置不残留，新位置出现，旁观像素连续。
+        let (out_drag, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(make_req(&edited, &base, &hidden2)),
+            Some(repaint.clone()),
+        );
+        assert!(matches!(out_drag.paint, PaintPlan::Preview(_)));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let drag_px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(!has_note(&drag_px, 113, 30), "拖动隐藏时源位置不得可见");
+        assert_eq!(bystander_box(&drag_px), bystander_before);
+        let mut moved_again = (*edited).clone();
+        moved_again
+            .move_note_at(30, 500, note.track, note_id, 30, 700)
+            .expect("move tick 500 -> 700");
+        let moved_again = Arc::new(moved_again);
+        let (out_commit, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(make_req(&moved_again, &base, &hidden)),
+            Some(repaint.clone()),
+        );
+        assert!(matches!(out_commit.paint, PaintPlan::Preview(_)));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let commit_px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(!has_note(&commit_px, 113, 30), "松手后源位置不得残留");
+        assert!(has_note(&commit_px, 133, 30), "松手后目标位置应正确");
+        assert_eq!(bystander_box(&commit_px), bystander_before);
+
+        // GPU 忙且新数据已就绪：当帧不能提交绘制，GPU 空闲后无需等待后台层。
+        let mut moved_third = (*moved_again).clone();
+        moved_third
+            .move_note_at(30, 700, note.track, note_id, 30, 900)
+            .expect("move tick 700 -> 900");
+        let moved_third = Arc::new(moved_third);
+        scheduler.in_flight = Some(ArrInFlight {
+            done: Arc::new(AtomicBool::new(false)),
+        });
+        let (out_busy, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(make_req(&moved_third, &base, &hidden)),
+            Some(repaint.clone()),
+        );
+        assert!(matches!(out_busy.paint, PaintPlan::Blank));
+        scheduler.in_flight = None;
+        let (out_ready, _) = step_async_frame(
+            &mut scheduler,
+            &mut renderer,
+            &mut ctx,
+            &mut budget,
+            &base,
+            viewport,
+            Some(make_req(&moved_third, &base, &hidden)),
+            Some(repaint.clone()),
+        );
+        assert!(
+            matches!(out_ready.paint, PaintPlan::Preview(_)),
+            "GPU 空闲后应直接绘制已就绪的新数据"
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let final_px = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+        assert!(!has_note(&final_px, 133, 30));
+        assert!(has_note(&final_px, 153, 30));
+        assert_eq!(bystander_box(&final_px), bystander_before);
     }
 
     #[test]

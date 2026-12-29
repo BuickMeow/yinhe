@@ -502,6 +502,145 @@ pub fn build_notes_culled(
     );
 }
 
+#[derive(Default)]
+struct KeyBuildMetrics {
+    summary_ns: u64,
+    raw_ns: u64,
+    raw_candidates: u64,
+    summary: super::summary::SummaryRangeStats,
+    #[cfg(feature = "tracy")]
+    finish_ns: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_key_culled_in_range(
+    midi: &dyn NoteSource,
+    key: u8,
+    tick_start: u32,
+    tick_end: u32,
+    tick_start_f: f64,
+    tick_end_f: f64,
+    trk_first: usize,
+    trk_last: usize,
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    summary_block: Option<u32>,
+    merge_gap_ticks: u32,
+) -> (Vec<NoteInstance>, KeyBuildMetrics) {
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
+        let bucket_count = trk_last.saturating_sub(trk_first);
+        let mut local = Vec::new();
+        let mut metrics = KeyBuildMetrics::default();
+        let mut merges = TrackMerges::new(
+            key,
+            trk_first,
+            bucket_count,
+            tick_start_f,
+            tick_end_f,
+            merge_gap_ticks,
+        );
+
+        if let Some(block_ticks) = summary_block {
+            // AR 每轨独立行，必须按 (track, block) 聚合；只构建当前可见
+            // tick 窗口涉及的块，保留区域音符窗口查询能力。
+            let started = Instant::now();
+            super::summary::stream_key_track_summary_in_range(
+                midi,
+                key,
+                tick_start,
+                tick_end,
+                block_ticks,
+                trk_first,
+                trk_last,
+                track_visible,
+                |bi, start, end, velocity| {
+                    if (f64::from(end)) < tick_start_f || (f64::from(start)) > tick_end_f {
+                        return;
+                    }
+                    merges.push(&mut local, bi, start, end, velocity);
+                },
+                &mut metrics.summary,
+            );
+            metrics.summary_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+            #[cfg(feature = "tracy")]
+            let finish_started = Instant::now();
+            merges.finish(&mut local);
+            #[cfg(feature = "tracy")]
+            {
+                metrics.finish_ns =
+                    finish_started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+            }
+        } else {
+            let started = Instant::now();
+            let mut candidates = 0u64;
+            for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
+                candidates += 1;
+                if note.start_tick as f64 > tick_end_f {
+                    break;
+                }
+                if (note.end_tick as f64) < tick_start_f {
+                    continue;
+                }
+                let ti = note.track as usize;
+                if ti < trk_first || ti >= trk_last {
+                    continue;
+                }
+                if !track_visible.get(ti).copied().unwrap_or(true) {
+                    continue;
+                }
+                if hidden_notes.is_hidden(&note, key) {
+                    continue;
+                }
+                merges.push(
+                    &mut local,
+                    ti - trk_first,
+                    note.start_tick,
+                    note.end_tick,
+                    note.velocity,
+                );
+            }
+            metrics.raw_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+            metrics.raw_candidates = candidates;
+            merges.finish(&mut local);
+        }
+        (local, metrics)
+    })
+}
+
+/// 按明确的聚合参数重建单个 key 的 AR 窗口实例：用于编辑后的局部层更新。
+#[allow(clippy::too_many_arguments)]
+pub fn build_notes_culled_in_window_for_key(
+    out: &mut Vec<NoteInstance>,
+    midi: &dyn NoteSource,
+    key: u8,
+    tick_start_f: f64,
+    tick_end_f: f64,
+    track_range: (usize, usize),
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    summary_block: Option<u32>,
+    merge_gap_ticks: u32,
+) {
+    let tick_start = tick_start_f.max(0.0) as u32;
+    let tick_end = tick_end_f.max(tick_start_f + 1.0) as u32;
+    let (trk_first, trk_last) = track_range;
+    let (notes, _) = build_key_culled_in_range(
+        midi,
+        key,
+        tick_start,
+        tick_end,
+        tick_start_f,
+        tick_end_f,
+        trk_first,
+        trk_last,
+        track_visible,
+        hidden_notes,
+        summary_block,
+        merge_gap_ticks,
+    );
+    out.extend(notes);
+}
+
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 fn build_notes_culled_range(
     out: &mut Vec<NoteInstance>,
@@ -518,7 +657,6 @@ fn build_notes_culled_range(
     let tick_start = tick_start_f.max(0.0) as u32;
     let tick_end = tick_end_f.max(tick_start_f + 1.0) as u32;
     let (trk_first, trk_last) = track_range;
-    let bucket_count = trk_last.saturating_sub(trk_first);
     let merge_gap_ticks = (1.0 / ppu).ceil() as u32;
 
     // 隐藏集合非空时无法把按音符的过滤施加到聚合段上（一个段包含多个
@@ -545,89 +683,32 @@ fn build_notes_culled_range(
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return None;
             }
-            stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, || {
-                let mut local = Vec::new();
-                let mut merges = TrackMerges::new(
-                    key,
-                    trk_first,
-                    bucket_count,
-                    tick_start_f,
-                    tick_end_f,
-                    merge_gap_ticks,
-                );
-
-                if let Some(block_ticks) = summary_block {
-                    // AR 每轨独立行，必须按 (track, block) 聚合；只构建当前可见
-                    // tick 窗口涉及的块，保留区域音符窗口查询能力。
-                    let started = Instant::now();
-                    let mut summary_stats = super::summary::SummaryRangeStats::default();
-                    super::summary::stream_key_track_summary_in_range(
-                        midi,
-                        key,
-                        tick_start,
-                        tick_end,
-                        block_ticks,
-                        trk_first,
-                        trk_last,
-                        track_visible,
-                        |bi, start, end, velocity| {
-                            if (f64::from(end)) < tick_start_f || (f64::from(start)) > tick_end_f {
-                                return;
-                            }
-                            merges.push(&mut local, bi, start, end, velocity);
-                        },
-                        &mut summary_stats,
-                    );
-                    #[cfg(feature = "tracy")]
-                    trace.add_summary(summary_stats);
-                    let ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                    summary_ns.fetch_add(ns, Ordering::Relaxed);
-                    summary_segments.fetch_add(summary_stats.segments, Ordering::Relaxed);
-                    #[cfg(feature = "tracy")]
-                    let finish_started = Instant::now();
-                    merges.finish(&mut local);
-                    #[cfg(feature = "tracy")]
-                    trace.merge_finish_ns.fetch_add(
-                        finish_started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-                        Ordering::Relaxed,
-                    );
-                } else {
-                    let started = Instant::now();
-                    let mut candidates = 0u64;
-                    for note in midi.key_notes_all_in_range(key, tick_start, tick_end) {
-                        candidates += 1;
-                        if note.start_tick as f64 > tick_end_f {
-                            break;
-                        }
-                        if (note.end_tick as f64) < tick_start_f {
-                            continue;
-                        }
-                        let ti = note.track as usize;
-                        if ti < trk_first || ti >= trk_last {
-                            continue;
-                        }
-                        if !track_visible.get(ti).copied().unwrap_or(true) {
-                            continue;
-                        }
-                        if hidden_notes.is_hidden(&note, key) {
-                            continue;
-                        }
-                        merges.push(
-                            &mut local,
-                            ti - trk_first,
-                            note.start_tick,
-                            note.end_tick,
-                            note.velocity,
-                        );
-                    }
-                    let ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                    raw_ns.fetch_add(ns, Ordering::Relaxed);
-                    raw_candidates.fetch_add(candidates, Ordering::Relaxed);
-                    merges.finish(&mut local);
-                }
-
-                if local.is_empty() { None } else { Some(local) }
-            })
+            let (notes, metrics) = build_key_culled_in_range(
+                midi,
+                key,
+                tick_start,
+                tick_end,
+                tick_start_f,
+                tick_end_f,
+                trk_first,
+                trk_last,
+                track_visible,
+                hidden_notes,
+                summary_block,
+                merge_gap_ticks,
+            );
+            summary_ns.fetch_add(metrics.summary_ns, Ordering::Relaxed);
+            raw_ns.fetch_add(metrics.raw_ns, Ordering::Relaxed);
+            summary_segments.fetch_add(metrics.summary.segments, Ordering::Relaxed);
+            raw_candidates.fetch_add(metrics.raw_candidates, Ordering::Relaxed);
+            #[cfg(feature = "tracy")]
+            {
+                trace.add_summary(metrics.summary);
+                trace
+                    .merge_finish_ns
+                    .fetch_add(metrics.finish_ns, Ordering::Relaxed);
+            }
+            (!notes.is_empty()).then_some(notes)
         })
         .collect();
 
