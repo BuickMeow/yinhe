@@ -97,3 +97,35 @@ pub(crate) fn begin_frame(
         visible_bottom,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 多个 AM 面板各自持有独立 RenderContext/纹理 id；调整一个面板尺寸
+    /// 或关闭面板不得影响其余面板的目标和绘制上下文。
+    #[test]
+    fn multiple_automation_panels_keep_independent_targets() {
+        let Some(wgpu_state) = crate::test_support::headless_render_state() else {
+            return;
+        };
+        let panels = vec![
+            AutomationPanelView::default(),
+            AutomationPanelView::default(),
+        ];
+        let mut renderers = Vec::new();
+        sync_renderer_count(&mut renderers, &panels, &wgpu_state, 64, 40);
+        assert_eq!(renderers.len(), 2);
+        let first_id = renderers[0].1.preview_texture_id();
+        let second_id = renderers[1].1.preview_texture_id();
+        assert_ne!(first_id, second_id);
+        renderers[0].1.ensure_size(80, 60);
+        assert_eq!(renderers[0].1.actual_size(), (80, 60));
+        assert_eq!(renderers[1].1.actual_size(), (64, 40));
+        assert_eq!(renderers[1].1.preview_texture_id(), second_id);
+        sync_renderer_count(&mut renderers, &panels[..1], &wgpu_state, 64, 40);
+        assert_eq!(renderers.len(), 1);
+        assert_eq!(renderers[0].1.preview_texture_id(), first_id);
+        assert_ne!(first_id, second_id);
+    }
+}

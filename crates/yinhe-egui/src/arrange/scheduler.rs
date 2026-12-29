@@ -962,8 +962,7 @@ mod tests {
         (u32, u32),
     );
 
-    fn ar_fixture() -> Option<ArFixture> {
-        let wgpu_state = headless_render_state()?;
+    fn ar_renderer(wgpu_state: &Arc<eframe::egui_wgpu::RenderState>) -> InstanceRenderer {
         let mut renderer = InstanceRenderer::new(
             wgpu_state.device.clone(),
             wgpu_state.queue.clone(),
@@ -986,6 +985,12 @@ mod tests {
                 });
             }
         });
+        renderer
+    }
+
+    fn ar_fixture() -> Option<ArFixture> {
+        let wgpu_state = headless_render_state()?;
+        let renderer = ar_renderer(&wgpu_state);
         let viewport = (320u32, 200u32);
         let ctx = RenderContext::from_render_state(Arc::clone(&wgpu_state), viewport.0, viewport.1);
         let mut base = Uniforms {
@@ -1003,6 +1008,65 @@ mod tests {
         };
         base.min_border_width = 1.0;
         Some((wgpu_state, renderer, ctx, base, viewport))
+    }
+
+    /// 普通 AR 与浮动 AR 各自持有独立上下文/调度器：一方的平移、重投影
+    /// 和呈现计划不得改写另一方的前帧或目标纹理。
+    #[test]
+    fn ordinary_and_floating_ar_schedulers_keep_independent_fronts() {
+        let Some((wgpu_state, mut renderer1, mut ctx1, base, viewport)) = ar_fixture() else {
+            return;
+        };
+        let mut renderer2 = ar_renderer(&wgpu_state);
+        let mut ctx2 =
+            RenderContext::from_render_state(Arc::clone(&wgpu_state), viewport.0, viewport.1);
+        let mut sched1 = ArrScheduler::default();
+        let mut sched2 = ArrScheduler::default();
+        let mut budget = SharedFrameBudget::default();
+        let first = run_ar_frame(
+            &mut sched1,
+            &mut renderer1,
+            &mut ctx1,
+            &mut budget,
+            &base,
+            viewport,
+            1,
+            1,
+            false,
+        );
+        assert!(matches!(first.paint, PaintPlan::Preview(_)));
+        let mut panned = base;
+        panned.scroll_x = 18.0;
+        let second = run_ar_frame(
+            &mut sched2,
+            &mut renderer2,
+            &mut ctx2,
+            &mut budget,
+            &panned,
+            viewport,
+            2,
+            2,
+            false,
+        );
+        assert!(matches!(second.paint, PaintPlan::Preview(_)));
+        assert_ne!(ctx1.preview_texture_id(), ctx2.preview_texture_id());
+        assert_eq!(sched1.perf_snapshot().draws, 1);
+        assert_eq!(sched2.perf_snapshot().draws, 1);
+        let still = run_ar_frame(
+            &mut sched1,
+            &mut renderer1,
+            &mut ctx1,
+            &mut budget,
+            &base,
+            viewport,
+            1,
+            1,
+            false,
+        );
+        assert!(matches!(still.paint, PaintPlan::Preview(_)));
+        assert_eq!(sched1.perf_snapshot().draws, 1);
+        assert_eq!(ctx1.actual_size(), viewport);
+        assert_eq!(ctx2.actual_size(), viewport);
     }
 
     #[allow(clippy::too_many_arguments)]
