@@ -41,18 +41,26 @@ struct RetainedGhost {
 pub(crate) struct GhostHandoff {
     doc_id: Option<u64>,
     retained: Option<RetainedGhost>,
-    /// 最近一次拖动隐藏的源音符几何（用于 CPU render_thread 取消/恢复时
-    /// 在新底图渲染完成前临时补位，避免源音符瞬时空缺）。
-    hidden_sources: Vec<GhostNoteTuple>,
-    /// 已确认当前显示的底图确实处于隐藏源状态。
+    /// 最近一次仍在展示的隐藏源音符几何（用于 CPU render_thread 取消/恢复时
+    /// 在新底图渲染完成前临时补位，避免源音符瞬时空缺）。仅在隐藏源仍显示
+    /// 或恢复帧未完成期间保留，恢复后立即释放。
+    hidden_source_hash: Option<u64>,
+    hidden_sources: Option<Vec<GhostNoteTuple>>,
+    /// 已确认当前显示的底图对应隐藏源状态。
     hidden_displayed: bool,
 }
 
 impl GhostHandoff {
     pub(crate) fn clear(&mut self) {
         self.retained = None;
-        self.hidden_sources.clear();
+        self.hidden_source_hash = None;
+        self.hidden_sources = None;
         self.hidden_displayed = false;
+    }
+
+    fn release_hidden_sources(&mut self) {
+        self.hidden_sources = None;
+        self.hidden_source_hash = None;
     }
 
     #[cfg(test)]
@@ -66,31 +74,42 @@ impl GhostHandoff {
             .map(|ghost| (ghost.notes.as_slice(), ghost.selected))
     }
 
-    /// 记录当前拖动隐藏的源音符；仅在可枚举几何且未重复时生效。
+    /// 记录当前拖动隐藏的源音符；仅在可枚举几何、未重复且隐藏内容变化时
+    /// 更新，避免拖动期间每帧复制隐藏集合。
     pub(crate) fn remember_hidden_sources(&mut self, hidden: &dyn yinhe_types::HiddenFilter) {
-        let mut entries = Vec::new();
-        if !hidden.hidden_entries(&mut entries) || entries.is_empty() {
-            self.hidden_sources.clear();
-            self.hidden_displayed = false;
+        let hash = hidden.hidden_hash();
+        if hash != 0 && self.hidden_source_hash == Some(hash) {
             return;
         }
-        let mut sources = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if !entry.geometry_valid {
-                self.hidden_sources.clear();
-                self.hidden_displayed = false;
+        self.release_hidden_sources();
+        self.hidden_displayed = false;
+        let mut fallback = Vec::new();
+        let entries = if let Some(slice) = hidden.hidden_entries_slice() {
+            slice
+        } else {
+            if !hidden.hidden_entries(&mut fallback) || fallback.is_empty() {
                 return;
             }
-            sources.push((
-                entry.start_tick,
-                entry.end_tick,
-                entry.key,
-                entry.track,
-                entry.velocity,
-            ));
+            fallback.as_slice()
+        };
+        if entries.is_empty() || entries.iter().any(|entry| !entry.geometry_valid) {
+            return;
         }
-        self.hidden_sources = sources;
-        self.hidden_displayed = false;
+        self.hidden_sources = Some(
+            entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.start_tick,
+                        entry.end_tick,
+                        entry.key,
+                        entry.track,
+                        entry.velocity,
+                    )
+                })
+                .collect(),
+        );
+        self.hidden_source_hash = Some(hash);
     }
 
     /// CPU 异步路径取消/恢复时，若旧底图仍隐藏源而恢复帧未完成，
@@ -99,13 +118,11 @@ impl GhostHandoff {
         &self,
         midi: Option<&dyn NoteSource>,
     ) -> Option<&[GhostNoteTuple]> {
-        if !self.hidden_displayed
-            || self.hidden_sources.is_empty()
-            || !ghost_notes_match_model(midi, &self.hidden_sources)
-        {
+        let sources = self.hidden_sources.as_deref()?;
+        if !self.hidden_displayed || !ghost_notes_match_model(midi, sources) {
             return None;
         }
-        Some(&self.hidden_sources)
+        Some(sources)
     }
 
     /// 消费本帧当前手势预览并推进交接状态。`ghost_notes` 在拖动帧按移动
@@ -129,9 +146,10 @@ impl GhostHandoff {
         if facts.hidden_empty {
             if facts.front_shows_data {
                 self.hidden_displayed = false;
+                self.release_hidden_sources();
             }
-        } else {
-            self.hidden_displayed = facts.front_shows_data;
+        } else if facts.front_shows_data {
+            self.hidden_displayed = true;
         }
         if !ghost_notes.is_empty() {
             let source_safe = facts.hidden_empty || facts.front_shows_data;

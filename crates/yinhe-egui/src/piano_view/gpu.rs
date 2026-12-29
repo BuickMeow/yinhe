@@ -528,7 +528,7 @@ pub(crate) fn upload_and_prepare(
             front_shows_data,
         }
     };
-    if !hidden_notes.is_empty_hidden() {
+    if !cull_ready && !hidden_notes.is_empty_hidden() {
         ghost_handoff.remember_hidden_sources(hidden_notes);
     }
     let choice = ghost_handoff.update(ghost_facts, ghost_notes, ghost_selected, midi);
