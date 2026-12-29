@@ -4,61 +4,43 @@
 当前环境无法代替用户做真实触控板/鼠标/快捷键交互，因此以下步骤需要在本机
 桌面会话中人工执行一次，并把 `.tracy`/CSV 与操作记录发回分析。
 
-## 1. 构建普通 release 与 Tracy release
+## 1. 一条命令采集（推荐）
 
 ```sh
-# 普通 release（无 Tracy，用于与历史版本交替测真实桌面手感）
-cargo xtask app
-cp -R target/release/bundle/osx/Yinhe.app /tmp/Yinhe-release.app
-
-# Tracy release（本地测试用 .app，不签名/不打 dmg）
-cargo xtask app --tracy
-cp -R target/release/bundle/osx/Yinhe.app /tmp/Yinhe-tracy.app
+cargo xtask tracy
 ```
 
-Tracy 版启动时已由 `src/main.rs` 自动调用 `tracy_client::Client::start()`，
-只监听本机 `127.0.0.1:8086`（`only-localhost` + `ondemand`）。确认版本：
+该命令会自动完成：准备普通 release `.app` 与 Tracy 版应用（放到
+`target/tracy/Yinhe-tracy.app`，不替换正常 `target/release/bundle/osx/Yinhe.app`）、
+以 `YIN_PERF=1 YIN_PERF_LATENCY=1` 启动应用并重定向 `app.out`/`perf.log`、
+等待 `127.0.0.1:8086` 监听、启动 `tracy-capture`。
 
-```sh
-/tmp/Yinhe-tracy.app/Contents/MacOS/yinhe-egui --version
-```
+应用打开后直接打开要采集的 MIDI、按[第 3–4 节](#3-统一工程与视口设置)操作；
+采集完成后回到终端按 **Enter**（Ctrl-C 也可）结束，命令会自动保存 trace、
+关闭本次启动的应用并导出 CSV。可选参数：
 
-## 2. 采集命令
+- `--seconds N`：采集 N 秒后自动结束（默认由用户 Enter/Ctrl-C 结束）
+- `--out DIR`：指定输出目录；已存在时自动追加 `-1`/`-2`，绝不覆盖旧资料
+- `--keep-app`：采集结束后不关闭应用
+- `--no-build`：跳过构建，复用最近的 `target/tracy/Yinhe-tracy.app`
 
-**顺序必须是应用先启动并监听 8086，capture 后连接。** `tracy-capture` 在应用
-监听前连接会直接退出并报 initial handshake disconnected；这不是版本不兼容。
+每次采集默认写入 `target/tracy/session-<unix秒>/`（不覆盖历史目录）：
 
-```sh
-mkdir -p ~/yinhe-tracy
+| 文件 | 内容 |
+|---|---|
+| `capture.tracy` | Tracy 原始 trace |
+| `capture.csv` | 默认 zone 汇总 CSV |
+| `capture.events.csv` | `-u -p` 逐事件 + plot（含 `PR upload action`、`PR gpu_ms_per_chunk`、`PR Budget Chunks`） |
+| `capture.frames.csv` | `-F -S` 帧统计 |
+| `app.out` / `perf.log` | 应用 stdout / `YIN_PERF` stderr 日志 |
 
-# 1) 先启动带 Tracy 与现有帧诊断的应用，stdout/stderr 分开保存
-YIN_PERF=1 YIN_PERF_LATENCY=1 /tmp/Yinhe-tracy.app/Contents/MacOS/yinhe-egui \
-  > ~/yinhe-tracy/app.out 2> ~/yinhe-tracy/perf.log &
+`tracy-capture` 与 `tracy-csvexport` 需在本机 PATH 中。若只需手动采集或需要
+普通 release 做交替对照，可用 `cargo xtask app` 构建普通 `.app` 后重复上述操作。
+手动顺序**必须是应用先启动并监听 8086，capture 后连接**；`tracy-capture` 在应用
+监听前连接会直接退出并报 initial handshake disconnected，这不是版本不兼容。
 
-# 2) 打开要对照的两个工程，按第 3 节固定视口与设置，等画面停稳 2 秒
-# 3) 确认客户端已监听 8086
-for i in $(seq 1 400); do nc -z 127.0.0.1 8086 2>/dev/null && break; sleep 0.025; done
-
-# 4) 此时再启动 capture；操作完成后回终端按 Ctrl-C，或等 -s 秒自动结束
-tracy-capture -o ~/yinhe-tracy/edit_repro.tracy -s 90
-```
-
-采集期间按第 4 节顺序完成 A → B → 等时不切页 → C → D。结束后正常退出应用，
-保存录屏（含操作时刻）和 `perf.log`。若需要 Tracy GUI 交互查看，可用同版本
-Tracy Profiler 连接 `127.0.0.1:8086`，但验收以 `tracy-capture` 生成的
-`.tracy` 文件及 `tracy-csvexport` 导出为准。
-
-导出 CSV：
-
-```sh
-tracy-csvexport ~/yinhe-tracy/edit_repro.tracy > ~/yinhe-tracy/edit_repro.csv
-tracy-csvexport -u -p ~/yinhe-tracy/edit_repro.tracy > ~/yinhe-tracy/edit_repro.events.csv
-tracy-csvexport -F -S ~/yinhe-tracy/edit_repro.tracy > ~/yinhe-tracy/edit_repro.frames.csv
-```
-
-`-u -p` 同时导出逐事件与 plot（含 `PR upload action`、`PR gpu_ms_per_chunk`、`PR Budget Chunks` 等），便于直接对齐 B/C 时间轴。
-
-> 如果只想先看应用内时序不连 Tracy，直接运行 `/tmp/Yinhe-release.app/Contents/MacOS/yinhe-egui` 并重定向 `perf.log` 即可；`YIN_PERF=1` 是节流汇总，Tracy 是逐区间时间线，二者都保存。
+如需交互查看，可用同版本 Tracy Profiler 连接 `127.0.0.1:8086`，但验收以
+`capture.tracy` 与 `tracy-csvexport` CSV 为准。
 
 ## 3. 统一工程与视口设置
 

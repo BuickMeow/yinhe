@@ -18,6 +18,7 @@ mod emulator;
 mod ios;
 mod layers;
 mod ohos;
+mod tracy;
 mod verify;
 mod version;
 
@@ -32,6 +33,7 @@ fn main() -> ExitCode {
         Some("bench") => bench::run(&args[1..]),
         Some("app") => bundle_macos::run_app(&args[1..]),
         Some("bundle-macos") => bundle_macos::run(),
+        Some("tracy") => tracy::run(&args[1..]),
         Some("emulator") => emulator::run(&args[1..]),
         Some("ios") => ios::run(&args[1..]),
         Some("layers") => layers::run(&args[1..]),
@@ -54,6 +56,7 @@ fn print_help() {
         "yinhe xtask\n\n\
          用法:\n  \
          cargo xtask app               构建本地测试用 macOS .app（不签名/不打 dmg）\n  \
+         cargo xtask tracy             一条命令启动 Tracy 采集并导出 CSV（--seconds/--out/--keep-app）\n  \
          cargo xtask bundle-macos       打包 macOS .app 并生成 .dmg\n  \
          cargo xtask verify [crate..]   fmt --check + clippy + test + release\n  \
          cargo xtask bench <name>       release 导出/加载性能基准（--help 看列表）\n  \

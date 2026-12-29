@@ -105,9 +105,7 @@ fn run_app_inner(tracy: bool) -> Result<(), ExitCode> {
     );
     println!("控制台运行: {app}/Contents/MacOS/{EXEC_NAME}");
     if tracy {
-        println!(
-            "Tracy 采集: 先运行上述可执行文件并等待 127.0.0.1:8086 监听，再启动 tracy-capture"
-        );
+        println!("Tracy 采集: 运行 cargo xtask tracy 一条命令完成启动、采集与 CSV 导出");
     }
     Ok(())
 }
@@ -115,7 +113,7 @@ fn run_app_inner(tracy: bool) -> Result<(), ExitCode> {
 /// `cargo build --release` + `cargo bundle`（增量时 bundle 约 1.9s）。
 /// Tracy 构建先做普通 bundle 生成资源结构，再用 `--features tracy` 编译并
 /// 替换 bundle 内可执行文件，避免 cargo-bundle 不传 feature 时覆盖回普通版。
-fn build_and_bundle(tracy: bool) -> Result<(), ExitCode> {
+pub(crate) fn build_and_bundle(tracy: bool) -> Result<(), ExitCode> {
     if !tracy {
         status(cargo().args(["build", "--release", "-p", "yinhe-egui"]))?;
     }
@@ -138,7 +136,7 @@ fn build_and_bundle(tracy: bool) -> Result<(), ExitCode> {
 }
 
 /// 本地化 / 文档类型 / UTI 写入 Info.plist（分发与本地构建共用）。
-fn patch_info_plist(app: &str, plist: &str) -> Result<(), ExitCode> {
+pub(crate) fn patch_info_plist(app: &str, plist: &str) -> Result<(), ExitCode> {
     // 声明本地化：让系统 UI（打开/保存面板、红绿灯悬停菜单等）跟随系统语言。
     status(
         cmd("/usr/libexec/PlistBuddy")
