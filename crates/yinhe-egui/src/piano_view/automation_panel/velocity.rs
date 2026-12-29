@@ -62,6 +62,7 @@ struct VelocityStroke {
 }
 
 /// 单个力度 marker 的预览几何（屏幕坐标）。
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct VelocityMarkerPreview {
     pub center: egui::Pos2,
     pub radius: f32,
@@ -70,10 +71,51 @@ pub(crate) struct VelocityMarkerPreview {
     pub selected: bool,
 }
 
+/// 预览 marker 的世界坐标描述（不随面板滚动/缩放失效，供松手后保留交接）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VelocityWorldMarker {
+    pub start_tick: u32,
+    pub length: u32,
+    pub velocity: u8,
+    pub selected: bool,
+}
+
 /// 预览几何（屏幕坐标），由 show_panels 在 wgpu 纹理之后绘制。
 pub(crate) struct VelocityPreview {
     pub markers: Vec<VelocityMarkerPreview>,
+    /// 仅提交帧填充：松手后底图异步追平前按当前视口重建预览。
+    pub world: Vec<VelocityWorldMarker>,
     pub color: egui::Color32,
+}
+
+/// 将世界坐标预览按当前面板/视口投影回屏幕几何。
+pub(crate) fn preview_from_world(
+    panel: &AutomationPanelView,
+    grid_rect: egui::Rect,
+    color: egui::Color32,
+    world: &[VelocityWorldMarker],
+) -> VelocityPreview {
+    let ppu = panel.base.pixels_per_tick;
+    let scroll_x = panel.base.scroll_x;
+    let markers = world
+        .iter()
+        .map(|m| {
+            let x = (f64::from(grid_rect.min.x) + f64::from(m.start_tick) * ppu - scroll_x) as f32;
+            let gate_w = (f64::from(m.length) * ppu) as f32;
+            let y = grid_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(m.velocity));
+            VelocityMarkerPreview {
+                center: egui::pos2(x, y),
+                radius: yinhe_types::velocity_marker_radius(MARKER_RADIUS, m.selected),
+                line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
+                selected: m.selected,
+            }
+        })
+        .collect();
+    VelocityPreview {
+        markers,
+        world: Vec::new(),
+        color,
+    }
 }
 
 /// 把线段 (t0,v0)→(t1,v1) 扫过的、属于 track 的力度条写入 `touched`。
@@ -115,6 +157,7 @@ fn build_preview(
     panel: &AutomationPanelView,
     color: egui::Color32,
     _ppp: f32,
+    include_world: bool,
 ) -> VelocityPreview {
     let ppu = panel.base.pixels_per_tick;
     let scroll_x = panel.base.scroll_x;
@@ -137,7 +180,25 @@ fn build_preview(
             }
         })
         .collect();
-    VelocityPreview { markers, color }
+    let world = if include_world {
+        stroke
+            .touched
+            .values()
+            .map(|b| VelocityWorldMarker {
+                start_tick: b.start_tick,
+                length: b.length,
+                velocity: b.new_velocity,
+                selected: false,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    VelocityPreview {
+        markers,
+        world,
+        color,
+    }
 }
 
 /// 拖拽中跟随鼠标显示的 (tick, value, 屏幕位置)。
@@ -280,6 +341,7 @@ pub(crate) fn handle_velocity_interaction(
                 panel,
                 color,
                 ui.ctx().pixels_per_point(),
+                true,
             ));
         }
         ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id));
@@ -292,6 +354,7 @@ pub(crate) fn handle_velocity_interaction(
                 panel,
                 color,
                 ui.ctx().pixels_per_point(),
+                false,
             ));
             tooltip = mouse.map(|(p, tick, value)| (tick as u32, value, p));
         }
@@ -875,7 +938,13 @@ pub(crate) fn handle_velocity_marker_interaction(
                 selected: true,
             }
         };
-        let markers = if d.group {
+        let to_world = |start_tick: u32, length: u32, velocity: u8| VelocityWorldMarker {
+            start_tick,
+            length,
+            velocity,
+            selected: true,
+        };
+        let (markers, world) = if d.group {
             // 组拖动预览整个选中组（只构建当前可见视口内的选区成员），
             // 与松手时整组同一位移的提交一致。
             let mut bars = Vec::new();
@@ -890,22 +959,44 @@ pub(crate) fn handle_velocity_marker_interaction(
                 );
             }
             let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
-            bars.into_iter()
+            let filtered = bars
+                .into_iter()
                 // 只预览圆点实例（圆点携带原始 gate 长度），合并线会重复。
                 .filter(|b| b.reserved & 4 != 0 && b.track() == d.track)
-                .map(|b| {
+                .map(move |b| {
                     let v = (i32::from(b.velocity()) + delta).clamp(1, 127) as u8;
-                    preview_marker(b.tick, b.length, v)
-                })
-                .collect()
+                    (b.tick, b.length, v)
+                });
+            if released {
+                let world: Vec<VelocityWorldMarker> = filtered
+                    .map(|(tick, length, v)| to_world(tick, length, v))
+                    .collect();
+                let markers = world
+                    .iter()
+                    .map(|m| preview_marker(m.start_tick, m.length, m.velocity))
+                    .collect();
+                (markers, world)
+            } else {
+                let markers = filtered
+                    .map(|(tick, length, v)| preview_marker(tick, length, v))
+                    .collect();
+                (markers, Vec::new())
+            }
         } else {
-            vec![preview_marker(
-                d.start_tick,
-                d.end_tick.saturating_sub(d.start_tick),
-                d.current_velocity,
-            )]
+            let length = d.end_tick.saturating_sub(d.start_tick);
+            let markers = vec![preview_marker(d.start_tick, length, d.current_velocity)];
+            let world = if released {
+                vec![to_world(d.start_tick, length, d.current_velocity)]
+            } else {
+                Vec::new()
+            };
+            (markers, world)
         };
-        preview = (!markers.is_empty()).then_some(VelocityPreview { markers, color });
+        preview = (!markers.is_empty()).then_some(VelocityPreview {
+            markers,
+            world,
+            color,
+        });
         tooltip = pos.map(|p| (d.start_tick, d.current_velocity as f32, p));
 
         if released {

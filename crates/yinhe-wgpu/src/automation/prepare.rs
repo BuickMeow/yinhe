@@ -280,6 +280,37 @@ pub fn prepare_with_stats(
     )
 }
 
+/// 当前可见时间窗内是否还有可见轨音符。求值为“是否合法空内容”，命中一个
+/// 音符即可提前返回，避免为了保留过期力度预览而误显示已删除目标。
+fn velocity_window_has_visible_notes(
+    midi: &dyn NoteSource,
+    track_visible: &[bool],
+    tick_lo: u32,
+    tick_hi: u32,
+) -> bool {
+    if tick_hi <= tick_lo || !track_visible.iter().any(|&v| v) {
+        return false;
+    }
+    for key in 0..=yinhe_types::MAX_KEY {
+        for note in midi.key_notes_in_range(key, tick_lo, tick_hi) {
+            if note.start_tick >= tick_hi {
+                break;
+            }
+            if note.end_tick <= tick_lo {
+                continue;
+            }
+            if track_visible
+                .get(note.track as usize)
+                .copied()
+                .unwrap_or(true)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 与 [`prepare_with_stats`] 相同，并允许后台预取完成后主动唤醒重绘。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn prepare_with_stats_and_wake(
@@ -368,11 +399,9 @@ pub fn prepare_with_stats_and_wake(
     let vis_lo_u = vis_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
     let vis_hi_u =
         (vis_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32).max(vis_lo_u.saturating_add(1));
-    // +1 让轨道 0 的置顶集合与空集合区分开（否则选中 0 号轨不触发置顶重建）。
-    let sel_hash = track_selected.iter().fold(0u64, |acc, &t| {
-        acc ^ (u64::from(t) + 1).wrapping_mul(0x9e3779b97f4a7c15)
-    });
-    let velocity_data_identity = layer_cache_key(&[velocity_data_key, sel_hash]);
+    let sel_hash = super::velocity_manager::velocity_track_selection_hash(track_selected);
+    let velocity_data_identity =
+        super::velocity_manager::velocity_data_identity(velocity_data_key, sel_hash);
 
     // Layer 0: data lines (curve pipeline) — or velocity bars (velocity pipeline)
     // Tempo 走和 CC/PB/RPN 一样的 curve pipeline，由调用方在 `lanes` 中
@@ -392,11 +421,9 @@ pub fn prepare_with_stats_and_wake(
             s.summary()
                 .level_for_view_or_fallback(view.base.pixels_per_tick as f32, vis_lo, vis_hi)
         });
-    // 只有同数据身份且实例真实覆盖当前视口的旧层才可复用；清空后的
-    // `tick_start == tick_end == 0` 不再被当作有效覆盖。
-    let geometry_current = renderer
-        .velocity_layer_geometry()
-        .is_some_and(|g| g.data_identity == velocity_data_identity && g.covers(vis_lo_u, vis_hi_u));
+    // 只要 GPU 层还保有上一份有效实例（同数据键或过期预览），新身份
+    // 尚未到达前都保留它继续显示，不得上传空实例覆盖整层；几何身份仍保持
+    // 旧数据键，不会被当成当前精确覆盖。真正的合法空内容走 Summary/Raw 上传。
     let velocity_source = if !is_velocity {
         velocity_bars::VelocityDrawSource::Empty
     } else if let Some((snapshot, level)) = snapshot_arc
@@ -407,9 +434,15 @@ pub fn prepare_with_stats_and_wake(
         velocity_bars::VelocityDrawSource::Summary { snapshot, level }
     } else if velocity_view_window.flatten().is_none() {
         velocity_bars::VelocityDrawSource::Raw
-    } else if geometry_current {
+    } else if (renderer.velocity_layer_geometry().is_some()
+        || !renderer.velocity_markers().is_empty())
+        && midi.is_some_and(|midi| {
+            velocity_window_has_visible_notes(midi, track_visible, vis_lo_u, vis_hi_u)
+        })
+    {
         velocity_bars::VelocityDrawSource::Retained
     } else {
+        // 合法空内容（删掉最后一个可见音符/无模型）必须真正清空，不能沿用旧条。
         velocity_bars::VelocityDrawSource::Empty
     };
     let summary_active = matches!(
@@ -474,14 +507,13 @@ pub fn prepare_with_stats_and_wake(
     let theme = renderer.theme();
 
     // Layer 0 是否真正重建（缓存命中时为 false）。上层据此跳过无变化的离屏重画。
-    let mut velocity_retained_redraw = false;
     let mut automation_tick_origin = 0u32;
     let layer0_rebuilt = if is_velocity {
         // Velocity bars via velocity pipeline (VelocityBarInstance, 16B)
         match velocity_source {
             velocity_bars::VelocityDrawSource::Retained => {
-                // Pending：保留同数据身份下上一份有效 GPU 实例，shader 按新 ppu 变换。
-                velocity_retained_redraw = true;
+                // 保留上一份有效 GPU 实例，shader 按当前 uniforms 变换；
+                // 视图变化由 panel.dirty / 目标重建驱动重画，不强制每帧空画。
                 false
             }
             velocity_bars::VelocityDrawSource::Empty => {
@@ -745,7 +777,7 @@ pub fn prepare_with_stats_and_wake(
         automation_tick_origin
     };
     renderer.upload_uniforms(uniforms);
-    layer0_rebuilt || extra_rebuilt || selection_changed || velocity_retained_redraw
+    layer0_rebuilt || extra_rebuilt || selection_changed
 }
 
 /// AR 共享纹理中一条可见的自动化 lane。
@@ -2433,7 +2465,13 @@ mod tests {
             prepare_velocity_frame(&mut am, &view, &model, &visible, revision, key_old);
         assert!(first && first_stats.instances > 0);
 
-        // 编辑力度：内容指纹变化，但 AM 尚未收到新摘要。
+        let old_identity = am
+            .velocity_layer_geometry()
+            .expect("旧摘要覆盖区间")
+            .data_identity;
+        // 编辑力度：内容指纹变化，但 AM 尚未收到新摘要。此时保留上一份
+        // 有效显示内容作为过期预览，不上传空实例层；几何身份仍是旧数据键，
+        // 不会被当作当前精确覆盖。
         let target = *model.notes[60].range(100, 101).next().expect("音符");
         Arc::make_mut(&mut model).update_note_at(
             60,
@@ -2444,17 +2482,25 @@ mod tests {
         );
         let key_new = velocity_key_for(doc_id, &model, &visible);
         assert_ne!(key_new, key_old, "力度编辑必须改变数据键");
-        let (empty, empty_stats) =
+        let (pending, pending_stats) =
             prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 1, key_new);
-        assert!(empty, "新身份首帧应清掉旧身份实例");
-        assert_eq!(empty_stats.instances, 0);
-        assert!(
-            am.velocity_layer_geometry().is_none(),
-            "清空后不得写入假覆盖"
+        assert!(pending, "新身份首帧应更新叠加层并继续显示旧内容预览");
+        assert_eq!(
+            pending_stats.instances, first_stats.instances,
+            "等待新摘要时不得清空有效力度实例"
         );
-        let (empty_again, _) =
+        assert_eq!(
+            am.velocity_layer_geometry().map(|g| g.data_identity),
+            Some(old_identity),
+            "保留预览不得把旧摘要标成新数据身份"
+        );
+        let (pending_again, _) =
             prepare_velocity_frame(&mut am, &view, &model, &visible, revision + 1, key_new);
-        assert!(!empty_again, "同状态清空后不得每帧重复清空");
+        assert!(!pending_again, "等待期间静止不得每帧重复重画");
+        assert_eq!(
+            am.velocity_layer_geometry().map(|g| g.data_identity),
+            Some(old_identity)
+        );
 
         let new_snapshot = wait_velocity_summary(&mut producer, &model, &visible, key_new, window);
         assert_eq!(new_snapshot.data_key(), key_new);
@@ -2465,6 +2511,26 @@ mod tests {
         assert!(
             am.velocity_layer_geometry()
                 .is_some_and(|g| g.covers(0, 2200))
+        );
+
+        // 删除最后一个音符：暂时没有新摘要也必须按合法空内容立即清空，不保留旧条。
+        let empty_model = Arc::new(yinhe_core::YinModel {
+            ..Default::default()
+        });
+        let key_empty = velocity_key_for(doc_id, &empty_model, &visible);
+        let (cleared, cleared_stats) = prepare_velocity_frame(
+            &mut am,
+            &view,
+            &empty_model,
+            &visible,
+            revision + 2,
+            key_empty,
+        );
+        assert!(cleared, "合法空内容应清空旧力度层");
+        assert_eq!(cleared_stats.instances, 0);
+        assert!(
+            am.velocity_layer_geometry().is_none(),
+            "清空后不得保留旧覆盖身份"
         );
     }
 

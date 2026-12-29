@@ -493,6 +493,7 @@ pub fn show(
         .flatten();
     let mut t_prepare_end = None;
     let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
+    let wake = crate::gpu_view::UiWake::from_ctx(ui.ctx());
     let ppp = ui.ctx().pixels_per_point();
     let (overlay_viewport_origin_px, overlay_viewport_px) =
         crate::immediate_overlay::callback_viewport(content_rect, ppp);
@@ -545,6 +546,7 @@ pub fn show(
             need_velocity_summary,
             note_label_atlas,
             perf_on,
+            &wake,
             &mut t_prepare_end,
         )
     };

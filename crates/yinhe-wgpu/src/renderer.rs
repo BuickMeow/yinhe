@@ -1163,6 +1163,22 @@ impl InstanceRenderer {
         self.velocity_layer_geometry
     }
 
+    /// 当前力度层几何是否精确对应当前数据键 + 选中轨集合，且覆盖可见 tick 区间。
+    pub fn velocity_layer_is_current(
+        &self,
+        data_key: u64,
+        track_selected: &std::collections::HashSet<u16>,
+        visible_ticks: (u32, u32),
+    ) -> bool {
+        let sel_hash =
+            crate::automation::velocity_manager::velocity_track_selection_hash(track_selected);
+        let identity =
+            crate::automation::velocity_manager::velocity_data_identity(data_key, sel_hash);
+        self.velocity_layer_geometry.is_some_and(|g| {
+            g.data_identity == identity && g.covers(visible_ticks.0, visible_ticks.1)
+        })
+    }
+
     pub fn set_velocity_layer_geometry(&mut self, geometry: Option<VelocityGeometry>) {
         self.velocity_layer_geometry = geometry;
     }
@@ -1222,6 +1238,20 @@ impl InstanceRenderer {
         let request = VelocityRequest { data_key, window };
         self.velocity_summary
             .poll(midi, track_visible, Some(request))
+    }
+
+    /// 推进力度摘要后台生命周期，并在新摘要完成时主动唤醒 UI。
+    pub fn poll_velocity_summary_with_wake(
+        &mut self,
+        midi: Option<&Arc<yinhe_core::YinModel>>,
+        track_visible: &[bool],
+        data_key: u64,
+        window: VelocityViewWindow,
+        wake: Option<crate::automation::AutomationCurveWake>,
+    ) -> bool {
+        let request = VelocityRequest { data_key, window };
+        self.velocity_summary
+            .poll_with_wake(midi, track_visible, Some(request), wake)
     }
 
     /// 最近一帧力度基础层实例（按绘制顺序，末尾最上层），供命中测试。

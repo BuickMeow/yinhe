@@ -173,6 +173,7 @@ pub(crate) fn upload_and_prepare(
     need_velocity_summary: bool,
     note_label_atlas: Option<Arc<yinhe_wgpu::NoteLabelAtlas>>,
     perf_on: bool,
+    wake: &crate::gpu_view::UiWake,
     t_prepare_end: &mut Option<Instant>,
 ) -> GpuPrepared {
     // 当前编辑轨必须置顶：track_selected 可能为空（例如只切了主音轨），
@@ -198,7 +199,13 @@ pub(crate) fn upload_and_prepare(
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
         if let Some(window) = yinhe_wgpu::VelocitySummary::view_window(ppu as f32, tick_lo, tick_hi)
         {
-            pianoroll.poll_velocity_summary(midi_arc, track_visible, velocity_data_key, window);
+            pianoroll.poll_velocity_summary_with_wake(
+                midi_arc,
+                track_visible,
+                velocity_data_key,
+                window,
+                wake.automation_wake(),
+            );
         }
         // 高倍率原始层期间保留上一份摘要：放大后再缩小时可立即作为兜底，
         // 不必等后台重建，避免缩放阈值处力度层闪空。

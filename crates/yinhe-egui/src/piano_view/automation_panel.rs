@@ -224,6 +224,7 @@ pub fn show_panels(
             cfg.revision,
             edit.cursor_tick,
         );
+        let velocity_commit = !out.velocity_edits.is_empty();
         edits.extend(out.automation_edits);
         velocity_edits.extend(out.velocity_edits);
         feedback.velocity_hover = out.velocity_hover;
@@ -309,6 +310,7 @@ pub fn show_panels(
                 cfg.exclude_mask,
                 paint_budget,
                 velocity_preview.as_ref(),
+                velocity_commit,
             );
             render::draw_panel_overlay(
                 ui,

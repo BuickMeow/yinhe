@@ -10,6 +10,25 @@ use super::value::format_display_value;
 
 use yinhe_theme::AutomationTargetLabel;
 
+/// 力度提交松手后的预览交接：底图异步摘要追平前继续按世界坐标绘制提交目标，
+/// 避免松手当帧之后先闪回旧力度再跳到新力度；底图当前即清除。
+#[derive(Clone)]
+struct RetainedVelocityPreview {
+    target: AutomationTarget,
+    color: egui::Color32,
+    world: Vec<super::velocity::VelocityWorldMarker>,
+}
+
+impl Default for RetainedVelocityPreview {
+    fn default() -> Self {
+        Self {
+            target: AutomationTarget::Tempo,
+            color: egui::Color32::TRANSPARENT,
+            world: Vec::new(),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_panel_content(
     ui: &mut egui::Ui,
@@ -38,6 +57,7 @@ pub(crate) fn render_panel_content(
     exclude_mask: u32,
     paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     velocity_preview: Option<&VelocityPreview>,
+    velocity_commit: bool,
 ) {
     let poll = renderer.poll_gpu_timing();
     paint_budget.record_timing_poll(crate::paint_budget::CanvasKind::Am, poll);
@@ -151,7 +171,63 @@ pub(crate) fn render_panel_content(
     }
     // 力度拖动 Ghost：与底图同一套面板 uniforms/视口原点，通过即时叠加
     // 专属管线合成到最终画面，不写底图，也不占用自动化曲线 Ghost 层。
-    let velocity_overlay = velocity_preview.and_then(|preview| {
+    // 提交松手后若新摘要仍在后台构建（当前底图几何不是新数据键），继续用
+    // 世界坐标重建同一份预览，避免松手瞬间旧力度闪现/整层清空；底图追平立即撤掉。
+    let (vis_lo, vis_hi) = panel.base.visible_tick_range(gw as f32);
+    let vis_lo_u = vis_lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+    let vis_hi_u =
+        (vis_hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32).max(vis_lo_u.saturating_add(1));
+    let base_current = panel.show_velocity
+        && renderer.velocity_layer_is_current(
+            velocity_data_key,
+            track_selected,
+            (vis_lo_u, vis_hi_u),
+        );
+    let retained_id = ui
+        .scope_id()
+        .with(("yinhe_am_velocity_retained", panel_index));
+    if !panel.show_velocity {
+        ui.ctx()
+            .data_mut(|d| d.remove_temp::<RetainedVelocityPreview>(retained_id));
+    } else if velocity_commit
+        && let Some(preview) = velocity_preview
+        && !preview.world.is_empty()
+    {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                retained_id,
+                RetainedVelocityPreview {
+                    target: panel.selected_target.clone(),
+                    color: preview.color,
+                    world: preview.world.clone(),
+                },
+            )
+        });
+    } else if velocity_preview.is_none() && base_current {
+        ui.ctx()
+            .data_mut(|d| d.remove_temp::<RetainedVelocityPreview>(retained_id));
+    }
+    let mut retained_preview = None;
+    if panel.show_velocity && velocity_preview.is_none() && !base_current {
+        let retained = ui
+            .ctx()
+            .data(|d| d.get_temp::<RetainedVelocityPreview>(retained_id));
+        if let Some(retained) = retained {
+            if retained.target == panel.selected_target {
+                retained_preview = Some(super::velocity::preview_from_world(
+                    panel,
+                    grid_rect,
+                    retained.color,
+                    &retained.world,
+                ));
+            } else {
+                ui.ctx()
+                    .data_mut(|d| d.remove_temp::<RetainedVelocityPreview>(retained_id));
+            }
+        }
+    }
+    let effective_preview = velocity_preview.or(retained_preview.as_ref());
+    let velocity_overlay = effective_preview.and_then(|preview| {
         let ppp = ui.ctx().pixels_per_point();
         let (origin_px, viewport_px) = crate::immediate_overlay::callback_viewport(grid_rect, ppp);
         let pack = |c: egui::Color32| -> u32 {
@@ -345,7 +421,7 @@ pub(crate) fn draw_value_labels(
 
 #[cfg(test)]
 mod tests {
-    use super::super::velocity::{VelocityMarkerPreview, VelocityPreview};
+    use super::super::velocity::{VelocityMarkerPreview, VelocityPreview, VelocityWorldMarker};
     use super::*;
     use std::collections::HashSet;
     use std::sync::Arc;
@@ -461,6 +537,8 @@ mod tests {
         track_selected: HashSet<u16>,
         budget: crate::paint_budget::SharedFrameBudget,
         preview: Option<(egui::Pos2, egui::Color32)>,
+        preview_world: Vec<VelocityWorldMarker>,
+        velocity_commit: bool,
         grid: egui::Rect,
     }
 
@@ -481,6 +559,7 @@ mod tests {
                         line_to: None,
                         selected: false,
                     }],
+                    world: self.preview_world.clone(),
                     color,
                 }
             });
@@ -511,6 +590,7 @@ mod tests {
                 0,
                 &mut self.budget,
                 preview.as_ref(),
+                self.velocity_commit,
             );
             draw_panel_overlay(
                 ui,
@@ -612,6 +692,8 @@ mod tests {
                 track_selected: HashSet::new(),
                 budget: crate::paint_budget::SharedFrameBudget::default(),
                 preview: None,
+                preview_world: Vec::new(),
+                velocity_commit: false,
                 grid,
             }
         };
@@ -725,11 +807,18 @@ mod tests {
             app.key = key_new;
             app.revision += 1;
         }
+        // 新数据键对应的异步摘要尚未到达：不得上传空层覆盖有效画面，
+        // 旁观力度条必须连续可见；旧摘要仍只是过期预览，几何身份不会
+        // 被标成新数据，新摘要到达后再逐像素收敛。
         harness.step();
         let pending = harness.render().expect("渲染等待新摘要失败");
         assert!(
-            !has_color_near(&pending, note2_px, 5, red_marker),
-            "数据键变化且新摘要未到达时，旧摘要不得被当作当前数据继续显示"
+            has_color_near(&pending, note2_px, 5, red_marker),
+            "新摘要到达前不得清空整层导致旁观音符消失"
+        );
+        assert!(
+            !harness.state().renderer.velocity_markers().is_empty(),
+            "异步等待新摘要时不得上传空实例层覆盖有效纹理"
         );
 
         let new_window = summary_window_for(&panel);
@@ -815,6 +904,8 @@ mod tests {
                     track_selected: HashSet::new(),
                     budget: crate::paint_budget::SharedFrameBudget::default(),
                     preview: None,
+                    preview_world: Vec::new(),
+                    velocity_commit: false,
                     grid,
                 }
             });
@@ -1002,5 +1093,342 @@ mod tests {
                 "ppp={ppp} 未绘制区域应保持背景"
             );
         }
+    }
+    /// AM 自动化曲线编辑结束：拖动 Ghost 层被撤销的同一帧，新 revision 的基础
+    /// 曲线必须与先前显示连续衔接、无空帧，最终像素与全新底图重绘一致。
+    #[test]
+    fn automation_curve_edit_end_replaces_ghost_without_empty_frame() {
+        use yinhe_core::{TrackData, YinModel};
+        use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShape};
+        use yinhe_wgpu::AutomationGhost;
+
+        let Some(wgpu_state) = crate::test_support::headless_render_state() else {
+            return;
+        };
+        let device = wgpu_state.device.clone();
+        let queue = wgpu_state.queue.clone();
+        let format = wgpu_state.target_format;
+        let (w, h) = (240u32, 100u32);
+        let model = Arc::new(YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        });
+        let panel = AutomationPanelView {
+            base: yinhe_types::TimelineViewBase {
+                pixels_per_tick: 0.8,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                left_panel_width: 0.0,
+                dirty: true,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            panel_height: h as f32,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            show_velocity: false,
+            dirty: true,
+            value_zoom: 1.0,
+            value_scroll: 0.0,
+            ..Default::default()
+        };
+        let lane_old = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 20,
+                    value: 0.2,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 200,
+                    value: 0.8,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let lane_new = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 20,
+                    value: 0.2,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 80,
+                    value: 0.9,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let colors = [[0.8f32, 0.3, 0.2, 1.0]];
+        let visible = [true];
+        let selected_tracks = HashSet::new();
+        let prepare_draw = |renderer: &mut InstanceRenderer,
+                            ctx: &mut RenderContext,
+                            lane: &AutomationLane,
+                            revision: u64,
+                            ghost: Option<AutomationGhost>|
+         -> bool {
+            let mut stats = yinhe_wgpu::AutomationPrepStats::default();
+            let dirty = prepare_automation_with_stats_and_wake(
+                renderer,
+                0,
+                w,
+                h,
+                &panel,
+                &[lane],
+                Some(&*model),
+                &visible,
+                &selected_tracks,
+                &colors,
+                1.0,
+                yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
+                false,
+                yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
+                127.0,
+                ghost,
+                revision,
+                0,
+                yinhe_types::AnchorSelection::None,
+                None,
+                &[],
+                0,
+                &mut stats,
+                None,
+            );
+            let mut enc = device.create_command_encoder(&Default::default());
+            renderer.draw(&mut enc, ctx.preview_view(), w, h);
+            queue.submit([enc.finish()]);
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            dirty
+        };
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let mut ctx = RenderContext::from_render_state(Arc::clone(&wgpu_state), w, h);
+        let _ = prepare_draw(&mut renderer, &mut ctx, &lane_old, 1, None);
+        let base_old = crate::test_support::read_rgba(&device, &queue, ctx.front_texture(), w, h);
+        assert!(base_old.iter().any(|p| p[3] > 32), "初始曲线应有像素");
+
+        let ghost = AutomationGhost::move_anchor(
+            &lane_old,
+            200,
+            80,
+            0.9,
+            colors[0][..3].try_into().unwrap(),
+        );
+        assert!(prepare_draw(
+            &mut renderer,
+            &mut ctx,
+            &lane_old,
+            1,
+            Some(ghost.clone())
+        ));
+        let drag_px = crate::test_support::read_rgba(&device, &queue, ctx.front_texture(), w, h);
+        assert!(drag_px.iter().any(|p| p[3] > 32), "拖动预览不得空白");
+
+        // 松手帧仍保留 Ghost（防止旧曲线闪现），下一帧撤销 Ghost 并切换到新曲线。
+        assert!(prepare_draw(
+            &mut renderer,
+            &mut ctx,
+            &lane_old,
+            1,
+            Some(ghost)
+        ));
+        let release_px = crate::test_support::read_rgba(&device, &queue, ctx.front_texture(), w, h);
+        assert!(release_px.iter().any(|p| p[3] > 32));
+
+        let dirty = prepare_draw(&mut renderer, &mut ctx, &lane_new, 2, None);
+        assert!(dirty, "编辑结束新 revision 必须重建并重画底图");
+        let final_px = crate::test_support::read_rgba(&device, &queue, ctx.front_texture(), w, h);
+        assert!(final_px.iter().any(|p| p[3] > 32), "撤销 Ghost 后不得空帧");
+        assert_ne!(final_px, base_old, "新曲线必须取代旧曲线");
+
+        let mut ref_renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let mut ref_ctx = RenderContext::from_render_state(Arc::clone(&wgpu_state), w, h);
+        let _ = prepare_draw(&mut ref_renderer, &mut ref_ctx, &lane_new, 2, None);
+        let ref_px = crate::test_support::read_rgba(&device, &queue, ref_ctx.front_texture(), w, h);
+        assert_eq!(final_px, ref_px, "编辑结束后的曲线应与完整重绘逐像素一致");
+    }
+
+    /// 力度编辑松手后、异步摘要尚未追平期间：提交当帧的预览按世界坐标保留
+    /// 并随当前视口投影，避免先闪回旧力度；新摘要到达后立即撤掉预览并显示新底图。
+    #[test]
+    fn velocity_release_preview_handoff_waits_for_summary_without_snapback() {
+        let ppp = 1.0f32;
+        let screen = egui::vec2(320.0, 160.0);
+        let grid = grid_rect();
+        let panel = velocity_panel(0.1);
+        let model = Arc::new(velocity_model());
+        let visible = vec![true];
+        let doc_id = 17u64;
+        let key = velocity_key(doc_id, &model, &visible);
+        let window = summary_window_for(&panel);
+        let model_init = Arc::clone(&model);
+        let visible_init = visible.clone();
+        let panel_init = panel.clone();
+        let mk = move |cc: &mut eframe::CreationContext<'_>| {
+            let wgpu_state = cc
+                .wgpu_render_state
+                .clone()
+                .expect("kittest wgpu render state");
+            let device = wgpu_state.device.clone();
+            let queue = wgpu_state.queue.clone();
+            let format = wgpu_state.target_format;
+            let snapshot = wait_summary(
+                &device,
+                &queue,
+                format,
+                &model_init,
+                &visible_init,
+                key,
+                window,
+            );
+            let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+            renderer.set_velocity_summary_shared(Some(snapshot));
+            let render_ctx = RenderContext::from_render_state(
+                Arc::new(wgpu_state),
+                (grid.width() * ppp) as u32,
+                (grid.height() * ppp) as u32,
+            );
+            VelocityPanelApp {
+                renderer,
+                render_ctx,
+                panel: panel_init.clone(),
+                model: Arc::clone(&model_init),
+                key,
+                revision: 3,
+                device,
+                queue,
+                format,
+                tempo_lane: AutomationLane {
+                    target: AutomationTarget::Tempo,
+                    track: 0,
+                    events: Vec::new(),
+                },
+                track_colors: vec![[0.95, 0.12, 0.08, 1.0]],
+                track_visible: visible_init,
+                track_selected: HashSet::new(),
+                budget: crate::paint_budget::SharedFrameBudget::default(),
+                preview: None,
+                preview_world: Vec::new(),
+                velocity_commit: false,
+                grid,
+            }
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(screen)
+            .with_pixels_per_point(ppp)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(mk);
+        for _ in 0..4 {
+            harness.step();
+        }
+        let _ = harness.render().expect("初始渲染失败");
+
+        // 松手提交帧：预览显示新力度（20），底图仍是旧摘要。
+        let new_center = egui::pos2(PANEL_X + 10.0, PANEL_Y + marker_y(&panel, 20));
+        let green = egui::Color32::from_rgb(40, 220, 80);
+        {
+            let app = harness.state_mut();
+            app.preview = Some((new_center, green));
+            app.preview_world = vec![VelocityWorldMarker {
+                start_tick: 100,
+                length: 300,
+                velocity: 20,
+                selected: true,
+            }];
+            app.velocity_commit = true;
+        }
+        harness.step();
+        let _ = harness.render().expect("松手帧渲染失败");
+
+        // 下一帧模型已更新、预览输入撤销、新摘要尚未到达：保留世界坐标预览。
+        let updated = {
+            let mut m = (*model).clone();
+            let target = *m.notes[60].range(100, 101).next().expect("第一颗音符");
+            m.update_note_at(60, target.start_tick, target.track, target.id, |n| {
+                n.velocity = 20;
+            })
+            .expect("修改力度");
+            Arc::new(m)
+        };
+        let key_new = velocity_key(doc_id, &updated, &visible);
+        {
+            let app = harness.state_mut();
+            app.model = Arc::clone(&updated);
+            app.key = key_new;
+            app.revision += 1;
+            app.preview = None;
+            app.preview_world.clear();
+            app.velocity_commit = false;
+        }
+        harness.step();
+        let pending = harness.render().expect("等待新摘要渲染失败");
+        assert!(
+            has_color_near(
+                &pending,
+                (new_center.x as u32, new_center.y as u32),
+                6,
+                green_preview
+            ),
+            "摘要未到达前应保留松手预览，不能闪回旧力度"
+        );
+        assert!(
+            has_color_near(
+                &pending,
+                (PANEL_X as u32 + 50, (PANEL_Y + marker_y(&panel, 40)) as u32),
+                5,
+                red_marker,
+            ),
+            "旁观力度条必须保持可见"
+        );
+
+        // 新摘要到达：预览撤掉，新底图接管。
+        {
+            let app = harness.state_mut();
+            let snapshot = wait_summary(
+                &app.device,
+                &app.queue,
+                app.format,
+                &updated,
+                &visible,
+                key_new,
+                summary_window_for(&panel),
+            );
+            app.renderer.set_velocity_summary_shared(Some(snapshot));
+        }
+        harness.step();
+        harness.step();
+        let restored = harness.render().expect("新摘要渲染失败");
+        assert!(
+            !has_color_near(
+                &restored,
+                (new_center.x as u32, new_center.y as u32),
+                6,
+                green_preview
+            ),
+            "新底图追平后必须撤掉保留预览"
+        );
+        let new_y = (PANEL_Y + marker_y(&panel, 20)).round() as u32;
+        assert!(
+            has_color_near(&restored, (new_center.x as u32, new_y), 5, red_marker),
+            "新底图应显示新力度位置"
+        );
+        let old_y = (PANEL_Y + marker_y(&panel, 100)).round() as u32;
+        assert!(
+            !has_color_near(&restored, (new_center.x as u32, old_y), 3, red_marker),
+            "新底图到达后旧力度位置不得残留"
+        );
     }
 }

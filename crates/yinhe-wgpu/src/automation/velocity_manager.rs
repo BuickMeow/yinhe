@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::sync::mpsc;
 
+use crate::layer::layer_cache_key;
 use yinhe_core::YinModel;
 
 use super::velocity_summary::{VelocitySummary, VelocityViewWindow};
@@ -17,6 +18,20 @@ use super::velocity_summary::{VelocitySummary, VelocityViewWindow};
 /// 切文档时 `doc_id` 隔离旧文档实例；移动端暂沿用 revision 作为内容指纹。
 pub fn velocity_data_key(doc_id: u64, content_sig: u64, track_visible_hash: u64) -> u64 {
     crate::layer::layer_cache_key(&[doc_id, content_sig, track_visible_hash])
+}
+
+/// 选中轨置顶集合的序无关哈希（生产几何身份与消费端覆盖校验共用）。
+pub(crate) fn velocity_track_selection_hash(
+    track_selected: &std::collections::HashSet<u16>,
+) -> u64 {
+    track_selected.iter().fold(0u64, |acc, &t| {
+        acc ^ (u64::from(t) + 1).wrapping_mul(0x9e3779b97f4a7c15)
+    })
+}
+
+/// 力度数据层的几何身份键：数据键 + 选中轨置顶集合。
+pub(crate) fn velocity_data_identity(data_key: u64, sel_hash: u64) -> u64 {
+    layer_cache_key(&[data_key, sel_hash])
 }
 
 /// 一次摘要请求的完整身份：文档/可见轨数据键 + 对齐页窗口。
@@ -125,6 +140,17 @@ impl VelocitySummaryManager {
         track_visible: &[bool],
         request: Option<VelocityRequest>,
     ) -> bool {
+        self.poll_with_wake(midi, track_visible, request, None)
+    }
+
+    /// 与 [`poll`](Self::poll) 相同，并允许后台构建完成后主动唤醒 UI 重绘。
+    pub fn poll_with_wake(
+        &mut self,
+        midi: Option<&Arc<YinModel>>,
+        track_visible: &[bool],
+        request: Option<VelocityRequest>,
+        wake: Option<super::AutomationCurveWake>,
+    ) -> bool {
         let mut changed = false;
         let recv_result = self.pending.as_ref().map(|(rx, _)| rx.try_recv());
         if let Some(result) = recv_result {
@@ -169,7 +195,10 @@ impl VelocitySummaryManager {
                         VelocitySummary::build_window(model.as_ref(), &track_visible, req.window);
                     let snapshot =
                         Arc::new(VelocitySnapshot::new(req.data_key, req.window, summary));
-                    let _ = tx.send(snapshot);
+                    let sent = tx.send(snapshot).is_ok();
+                    if sent && let Some(wake) = wake {
+                        wake();
+                    }
                 });
             if spawned.is_ok() {
                 self.pending = Some((rx, req));
@@ -289,5 +318,48 @@ mod tests {
         assert!(req.matches(7, w));
         assert!(!req.matches(8, w));
         assert!(!req.matches(7, window_with_span(0.001, 3_000_000, 3_100_000)));
+    }
+
+    #[test]
+    fn background_summary_completion_wakes_ui() {
+        let model = Arc::new(YinModel::default());
+        let visible = [true; 4];
+        let w = window();
+        let req = VelocityRequest {
+            data_key: 9,
+            window: w,
+        };
+        let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let woke2 = Arc::clone(&woke);
+        let mut manager = VelocitySummaryManager::new();
+        manager.poll_with_wake(
+            Some(&model),
+            &visible,
+            Some(req),
+            Some(Box::new(move || {
+                woke2.store(true, std::sync::atomic::Ordering::Release);
+            })),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !woke.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "后台摘要完成后必须主动唤醒 UI"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // 唤醒回调发生在 worker 发送结果之后，下一次 poll 必须能接收快照。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            manager.poll(Some(&model), &visible, Some(req));
+            if manager
+                .snapshot()
+                .is_some_and(|s| s.matches_request(req.data_key, req.window))
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "唤醒后应能采纳摘要");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
