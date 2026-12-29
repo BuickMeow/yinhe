@@ -366,8 +366,10 @@ pub(crate) struct FrameRequest<'a> {
     pub version: ContentVersion,
     /// 当前文档身份：文档切换必须立即丢弃旧纹理预览，不能当作过期内容展示。
     pub doc_id: u64,
-    /// 本轮可局部重绘的受影响范围（普通音符增量编辑或选区/配色样式变化）。
+    /// 普通音符几何增量的受影响范围（按 key + 旧/新 tick 跨度）。
     pub dirty_ranges: Option<&'a [DirtyKeyRange]>,
+    /// 选区/轨道配色样式变化的受影响 key 行范围。
+    pub style_dirty_ranges: Option<&'a [DirtyKeyRange]>,
     /// 请求的物理纹理尺寸（纹理被设备上限裁剪前）。
     pub requested_physical: (u32, u32),
     pub lod_enabled: bool,
@@ -431,6 +433,57 @@ pub(crate) struct FrameOutput {
     pub repaint: bool,
 }
 
+/// 前缓冲尚未合入的局部脏范围及完整性跟踪。
+///
+/// GPU 数据已更新但局部刷新因在途提交、预算或样式变化暂缓时，脏范围必须
+/// 跨帧累积，直到前缓冲内容版本真正追上请求版本；否则后续只按最后一笔
+/// 编辑重绘会把更早的缺失音符永久留在旧底图上。
+struct PendingPartialDirty {
+    data: Vec<DirtyKeyRange>,
+    data_known: bool,
+    style: Vec<DirtyKeyRange>,
+    style_known: bool,
+    last_data: Option<u64>,
+    last_style: Option<u64>,
+}
+
+impl Default for PendingPartialDirty {
+    fn default() -> Self {
+        Self {
+            data: Vec::new(),
+            data_known: true,
+            style: Vec::new(),
+            style_known: true,
+            last_data: None,
+            last_style: None,
+        }
+    }
+}
+
+impl PendingPartialDirty {
+    fn clear_ranges(&mut self) {
+        self.data.clear();
+        self.style.clear();
+        self.data_known = true;
+        self.style_known = true;
+    }
+
+    fn reset_tracking(&mut self) {
+        *self = Self::default();
+    }
+
+    fn merge(ranges: &mut Vec<DirtyKeyRange>, incoming: &[DirtyKeyRange]) {
+        for &range in incoming {
+            if let Some(existing) = ranges.iter_mut().find(|r| r.key == range.key) {
+                existing.tick_lo = existing.tick_lo.min(range.tick_lo);
+                existing.tick_hi = existing.tick_hi.max(range.tick_hi);
+            } else {
+                ranges.push(range);
+            }
+        }
+    }
+}
+
 /// 渐进式 GPU Cull 调度器（随 PR 渲染宿主常驻）。
 #[derive(Default)]
 pub(crate) struct ProgressiveState {
@@ -467,6 +520,8 @@ pub(crate) struct ProgressiveState {
     legacy_fallback: bool,
     /// 上一帧样式输入，用于局部样例行刷新判定。
     style_sync: StyleSyncSnapshot,
+    /// 前缓冲版本之后尚未合入的局部脏范围（按数据/样式分开累积）。
+    pending_dirty: PendingPartialDirty,
     /// 原地渐进在锚定视口补完而当前视口已移动：下一 UI 帧先按重投影显示锚定画面。
     placed_after_detail: bool,
     metrics: PrMetrics,
@@ -540,6 +595,7 @@ impl ProgressiveState {
     fn clear_frame(&mut self) {
         self.front = None;
         self.task = None;
+        self.pending_dirty.reset_tracking();
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

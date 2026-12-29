@@ -43,11 +43,8 @@ impl ProgressiveState {
         if !data_changed && !style_changed {
             return true;
         }
-        // 同帧同时有几何与样式变化时局部矩形无法同时保证新旧样式/索引，
-        // 回退整帧调度；普通编辑与样式变化分帧时均可局部处理。
-        if data_changed && style_changed {
-            return self.skip_partial_refresh();
-        }
+        // 同帧同时有几何与样式变化时，调用方传入的脏范围是两者并集：
+        // 清空并用当前 GPU 数据/样式重绘后，新旧像素都被覆盖。
         // 数据编辑必须明确受影响范围；样式变化允许空范围（只推进版本指纹，
         // 例如选区变化不涉及任何可见/已上传 key 行）。
         if data_changed && dirty.is_empty() {
@@ -61,19 +58,20 @@ impl ProgressiveState {
         }
 
         let scene = ViewParams::from_uniforms(&ctx.uniforms);
-        let use_horizontal = if let Some(canvas) = front.active_canvas() {
+        // 横向画布即使因上一帧未执行的局部刷新被 prepare 降为只读预览，
+        // 只要布局/倍率可映射且平移已追平，仍可继续按环坐标局部写入；
+        // 成功后恢复为活跃画布。否则改回固定纹理路径。
+        let use_horizontal = if let Some(slot) = front.horizontal.as_ref() {
+            let canvas = &slot.canvas;
             let clean = !canvas.has_pending()
                 && canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.actual)
-                && !front.active_horizontal_pending(&ctx.uniforms, ctx.actual);
+                && !canvas.pending_for(&front.scene, &ctx.uniforms, ctx.actual);
             if !clean {
                 return self.skip_partial_refresh();
             }
             true
         } else {
-            if front.horizontal.is_some()
-                || !front.scene.bits_eq(&scene)
-                || !front.can_sample_as_fixed()
-            {
+            if !front.scene.bits_eq(&scene) || !front.can_sample_as_fixed() {
                 return self.skip_partial_refresh();
             }
             false
@@ -118,6 +116,9 @@ impl ProgressiveState {
             front.version = ctx.version;
             front.scene = scene;
             front.uv_max = (1.0, 1.0);
+            if use_horizontal && let Some(slot) = front.horizontal.as_mut() {
+                slot.active = true;
+            }
         }
         if !use_horizontal {
             self.seed_horizontal(
@@ -168,7 +169,7 @@ impl ProgressiveState {
             let tick_lo = range.tick_lo;
             let tick_hi = range.tick_hi.max(tick_lo.saturating_add(1));
             if use_horizontal {
-                let canvas = self.front.as_ref()?.active_canvas()?;
+                let canvas = &self.front.as_ref()?.horizontal.as_ref()?.canvas;
                 let rate = f64::from(canvas.anchor_ppu) * canvas.anchor_sx;
                 if !rate.is_finite() || rate <= 0.0 {
                     return None;

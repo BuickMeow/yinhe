@@ -415,8 +415,9 @@ pub(crate) fn upload_and_prepare(
         let dirty_ranges: Option<&[DirtyKeyRange]> = if note_edit_dirty {
             Some(upload_outcome.note_edits.as_slice())
         } else {
-            style_dirty.as_deref()
+            None
         };
+        let style_dirty_ranges: Option<&[DirtyKeyRange]> = style_dirty.as_deref();
         let selected_has_notes = selected_tracks_have_notes(midi_arc, &z_selected, track_visible);
         version = Some(crate::piano_view::progressive::ContentVersion::new(
             data_sig, style_sig,
@@ -428,6 +429,7 @@ pub(crate) fn upload_and_prepare(
             version: version.unwrap_or_default(),
             doc_id,
             dirty_ranges,
+            style_dirty_ranges,
             requested_physical: (pw, ph),
             lod_enabled,
             selected_has_notes,

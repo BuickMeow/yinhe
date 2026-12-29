@@ -87,9 +87,16 @@ impl ProgressiveState {
 
         // 普通音符增量编辑或选区/配色样式变化：若影响范围已由脏 key 行/矩形
         // 给出且画面已完整为 Raw，直接局部重绘受影响区域，避免整帧失效重渲染。
-        if let Some(dirty) = req.dirty_ranges
-            && self.try_partial_note_refresh(&mut *req.renderer, &ctx, dirty)
-        {
+        // 脏范围跨帧保留到前缓冲版本真正追上；局部刷新被在途提交/预算暂缓后
+        // 仍能在下一帧补齐，不能用最后一笔编辑的范围覆盖更早的缺失。
+        let dirty_ranges = req.dirty_ranges;
+        let style_dirty_ranges = req.style_dirty_ranges;
+        if self.try_pending_partial_note_refresh(
+            &mut *req.renderer,
+            &ctx,
+            dirty_ranges,
+            style_dirty_ranges,
+        ) {
             self.ctx = Some(ctx.clone());
             let scene = ViewParams::from_uniforms(&ctx.uniforms);
             self.prev_scene = Some(scene);
@@ -116,6 +123,95 @@ impl ProgressiveState {
             tracy_client::plot!("PR InFlight", f64::from(self.in_flight.is_some()));
         }
         self.compose_output(renderer, &ctx)
+    }
+
+    /// 跟踪上一帧请求的版本并尝试消费本帧可用的完整局部脏范围。
+    ///
+    /// 前缓冲尚未包含的每次数据/样式版本跃迁都必须有局部范围覆盖；任一
+    /// 跃迁没有范围（例如回退整键重建）就标记为不完整，直到前缓冲通过整帧
+    /// 或隐藏渐进真正追上该版本再恢复局部刷新。
+    fn try_pending_partial_note_refresh(
+        &mut self,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+        dirty_ranges: Option<&[DirtyKeyRange]>,
+        style_dirty_ranges: Option<&[DirtyKeyRange]>,
+    ) -> bool {
+        let Some(front_version) = self.front.as_ref().map(|front| front.version) else {
+            self.pending_dirty.reset_tracking();
+            return false;
+        };
+        let data_current = front_version.data == ctx.version.data;
+        let style_current = front_version.style == ctx.version.style;
+        if data_current && style_current {
+            self.pending_dirty.clear_ranges();
+            self.pending_dirty.last_data = Some(ctx.version.data);
+            self.pending_dirty.last_style = Some(ctx.version.style);
+            return false;
+        }
+        let new_data = self.pending_dirty.last_data != Some(ctx.version.data);
+        let new_style = self.pending_dirty.last_style != Some(ctx.version.style);
+        if data_current {
+            self.pending_dirty.data.clear();
+            self.pending_dirty.data_known = true;
+        } else if new_data {
+            if let Some(ranges) = dirty_ranges {
+                PendingPartialDirty::merge(&mut self.pending_dirty.data, ranges);
+            } else {
+                self.pending_dirty.data.clear();
+                self.pending_dirty.data_known = false;
+            }
+        }
+        if style_current {
+            self.pending_dirty.style.clear();
+            self.pending_dirty.style_known = true;
+        } else if new_style {
+            if let Some(ranges) = style_dirty_ranges {
+                PendingPartialDirty::merge(&mut self.pending_dirty.style, ranges);
+            } else {
+                self.pending_dirty.style.clear();
+                self.pending_dirty.style_known = false;
+            }
+        }
+        self.pending_dirty.last_data = Some(ctx.version.data);
+        self.pending_dirty.last_style = Some(ctx.version.style);
+
+        // 数据与样式都落后时按并集重绘：局部矩形清空后用当前 GPU 数据与
+        // 当前样式资源重绘，覆盖旧几何与旧选区的全部受影响区域。
+        if !data_current && !self.pending_dirty.data_known {
+            return false;
+        }
+        if !style_current && !self.pending_dirty.style_known {
+            return false;
+        }
+        if !data_current && self.pending_dirty.data.is_empty() {
+            return false;
+        }
+        let data_taken = if data_current {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.pending_dirty.data)
+        };
+        let style_taken = if style_current {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.pending_dirty.style)
+        };
+        let mut effective = data_taken.clone();
+        PendingPartialDirty::merge(&mut effective, &style_taken);
+        if effective.is_empty() && !data_current {
+            self.pending_dirty.data = data_taken;
+            self.pending_dirty.style = style_taken;
+            return false;
+        }
+        if self.try_partial_note_refresh(renderer, ctx, &effective) {
+            self.pending_dirty.clear_ranges();
+            true
+        } else {
+            self.pending_dirty.data = data_taken;
+            self.pending_dirty.style = style_taken;
+            false
+        }
     }
 
     /// 校验并应用隐藏渐进完成的后缓冲；过时结果绝不覆盖前缓冲。

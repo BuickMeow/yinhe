@@ -261,6 +261,7 @@ impl BenchDriver {
             } else {
                 None
             },
+            style_dirty_ranges: None,
             requested_physical: self.viewport,
             lod_enabled: self.lod_enabled,
             selected_has_notes: false,
