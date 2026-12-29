@@ -1431,4 +1431,351 @@ mod tests {
             "新底图到达后旧力度位置不得残留"
         );
     }
+    fn red_in_rect(image: &image::RgbaImage, rect: egui::Rect) -> usize {
+        let x0 = rect.min.x.round().max(0.0) as u32;
+        let y0 = rect.min.y.round().max(0.0) as u32;
+        let x1 = rect.max.x.round().min(image.width() as f32) as u32;
+        let y1 = rect.max.y.round().min(image.height() as f32) as u32;
+        let mut count = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if red_marker(image.get_pixel(x, y).0) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    struct MultiAmPanelApp {
+        renderer0: InstanceRenderer,
+        render_ctx0: RenderContext,
+        panel0: AutomationPanelView,
+        renderer1: InstanceRenderer,
+        render_ctx1: RenderContext,
+        panel1: AutomationPanelView,
+        lane: AutomationLane,
+        tempo_lane: AutomationLane,
+        model: Arc<YinModel>,
+        visible: Vec<bool>,
+        track_colors: Vec<[f32; 4]>,
+        selection: yinhe_core::Selection,
+        budget: crate::paint_budget::SharedFrameBudget,
+        revision0: u64,
+        ghost0: Option<AutomationGhost>,
+        velocity_key: u64,
+        grid0: egui::Rect,
+        grid1: egui::Rect,
+    }
+
+    impl eframe::App for MultiAmPanelApp {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ppp = ui.ctx().pixels_per_point();
+            self.budget.begin_frame();
+            let track_selected = HashSet::new();
+            let exclude: [[u32; 2]; 0] = [];
+            let layer: &AutomationLane = &self.lane;
+            let tempo = &self.tempo_lane;
+            render_panel_content(
+                ui,
+                &mut self.renderer0,
+                &mut self.render_ctx0,
+                &mut self.panel0,
+                self.grid0,
+                (self.grid0.width() * ppp) as u32,
+                (self.grid0.height() * ppp) as u32,
+                &[layer],
+                tempo,
+                Some(self.model.as_ref()),
+                &self.visible,
+                &track_selected,
+                &self.track_colors,
+                1.0,
+                false,
+                127.0,
+                self.ghost0.clone(),
+                self.revision0,
+                0,
+                0,
+                0.0,
+                Some(&self.selection),
+                &exclude,
+                0,
+                &mut self.budget,
+                None,
+                false,
+            );
+            render_panel_content(
+                ui,
+                &mut self.renderer1,
+                &mut self.render_ctx1,
+                &mut self.panel1,
+                self.grid1,
+                (self.grid1.width() * ppp) as u32,
+                (self.grid1.height() * ppp) as u32,
+                &[],
+                tempo,
+                Some(self.model.as_ref()),
+                &self.visible,
+                &track_selected,
+                &self.track_colors,
+                1.0,
+                false,
+                127.0,
+                None,
+                self.revision0,
+                self.velocity_key,
+                1,
+                0.0,
+                Some(&self.selection),
+                &exclude,
+                0,
+                &mut self.budget,
+                None,
+                false,
+            );
+        }
+    }
+
+    /// 多个 AM 面板共享帧预算与预览资源但纹理/层互相独立：一个面板曲线编辑
+    /// 结束或改变尺寸、另一个面板力度摘要等待新结果时，彼此像素连续且最终
+    /// 合成画面保持在各自面板区域内。
+    #[test]
+    fn multi_am_panels_keep_independent_continuity_and_pixels() {
+        use yinhe_types::{AutomationEvent, SegmentShape};
+        let screen = egui::vec2(320.0, 280.0);
+        let top_grid = egui::Rect::from_min_size(egui::pos2(20.0, 10.0), egui::vec2(240.0, 100.0));
+        let bottom_grid =
+            egui::Rect::from_min_size(egui::pos2(20.0, 150.0), egui::vec2(240.0, 100.0));
+        let panel_curve = {
+            let mut p = AutomationPanelView::default();
+            p.base.pixels_per_tick = 0.1;
+            p.base.scroll_x = 0.0;
+            p.base.left_panel_width = 0.0;
+            p.panel_height = 100.0;
+            p.selected_target = AutomationTarget::CC { controller: 7 };
+            p.show_velocity = false;
+            p
+        };
+        let panel_vel = velocity_panel(0.1);
+        let panel_vel_for_build = panel_vel.clone();
+        let model = Arc::new(velocity_model());
+        let visible = vec![true];
+        let doc_id = 17u64;
+        let key = velocity_key(doc_id, &model, &visible);
+        let window = summary_window_for(&panel_vel);
+        let lane_old = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 20,
+                    value: 0.2,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 200,
+                    value: 0.8,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let lane_new = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 20,
+                    value: 0.9,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 200,
+                    value: 0.1,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let tempo_lane = AutomationLane {
+            target: AutomationTarget::Tempo,
+            track: 0,
+            events: Vec::new(),
+        };
+        let colors = vec![[0.95f32, 0.12, 0.08, 1.0]];
+        let color0 = colors[0];
+        let colors_for_build = colors.clone();
+        let model_init = Arc::clone(&model);
+        let visible_init = visible.clone();
+        let lane_old_init = lane_old.clone();
+        let mk = move |cc: &mut eframe::CreationContext<'_>| {
+            let wgpu_state = cc
+                .wgpu_render_state
+                .clone()
+                .expect("kittest wgpu render state");
+            let device = wgpu_state.device.clone();
+            let queue = wgpu_state.queue.clone();
+            let format = wgpu_state.target_format;
+            let snapshot = wait_summary(
+                &device,
+                &queue,
+                format,
+                &model_init,
+                &visible_init,
+                key,
+                window,
+            );
+            let mut renderer1 = InstanceRenderer::new(device.clone(), queue.clone(), format);
+            renderer1.set_velocity_summary_shared(Some(snapshot));
+            let renderer0 = InstanceRenderer::new(device.clone(), queue.clone(), format);
+            let render_ctx0 =
+                RenderContext::from_render_state(Arc::new(wgpu_state), GRID_W, GRID_H);
+            let render_ctx1 = RenderContext::from_render_state(
+                Arc::clone(render_ctx0.wgpu_state()),
+                GRID_W,
+                GRID_H,
+            );
+            MultiAmPanelApp {
+                renderer0,
+                render_ctx0,
+                panel0: panel_curve.clone(),
+                renderer1,
+                render_ctx1,
+                panel1: panel_vel_for_build.clone(),
+                lane: lane_old_init,
+                tempo_lane,
+                model: Arc::clone(&model_init),
+                visible: visible_init,
+                track_colors: colors_for_build,
+                selection: yinhe_core::Selection::default(),
+                budget: crate::paint_budget::SharedFrameBudget::default(),
+                revision0: 3,
+                ghost0: None,
+                velocity_key: key,
+                grid0: top_grid,
+                grid1: bottom_grid,
+            }
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(screen)
+            .with_pixels_per_point(1.0)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(mk);
+        for _ in 0..4 {
+            harness.step();
+        }
+        let initial = harness.render().expect("多面板初始渲染失败");
+        assert!(
+            red_in_rect(&initial, top_grid) > 0,
+            "曲线面板初始应有曲线像素"
+        );
+        let note1 = (
+            (bottom_grid.min.x + (100.0 * 0.1) as f32).round() as u32,
+            (bottom_grid.min.y + marker_y(&panel_vel, 100)).round() as u32,
+        );
+        let note2 = (
+            (bottom_grid.min.x + (500.0 * 0.1) as f32).round() as u32,
+            (bottom_grid.min.y + marker_y(&panel_vel, 40)).round() as u32,
+        );
+        assert!(
+            has_color_near(&initial, note1, 4, red_marker),
+            "力度面板初始应有第一颗力度条"
+        );
+        assert!(
+            has_color_near(&initial, note2, 4, red_marker),
+            "力度面板初始应有旁观第二颗力度条"
+        );
+        let initial_bottom_pixels: Vec<[u8; 4]> = (bottom_grid.min.y as u32
+            ..bottom_grid.max.y as u32)
+            .flat_map(|y| (bottom_grid.min.x as u32..bottom_grid.max.x as u32).map(move |x| (x, y)))
+            .map(|(x, y)| initial.get_pixel(x, y).0)
+            .collect();
+        let old_ctx0_id = harness.state().render_ctx0.preview_texture_id();
+        let old_ctx1_id = harness.state().render_ctx1.preview_texture_id();
+
+        // 面板 0：曲线编辑松手后撤销 Ghost 并切到新曲线；面板 1 保持静止。
+        {
+            let app = harness.state_mut();
+            app.ghost0 = Some(AutomationGhost::move_anchor(
+                &app.lane,
+                200,
+                80,
+                0.9,
+                color0[..3].try_into().unwrap(),
+            ));
+        }
+        harness.step();
+        let _ = harness.render().expect("曲线拖动渲染失败");
+        {
+            let app = harness.state_mut();
+            app.lane = lane_new.clone();
+            app.ghost0 = None;
+            app.revision0 += 1;
+        }
+        harness.step();
+        let curve_done = harness.render().expect("曲线结束渲染失败");
+        assert!(
+            red_in_rect(&curve_done, top_grid) > 0,
+            "曲线编辑结束不得空帧"
+        );
+        assert_ne!(
+            red_in_rect(&curve_done, top_grid),
+            red_in_rect(&initial, top_grid),
+            "新曲线应实际改写面板 0 像素"
+        );
+        assert!(
+            has_color_near(&curve_done, note2, 4, red_marker),
+            "面板 0 更新不得清空面板 1 旁观力度条"
+        );
+        let curve_bottom_pixels: Vec<[u8; 4]> = (bottom_grid.min.y as u32
+            ..bottom_grid.max.y as u32)
+            .flat_map(|y| (bottom_grid.min.x as u32..bottom_grid.max.x as u32).map(move |x| (x, y)))
+            .map(|(x, y)| curve_done.get_pixel(x, y).0)
+            .collect();
+        assert_eq!(
+            curve_bottom_pixels, initial_bottom_pixels,
+            "面板 0 曲线编辑结束不得改写面板 1 的最终合成像素"
+        );
+
+        // 面板 1：力度数据键切换但新摘要未到达，旧层保留为预览；面板 0 尺寸
+        // 切换同时发生，各自独立目标与 retired 预览不得互相覆盖。
+        harness.state_mut().velocity_key = key ^ 0x55AA;
+        harness.state_mut().grid0 =
+            egui::Rect::from_min_size(top_grid.min, egui::vec2(240.0, 80.0));
+        harness.state_mut().panel0.panel_height = 80.0;
+        harness.step();
+        let combined = harness.render().expect("多面板连续性渲染失败");
+        let app = harness.state();
+        assert_ne!(
+            app.render_ctx0.preview_texture_id(),
+            old_ctx0_id,
+            "面板 0 尺寸变化应重建自己的目标"
+        );
+        assert_eq!(
+            app.render_ctx1.preview_texture_id(),
+            old_ctx1_id,
+            "面板 0 尺寸变化不得改动面板 1 目标"
+        );
+        assert!(
+            red_in_rect(&combined, app.grid0) > 0,
+            "面板 0 新高度仍应显示曲线"
+        );
+        assert!(
+            has_color_near(&combined, note2, 4, red_marker),
+            "面板 1 摘要等待期不得清空旁观力度条"
+        );
+        assert!(
+            !app.renderer1.velocity_markers().is_empty(),
+            "面板 1 等待摘要不得上传空实例层"
+        );
+        assert!(
+            app.renderer0.curve_layer_instance_count(0) > 0,
+            "面板 0 曲线层保持独立非空"
+        );
+    }
 }
