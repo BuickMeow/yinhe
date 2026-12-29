@@ -324,3 +324,512 @@ pub(crate) fn draw_value_labels(
         label_color,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::velocity::{VelocityMarkerPreview, VelocityPreview};
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use yinhe_core::{NoteEvent, TrackData, YinModel};
+    use yinhe_wgpu::{VelocitySnapshot, VelocitySummary, VelocityViewWindow};
+
+    const GRID_W: u32 = 240;
+    const GRID_H: u32 = 100;
+    const PANEL_X: f32 = 20.0;
+    const PANEL_Y: f32 = 20.0;
+
+    fn grid_rect() -> egui::Rect {
+        egui::Rect::from_min_size(
+            egui::pos2(PANEL_X, PANEL_Y),
+            egui::vec2(GRID_W as f32, GRID_H as f32),
+        )
+    }
+
+    fn velocity_panel(ppu: f64) -> AutomationPanelView {
+        let mut panel = AutomationPanelView::default();
+        panel.base.pixels_per_tick = ppu;
+        panel.base.scroll_x = 0.0;
+        panel.base.left_panel_width = 0.0;
+        panel.panel_height = GRID_H as f32;
+        panel
+    }
+
+    fn velocity_model() -> YinModel {
+        let mut model = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 400,
+                key: 60,
+                velocity: 100,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 500,
+                end_tick: 900,
+                key: 64,
+                velocity: 40,
+            },
+        ]]);
+        model.rebuild();
+        model
+    }
+
+    fn velocity_key(doc_id: u64, model: &YinModel, visible: &[bool]) -> u64 {
+        let sig = yinhe_core::note_geometry_signature(
+            &model.note_revisions,
+            Some(&model.region_revisions),
+        );
+        yinhe_wgpu::velocity_data_key(doc_id, sig, yinhe_wgpu::hash_bools(visible))
+    }
+
+    fn summary_window_for(panel: &AutomationPanelView) -> VelocityViewWindow {
+        let ppu = panel.base.pixels_per_tick as f32;
+        let (lo, hi) = panel.base.visible_tick_range(GRID_W as f32);
+        let lo = lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let hi = (hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32).max(lo.saturating_add(1));
+        VelocitySummary::view_window(ppu, lo, hi).expect("默认缩放在力度摘要档")
+    }
+
+    fn wait_summary(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        model: &Arc<YinModel>,
+        visible: &[bool],
+        key: u64,
+        window: VelocityViewWindow,
+    ) -> Arc<VelocitySnapshot> {
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            renderer.poll_velocity_summary(Some(model), visible, key, window);
+            if let Some(snapshot) = renderer.velocity_snapshot()
+                && snapshot.matches_request(key, window)
+            {
+                return snapshot;
+            }
+            assert!(Instant::now() < deadline, "等待力度摘要超时");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn marker_y(panel: &AutomationPanelView, velocity: u8) -> f32 {
+        panel.velocity_to_y(
+            yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
+            f32::from(velocity),
+        )
+    }
+
+    struct VelocityPanelApp {
+        renderer: InstanceRenderer,
+        render_ctx: RenderContext,
+        panel: AutomationPanelView,
+        model: Arc<YinModel>,
+        key: u64,
+        revision: u64,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        tempo_lane: AutomationLane,
+        track_colors: Vec<[f32; 4]>,
+        track_visible: Vec<bool>,
+        track_selected: HashSet<u16>,
+        budget: crate::paint_budget::SharedFrameBudget,
+        preview: Option<(egui::Pos2, egui::Color32)>,
+        grid: egui::Rect,
+    }
+
+    impl eframe::App for VelocityPanelApp {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            let ppp = ui.ctx().pixels_per_point();
+            let gpw = (self.grid.width() * ppp) as u32;
+            let gph = (self.grid.height() * ppp) as u32;
+            render_panel_content(
+                ui,
+                &mut self.renderer,
+                &mut self.render_ctx,
+                &mut self.panel,
+                self.grid,
+                gpw,
+                gph,
+                &[],
+                &self.tempo_lane,
+                Some(&*self.model),
+                &self.track_visible,
+                &self.track_selected,
+                &self.track_colors,
+                1.0,
+                false,
+                127.0,
+                None,
+                self.revision,
+                self.key,
+                0,
+                0.0,
+                None,
+                &[],
+                0,
+                &mut self.budget,
+            );
+            let preview = self.preview.map(|(center, color)| {
+                let radius = yinhe_types::velocity_marker_radius(
+                    yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
+                    false,
+                );
+                VelocityPreview {
+                    markers: vec![VelocityMarkerPreview {
+                        center,
+                        radius,
+                        line_to: None,
+                        selected: false,
+                    }],
+                    color,
+                }
+            });
+            draw_panel_overlay(
+                ui,
+                &self.panel,
+                self.grid,
+                self.grid,
+                127.0,
+                0,
+                &PanelOverlayData {
+                    marquee_rect: None,
+                    velocity_preview: preview,
+                },
+            );
+        }
+    }
+
+    fn has_color_near(
+        image: &image::RgbaImage,
+        center: (u32, u32),
+        radius: i32,
+        pred: impl Fn([u8; 4]) -> bool,
+    ) -> bool {
+        let w = image.width() as i32;
+        let h = image.height() as i32;
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let x = (center.0 as i32 + dx).clamp(0, w - 1) as u32;
+                let y = (center.1 as i32 + dy).clamp(0, h - 1) as u32;
+                if pred(image.get_pixel(x, y).0) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn red_marker(p: [u8; 4]) -> bool {
+        p[0] > 80 && p[0] > p[1].saturating_add(25) && p[0] > p[2].saturating_add(25)
+    }
+
+    fn green_preview(p: [u8; 4]) -> bool {
+        p[1] > 90 && p[1] > p[0].saturating_add(25) && p[1] > p[2].saturating_add(25)
+    }
+
+    /// #24 生产合成回归：GPU 底图 + egui 拖动预览经真实 egui-wgpu 合成后，
+    /// 静止、拖动、取消松手与提交新力度都必须让基础力度条与预览同时正确可见。
+    #[test]
+    fn velocity_base_and_egui_preview_composite_in_real_panel() {
+        let ppp = 1.0f32;
+        let screen = egui::vec2(320.0, 160.0);
+        let grid = grid_rect();
+        let panel = velocity_panel(0.1);
+        let model = Arc::new(velocity_model());
+        let visible = vec![true];
+        let doc_id = 17u64;
+        let key = velocity_key(doc_id, &model, &visible);
+        let window = summary_window_for(&panel);
+        let model_init = Arc::clone(&model);
+        let visible_init = visible.clone();
+        let panel_init = panel.clone();
+        let mk = move |cc: &mut eframe::CreationContext<'_>| {
+            let wgpu_state = cc
+                .wgpu_render_state
+                .clone()
+                .expect("kittest wgpu render state");
+            let device = wgpu_state.device.clone();
+            let queue = wgpu_state.queue.clone();
+            let format = wgpu_state.target_format;
+            let snapshot = wait_summary(
+                &device,
+                &queue,
+                format,
+                &model_init,
+                &visible_init,
+                key,
+                window,
+            );
+            let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+            renderer.set_velocity_summary_shared(Some(snapshot));
+            let render_ctx = RenderContext::from_render_state(
+                Arc::new(wgpu_state),
+                (grid.width() * ppp) as u32,
+                (grid.height() * ppp) as u32,
+            );
+            VelocityPanelApp {
+                renderer,
+                render_ctx,
+                panel: panel_init.clone(),
+                model: Arc::clone(&model_init),
+                key,
+                revision: 3,
+                device,
+                queue,
+                format,
+                tempo_lane: AutomationLane {
+                    target: AutomationTarget::Tempo,
+                    track: 0,
+                    events: Vec::new(),
+                },
+                track_colors: vec![[0.95, 0.12, 0.08, 1.0]],
+                track_visible: visible_init,
+                track_selected: HashSet::new(),
+                budget: crate::paint_budget::SharedFrameBudget::default(),
+                preview: None,
+                grid,
+            }
+        };
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(screen)
+            .with_pixels_per_point(ppp)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(mk);
+        for _ in 0..4 {
+            harness.step();
+        }
+        let still = harness.render().expect("渲染静止力度面板失败");
+        let y_100 = PANEL_Y + marker_y(&panel, 100);
+        let y_40 = PANEL_Y + marker_y(&panel, 40);
+        let note1 = (PANEL_X + (100.0 * 0.1) as f32, y_100);
+        let note2 = (PANEL_X + (500.0 * 0.1) as f32, y_40);
+        let note1_px = (note1.0.round() as u32, note1.1.round() as u32);
+        let note2_px = (note2.0.round() as u32, note2.1.round() as u32);
+        let preview_center = egui::pos2(PANEL_X + 140.0, PANEL_Y + 60.0);
+        let preview_px = (preview_center.x as u32, preview_center.y as u32);
+        assert!(
+            has_color_near(&still, note1_px, 4, red_marker),
+            "静止时第一颗力度条应显示在 {note1_px:?}"
+        );
+        assert!(
+            has_color_near(&still, note2_px, 4, red_marker),
+            "静止时第二颗力度条应显示在 {note2_px:?}"
+        );
+        assert!(
+            !has_color_near(&still, preview_px, 5, green_preview),
+            "无拖动预览时不应出现绿色预览"
+        );
+        assert_eq!(
+            harness.state().renderer.velocity_markers().len(),
+            4,
+            "两颗力度条应各有圆点与 gate 线段实例"
+        );
+
+        // 拖动预览出现：仅叠加 egui 预览，GPU 底图必须保持原样且旁观条仍可见。
+        let preview_color = egui::Color32::from_rgb(40, 220, 80);
+        harness.state_mut().preview = Some((preview_center, preview_color));
+        harness.step();
+        let dragged = harness.render().expect("渲染拖动预览失败");
+        assert!(
+            has_color_near(&dragged, note2_px, 4, red_marker),
+            "拖动预览时旁观力度条底图必须仍可见"
+        );
+        assert!(
+            has_color_near(&dragged, preview_px, 4, green_preview),
+            "拖动预览应出现在 {preview_px:?}"
+        );
+        assert_eq!(
+            harness.state().renderer.velocity_markers().len(),
+            4,
+            "单纯预览位移不应重建/清空基础力度层"
+        );
+        // 预览圆点及其抗锯齿范围之外，最终合成像素必须与静止完全一致。
+        let preview_box = 8i32;
+        let mut diff_outside = 0usize;
+        for y in (PANEL_Y as u32)..(PANEL_Y as u32 + GRID_H) {
+            for x in (PANEL_X as u32)..(PANEL_X as u32 + GRID_W) {
+                let in_preview = (x as i32 - preview_px.0 as i32).abs() <= preview_box
+                    && (y as i32 - preview_px.1 as i32).abs() <= preview_box;
+                if !in_preview && dragged.get_pixel(x, y) != still.get_pixel(x, y) {
+                    diff_outside += 1;
+                }
+            }
+        }
+        assert_eq!(diff_outside, 0, "拖动预览不得改动底图或让旁观力度条缺失");
+
+        // 取消拖动（松手但未提交）：预览消失，底图与静止一致。
+        harness.state_mut().preview = None;
+        harness.step();
+        let cancelled = harness.render().expect("渲染取消拖动失败");
+        assert!(
+            has_color_near(&cancelled, note2_px, 4, red_marker),
+            "取消拖动后底图力度条必须保留"
+        );
+        assert!(
+            !has_color_near(&cancelled, preview_px, 5, green_preview),
+            "取消拖动后预览必须消失"
+        );
+        for y in (PANEL_Y as u32)..(PANEL_Y as u32 + GRID_H) {
+            for x in (PANEL_X as u32)..(PANEL_X as u32 + GRID_W) {
+                assert_eq!(
+                    cancelled.get_pixel(x, y),
+                    still.get_pixel(x, y),
+                    "取消拖动后 ({x},{y}) 应与静止画面一致"
+                );
+            }
+        }
+
+        // 提交力度编辑：新数据键尚未有对应摘要时，旧摘要必须拒收并清空底图，
+        // 不得继续用旧力度假装覆盖；新摘要到达后在新位置恢复。
+        let updated = {
+            let mut m = (*model).clone();
+            let target = *m.notes[60].range(100, 101).next().expect("第一颗音符");
+            m.update_note_at(60, target.start_tick, target.track, target.id, |n| {
+                n.velocity = 20;
+            })
+            .expect("修改力度");
+            Arc::new(m)
+        };
+        let key_new = velocity_key(doc_id, &updated, &visible);
+        assert_ne!(key_new, key, "力度编辑必须改变力度数据键");
+        {
+            let app = harness.state_mut();
+            app.model = Arc::clone(&updated);
+            app.key = key_new;
+            app.revision += 1;
+        }
+        harness.step();
+        let pending = harness.render().expect("渲染等待新摘要失败");
+        assert!(
+            !has_color_near(&pending, note2_px, 5, red_marker),
+            "数据键变化且新摘要未到达时，旧摘要不得被当作当前数据继续显示"
+        );
+
+        let new_window = summary_window_for(&panel);
+        {
+            let app = harness.state_mut();
+            let snapshot = wait_summary(
+                &app.device,
+                &app.queue,
+                app.format,
+                &updated,
+                &visible,
+                key_new,
+                new_window,
+            );
+            app.renderer.set_velocity_summary_shared(Some(snapshot));
+        }
+        harness.step();
+        harness.step();
+        let restored = harness.render().expect("渲染新摘要失败");
+        let y_20 = PANEL_Y + marker_y(&panel, 20);
+        let new_note1 = (PANEL_X + (100.0 * 0.1) as f32, y_20);
+        let new_note1_px = (new_note1.0.round() as u32, new_note1.1.round() as u32);
+        assert!(
+            has_color_near(&restored, new_note1_px, 4, red_marker),
+            "新摘要到达后第一颗力度条应显示在新力度位置 {new_note1_px:?}"
+        );
+        assert!(
+            has_color_near(&restored, note2_px, 4, red_marker),
+            "未编辑的第二颗力度条应保持可见"
+        );
+        assert!(
+            !has_color_near(&restored, note1_px, 3, red_marker),
+            "旧力度位置不应残留力度圆点"
+        );
+    }
+
+    /// #24 Raw 路径生产合成：高倍率（不走摘要）时 GPU 底图与 egui 预览同时可见。
+    #[test]
+    fn velocity_raw_panel_paints_base_and_keeps_base_during_preview() {
+        let screen = egui::vec2(320.0, 160.0);
+        let grid = grid_rect();
+        let panel = velocity_panel(0.2);
+        let model = Arc::new(velocity_model());
+        let visible = vec![true];
+        let key = velocity_key(17, &model, &visible);
+        let model_init = Arc::clone(&model);
+        let visible_init = visible.clone();
+        let panel_init = panel.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(screen)
+            .with_pixels_per_point(1.0)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(move |cc| {
+                let wgpu_state = cc
+                    .wgpu_render_state
+                    .clone()
+                    .expect("kittest wgpu render state");
+                let device = wgpu_state.device.clone();
+                let queue = wgpu_state.queue.clone();
+                let format = wgpu_state.target_format;
+                let renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+                let render_ctx =
+                    RenderContext::from_render_state(Arc::new(wgpu_state), GRID_W, GRID_H);
+                VelocityPanelApp {
+                    renderer,
+                    render_ctx,
+                    panel: panel_init,
+                    model: model_init,
+                    key,
+                    revision: 4,
+                    device,
+                    queue,
+                    format,
+                    tempo_lane: AutomationLane {
+                        target: AutomationTarget::Tempo,
+                        track: 0,
+                        events: Vec::new(),
+                    },
+                    track_colors: vec![[0.95, 0.12, 0.08, 1.0]],
+                    track_visible: visible_init,
+                    track_selected: HashSet::new(),
+                    budget: crate::paint_budget::SharedFrameBudget::default(),
+                    preview: None,
+                    grid,
+                }
+            });
+        for _ in 0..4 {
+            harness.step();
+        }
+        let still = harness.render().expect("渲染 Raw 力度面板失败");
+        let y_40 = PANEL_Y + marker_y(&panel, 40);
+        let note2_px = (
+            (PANEL_X + (500.0 * 0.2) as f32).round() as u32,
+            y_40.round() as u32,
+        );
+        assert!(
+            has_color_near(&still, note2_px, 4, red_marker),
+            "Raw 路径静止时应显示第二颗力度条 {note2_px:?}"
+        );
+        assert_eq!(harness.state().renderer.velocity_markers().len(), 4);
+
+        let preview_center = egui::pos2(PANEL_X + 180.0, PANEL_Y + 50.0);
+        let preview_px = (preview_center.x as u32, preview_center.y as u32);
+        harness.state_mut().preview = Some((preview_center, egui::Color32::from_rgb(40, 220, 80)));
+        harness.step();
+        let dragged = harness.render().expect("渲染 Raw 拖动预览失败");
+        assert!(
+            has_color_near(&dragged, note2_px, 4, red_marker),
+            "Raw 路径拖动时旁观力度条仍须可见"
+        );
+        assert!(
+            has_color_near(&dragged, preview_px, 4, green_preview),
+            "Raw 路径拖动预览应显示"
+        );
+        assert_eq!(harness.state().renderer.velocity_markers().len(), 4);
+    }
+}
