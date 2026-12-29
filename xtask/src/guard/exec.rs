@@ -473,6 +473,28 @@ fn relative_to(base: &Path, path: &Path) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+fn log_last_line(log_path: &Path) -> Option<String> {
+    let text = fs::read_to_string(log_path).ok()?;
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| {
+            if line.chars().count() > 240 {
+                format!("{}…", line.chars().take(240).collect::<String>())
+            } else {
+                line.to_string()
+            }
+        })
+}
+
+fn with_log_detail(reason: String, log_path: &Path) -> String {
+    match log_last_line(log_path) {
+        Some(detail) => format!("{reason}：{detail}"),
+        None => reason,
+    }
+}
+
 fn status_reason_for_process(process: &ProcessResult) -> Option<String> {
     if let Some(err) = &process.spawn_error {
         Some(format!("执行错误: {err}"))
@@ -546,7 +568,7 @@ pub fn execute(
                 &log_path,
                 None,
             );
-            let record = command_record(
+            let mut record = command_record(
                 "build",
                 &format!("构建 {key}"),
                 &process.command,
@@ -554,6 +576,12 @@ pub fn execute(
                 &log_path,
                 &report_dir,
             );
+            if record.exit_code != Some(0) && !record.timed_out {
+                record.note = Some(match record.note.take() {
+                    Some(existing) => existing,
+                    None => with_log_detail("构建失败".into(), &log_path),
+                });
+            }
             build_commands.push(record);
             build_outcomes.insert(key.clone(), (process, name.clone()));
         }
@@ -936,7 +964,10 @@ fn finish_process_check(
         result.reason = Some(format!("超时（超过 {} 秒上限）", item.timeout_secs));
     } else if process.exit_code != Some(0) {
         result.status = Status::Failed;
-        result.reason = Some(format!("退出码 {:?}", process.exit_code));
+        result.reason = Some(with_log_detail(
+            format!("退出码 {:?}", process.exit_code),
+            log_path,
+        ));
     } else {
         result.status = Status::Passed;
     }
