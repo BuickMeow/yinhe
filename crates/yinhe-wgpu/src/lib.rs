@@ -34,7 +34,8 @@ pub use renderer::{
 };
 pub use util::{hash_bools, hash_f32s, hash_f64s, hash_time_sigs};
 pub use vertex::{
-    DrawInstance, MAX_TRACKS, NoteInstance, Uniforms, VelocityBarInstance, pack_props, pack_rgba,
+    DrawInstance, MAX_TRACKS, NoteInstance, Uniforms, VelocityBarInstance, VelocityGhostInstance,
+    pack_props, pack_rgba,
 };
 pub use yinhe_theme::GpuTheme;
 

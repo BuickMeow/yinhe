@@ -1024,6 +1024,112 @@ fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4(rgb, alpha);
 }
 
+// ── Immediate velocity preview (AM drag ghost) ─────────────────────────────
+// 独立几何/着色器：使用面板局部逻辑坐标与即时叠加共享 index buffer，
+// 外观保持原 egui 预览：gate 线 70% 色、圆点 90% 填充 + 全色描边、选中外环。
+struct VelocityGhostInstance {
+    @location(0) center: vec2<f32>,
+    @location(1) line_to: vec2<f32>,
+    @location(2) radius: f32,
+    @location(3) color: u32,
+    @location(4) ring_color: u32,
+    @location(5) flags: u32,
+}
+
+struct VelocityGhostOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) @interpolate(flat) base_srgb: vec4<f32>,
+    @location(2) @interpolate(flat) ring_srgb: vec4<f32>,
+    @location(3) @interpolate(flat) radius: f32,
+    @location(4) @interpolate(flat) line_len: f32,
+    @location(5) @interpolate(flat) flags: u32,
+}
+
+@vertex
+fn vs_main_velocity_ghost(
+    @builtin(vertex_index) vertex_index: u32,
+    instance: VelocityGhostInstance,
+) -> VelocityGhostOutput {
+    var out: VelocityGhostOutput;
+    let r = max(instance.radius, 0.0);
+    let margin = r + 2.5;
+    let has_line = (instance.flags & 1u) != 0u;
+    let line_len = max(instance.line_to.x - instance.center.x, 0.0);
+    let left = instance.center.x - margin;
+    let right = max(
+        instance.center.x + margin,
+        select(instance.center.x + margin, instance.line_to.x + 2.0, has_line),
+    );
+    let top = instance.center.y - margin;
+    let bottom = instance.center.y + margin;
+
+    var pos = array<vec2<f32>, 4>(
+        vec2<f32>(left, top),
+        vec2<f32>(right, top),
+        vec2<f32>(left, bottom),
+        vec2<f32>(right, bottom),
+    );
+    let pixel_pos = pos[vertex_index];
+    let ndc_x = (pixel_pos.x / max(u.width, 1.0)) * 2.0 - 1.0;
+    let ndc_y = 1.0 - (pixel_pos.y / max(u.height, 1.0)) * 2.0;
+    out.clip_position = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
+    out.local = pixel_pos - instance.center;
+    out.base_srgb = unpack_rgba(instance.color);
+    out.ring_srgb = unpack_rgba(instance.ring_color);
+    out.radius = r;
+    out.line_len = select(-1.0, line_len, has_line);
+    out.flags = instance.flags;
+    return out;
+}
+
+@fragment
+fn fs_main_velocity_ghost(in: VelocityGhostOutput) -> @location(0) vec4<f32> {
+    let p = in.local;
+    let r = max(in.radius, 1.0);
+    let d = length(p);
+    let base = in.base_srgb;
+    // 与原 egui 预览相同的 gamma 空间缩放：gate 线 0.7、圆点填充 0.9。
+    let line_color = to_target_space(base * vec4<f32>(0.7, 0.7, 0.7, 0.7));
+    let fill_color = to_target_space(base * vec4<f32>(0.9, 0.9, 0.9, 0.9));
+    let stroke_color = to_target_space(base);
+    let ring_color = to_target_space(in.ring_srgb);
+
+    var premul = vec3<f32>(0.0);
+    var alpha = 0.0;
+
+    // gate 横线：1.5px 粗，圆心到 line_to，位于圆点之下。
+    if (in.line_len >= 0.0) {
+        let cx = clamp(p.x, 0.0, in.line_len);
+        let ld = length(p - vec2<f32>(cx, 0.0));
+        let cov = clamp(1.25 - ld, 0.0, 1.0) * line_color.a;
+        premul = line_color.rgb * cov + premul * (1.0 - cov);
+        alpha = cov + alpha * (1.0 - cov);
+    }
+
+    // 圆点填充（半径 r）。
+    let fill_cov = (1.0 - smoothstep(r - 0.5, r + 0.5, d)) * fill_color.a;
+    premul = fill_color.rgb * fill_cov + premul * (1.0 - fill_cov);
+    alpha = fill_cov + alpha * (1.0 - fill_cov);
+
+    // 圆点描边：1.0px 粗，居中于半径 r。
+    let stroke_cov = clamp(1.0 - abs(d - r), 0.0, 1.0) * stroke_color.a;
+    premul = stroke_color.rgb * stroke_cov + premul * (1.0 - stroke_cov);
+    alpha = stroke_cov + alpha * (1.0 - stroke_cov);
+
+    // 选中外环：半径 r+1，1.5px 粗，对比色。
+    if ((in.flags & 2u) != 0u) {
+        let ring_cov = clamp(1.25 - abs(d - (r + 1.0)), 0.0, 1.0) * ring_color.a;
+        premul = ring_color.rgb * ring_cov + premul * (1.0 - ring_cov);
+        alpha = ring_cov + alpha * (1.0 - ring_cov);
+    }
+
+    if (alpha <= 0.0001) {
+        discard;
+    }
+    return vec4<f32>(premul / alpha, alpha);
+}
+
 // ── Curve / line pipeline ─────────────────────────────────────────────────
 // Renders automation segments as per-pixel SDF lines / anchors.
 // CPU pushes one CurveInstance per segment; the fragment shader computes

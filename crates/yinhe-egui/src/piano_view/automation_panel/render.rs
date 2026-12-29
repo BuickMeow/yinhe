@@ -1,4 +1,5 @@
 use super::types::PanelOverlayData;
+use super::velocity::VelocityPreview;
 use crate::render_context::RenderContext;
 use eframe::egui;
 use rust_i18n::t;
@@ -36,6 +37,7 @@ pub(crate) fn render_panel_content(
     exclude_table: &[[u32; 2]],
     exclude_mask: u32,
     paint_budget: &mut crate::paint_budget::SharedFrameBudget,
+    velocity_preview: Option<&VelocityPreview>,
 ) {
     if let yinhe_wgpu::GpuTimingPoll::Ready(timing) = renderer.poll_gpu_timing() {
         paint_budget.add_gpu_observation(crate::paint_budget::CanvasKind::Am, timing.total_ms);
@@ -155,6 +157,59 @@ pub(crate) fn render_panel_content(
             yinhe_types::Orientation::Horizontal,
         );
     }
+    // 力度拖动 Ghost：与底图同一套面板 uniforms/视口原点，通过即时叠加
+    // 专属管线合成到最终画面，不写底图，也不占用自动化曲线 Ghost 层。
+    let velocity_overlay = velocity_preview.and_then(|preview| {
+        let ppp = ui.ctx().pixels_per_point();
+        let (origin_px, viewport_px) =
+            crate::piano_view::immediate_overlay::callback_viewport(grid_rect, ppp);
+        let pack = |c: egui::Color32| -> u32 {
+            let [r, g, b, a] = c.to_array();
+            yinhe_wgpu::pack_rgba(
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+                f32::from(a) / 255.0,
+            )
+        };
+        let color = pack(preview.color);
+        let ring_color = pack(crate::theme::contrast_fg());
+        renderer.prepare_immediate_velocity_overlay(
+            panel,
+            gw,
+            gh,
+            min_border_width,
+            yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
+            viewport_px,
+            origin_px,
+            |out| {
+                out.reserve(preview.markers.len());
+                for m in &preview.markers {
+                    let center = m.center - grid_rect.min;
+                    let (has_line, line_to) = match m.line_to {
+                        Some(end) => (true, end - grid_rect.min),
+                        None => (false, center),
+                    };
+                    out.push(yinhe_wgpu::VelocityGhostInstance {
+                        center: [center.x, center.y],
+                        line_to: [line_to.x, line_to.y],
+                        radius: m.radius,
+                        color,
+                        ring_color,
+                        flags: (if has_line {
+                            yinhe_wgpu::VelocityGhostInstance::FLAG_LINE
+                        } else {
+                            0
+                        }) | (if m.selected {
+                            yinhe_wgpu::VelocityGhostInstance::FLAG_SELECTED
+                        } else {
+                            0
+                        }),
+                    });
+                }
+            },
+        )
+    });
     render_ctx.paint(
         renderer,
         gpw,
@@ -164,6 +219,9 @@ pub(crate) fn render_panel_content(
         grid_rect,
         content_changed,
     );
+    if let Some(overlay) = &velocity_overlay {
+        crate::piano_view::immediate_overlay::paint(painter, grid_rect, overlay);
+    }
 }
 pub(crate) fn draw_panel_overlay(
     ui: &mut egui::Ui,
@@ -174,26 +232,6 @@ pub(crate) fn draw_panel_overlay(
     panel_idx: usize,
     overlay: &PanelOverlayData,
 ) {
-    if let Some(preview) = &overlay.velocity_preview {
-        let painter = ui.painter();
-        for m in &preview.markers {
-            if let Some(end) = m.line_to {
-                painter.line_segment(
-                    [m.center, end],
-                    egui::Stroke::new(1.5, preview.color.gamma_multiply(0.7)),
-                );
-            }
-            painter.circle_filled(m.center, m.radius, preview.color.gamma_multiply(0.9));
-            painter.circle_stroke(m.center, m.radius, egui::Stroke::new(1.0, preview.color));
-            if m.selected {
-                painter.circle_stroke(
-                    m.center,
-                    m.radius + 1.0,
-                    egui::Stroke::new(1.5, crate::theme::contrast_fg()),
-                );
-            }
-        }
-    }
     if overlay.marquee_rect.is_none() {
         let x_offset = f64::from(grid_area.min.x) - panel.base.scroll_x;
         let ppu = panel.base.pixels_per_tick;
@@ -451,6 +489,21 @@ mod tests {
             let ppp = ui.ctx().pixels_per_point();
             let gpw = (self.grid.width() * ppp) as u32;
             let gph = (self.grid.height() * ppp) as u32;
+            let preview = self.preview.map(|(center, color)| {
+                let radius = yinhe_types::velocity_marker_radius(
+                    yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
+                    false,
+                );
+                VelocityPreview {
+                    markers: vec![VelocityMarkerPreview {
+                        center,
+                        radius,
+                        line_to: None,
+                        selected: false,
+                    }],
+                    color,
+                }
+            });
             render_panel_content(
                 ui,
                 &mut self.renderer,
@@ -477,22 +530,8 @@ mod tests {
                 &[],
                 0,
                 &mut self.budget,
+                preview.as_ref(),
             );
-            let preview = self.preview.map(|(center, color)| {
-                let radius = yinhe_types::velocity_marker_radius(
-                    yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
-                    false,
-                );
-                VelocityPreview {
-                    markers: vec![VelocityMarkerPreview {
-                        center,
-                        radius,
-                        line_to: None,
-                        selected: false,
-                    }],
-                    color,
-                }
-            });
             draw_panel_overlay(
                 ui,
                 &self.panel,
@@ -500,10 +539,7 @@ mod tests {
                 self.grid,
                 127.0,
                 0,
-                &PanelOverlayData {
-                    marquee_rect: None,
-                    velocity_preview: preview,
-                },
+                &PanelOverlayData { marquee_rect: None },
             );
         }
     }
@@ -539,7 +575,7 @@ mod tests {
     /// #24 生产合成回归：GPU 底图 + egui 拖动预览经真实 egui-wgpu 合成后，
     /// 静止、拖动、取消松手与提交新力度都必须让基础力度条与预览同时正确可见。
     #[test]
-    fn velocity_base_and_egui_preview_composite_in_real_panel() {
+    fn velocity_base_and_immediate_preview_composite_in_real_panel() {
         let ppp = 1.0f32;
         let screen = egui::vec2(320.0, 160.0);
         let grid = grid_rect();
@@ -636,7 +672,7 @@ mod tests {
             "两颗力度条应各有圆点与 gate 线段实例"
         );
 
-        // 拖动预览出现：仅叠加 egui 预览，GPU 底图必须保持原样且旁观条仍可见。
+        // 拖动预览出现：仅叠加即时 WGPU 预览，GPU 底图必须保持原样且旁观条仍可见。
         let preview_color = egui::Color32::from_rgb(40, 220, 80);
         harness.state_mut().preview = Some((preview_center, preview_color));
         harness.step();
@@ -831,5 +867,160 @@ mod tests {
             "Raw 路径拖动预览应显示"
         );
         assert_eq!(harness.state().renderer.velocity_markers().len(), 4);
+    }
+
+    /// 即时力度 Ghost：非零 viewport 原点、不同 DPI、独立 scissor 下，
+    /// 圆点/gate 线/选中外环位置与颜色正确，scissor 外的另一枚预览不得泄漏。
+    #[test]
+    fn velocity_preview_immediate_overlay_respects_origin_dpi_and_scissor() {
+        use crate::test_support::{headless_render_state, read_rgba};
+
+        let Some(wgpu_state) = headless_render_state() else {
+            return;
+        };
+        let device = wgpu_state.device.clone();
+        let queue = wgpu_state.queue.clone();
+        let format = wgpu_state.target_format;
+        let target_size = (640u32, 480u32);
+        let origin_px = (100u32, 90u32);
+        let panel = velocity_panel(0.1);
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let preview_color = egui::Color32::from_rgb(40, 220, 80);
+        let ring_color = egui::Color32::from_rgb(250, 250, 250);
+        let pack = |c: egui::Color32| {
+            let [r, g, b, a] = c.to_array();
+            yinhe_wgpu::pack_rgba(
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+                f32::from(a) / 255.0,
+            )
+        };
+        let green = |p: [u8; 4]| {
+            p[1] > 100 && p[1] > p[0].saturating_add(30) && p[1] > p[2].saturating_add(30)
+        };
+        let line_green = |p: [u8; 4]| {
+            p[1] > 50 && p[1] > p[0].saturating_add(20) && p[1] > p[2].saturating_add(20)
+        };
+        let near_white = |p: [u8; 4]| p[0] > 180 && p[1] > 180 && p[2] > 180;
+
+        for ppp in [1.0f32, 1.25, 2.0] {
+            let viewport = (
+                (GRID_W as f32 * ppp).round() as u32,
+                (GRID_H as f32 * ppp).round() as u32,
+            );
+            let overlay = renderer
+                .prepare_immediate_velocity_overlay(
+                    &panel,
+                    GRID_W,
+                    GRID_H,
+                    0.0,
+                    yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
+                    viewport,
+                    origin_px,
+                    |out| {
+                        out.push(yinhe_wgpu::VelocityGhostInstance {
+                            center: [120.0, 50.0],
+                            line_to: [180.0, 50.0],
+                            radius: 3.0,
+                            color: pack(preview_color),
+                            ring_color: pack(ring_color),
+                            flags: yinhe_wgpu::VelocityGhostInstance::FLAG_LINE
+                                | yinhe_wgpu::VelocityGhostInstance::FLAG_SELECTED,
+                        });
+                        // 位于独立 scissor 之外的预览，应被裁掉。
+                        out.push(yinhe_wgpu::VelocityGhostInstance {
+                            center: [20.0, 50.0],
+                            line_to: [20.0, 50.0],
+                            radius: 3.0,
+                            color: pack(preview_color),
+                            ring_color: pack(ring_color),
+                            flags: 0,
+                        });
+                    },
+                )
+                .expect("即时力度预览应生成叠加层");
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("velocity_ghost_target"),
+                size: wgpu::Extent3d {
+                    width: target_size.0,
+                    height: target_size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let scissor_x = origin_px.0 + (30.0 * ppp).round() as u32;
+            let scissor_y = origin_px.1 + 5;
+            let scissor_w = viewport.0.saturating_sub((30.0 * ppp) as u32 + 4);
+            let scissor_h = viewport.1.saturating_sub(10);
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("velocity_ghost_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_viewport(
+                    origin_px.0 as f32,
+                    origin_px.1 as f32,
+                    viewport.0 as f32,
+                    viewport.1 as f32,
+                    0.0,
+                    1.0,
+                );
+                pass.set_scissor_rect(scissor_x, scissor_y, scissor_w, scissor_h);
+                overlay.paint(&mut pass);
+            }
+            queue.submit([enc.finish()]);
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let pixels = read_rgba(&device, &queue, &texture, target_size.0, target_size.1);
+            let px = |lx: f32, ly: f32| -> [u8; 4] {
+                let x = (origin_px.0 as f32 + lx * ppp).round() as u32;
+                let y = (origin_px.1 as f32 + ly * ppp).round() as u32;
+                pixels[(y * target_size.0 + x) as usize]
+            };
+            assert!(
+                green(px(120.0, 50.0)),
+                "ppp={ppp} 圆点应位于换算后的非零原点位置，实际 {:?}",
+                px(120.0, 50.0)
+            );
+            assert!(
+                line_green(px(150.0, 50.0)),
+                "ppp={ppp} gate 横线应连续到圆点右侧，实际 {:?}",
+                px(150.0, 50.0)
+            );
+            assert!(
+                near_white(px(120.0, 46.0)),
+                "ppp={ppp} 选中外环应显示对比色，实际 {:?}",
+                px(120.0, 46.0)
+            );
+            assert_eq!(
+                px(20.0, 50.0),
+                [0, 0, 0, 255],
+                "ppp={ppp} scissor 之外的预览不得泄漏"
+            );
+            assert_eq!(
+                px(80.0, 10.0),
+                [0, 0, 0, 255],
+                "ppp={ppp} 未绘制区域应保持背景"
+            );
+        }
     }
 }

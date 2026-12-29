@@ -23,6 +23,24 @@ impl CallbackTrait for ImmediateOverlayCallback {
     }
 }
 
+/// 与 egui-wgpu 回调消费的视口一致的物理像素原点/尺寸（供即时叠加层 uniforms）。
+///
+/// PR Ghost 与 AM 力度 Ghost 共用同一套按 ppp 舍入、夹到非负原点的规则，
+/// 确保非零 viewport 下底图与即时层坐标一致。
+pub(crate) fn callback_viewport(rect: egui::Rect, ppp: f32) -> ((u32, u32), (u32, u32)) {
+    let left = (rect.min.x * ppp).round();
+    let top = (rect.min.y * ppp).round();
+    let right = (rect.max.x * ppp).round();
+    let bottom = (rect.max.y * ppp).round();
+    (
+        (left.max(0.0) as u32, top.max(0.0) as u32),
+        (
+            (right - left).max(1.0) as u32,
+            (bottom - top).max(1.0) as u32,
+        ),
+    )
+}
+
 /// 在 egui painter 的 `rect` 区域追加即时叠加绘制回调。
 pub(crate) fn paint(painter: &egui::Painter, rect: egui::Rect, overlay: &ImmediateNoteOverlay) {
     if overlay.is_empty() {

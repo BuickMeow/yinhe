@@ -8,6 +8,7 @@ pub mod world;
 
 pub use data_lines::{ANCHOR_SCALE_DESKTOP, ANCHOR_SCALE_TOUCH};
 pub use ghost::{AutomationGhost, AutomationGhostPatch};
+pub(crate) use prepare::panel_uniforms as automation_panel_uniforms;
 pub use prepare::{
     ArrAutomationLane, AutomationPrepStats, prepare as prepare_automation, prepare_arr_automation,
     prepare_arr_automation_with_stats, prepare_arr_automation_with_stats_and_wake,

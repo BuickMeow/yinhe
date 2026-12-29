@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
+use super::velocity::VelocityPreview;
 use yinhe_core::Selection;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::NoteSource;
@@ -16,7 +17,6 @@ use crate::right_panel::{InfoContent, RightTab};
 use crate::widgets::tools_panel::Tool;
 
 use super::interaction::SelOp;
-use super::velocity::VelocityPreview;
 
 /// 交互上下文：打包 `show_panels` 处理编辑所需的全部外部信息.
 ///
@@ -143,7 +143,6 @@ impl Default for PanelPianorollFeedback {
 /// 当帧交互产生的临时 overlay 数据。
 pub(crate) struct PanelOverlayData {
     pub(crate) marquee_rect: Option<egui::Rect>,
-    pub(crate) velocity_preview: Option<VelocityPreview>,
 }
 
 /// 单个面板的编辑交互输出。

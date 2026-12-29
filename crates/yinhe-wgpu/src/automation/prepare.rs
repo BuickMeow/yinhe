@@ -127,6 +127,46 @@ fn ghost_skip_hash(ghost: Option<&AutomationGhost>) -> u64 {
 /// `ghost`: 拖拽预览（Layer 1，有 ghost 时每帧重建，无 ghost 时清空后缓存）。
 /// `anchor_selection`: 锚点选中状态（按事件身份/选框判定，选中样式保留轨道色）。
 ///
+/// 构造自动化面板 GPU uniforms（基础层与即时预览共用同一套坐标映射）。
+pub(crate) fn panel_uniforms(
+    view: &AutomationPanelView,
+    width: u32,
+    height: u32,
+    min_border_width: f32,
+    velocity_marker_radius: f32,
+    max_val: f32,
+) -> Uniforms {
+    let w = width as f32;
+    let h = height as f32;
+    let (tick_origin, scroll_x) =
+        yinhe_types::split_time_scroll(view.base.scroll_x, view.base.pixels_per_tick);
+    Uniforms {
+        width: w,
+        height: h,
+        scroll_x,
+        scroll_y: 0.0,
+        pixels_per_tick: view.base.pixels_per_tick as f32,
+        key_height: 0.0,
+        tick_origin,
+        keyboard_width: view.base.left_panel_width,
+        mode: 0,
+        min_border_width,
+        lane_height: 0.0,
+        value_zoom: view.value_zoom,
+        value_scroll: if view.show_velocity {
+            view.value_scroll
+        } else if max_val.is_finite() && max_val > 0.0 {
+            view.value_scroll / max_val
+        } else {
+            0.0
+        },
+        orientation: 0,
+        velocity_marker_radius,
+        velocity_line_width: (velocity_marker_radius * 0.25).max(1.0),
+        ..Default::default()
+    }
+}
+
 /// 返回：本次是否有层真正重建（Layer 0 未命中缓存，或 Layer 1 有 ghost）。
 /// 上层据此在无变化时跳过一次离屏 GPU 重画。
 ///
@@ -278,9 +318,6 @@ pub fn prepare_with_stats_and_wake(
     };
     let w = width as f32;
     let h = height as f32;
-    let (tick_origin, scroll_x) =
-        yinhe_types::split_time_scroll(view.base.scroll_x, view.base.pixels_per_tick);
-
     // Build track colors in GPU format (vec4) — needed for velocity pipeline
     // which fetches color via `tc[track]` in the shader.
     let tc_colors: Vec<[f32; 4]> = track_colors.to_vec();
@@ -295,34 +332,15 @@ pub fn prepare_with_stats_and_wake(
         renderer.set_velocity_selection_hash(selection_hash);
     }
 
-    let mut uniforms = Uniforms {
-        width: w,
-        height: h,
-        scroll_x,
-        scroll_y: 0.0,
-        pixels_per_tick: view.base.pixels_per_tick as f32,
-        key_height: 0.0,
-        tick_origin,
-        keyboard_width: view.base.left_panel_width,
-        mode: 0, // pixel mode (automation uses rgba_packed directly)
+    let mut uniforms = panel_uniforms(
+        view,
+        width,
+        height,
         min_border_width,
-        track_count,       // used by velocity pipeline for tc[track] bounds check
-        sel_rect_count: 0, // velocity 选中判定用；普通 lane 忽略
-        note_outline: 1,   // unused in pixel mode
-        lane_height: 0.0,  // unused in pixel mode
-        value_zoom: view.value_zoom,
-        value_scroll: if view.show_velocity {
-            view.value_scroll
-        } else if max_val.is_finite() && max_val > 0.0 {
-            view.value_scroll / max_val
-        } else {
-            0.0
-        },
-        orientation: 0, // automation 面板恒为横向像素模式
         velocity_marker_radius,
-        velocity_line_width: (velocity_marker_radius * 0.25).max(1.0),
-        ..Default::default()
-    };
+        max_val,
+    );
+    uniforms.track_count = track_count;
     uniforms.exclude_mask = exclude_mask;
     if let Some(sel) = selection {
         uniforms.sel_rect_count = sel.rects.len().min(crate::vertex::MAX_SEL_RECTS) as u32;

@@ -4,6 +4,7 @@ use crate::note_label::NOTE_LABEL_METRIC_VECS;
 use crate::resource::{TrackedBuffer, TrackedTexture};
 use crate::vertex::{
     CurveInstance, DrawInstance, NoteInstance, SelectionUniform, Uniforms, VelocityBarInstance,
+    VelocityGhostInstance,
 };
 
 /// 参考（PR 离屏）渲染通道统一深度格式。
@@ -61,6 +62,8 @@ pub struct RenderPipelineState {
     /// 最终合成即时叠加层：复用 `note_direct_pipeline` 的 shader/顶点布局，
     /// 但不依赖深度附件并启用标准 alpha 混合（绘制到 egui 最终画面）。
     pub immediate_note_pipeline: RenderPipeline,
+    /// 即时力度预览管线：AM 拖动 Ghost 合成到最终画面，不写底图、无深度附件。
+    pub immediate_velocity_pipeline: RenderPipeline,
     pub velocity_pipeline: RenderPipeline,
     pub curve_pipeline: RenderPipeline,
     /// 折叠自动化预览叠加层：同 `curve_pipeline` 的 SDF 曲线，但预乘 alpha +
@@ -547,6 +550,49 @@ impl RenderPipelineState {
             cache: None,
         });
 
+        // 即时力度预览管线：AM 拖动 Ghost 使用独立实例/着色器，无深度附件，
+        // 复用即时 uniforms/bind group 与共享 index buffer 绘制到最终画面。
+        let immediate_velocity_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("immediate_velocity_pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: VertexState {
+                    module: render_shader,
+                    entry_point: Some("vs_main_velocity_ghost"),
+                    buffers: &[Some(VertexBufferLayout {
+                        array_stride: std::mem::size_of::<VelocityGhostInstance>() as u64,
+                        step_mode: VertexStepMode::Instance,
+                        attributes: &vertex_attr_array![
+                            0 => Float32x2,
+                            1 => Float32x2,
+                            2 => Float32,
+                            3 => Uint32,
+                            4 => Uint32,
+                            5 => Uint32,
+                        ],
+                    })],
+                    compilation_options: compilation_options(),
+                },
+                fragment: Some(FragmentState {
+                    module: render_shader,
+                    entry_point: Some("fs_main_velocity_ghost"),
+                    targets: &[Some(ColorTargetState {
+                        format,
+                        blend: Some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: compilation_options(),
+                }),
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::TriangleList,
+                    ..PrimitiveState::default()
+                },
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
         // Curve pipeline: 28-byte CurveInstance vertex layout, shares uniforms/bind group.
         // Renders automation segments as per-pixel SDF lines / anchors.
         // Bézier curves are flattened into a polyline of line instances on the CPU.
@@ -749,6 +795,7 @@ impl RenderPipelineState {
             note_pipeline,
             note_direct_pipeline,
             immediate_note_pipeline,
+            immediate_velocity_pipeline,
             velocity_pipeline,
             curve_pipeline,
             curve_overlay_pipeline,

@@ -29,6 +29,7 @@ use crate::pipeline::RenderPipelineState;
 use crate::resource::{TrackedBuffer, TrackedTexture};
 use crate::vertex::{
     CurveInstance, DrawInstance, NoteInstance, SelectionUniform, Uniforms, VelocityBarInstance,
+    VelocityGhostInstance,
 };
 
 /// Per-frame timing breakdown returned by `prepare`.
@@ -157,6 +158,8 @@ pub struct InstanceRenderer {
     layers: Vec<AnyLayer>,
     /// PR 桌面即时叠加层实例（Ghost/擦除/悬停）；按需分配，不进入底图纹理。
     immediate_notes: Option<LayerSlot<NoteInstance>>,
+    /// AM 即时力度预览实例槽（独立于底图力度层与 PR 音符 Ghost）。
+    immediate_velocities: Option<LayerSlot<VelocityGhostInstance>>,
     cached_immediate_uniforms: Option<Uniforms>,
     pub(crate) cull: CullState,
     /// 渐进批次 GPU 时间戳计时器（设备支持 TIMESTAMP_QUERY 时启用）。
@@ -302,6 +305,7 @@ impl InstanceRenderer {
                 cached_exclude: None,
                 layers: Vec::new(),
                 immediate_notes: None,
+                immediate_velocities: None,
                 cached_immediate_uniforms: None,
                 cull,
                 gpu_timer,
@@ -443,6 +447,61 @@ impl InstanceRenderer {
             index_buffer: self.render.index_buffer.inner().clone(),
             chunks,
         })
+    }
+
+    /// 准备 AM 力度拖动预览的即时叠加层：复用即时 uniforms/bind group 与
+    /// 共享 index buffer，使用力度专属 shader/pipeline；不影响基础力度层。
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_immediate_velocity_overlay(
+        &mut self,
+        panel: &yinhe_types::AutomationPanelView,
+        width: u32,
+        height: u32,
+        min_border_width: f32,
+        velocity_marker_radius: f32,
+        viewport_px: (u32, u32),
+        viewport_origin_px: (u32, u32),
+        build: impl FnOnce(&mut Vec<VelocityGhostInstance>),
+    ) -> Option<ImmediateNoteOverlay> {
+        let uniforms = crate::automation::automation_panel_uniforms(
+            panel,
+            width,
+            height,
+            min_border_width,
+            velocity_marker_radius,
+            127.0,
+        );
+        let mut scaled =
+            Self::scaled_uniforms(&uniforms, viewport_px.0.max(1), viewport_px.1.max(1));
+        scaled.viewport_origin_x = viewport_origin_px.0 as f32;
+        scaled.viewport_origin_y = viewport_origin_px.1 as f32;
+        crate::util::write_uniforms_if_changed(
+            &self.queue,
+            self.render.immediate_uniform_buffer.inner(),
+            &mut self.cached_immediate_uniforms,
+            scaled,
+        );
+        let slot = self
+            .immediate_velocities
+            .get_or_insert_with(|| LayerSlot::new(&self.device));
+        slot.upload_force(&self.device, &self.queue, build);
+        let chunks = slot.draw_chunks();
+        if chunks.is_empty() {
+            return None;
+        }
+        Some(ImmediateNoteOverlay {
+            pipeline: self.render.immediate_velocity_pipeline.clone(),
+            bind_group: self.render.immediate_bind_group.clone(),
+            index_buffer: self.render.index_buffer.inner().clone(),
+            chunks,
+        })
+    }
+
+    /// 最近一次 AM 即时力度预览写入统计。
+    pub fn immediate_velocity_upload_stats(&self) -> Option<crate::layer::LayerUploadStats> {
+        self.immediate_velocities
+            .as_ref()
+            .map(LayerSlot::upload_stats)
     }
 
     /// 最近一次即时叠加层顶点写入统计（供交互基准衡量 Ghost 上传量）。

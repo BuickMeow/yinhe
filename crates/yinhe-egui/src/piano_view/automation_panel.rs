@@ -308,6 +308,7 @@ pub fn show_panels(
                 cfg.exclude_table,
                 cfg.exclude_mask,
                 paint_budget,
+                velocity_preview.as_ref(),
             );
             render::draw_panel_overlay(
                 ui,
@@ -316,10 +317,7 @@ pub fn show_panels(
                 grid_area,
                 max_val_f,
                 i,
-                &PanelOverlayData {
-                    marquee_rect,
-                    velocity_preview,
-                },
+                &PanelOverlayData { marquee_rect },
             );
         }
 

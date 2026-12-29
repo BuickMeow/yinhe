@@ -331,6 +331,27 @@ impl VelocityBarInstance {
     }
 }
 
+/// 即时力度预览实例：32 字节。
+///
+/// 坐标为自动化面板局部逻辑像素（原点在面板左上角）。颜色为 sRGB RGBA8；
+/// `flags` bit0=绘制 gate 横线，bit1=选中外环。由专属即时叠加 shader 直接
+/// 合成到最终画面，不写入力度底图纹理。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct VelocityGhostInstance {
+    pub center: [f32; 2],
+    pub line_to: [f32; 2],
+    pub radius: f32,
+    pub color: u32,
+    pub ring_color: u32,
+    pub flags: u32,
+}
+
+impl VelocityGhostInstance {
+    pub const FLAG_LINE: u32 = 1;
+    pub const FLAG_SELECTED: u32 = 2;
+}
+
 /// Curve/line/anchor instance: 28 bytes.
 ///
 /// One instance renders one of:
