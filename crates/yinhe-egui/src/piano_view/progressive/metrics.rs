@@ -7,7 +7,7 @@
 use super::horizontal;
 
 /// 生产调度器累计性能快照（基准/诊断读取；不依赖 UI 帧间隔估算 GPU 耗时）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ProgressivePerfSnapshot {
     pub gpu_ready: u64,
@@ -88,6 +88,7 @@ pub(super) struct PrMetrics {
 }
 
 impl PrMetrics {
+    #[cfg(test)]
     pub(super) fn snapshot(&self) -> ProgressivePerfSnapshot {
         let mut samples: Vec<f32> = self.full_gpu_samples.clone();
         samples.sort_by(|a, b| a.total_cmp(b));

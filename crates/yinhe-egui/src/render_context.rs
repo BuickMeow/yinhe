@@ -147,19 +147,6 @@ impl GpuCompletion {
     }
 }
 
-/// 根据请求显示尺寸与纹理实际尺寸计算 UV 上限。
-fn preview_uv_max(
-    requested_width: u32,
-    requested_height: u32,
-    actual_width: u32,
-    actual_height: u32,
-) -> egui::Pos2 {
-    egui::pos2(
-        axis_uv_max(requested_width, actual_width),
-        axis_uv_max(requested_height, actual_height),
-    )
-}
-
 /// Manages the wgpu device/queue shared with eframe, and an offscreen render target.
 pub struct RenderContext {
     wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
@@ -259,8 +246,10 @@ impl RenderContext {
 
     /// 请求的物理尺寸映射到实际纹理的 UV 上限（尺寸被设备上限裁剪时钳到 1）。
     pub(crate) fn uv_max_for(&self, requested: (u32, u32)) -> (f32, f32) {
-        let max = preview_uv_max(requested.0, requested.1, self.width, self.height);
-        (max.x, max.y)
+        (
+            axis_uv_max(requested.0, self.width),
+            axis_uv_max(requested.1, self.height),
+        )
     }
 
     /// 当前帧目标几何、代次与 UV 上限的统一快照。
@@ -515,19 +504,6 @@ impl RenderContext {
         true
     }
 
-    #[cfg(test)]
-    pub(crate) fn back_buffer_stats(&self) -> (bool, u64) {
-        (
-            self.back.is_some(),
-            self.back.as_ref().map_or(0, |b| b.size_bytes),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn back_allocations(&self) -> u32 {
-        self.back_allocations
-    }
-
     pub fn device(&self) -> &wgpu::Device {
         &self.wgpu_state.device
     }
@@ -556,23 +532,6 @@ impl RenderContext {
     /// 当前目标的视图。
     pub fn preview_view(&self) -> &wgpu::TextureView {
         &self.front.view
-    }
-
-    /// 测试读取单纹理像素用（当前渲染目标）。
-    #[cfg(test)]
-    pub(crate) fn front_texture(&self) -> &wgpu::Texture {
-        &self.front.texture
-    }
-
-    /// 测试读取当前实际显示纹理像素用（尺寸交接期间可能是旧纹理）。
-    #[cfg(test)]
-    pub(crate) fn display_texture(&self) -> &wgpu::Texture {
-        &self.display_target().texture
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_retired(&self) -> bool {
-        self.retired.is_some()
     }
 
     /// Render to the offscreen texture and paint it into egui.
@@ -675,6 +634,31 @@ impl RenderContext {
 mod tests {
     use super::*;
 
+    impl RenderContext {
+        pub(crate) fn back_buffer_stats(&self) -> (bool, u64) {
+            (
+                self.back.is_some(),
+                self.back.as_ref().map_or(0, |b| b.size_bytes),
+            )
+        }
+
+        pub(crate) fn back_allocations(&self) -> u32 {
+            self.back_allocations
+        }
+
+        pub(crate) fn front_texture(&self) -> &wgpu::Texture {
+            &self.front.texture
+        }
+
+        pub(crate) fn display_texture(&self) -> &wgpu::Texture {
+            &self.display_target().texture
+        }
+
+        pub(crate) fn has_retired(&self) -> bool {
+            self.retired.is_some()
+        }
+    }
+
     #[test]
     fn texture_byte_size_rgba8() {
         let size = texture_byte_size(wgpu::TextureFormat::Rgba8Unorm, 100, 100, 1);
@@ -712,20 +696,12 @@ mod tests {
     }
 
     #[test]
-    fn axis_uv_max_edges() {
+    fn axis_uv_max_clamps_only_large_requests() {
         assert_eq!(axis_uv_max(50, 100), 0.5);
         assert_eq!(axis_uv_max(100, 100), 1.0);
         assert_eq!(axis_uv_max(200, 100), 1.0);
         assert_eq!(axis_uv_max(0, 100), 0.0);
         assert_eq!(axis_uv_max(0, 0), 1.0);
         assert_eq!(axis_uv_max(100, 0), 1.0);
-    }
-
-    #[test]
-    fn preview_uv_max_matches_legacy_formula() {
-        let max = preview_uv_max(50, 200, 100, 100);
-        assert_eq!(max, egui::pos2(0.5, 1.0));
-        let full = preview_uv_max(100, 100, 100, 100);
-        assert_eq!(full, egui::pos2(1.0, 1.0));
     }
 }

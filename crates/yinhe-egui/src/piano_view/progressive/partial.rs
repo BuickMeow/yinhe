@@ -32,7 +32,7 @@ impl ProgressiveState {
             return self.skip_partial_refresh();
         }
         // 尺寸切换后旧前缓冲元数据描述的是交接中的旧纹理，不能局部重绘新目标。
-        if !self.target_epoch.is_current(ctx.frame.generation) {
+        if self.target_generation != ctx.frame.generation {
             return self.skip_partial_refresh();
         }
         let Some(front) = self.front.as_ref() else {

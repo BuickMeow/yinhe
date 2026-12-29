@@ -540,38 +540,6 @@ impl ProgressiveState {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn horizontal_test_status(&self) -> Option<(i64, bool)> {
-        self.horizontal()
-            .map(|c| (c.covered_floor, c.pending.is_some()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn horizontal_test_status_2d(&self) -> Option<(i64, i64, bool)> {
-        self.horizontal()
-            .map(|c| (c.covered_floor, c.covered_y_floor, c.pending.is_some()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn horizontal_test_shift_floor(
-        &self,
-        uniforms: &Uniforms,
-        actual: (u32, u32),
-    ) -> Option<i64> {
-        let front = self.front.as_ref()?;
-        front
-            .active_canvas()?
-            .shift(&front.scene, uniforms, actual)
-            .map(|s| s.floor() as i64)
-    }
-
-    #[cfg(test)]
-    pub(super) fn horizontal_test_shift_y_floor(&self, uniforms: &Uniforms) -> Option<i64> {
-        self.horizontal()?
-            .vertical_shift(uniforms)
-            .map(|s| s.floor() as i64)
-    }
-
     pub(super) fn horizontal_output(
         &mut self,
         ctx: &FrameCtx,

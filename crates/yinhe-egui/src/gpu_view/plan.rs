@@ -7,7 +7,7 @@ use super::{HorizontalDisplay, TexturePlacement};
 use crate::render_context::RenderContext;
 
 /// 当前帧由渲染调度返回给呈现层的绘制计划。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PaintPlan {
     /// 沿用旧路径：由呈现层同步绘制并显示。
     LegacyDraw,

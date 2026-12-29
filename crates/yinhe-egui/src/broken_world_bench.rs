@@ -406,7 +406,7 @@ impl Stats {
         let ar_auto_avg = ar.automation_ms_sum / ar_frames;
         let ar_folded_avg = ar.folded_ms_sum / ar_frames;
         println!(
-            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | ar(draws={} exact={} busy={} deferred={}) | ar_prep(frames={} rebuilds={} note_total_avg={:.2}ms build_avg={:.2}ms summary_avg={:.2}ms raw_avg={:.2}ms candidates={} segments={} emitted={} folded_avg={:.2}ms auto_avg={:.2}ms) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | diag(idle_with_pending_ms={:.2} clamp_left_px={:.1} clamp_right_px={:.1} clamp_ratio={:.3} content_age_ms={:.2} content_age_max_ms={:.2} active_canvas_mask={:#x} gpu_submit_interval_ms={:.2} gpu_submit_interval_avg_ms={:.2}) | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
+            "[bench][{name}] frames={} gap_ms[p50={:.2} p95={:.2} p99={:.2}] >16.67={:.1}% >33.33={:.1}% work_avg={:.2}ms | gpu_total_avg={:.2}ms compute_avg={:.2}ms render_avg={:.2}ms ts_valid={:.1}% | tex_updates={:.1}/s ({:.2}/frame) | full_redraws={} starts={} clear_only={} partial={} | preview_age_avg={:.2}ms max={:.2}ms(n={}) | full_gpu_ms avg={:.2} p50={:.2} p95={:.2} p99={:.2} max={:.2}(n={}) | ar(draws={} exact={} busy={}) | ar_prep(frames={} rebuilds={} note_total_avg={:.2}ms build_avg={:.2}ms summary_avg={:.2}ms raw_avg={:.2}ms candidates={} segments={} emitted={} folded_avg={:.2}ms auto_avg={:.2}ms) | gpu_idle_avg={:.2}ms(n={}) inflight_waits={} | diag(idle_with_pending_ms={:.2} clamp_left_px={:.1} clamp_right_px={:.1} clamp_ratio={:.3} content_age_ms={:.2} content_age_max_ms={:.2} active_canvas_mask={:#x} gpu_submit_interval_ms={:.2} gpu_submit_interval_avg_ms={:.2}) | visible_notes={visible} | note_layer_rebuilds={} build_avg={:.2}ms | elapsed={:.2}s",
             self.frames,
             self.percentile(0.50),
             self.percentile(0.95),
@@ -436,7 +436,6 @@ impl Stats {
             ar.draws,
             ar.exact_frames,
             ar.busy_reuse_frames,
-            ar.deferred_frames,
             ar.prep_frames,
             ar.note_rebuilds,
             ar_note_total_avg,
@@ -548,7 +547,6 @@ struct ArDiff {
     texture_updates: u64,
     exact_frames: u64,
     busy_reuse_frames: u64,
-    deferred_frames: u64,
     gpu_ready: u64,
     gpu_invalid: u64,
     gpu_total_ms_sum: f64,
@@ -571,7 +569,6 @@ fn diff_arr(a: ArrPerfSnapshot, b: ArrPerfSnapshot) -> ArDiff {
         texture_updates: b.texture_updates.saturating_sub(a.texture_updates),
         exact_frames: b.exact_frames.saturating_sub(a.exact_frames),
         busy_reuse_frames: b.busy_reuse_frames.saturating_sub(a.busy_reuse_frames),
-        deferred_frames: b.deferred_frames.saturating_sub(a.deferred_frames),
         gpu_ready: b.gpu_ready.saturating_sub(a.gpu_ready),
         gpu_invalid: b.gpu_invalid.saturating_sub(a.gpu_invalid),
         gpu_total_ms_sum: (b.gpu_total_ms_sum - a.gpu_total_ms_sum).max(0.0),

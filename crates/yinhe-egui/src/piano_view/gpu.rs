@@ -305,26 +305,27 @@ pub(crate) fn upload_and_prepare(
     pianoroll.upload_selection_exclude_hashed(exclude_table, exclude_hash);
     let has_ghost_overlay =
         !ghost_notes.is_empty() || !erase_preview.is_empty() || velocity_hover.is_some();
-    let ghost_overlay = has_ghost_overlay.then(|| {
-        #[cfg(feature = "tracy")]
-        let _ghost_build_span = tracy_client::span!("PR::GhostOverlay");
-        pianoroll.prepare_immediate_note_overlay(
-            &job.uniforms,
-            overlay_viewport_px,
-            overlay_viewport_origin_px,
-            |out| {
-                build_pr_ghost_layer(
-                    out,
-                    view,
-                    &ghost_notes,
-                    ghost_selected,
-                    erase_preview,
-                    velocity_hover,
-                );
-            },
-        )
-    });
-    let mut ghost_overlay = ghost_overlay.flatten();
+    let mut ghost_overlay = has_ghost_overlay
+        .then(|| {
+            #[cfg(feature = "tracy")]
+            let _ghost_build_span = tracy_client::span!("PR::GhostOverlay");
+            pianoroll.prepare_immediate_note_overlay(
+                &job.uniforms,
+                overlay_viewport_px,
+                overlay_viewport_origin_px,
+                |out| {
+                    build_pr_ghost_layer(
+                        out,
+                        view,
+                        &ghost_notes,
+                        ghost_selected,
+                        erase_preview,
+                        velocity_hover,
+                    );
+                },
+            )
+        })
+        .flatten();
     if cull_ready {
         pianoroll.upload_uniforms(job.uniforms);
 

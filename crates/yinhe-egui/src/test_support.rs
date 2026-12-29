@@ -119,13 +119,13 @@ pub(crate) fn headless_render_state() -> Option<std::sync::Arc<eframe::egui_wgpu
 }
 
 /// 同步读回 RGBA8 纹理像素（256B 行对齐；读回等待自带 poll）。
-pub(crate) fn read_rgba(
+pub(crate) fn read_rgba_bytes(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
-) -> Vec<[u8; 4]> {
+) -> Vec<u8> {
     let bytes_per_row = width * 4;
     let aligned_row = bytes_per_row.div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -165,15 +165,28 @@ pub(crate) fn read_rgba(
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     assert!(done.load(std::sync::atomic::Ordering::SeqCst));
     let mapped = buffer.slice(..).get_mapped_range().expect("readback map");
-    let mut out = Vec::with_capacity((width * height) as usize);
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
     for row in 0..height {
         let start = row as usize * aligned_row as usize;
-        let row_data = &mapped[start..start + bytes_per_row as usize];
-        for px in row_data.as_chunks::<4>().0 {
-            out.push(*px);
-        }
+        out.extend_from_slice(&mapped[start..start + bytes_per_row as usize]);
     }
+    drop(mapped);
+    buffer.unmap();
     out
+}
+
+/// 同步读回 RGBA8 纹理像素为逐像素数组。
+pub(crate) fn read_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+) -> Vec<[u8; 4]> {
+    read_rgba_bytes(device, queue, texture, width, height)
+        .as_chunks::<4>()
+        .0
+        .to_vec()
 }
 
 #[cfg(test)]

@@ -17,15 +17,7 @@ const MAX_BUDGET_CHUNKS: u64 = 1_000_000;
 
 /// 由实测每 chunk 耗时折算本帧可提交的 chunk 数。
 pub(super) fn budget_chunks(ms_per_chunk: f64) -> u64 {
-    if !ms_per_chunk.is_finite() || ms_per_chunk <= 0.0 {
-        return DEFAULT_BUDGET_CHUNKS;
-    }
-    let chunks = (TARGET_BATCH_MS / ms_per_chunk).floor();
-    if !chunks.is_finite() || chunks <= 0.0 {
-        1
-    } else {
-        (chunks as u64).min(MAX_BUDGET_CHUNKS)
-    }
+    chunks_for_ms(ms_per_chunk, TARGET_BATCH_MS).unwrap_or(DEFAULT_BUDGET_CHUNKS)
 }
 
 /// 在给定毫秒窗口内能提交的 chunk 数；无样本时返回 None。

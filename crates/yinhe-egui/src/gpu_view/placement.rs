@@ -467,13 +467,8 @@ impl ViewParams {
 
     /// 同一布局映射（不含滚动/缩放等投影参数）：宽高、键盘宽、行布局字段
     /// 完全按位一致，供环形画布判定布局兼容，避免再维护一份字段镜像。
-    pub(crate) fn same_layout(&self, o: &Self) -> bool {
-        self.width.to_bits() == o.width.to_bits()
-            && self.height.to_bits() == o.height.to_bits()
-            && self.keyboard_width.to_bits() == o.keyboard_width.to_bits()
-            && self.key_height.to_bits() == o.key_height.to_bits()
-            && self.lane_height.to_bits() == o.lane_height.to_bits()
-            && self.orientation == o.orientation
+    fn layout_identity_eq(&self, o: &Self) -> bool {
+        self.orientation == o.orientation
             && self.mode == o.mode
             && self.key_count == o.key_count
             && self.key_offset == o.key_offset
@@ -481,22 +476,21 @@ impl ViewParams {
             && self.layout_hash == o.layout_hash
     }
 
-    pub(crate) fn bits_eq(&self, o: &Self) -> bool {
+    pub(crate) fn same_layout(&self, o: &Self) -> bool {
         self.width.to_bits() == o.width.to_bits()
             && self.height.to_bits() == o.height.to_bits()
+            && self.keyboard_width.to_bits() == o.keyboard_width.to_bits()
+            && self.key_height.to_bits() == o.key_height.to_bits()
+            && self.lane_height.to_bits() == o.lane_height.to_bits()
+            && self.layout_identity_eq(o)
+    }
+
+    pub(crate) fn bits_eq(&self, o: &Self) -> bool {
+        self.same_layout(o)
             && self.scroll_x.to_bits() == o.scroll_x.to_bits()
             && self.scroll_y.to_bits() == o.scroll_y.to_bits()
             && self.pixels_per_tick.to_bits() == o.pixels_per_tick.to_bits()
-            && self.key_height.to_bits() == o.key_height.to_bits()
-            && self.lane_height.to_bits() == o.lane_height.to_bits()
-            && self.keyboard_width.to_bits() == o.keyboard_width.to_bits()
             && self.tick_origin == o.tick_origin
-            && self.orientation == o.orientation
-            && self.mode == o.mode
-            && self.key_count == o.key_count
-            && self.key_offset == o.key_offset
-            && self.row_count == o.row_count
-            && self.layout_hash == o.layout_hash
     }
 
     /// 平移/缩放旧纹理只在这组布局身份不变时才线性成立；音高布局折叠、横竖切换
@@ -526,12 +520,7 @@ impl ViewParams {
         } else {
             true
         };
-        self.orientation == o.orientation
-            && self.mode == o.mode
-            && self.key_count == o.key_count
-            && self.key_offset == o.key_offset
-            && self.row_count == o.row_count
-            && self.layout_hash == o.layout_hash
+        self.layout_identity_eq(o)
             && self.pixels_per_tick.is_finite()
             && o.pixels_per_tick.is_finite()
             && self.pixels_per_tick > 0.0

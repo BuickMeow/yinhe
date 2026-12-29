@@ -8,11 +8,135 @@ use yinhe_wgpu::Uniforms;
 
 use crate::test_support::{headless_render_state, read_rgba};
 
+impl DisplayedFrame {
+    fn active_horizontal_display(
+        &self,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> Option<crate::gpu_view::HorizontalDisplay> {
+        self.active_canvas()?.display(&self.scene, uniforms, actual)
+    }
+}
+
+impl InFlight {
+    pub(super) fn test_pending(done: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            completion: GpuCompletion {
+                done,
+                done_at: Some(std::sync::Arc::new(std::sync::Mutex::new(None))),
+            },
+            started: std::time::Instant::now(),
+            chunks: 1,
+            update_budget: false,
+            timing_id: None,
+            waited_frames: 0,
+        }
+    }
+}
+
 impl ProgressiveState {
     /// 测试辅助：用实测每 chunk 耗时把本帧预算压到 1 chunk。
     fn force_tiny_budget(&mut self) {
         self.force_chunk_budget(1);
     }
+
+    pub(crate) fn perf_snapshot(&self) -> ProgressivePerfSnapshot {
+        self.metrics.snapshot()
+    }
+
+    pub(crate) fn current_display_exact(
+        &self,
+        version: ContentVersion,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> bool {
+        let in_flight_done = self
+            .in_flight
+            .as_ref()
+            .is_none_or(|f| f.completion.is_done());
+        if !in_flight_done || self.task.is_some() {
+            return false;
+        }
+        let Some(front) = self.front.as_ref() else {
+            return false;
+        };
+        let scene = ViewParams::from_uniforms(uniforms);
+        if !matches!(front.quality, RenderedQuality::Raw) || !front.matches(version, &scene) {
+            return false;
+        }
+        if front.active_horizontal_pending(uniforms, actual) {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn reset_perf_window(&mut self) {
+        self.metrics = PrMetrics::default();
+        self.diag.reset_window(&self.metrics);
+        self.last_submit_at = None;
+        self.last_frame_had_pending = false;
+        self.front_changed_at = Some(Instant::now());
+    }
+
+    pub(crate) fn partial_refresh_stats(&self) -> (u64, u64, u64, u64) {
+        (
+            self.metrics.partial_refreshes,
+            self.metrics.partial_refresh_rects,
+            self.metrics.partial_refresh_chunks,
+            self.metrics.partial_refresh_skipped,
+        )
+    }
+
+    pub(crate) fn horizontal_diag_stats(
+        &self,
+    ) -> (
+        u64,
+        [u64; horizontal::SEED_REJECT_COUNT],
+        [u64; horizontal::INVALIDATE_REASON_COUNT],
+    ) {
+        (
+            self.metrics.horizontal_seed_ok,
+            self.metrics.horizontal_seed_rejects,
+            self.metrics.horizontal_invalidations,
+        )
+    }
+
+    pub(crate) fn force_chunk_budget(&mut self, chunks: u64) {
+        self.forced_budget_chunks = Some(chunks.max(1));
+        self.gpu_ms_per_chunk = 0.0;
+    }
+
+    pub(super) fn horizontal_test_status(&self) -> Option<(i64, bool)> {
+        self.horizontal()
+            .map(|c| (c.covered_floor, c.has_pending()))
+    }
+
+    pub(super) fn horizontal_test_status_2d(&self) -> Option<(i64, i64, bool)> {
+        self.horizontal()
+            .map(|c| (c.covered_floor, c.covered_y_floor, c.has_pending()))
+    }
+
+    pub(super) fn horizontal_test_shift_floor(
+        &self,
+        uniforms: &Uniforms,
+        actual: (u32, u32),
+    ) -> Option<i64> {
+        let front = self.front.as_ref()?;
+        front
+            .active_canvas()?
+            .shift(&front.scene, uniforms, actual)
+            .map(|s| s.floor() as i64)
+    }
+
+    pub(super) fn horizontal_test_shift_y_floor(&self, uniforms: &Uniforms) -> Option<i64> {
+        self.horizontal()?
+            .vertical_shift(uniforms)
+            .map(|s| s.floor() as i64)
+    }
+}
+
+pub(crate) fn view_transform_compatible(old: &Uniforms, new: &Uniforms) -> bool {
+    ViewParams::from_uniforms(old).transform_compatible(&ViewParams::from_uniforms(new))
 }
 
 fn uniforms(

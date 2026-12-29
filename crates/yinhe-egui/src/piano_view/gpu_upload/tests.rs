@@ -6,22 +6,10 @@ use yinhe_editor_core::history::NoteDelta;
 use yinhe_test_helpers::{MockMidi, make_midi, make_stress_model};
 use yinhe_types::{Note, NoteBucket};
 
-fn headless_components() -> Option<(wgpu::Device, wgpu::Queue)> {
-    super::test_util::headless_device()
-}
+use super::test_util::{headless_device as headless_components, read_rgba};
 
 fn make_target(device: &wgpu::Device, pw: u32, ph: u32) -> (wgpu::Texture, wgpu::TextureView) {
     super::test_util::make_target(device, pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb)
-}
-
-fn read_rgba(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    target: &wgpu::Texture,
-    pw: u32,
-    ph: u32,
-) -> Vec<u8> {
-    super::test_util::read_rgba(device, queue, target, pw, ph)
 }
 
 fn render_uniforms_and_colors(

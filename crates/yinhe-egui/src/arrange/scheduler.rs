@@ -19,7 +19,7 @@ use super::note_build::{
 };
 use super::note_worker::NoteWorker;
 
-use crate::gpu_view::{FrameOutput, PaintPlan, TargetEpoch, TexturePlacement, UiWake, ViewParams};
+use crate::gpu_view::{FrameOutput, PaintPlan, TexturePlacement, UiWake, ViewParams};
 use crate::paint_budget::{CanvasKind, SharedFrameBudget};
 use crate::render_context::{GpuCompletion, RenderContext};
 
@@ -97,7 +97,6 @@ pub(crate) struct ArrPerfSnapshot {
     pub texture_updates: u64,
     pub exact_frames: u64,
     pub busy_reuse_frames: u64,
-    pub deferred_frames: u64,
     pub gpu_ready: u64,
     pub gpu_invalid: u64,
     pub gpu_total_ms_sum: f64,
@@ -156,7 +155,7 @@ pub(crate) struct ArrFrameRequest<'a> {
 pub(crate) struct ArrScheduler {
     front: Option<ArrFront>,
     in_flight: Option<GpuCompletion>,
-    target_epoch: TargetEpoch,
+    target_generation: u64,
     perf: ArrPerfSnapshot,
     prep_window: ArrPrepAccum,
     note_worker: Option<NoteWorker<ArrNoteBuildInputs>>,
@@ -332,7 +331,7 @@ impl ArrScheduler {
     pub(crate) fn reset(&mut self) {
         self.front = None;
         self.in_flight = None;
-        self.target_epoch.reset();
+        self.target_generation = 0;
         self.gpu_note_meta = None;
         self.front_updated_at = None;
         self.note_submitted_meta = None;
@@ -417,6 +416,25 @@ impl ArrScheduler {
     fn preview_for(&self, scene: &ViewParams) -> Option<TexturePlacement> {
         let front = self.front?;
         front.scene.placement_to(scene, front.uv_max)
+    }
+
+    fn record_preview_wait(&mut self, has_preview: bool, count_frame: bool, clamp_ratio: f32) {
+        if has_preview {
+            if count_frame {
+                self.perf.note_preview_frames = self.perf.note_preview_frames.saturating_add(1);
+            }
+            self.perf.note_preview_clamp_ratio_max =
+                self.perf.note_preview_clamp_ratio_max.max(clamp_ratio);
+            #[cfg(feature = "tracy")]
+            tracy_client::plot!("AR preview clamp ratio", f64::from(clamp_ratio));
+        }
+        if let Some(changed) = self.front_updated_at {
+            let age_ms = changed.elapsed().as_secs_f64() * 1000.0;
+            self.perf.note_old_texture_age_ms_max =
+                self.perf.note_old_texture_age_ms_max.max(age_ms);
+            #[cfg(feature = "tracy")]
+            tracy_client::plot!("AR old texture age ms", age_ms);
+        }
     }
 
     fn ensure_note_worker(&mut self, wake: &UiWake) {
@@ -630,7 +648,8 @@ impl ArrScheduler {
         self.finish_in_flight();
 
         let frame = req.render_ctx.frame_info(req.requested_physical);
-        if self.target_epoch.sync(frame.generation) {
+        if self.target_generation != frame.generation {
+            self.target_generation = frame.generation;
             // 尺寸切换：共享呈现层保留上一张有效纹理作为过渡预览；保留
             // front 元数据继续重投影显示，只解除旧目标上的在途阻塞。
             self.in_flight = None;
@@ -811,27 +830,18 @@ impl ArrScheduler {
         let layer_can_cover = current_note_meta.is_none_or(|_| gpu_cover_after.is_some());
 
         let preview = self.preview_for(&scene);
+        let preview_paint = preview.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
         let preview_clamp = preview.map(|p| p.clamp_ratio()).unwrap_or(1.0);
         if !layer_can_cover {
-            let paint = preview.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
-            if matches!(paint, PaintPlan::Preview(_)) {
-                self.perf.note_preview_frames = self.perf.note_preview_frames.saturating_add(1);
-                self.perf.note_preview_clamp_ratio_max =
-                    self.perf.note_preview_clamp_ratio_max.max(preview_clamp);
-                #[cfg(feature = "tracy")]
-                tracy_client::plot!("AR preview clamp ratio", f64::from(preview_clamp));
-            }
-            if let Some(changed) = self.front_updated_at {
-                let age_ms = changed.elapsed().as_secs_f64() * 1000.0;
-                self.perf.note_old_texture_age_ms_max =
-                    self.perf.note_old_texture_age_ms_max.max(age_ms);
-                #[cfg(feature = "tracy")]
-                tracy_client::plot!("AR old texture age ms", age_ms);
-            }
+            self.record_preview_wait(
+                matches!(preview_paint, PaintPlan::Preview(_)),
+                true,
+                preview_clamp,
+            );
             #[cfg(feature = "tracy")]
             tracy_client::plot!("AR waiting note layer", 1.0);
             return FrameOutput {
-                paint,
+                paint: preview_paint,
                 repaint: false,
             };
         }
@@ -857,12 +867,8 @@ impl ArrScheduler {
                 self.perf.exact_frames = self.perf.exact_frames.saturating_add(1);
             }
             self.record_effective_display();
-            let paint = self
-                .preview_for(&scene)
-                .map(PaintPlan::Preview)
-                .unwrap_or(PaintPlan::Blank);
             return FrameOutput {
-                paint,
+                paint: preview_paint,
                 repaint: false,
             };
         }
@@ -871,22 +877,13 @@ impl ArrScheduler {
             #[cfg(feature = "tracy")]
             let _busy_span = tracy_client::span!("AR::BusyReuse");
             self.perf.busy_reuse_frames = self.perf.busy_reuse_frames.saturating_add(1);
-            let paint = preview.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
-            if matches!(paint, PaintPlan::Preview(_)) {
-                self.perf.note_preview_clamp_ratio_max =
-                    self.perf.note_preview_clamp_ratio_max.max(preview_clamp);
-                #[cfg(feature = "tracy")]
-                tracy_client::plot!("AR preview clamp ratio", f64::from(preview_clamp));
-            }
-            if let Some(changed) = self.front_updated_at {
-                let age_ms = changed.elapsed().as_secs_f64() * 1000.0;
-                self.perf.note_old_texture_age_ms_max =
-                    self.perf.note_old_texture_age_ms_max.max(age_ms);
-                #[cfg(feature = "tracy")]
-                tracy_client::plot!("AR old texture age ms", age_ms);
-            }
+            self.record_preview_wait(
+                matches!(preview_paint, PaintPlan::Preview(_)),
+                false,
+                preview_clamp,
+            );
             return FrameOutput {
-                paint,
+                paint: preview_paint,
                 repaint: !wake.is_some(),
             };
         }
@@ -1180,7 +1177,6 @@ mod tests {
         );
         assert!(matches!(out.paint, PaintPlan::Preview(_)));
         assert_eq!(scheduler.perf_snapshot().draws, 2);
-        assert_eq!(scheduler.perf_snapshot().deferred_frames, 0);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let moved_pixels = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
         assert_ne!(moved_pixels, first_pixels, "新视口应立即更新像素");

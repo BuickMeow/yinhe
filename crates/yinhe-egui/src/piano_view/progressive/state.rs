@@ -262,7 +262,8 @@ impl ProgressiveState {
 
     /// 校验/失效旧任务（只在 UI 帧参数变化或后台推进前调用）。
     fn prepare(&mut self, ctx: &FrameCtx) {
-        if self.target_epoch.sync(ctx.frame.generation) {
+        if self.target_generation != ctx.frame.generation {
+            self.target_generation = ctx.frame.generation;
             // 尺寸切换：共享呈现层保留上一帧纹理作为过渡预览。保留 front
             // 元数据继续按旧场景重投影显示，只作废旧目标上的渐进任务。
             self.task = None;
@@ -560,13 +561,6 @@ impl ProgressiveState {
             Some(c) => budget.min(c.max(1)),
             None => budget,
         }
-    }
-
-    /// 基准/回归测试可显式锁定每帧 chunk 预算。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn force_chunk_budget(&mut self, chunks: u64) {
-        self.forced_budget_chunks = Some(chunks.max(1));
-        self.gpu_ms_per_chunk = 0.0;
     }
 
     /// 整帧工作是否在本帧预算内（统一按 chunk 预算判断，不再有历史耗时自锁）。

@@ -26,15 +26,14 @@ mod partial;
 mod pump;
 mod state;
 
+#[cfg(test)]
 pub(crate) use metrics::ProgressivePerfSnapshot;
 use metrics::{DiagState, PrMetrics};
 
 #[cfg(test)]
 mod tests;
 
-use crate::gpu_view::{
-    FrameOutput, HorizontalDisplay, PaintPlan, TargetEpoch, TexturePlacement, ViewParams,
-};
+use crate::gpu_view::{FrameOutput, HorizontalDisplay, PaintPlan, TexturePlacement, ViewParams};
 use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
 pub(crate) use pump::{PrPumpHandle, PrRender};
 
@@ -188,15 +187,6 @@ impl DisplayedFrame {
         })
     }
 
-    #[cfg(test)]
-    fn active_horizontal_display(
-        &self,
-        uniforms: &Uniforms,
-        actual: (u32, u32),
-    ) -> Option<HorizontalDisplay> {
-        self.active_canvas()?.display(&self.scene, uniforms, actual)
-    }
-
     fn preview_horizontal_display(
         &self,
         uniforms: &Uniforms,
@@ -318,24 +308,6 @@ struct SwapPending {
 enum RenderTask {
     Detail(DetailFill),
     WaitingSwap(SwapPending),
-}
-
-#[cfg(test)]
-impl InFlight {
-    /// 测试构造一个永不完成的在途提交，验证忙时只复用旧画面。
-    pub(super) fn test_pending(done: Arc<std::sync::atomic::AtomicBool>) -> Self {
-        Self {
-            completion: GpuCompletion {
-                done,
-                done_at: Some(Arc::new(std::sync::Mutex::new(None))),
-            },
-            started: Instant::now(),
-            chunks: 1,
-            update_budget: false,
-            timing_id: None,
-            waited_frames: 0,
-        }
-    }
 }
 
 struct InFlight {
@@ -482,7 +454,7 @@ pub(crate) struct ProgressiveState {
     next_submit_seq: u64,
     /// 基准/测试显式锁定的 chunk 预算（None = 使用实测预算）。
     forced_budget_chunks: Option<u64>,
-    target_epoch: TargetEpoch,
+    target_generation: u64,
     /// 已建立纹理对应的文档身份；切换文档时用于丢弃旧文档预览。
     doc_id: Option<u64>,
     prev_scene: Option<ViewParams>,
@@ -583,79 +555,6 @@ impl ProgressiveState {
         self.front.as_ref().is_some_and(|front| {
             !matches!(front.quality, RenderedQuality::Partial) && front.version.data == data_sig
         })
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn perf_snapshot(&self) -> ProgressivePerfSnapshot {
-        self.metrics.snapshot()
-    }
-
-    /// 当前是否已把指定内容版本准确显示在当前视口（供延迟/正确性回归使用）。
-    ///
-    /// 要求前缓冲签名/场景匹配、处于 Raw 完整质量、无隐藏渐进或交换挂起、
-    /// 无未完成环平移，并且最近提交的 GPU 工作已完成。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn current_display_exact(
-        &self,
-        version: ContentVersion,
-        uniforms: &Uniforms,
-        actual: (u32, u32),
-    ) -> bool {
-        let in_flight_done = self
-            .in_flight
-            .as_ref()
-            .is_none_or(|f| f.completion.is_done());
-        if !in_flight_done || self.task.is_some() {
-            return false;
-        }
-        let Some(front) = self.front.as_ref() else {
-            return false;
-        };
-        let scene = ViewParams::from_uniforms(uniforms);
-        if !matches!(front.quality, RenderedQuality::Raw) || !front.matches(version, &scene) {
-            return false;
-        }
-        if front.active_horizontal_pending(uniforms, actual) {
-            return false;
-        }
-        true
-    }
-
-    /// 基准在预热结束后重置测量窗口（不影响预算/调度状态）。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn reset_perf_window(&mut self) {
-        self.metrics = PrMetrics::default();
-        self.diag.reset_window(&self.metrics);
-        self.last_submit_at = None;
-        self.last_frame_had_pending = false;
-        self.front_changed_at = Some(Instant::now());
-    }
-
-    /// 局部矩形刷新统计：(成功次数, 重绘矩形数, 提交 chunk 数, 跳过/回退次数)。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn partial_refresh_stats(&self) -> (u64, u64, u64, u64) {
-        (
-            self.metrics.partial_refreshes,
-            self.metrics.partial_refresh_rects,
-            self.metrics.partial_refresh_chunks,
-            self.metrics.partial_refresh_skipped,
-        )
-    }
-
-    /// 横向画布结构化统计：(建立成功, 各拒绝原因计数, 各失效原因计数)。
-    #[allow(dead_code)]
-    pub(crate) fn horizontal_diag_stats(
-        &self,
-    ) -> (
-        u64,
-        [u64; horizontal::SEED_REJECT_COUNT],
-        [u64; horizontal::INVALIDATE_REASON_COUNT],
-    ) {
-        (
-            self.metrics.horizontal_seed_ok,
-            self.metrics.horizontal_seed_rejects,
-            self.metrics.horizontal_invalidations,
-        )
     }
 
     /// 计算本轮选区高亮/轨道配色变化的局部刷新范围。
@@ -800,10 +699,4 @@ fn desired_layer(
         Some(level) => yinhe_wgpu::ProgressiveLayer::Summary(level),
         None => yinhe_wgpu::ProgressiveLayer::Raw,
     }
-}
-
-/// 测试用的视口布局兼容性判定（与内部 `ViewParams::transform_compatible` 同义）。
-#[cfg(test)]
-pub(crate) fn view_transform_compatible(old: &Uniforms, new: &Uniforms) -> bool {
-    ViewParams::from_uniforms(old).transform_compatible(&ViewParams::from_uniforms(new))
 }

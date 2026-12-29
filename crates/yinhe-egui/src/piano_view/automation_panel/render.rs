@@ -137,13 +137,9 @@ pub(crate) fn render_panel_content(
     {
         let (def_num, def_den) = midi.time_sig_default();
         let sig_events = midi.time_sig_events();
-        let grid_draw_rect = egui::Rect::from_min_max(
-            egui::pos2(grid_rect.min.x + combo_width, grid_rect.min.y),
-            grid_rect.max,
-        );
         crate::widgets::grid_lines::paint_grid_lines(
             painter,
-            grid_draw_rect,
+            content_rect,
             &panel.base,
             tpb,
             def_num,
@@ -218,6 +214,23 @@ pub(crate) fn render_panel_content(
         crate::immediate_overlay::paint(painter, grid_rect, overlay);
     }
 }
+fn paint_overlay_rect(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(
+        rect,
+        0.0,
+        crate::theme::contrast_fg().gamma_multiply(crate::theme::marquee_fill_alpha()),
+    );
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(
+            1.0,
+            crate::theme::contrast_fg().gamma_multiply(crate::theme::marquee_stroke_alpha()),
+        ),
+        egui::StrokeKind::Inside,
+    );
+}
+
 pub(crate) fn draw_panel_overlay(
     ui: &mut egui::Ui,
     panel: &AutomationPanelView,
@@ -253,39 +266,11 @@ pub(crate) fn draw_panel_overlay(
             };
             let rect = egui::Rect::from_min_max(egui::pos2(x1, y1), egui::pos2(x2, y2))
                 .intersect(grid_area);
-            painter.rect_filled(
-                rect,
-                0.0,
-                crate::theme::contrast_fg().gamma_multiply(crate::theme::marquee_fill_alpha()),
-            );
-            painter.rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(
-                    1.0,
-                    crate::theme::contrast_fg()
-                        .gamma_multiply(crate::theme::marquee_stroke_alpha()),
-                ),
-                egui::StrokeKind::Inside,
-            );
+            paint_overlay_rect(painter, rect);
         }
     }
     if let Some(rect) = overlay.marquee_rect {
-        let painter = ui.painter();
-        painter.rect_filled(
-            rect,
-            0.0,
-            crate::theme::contrast_fg().gamma_multiply(crate::theme::marquee_fill_alpha()),
-        );
-        painter.rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(
-                1.0,
-                crate::theme::contrast_fg().gamma_multiply(crate::theme::marquee_stroke_alpha()),
-            ),
-            egui::StrokeKind::Inside,
-        );
+        paint_overlay_rect(ui.painter(), rect);
     }
 }
 pub(crate) fn draw_value_labels(
