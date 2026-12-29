@@ -518,3 +518,106 @@ fn incremental_raw_edit_with_region_matches_full_build() {
     assert_eq!(inc_raw, ref_raw, "原始层应与全量重建一致");
     assert_eq!(inc_sums, ref_sums, "摘要层应与全量重建一致");
 }
+
+/// 重叠移动提交：旧隐藏实例与新非隐藏实例几何相同时必须重写，
+/// 不得因抵消把旧实例的 HIDDEN_BIT 留在新槽位。
+#[test]
+fn overlap_move_clears_hidden_bits_on_replaced_instances() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let uniform_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("overlap_hidden_uniform"),
+        size: std::mem::size_of::<crate::vertex::Uniforms>() as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let key = 60u8;
+    let tv = vec![true, false];
+    let empty_hidden = yinhe_types::HiddenNotes::default();
+
+    for (filtered, initial) in [
+        (false, vec![(key, 0, 100, 0, 100), (key, 100, 200, 0, 100)]),
+        (
+            false,
+            vec![
+                (key, 0, 100, 0, 100),
+                (key, 0, 100, 0, 100),
+                (key, 100, 200, 0, 100),
+            ],
+        ),
+        (true, vec![(key, 0, 100, 0, 100), (key, 100, 200, 0, 100)]),
+        (
+            true,
+            vec![
+                (key, 0, 100, 0, 100),
+                (key, 0, 100, 0, 100),
+                (key, 100, 200, 0, 100),
+            ],
+        ),
+    ] {
+        let mut model = make_midi(initial);
+        let mut cull = new_cull(&device, false);
+        if filtered {
+            cull.set_raw_track_filter(Some(&tv));
+            let raw = crate::pianoroll::build_key_notes_cull(&model, key, &empty_hidden, &tv);
+            cull.upload_one_key(&device, &queue, &uniform_buf, key, &raw)
+                .expect("upload filtered raw");
+        } else {
+            full_upload(&mut cull, &device, &queue, &uniform_buf, &model, &tv);
+        }
+        let old_notes = notes_of(&model, key);
+        let hide: Vec<(u8, Note, bool)> = old_notes.iter().map(|&n| (key, n, true)).collect();
+        assert!(
+            cull.apply_hidden_toggles(&device, &queue, &uniform_buf, &model, &hide)
+                .is_some(),
+            "filtered={filtered} 隐藏拖动源音符"
+        );
+
+        let mut moved: Vec<Note> = old_notes
+            .iter()
+            .map(|n| {
+                let mut n = *n;
+                n.start_tick += 100;
+                n.end_tick += 100;
+                n
+            })
+            .collect();
+        moved.sort_by_key(|n| n.start_tick);
+        set_notes(&mut model, key, moved.clone());
+        let edits = vec![IncrementalKeyEdit {
+            key,
+            old_notes,
+            new_notes: moved,
+        }];
+        assert!(
+            cull.apply_note_edits(&device, &queue, &uniform_buf, &model, &tv, &edits, None)
+                .is_some(),
+            "filtered={filtered} 提交增量编辑"
+        );
+
+        let count = model.notes[key as usize].len();
+        let raw = read_buf(
+            &device,
+            &queue,
+            cull.raw().buffer(key).expect("raw buffer").inner(),
+            count as u64 * inst_size(),
+        );
+        let insts: &[NoteInstance] = bytemuck::cast_slice(&raw);
+        let reference = crate::pianoroll::build_key_notes_cull(
+            &model,
+            key,
+            &empty_hidden,
+            if filtered { &tv } else { &[true] },
+        );
+        assert!(
+            insts.iter().all(|n| !n.is_hidden()),
+            "filtered={filtered} 不得残留隐藏位: {insts:?}"
+        );
+        assert_eq!(
+            insts,
+            reference.as_slice(),
+            "filtered={filtered} 应与全量重建一致"
+        );
+    }
+}

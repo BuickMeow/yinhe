@@ -213,52 +213,30 @@ fn rank_key_changes(
 ) -> InstanceRanks {
     old_insts.sort_by(inst_cmp);
     new_insts.sort_by(inst_cmp);
-    // 抵消两边完全相同的实例（例如仅 id 改名/复合 delta 中未变项），
-    // 对原始层字节无影响。
-    let mut old_c = Vec::with_capacity(old_insts.len());
-    let mut new_c = Vec::with_capacity(new_insts.len());
-    let (mut oi, mut ni) = (0usize, 0usize);
-    while oi < old_insts.len() && ni < new_insts.len() {
-        match inst_cmp(&old_insts[oi], &new_insts[ni]) {
-            Ordering::Less => {
-                old_c.push(old_insts[oi]);
-                oi += 1;
-            }
-            Ordering::Greater => {
-                new_c.push(new_insts[ni]);
-                ni += 1;
-            }
-            Ordering::Equal => {
-                oi += 1;
-                ni += 1;
-            }
-        }
-    }
-    old_c.extend_from_slice(&old_insts[oi..]);
-    new_c.extend_from_slice(&new_insts[ni..]);
-    if old_c.is_empty() && new_c.is_empty() {
+    if old_insts.is_empty() && new_insts.is_empty() {
         return (Vec::new(), Vec::new());
     }
 
     // 按起点分组（列表已按起点/全序升序）。
-    let mut starts: Vec<u32> = Vec::new();
-    for x in old_c.iter().chain(new_c.iter()) {
-        starts.push(x.start_tick);
-    }
+    let mut starts: Vec<u32> = old_insts
+        .iter()
+        .chain(new_insts.iter())
+        .map(|x| x.start_tick)
+        .collect();
     starts.sort_unstable();
     starts.dedup();
 
-    let mut removed = Vec::with_capacity(old_c.len());
-    let mut inserted = Vec::with_capacity(new_c.len());
-    let old_before = |tick: u32| old_c.partition_point(|x| x.start_tick < tick) as u32;
-    let new_before = |tick: u32| new_c.partition_point(|x| x.start_tick < tick) as u32;
+    let mut removed = Vec::with_capacity(old_insts.len());
+    let mut inserted = Vec::with_capacity(new_insts.len());
+    let old_before = |tick: u32| old_insts.partition_point(|x| x.start_tick < tick) as u32;
+    let new_before = |tick: u32| new_insts.partition_point(|x| x.start_tick < tick) as u32;
     for s in starts {
-        let oa = old_c.partition_point(|x| x.start_tick < s);
-        let ob = old_c.partition_point(|x| x.start_tick <= s);
-        let na = new_c.partition_point(|x| x.start_tick < s);
-        let nb = new_c.partition_point(|x| x.start_tick <= s);
-        let old_at = &old_c[oa..ob];
-        let new_at = &new_c[na..nb];
+        let oa = old_insts.partition_point(|x| x.start_tick < s);
+        let ob = old_insts.partition_point(|x| x.start_tick <= s);
+        let na = new_insts.partition_point(|x| x.start_tick < s);
+        let nb = new_insts.partition_point(|x| x.start_tick <= s);
+        let old_at = &old_insts[oa..ob];
+        let new_at = &new_insts[na..nb];
 
         // 合并旧/新目标元组并去重（升序）。
         let mut targets: Vec<NoteInstance> = Vec::with_capacity(old_at.len() + new_at.len());
@@ -351,7 +329,7 @@ pub(crate) enum RawPlanError {
 pub(crate) enum RawEditPlan {
     /// 新内容为空：释放该 key 的原始资源。
     Clear,
-    /// 净变化在排序抵消后为空：无需写入。
+    /// 净变化为空：无需写入。
     Unchanged,
     /// 数量与下标一一对应：只写变化实例。
     Direct {

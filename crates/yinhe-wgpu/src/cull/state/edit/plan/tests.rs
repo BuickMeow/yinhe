@@ -76,11 +76,13 @@ fn raw_plan_direct_replace_clear_and_invalid_bounds() {
         plan_raw_key_edit(&model, key, 2, 0, &[old], &[], true).unwrap(),
         RawEditPlan::Clear
     ));
-    // 排序抵消后无变化：不写 GPU。
-    assert!(matches!(
-        plan_raw_key_edit(&model, key, 2, 2, &[old], &[old], true).unwrap(),
-        RawEditPlan::Unchanged
-    ));
+    // 几何相同的旧/新实例也必须生成写入，不能因抵消而保留旧隐藏位。
+    match plan_raw_key_edit(&model, key, 2, 2, &[old], &[old], true).unwrap() {
+        RawEditPlan::Direct { inserted, .. } => {
+            assert_eq!(inserted, vec![(0, inst_from_note(&old, key))]);
+        }
+        other => panic!("期望 Direct，实际 {other:?}"),
+    }
 }
 
 #[test]
