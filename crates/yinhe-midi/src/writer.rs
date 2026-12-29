@@ -476,7 +476,7 @@ fn write_prepared<W: Write>(
     }
     write_chunk(out, conductor.finish(), control)?;
 
-    let export_channels = export_channel_map(model);
+    let export_channels = crate::export_channel::export_channel_map(model);
     let mut written = 0u64;
     // 多轨编码可以并行，但必须限制同时持有的编码结果，避免大工程导出峰值失控。
     // 预算按编码后字节估算，单轨超预算时独自成批并走串行路径（保留逐音符进度）。
@@ -747,61 +747,6 @@ fn dedup_note_index(notes: &mut Vec<NoteRef>, mut on_scan: impl FnMut(u64)) {
 /// 内存：本轨紧凑索引（12B/音符）+ NoteOff 顺序表（4B/音符）。旧实现另建
 /// 两份 `(tick, index)`（各 8B/音符）并在同 tick 收 `same_tick` 向量；
 /// 黑乐谱单个 tick 叠几百万音符时会多出几十 MB。
-/// 方案 C 导出通道分配：独立 Track 只占 Port A 的 16 个通道；
-/// AP Track 保留自己的 MIDI 通道（A01..P16）。
-///
-/// 返回每轨 `(port, channel)`，索引与 `model.tracks` 对齐。
-fn export_channel_map(model: &YinModel) -> Vec<(u8, u8)> {
-    use yinhe_core::{TrackAudioTarget, TrackKind};
-
-    let mut out: Vec<(u8, u8)> = model
-        .tracks
-        .iter()
-        .map(|t| (t.port & 0x0F, t.channel & 0x0F))
-        .collect();
-    let mut used_a = [false; 16];
-
-    // AP 轨先占位（保留原通道，含 Port A）。
-    for (i, track) in model.tracks.iter().enumerate() {
-        if track.kind != TrackKind::Midi {
-            continue;
-        }
-        if matches!(
-            track.effective_audio_target(),
-            Some(TrackAudioTarget::Ap { .. })
-        ) {
-            let port = track.port & 0x0F;
-            let ch = track.channel & 0x0F;
-            out[i] = (port, ch);
-            if port == 0 {
-                used_a[ch as usize] = true;
-            }
-        }
-    }
-
-    // 独立轨（OwnLc）只用 Port A 的空闲通道；满了就复用 A1..。
-    let mut next = 0usize;
-    for (i, track) in model.tracks.iter().enumerate() {
-        if track.kind != TrackKind::Midi {
-            continue;
-        }
-        if matches!(
-            track.effective_audio_target(),
-            Some(TrackAudioTarget::Ap { .. })
-        ) {
-            continue;
-        }
-        let mut tries = 0;
-        while used_a[next] && tries < 16 {
-            next = (next + 1) % 16;
-            tries += 1;
-        }
-        out[i] = (0, next as u8);
-        next = (next + 1) % 16;
-    }
-    out
-}
-
 const PARALLEL_ENCODE_BUDGET_BYTES: usize = 32 << 20;
 
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定

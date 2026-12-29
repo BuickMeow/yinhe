@@ -5,6 +5,7 @@
 
 mod encoding;
 mod error;
+mod export_channel;
 mod kar;
 mod parser;
 mod smf;
@@ -12,6 +13,7 @@ mod writer;
 
 pub use encoding::MidiImportEncoding;
 pub use error::MidiError;
+pub use export_channel::export_channel_map;
 pub use parser::{
     LoadProgress, parse_bytes, parse_bytes_with_encoding, parse_file_with_encoding, parse_path,
 };

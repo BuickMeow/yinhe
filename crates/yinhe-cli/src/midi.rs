@@ -569,51 +569,6 @@ struct Semantic {
     nrpn: Vec<(u8, u8, u32, u16, u16)>,
 }
 
-fn export_channel_map(model: &YinModel) -> Vec<(u8, u8)> {
-    let mut out: Vec<(u8, u8)> = model
-        .tracks
-        .iter()
-        .map(|t| (t.port & 0x0F, t.channel & 0x0F))
-        .collect();
-    let mut used_a = [false; 16];
-    for (i, track) in model.tracks.iter().enumerate() {
-        if track.kind != TrackKind::Midi {
-            continue;
-        }
-        if matches!(
-            track.effective_audio_target(),
-            Some(TrackAudioTarget::Ap { .. })
-        ) {
-            let port = track.port & 0x0F;
-            let ch = track.channel & 0x0F;
-            out[i] = (port, ch);
-            if port == 0 {
-                used_a[ch as usize] = true;
-            }
-        }
-    }
-    let mut next = 0usize;
-    for (i, track) in model.tracks.iter().enumerate() {
-        if track.kind != TrackKind::Midi {
-            continue;
-        }
-        if matches!(
-            track.effective_audio_target(),
-            Some(TrackAudioTarget::Ap { .. })
-        ) {
-            continue;
-        }
-        let mut tries = 0;
-        while used_a[next] && tries < 16 {
-            next = (next + 1) % 16;
-            tries += 1;
-        }
-        out[i] = (0, next as u8);
-        next = (next + 1) % 16;
-    }
-    out
-}
-
 fn collect_semantic(
     model: &YinModel,
     use_export_channel_map: bool,
@@ -640,7 +595,7 @@ fn collect_semantic(
         .collect();
     s.time_sig.sort_unstable();
     let channel_map = if use_export_channel_map {
-        export_channel_map(model)
+        yinhe_midi::export_channel_map(model)
     } else {
         model
             .tracks

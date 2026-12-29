@@ -1095,6 +1095,81 @@ fn export_confines_independent_tracks_to_port_a() {
     );
 }
 
+/// 公共导出通道分配与实际 SMF 写出保持一致：AP 保留通道、OwnLc 用 Port A
+/// 空闲槽、非 MIDI 轨不参与分配、Port B AP 不占 A 槽、同通道 AP 复用。
+#[test]
+fn export_channel_map_matches_parsed_smf_for_mixed_tracks() {
+    use yinhe_types::LogicalChannelId;
+
+    let mut ap_a = TrackData::new(0, 4);
+    ap_a.name = "ApA".into();
+    let mut own_1 = TrackData::new(7, 9);
+    own_1.name = "Own1".into();
+    own_1.lc = Some(LogicalChannelId(yinhe_types::TRACK_LC_BASE));
+    let mut audio = TrackData::new(3, 7);
+    audio.kind = yinhe_core::TrackKind::Audio;
+    audio.name = "Audio".into();
+    let mut ap_a2 = TrackData::new(0, 0);
+    ap_a2.name = "ApA2".into();
+    let mut own_2 = TrackData::new(15, 15);
+    own_2.name = "Own2".into();
+    own_2.lc = Some(LogicalChannelId(yinhe_types::TRACK_LC_BASE + 1));
+    let mut ap_b = TrackData::new(5, 2);
+    ap_b.name = "ApB".into();
+    let mut ap_shared = TrackData::new(0, 4);
+    ap_shared.name = "ApShared".into();
+
+    let names = ["ApA", "Own1", "Audio", "ApA2", "Own2", "ApB", "ApShared"];
+    let tracks: Vec<Arc<TrackData>> = [ap_a, own_1, audio, ap_a2, own_2, ap_b, ap_shared]
+        .into_iter()
+        .map(Arc::new)
+        .collect();
+    let mut model = YinModel {
+        conductor: Arc::new(empty_conductor()),
+        tracks,
+        meta: ProjectMeta {
+            ppq: 480,
+            ..ProjectMeta::default()
+        },
+        ..Default::default()
+    };
+    let mut per_track: Vec<Vec<NoteEvent>> = (0..names.len())
+        .map(|i| vec![cut_note(0, 100, 60 + i as u8)])
+        .collect();
+    per_track[2].clear(); // 音频轨不写出
+    model.load_track_notes(per_track);
+
+    let map = yinhe_midi::export_channel_map(&model);
+    assert_eq!(map[0], (0, 4));
+    assert_eq!(map[1], (0, 1));
+    assert_eq!(map[2], (3, 7));
+    assert_eq!(map[3], (0, 0));
+    assert_eq!(map[4], (0, 2));
+    assert_eq!(map[5], (5, 2));
+    assert_eq!(map[6], (0, 4), "同通道 AP 复用原通道");
+
+    let bytes = write_to_bytes(&model).unwrap();
+    let parsed = parse_bytes(&bytes).unwrap();
+    let find = |name: &str| {
+        parsed
+            .tracks
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| (t.port, t.channel))
+    };
+    for (idx, name) in names.iter().enumerate() {
+        if *name == "Audio" {
+            assert_eq!(find(name), None, "音频轨不应写出");
+            continue;
+        }
+        assert_eq!(
+            find(name),
+            Some(map[idx]),
+            "{name} 实际 SMF 通道应匹配分配表"
+        );
+    }
+}
+
 /// 导出把 NoteOff 写成 NoteOn(vel=0)：状态字节一致，running status 才能
 /// 跨 On/Off 连续省略（黑乐谱导出体积差异的主要来源）。
 #[test]
