@@ -6,6 +6,17 @@ use yinhe_wgpu::InstanceRenderer;
 use super::{HorizontalDisplay, TexturePlacement};
 use crate::render_context::RenderContext;
 
+/// 内容层每帧向公共纹理层报告的呈现结论（不含视图专属几何/调度规则）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Presentation {
+    /// 当前目标已有一帧可安全展示的画面（最新内容或明确预览），可结束尺寸交接。
+    Ready,
+    /// 新内容尚未准备好：保留当前目标/尺寸交接预览，继续后台推进并等待唤醒。
+    Pending,
+    /// 合法空内容或显式失效：不得继续展示旧画面。
+    Cleared,
+}
+
 /// 当前帧由渲染调度返回给呈现层的绘制计划。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PaintPlan {

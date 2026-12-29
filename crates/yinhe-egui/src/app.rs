@@ -454,8 +454,9 @@ impl App {
             let queue = app.gpu.pr_ctx.queue().clone();
             let format = app.gpu.pr_ctx.target_format();
             let view = app.gpu.pr_ctx.preview_view().clone();
+            let wake = crate::gpu_view::UiWake::from_ctx(&cc.egui_ctx).automation_wake();
             let handle = yinhe_wgpu::RenderThreadHandle::spawn(
-                device, queue, format, view, default_w, default_h,
+                device, queue, format, view, default_w, default_h, wake,
             );
             app.gpu.render_thread = Some(handle);
         }

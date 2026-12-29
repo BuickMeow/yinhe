@@ -8,6 +8,8 @@ edition = "2024"
 default = []
 # 可选 Tracy GPU 提交区间埋点（由 yinhe-egui 的 tracy feature 转发启用）。
 tracy = ["dep:tracy-client"]
+# 仅供依赖方测试启用可控渲染线程暂停门，不进入生产构建。
+test-support = []
 
 [dependencies]
 yinhe-core = { path = "../yinhe-core" }

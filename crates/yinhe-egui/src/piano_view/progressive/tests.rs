@@ -2519,6 +2519,7 @@ fn pump_thread_advances_pending_work_between_ui_frames() {
     drop(pump);
 }
 
+mod cpu_render_thread;
 mod immediate_ghost;
 mod latest_request;
 mod low_load;

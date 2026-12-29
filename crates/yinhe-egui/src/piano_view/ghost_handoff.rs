@@ -41,11 +41,18 @@ struct RetainedGhost {
 pub(crate) struct GhostHandoff {
     doc_id: Option<u64>,
     retained: Option<RetainedGhost>,
+    /// 最近一次拖动隐藏的源音符几何（用于 CPU render_thread 取消/恢复时
+    /// 在新底图渲染完成前临时补位，避免源音符瞬时空缺）。
+    hidden_sources: Vec<GhostNoteTuple>,
+    /// 已确认当前显示的底图确实处于隐藏源状态。
+    hidden_displayed: bool,
 }
 
 impl GhostHandoff {
     pub(crate) fn clear(&mut self) {
         self.retained = None;
+        self.hidden_sources.clear();
+        self.hidden_displayed = false;
     }
 
     #[cfg(test)]
@@ -57,6 +64,48 @@ impl GhostHandoff {
         self.retained
             .as_ref()
             .map(|ghost| (ghost.notes.as_slice(), ghost.selected))
+    }
+
+    /// 记录当前拖动隐藏的源音符；仅在可枚举几何且未重复时生效。
+    pub(crate) fn remember_hidden_sources(&mut self, hidden: &dyn yinhe_types::HiddenFilter) {
+        let mut entries = Vec::new();
+        if !hidden.hidden_entries(&mut entries) || entries.is_empty() {
+            self.hidden_sources.clear();
+            self.hidden_displayed = false;
+            return;
+        }
+        let mut sources = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if !entry.geometry_valid {
+                self.hidden_sources.clear();
+                self.hidden_displayed = false;
+                return;
+            }
+            sources.push((
+                entry.start_tick,
+                entry.end_tick,
+                entry.key,
+                entry.track,
+                entry.velocity,
+            ));
+        }
+        self.hidden_sources = sources;
+        self.hidden_displayed = false;
+    }
+
+    /// CPU 异步路径取消/恢复时，若旧底图仍隐藏源而恢复帧未完成，
+    /// 返回仍存在于模型中的源音符作为临时补位预览（不冒充最新底图）。
+    pub(crate) fn source_preview(
+        &self,
+        midi: Option<&dyn NoteSource>,
+    ) -> Option<&[GhostNoteTuple]> {
+        if !self.hidden_displayed
+            || self.hidden_sources.is_empty()
+            || !ghost_notes_match_model(midi, &self.hidden_sources)
+        {
+            return None;
+        }
+        Some(&self.hidden_sources)
     }
 
     /// 消费本帧当前手势预览并推进交接状态。`ghost_notes` 在拖动帧按移动
@@ -71,11 +120,18 @@ impl GhostHandoff {
     ) -> GhostHandoffChoice {
         if self.doc_id != Some(facts.doc_id) {
             self.doc_id = Some(facts.doc_id);
-            self.retained = None;
+            self.clear();
         }
         if !facts.display_active {
             self.retained = None;
             return GhostHandoffChoice::None;
+        }
+        if facts.hidden_empty {
+            if facts.front_shows_data {
+                self.hidden_displayed = false;
+            }
+        } else {
+            self.hidden_displayed = facts.front_shows_data;
         }
         if !ghost_notes.is_empty() {
             let source_safe = facts.hidden_empty || facts.front_shows_data;

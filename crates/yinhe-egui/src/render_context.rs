@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::gpu_view::UiWake;
+use crate::gpu_view::{Presentation, UiWake};
 
 /// 全局 device-lost 标志：同一 device 只注册一次回调，所有 `RenderContext`
 /// 共享同一个 `Arc<AtomicBool>`。
@@ -153,9 +153,15 @@ pub struct RenderContext {
     /// 当前渲染目标（尺寸为最新请求尺寸）。
     front: RenderTarget,
     /// 尺寸切换后尚未被新画面接管的上一张已显示纹理。内容层在新目标画出
-    /// 有效画面（或明确清空）后调用 `adopt_target` 释放；交接期间显示它，
-    /// 避免面板展开收起/窗口缩放出现空白帧。
+    /// 有效画面（或明确清空）后调用 `apply_presentation(Ready/Cleared)` 释放；
+    /// 交接期间显示它，避免面板展开收起/窗口缩放出现空白帧。
     retired: Option<RenderTarget>,
+    /// retired 中是否确实包含一帧可展示画面（初始未渲染目标被替换时为空）。
+    retired_has_frame: bool,
+    /// 当前 front 目标是否已有一帧可展示画面；尺寸切换后清零，提交后置位。
+    front_has_frame: bool,
+    /// 当前 front 所属文档身份：切换文档必须立即阻断旧画面展示。
+    document_id: Option<u64>,
     /// 按需后缓冲：仅超预算整帧重建且需要隐藏渐进绘制时临时创建；
     /// 交换后释放，稳态不常驻。连续缩放取消旧任务时复用已有 back。
     back: Option<RenderTarget>,
@@ -233,6 +239,9 @@ impl RenderContext {
             wgpu_state,
             front,
             retired: None,
+            retired_has_frame: false,
+            front_has_frame: false,
+            document_id: None,
             back: None,
             target_generation: 1,
             width,
@@ -364,10 +373,11 @@ impl RenderContext {
             let old_front = std::mem::replace(&mut self.front, new_front);
 
             // 尺寸切换先保留当前显示纹理作为交接预览，直到内容层确认新目标
-            // 已画出有效画面（`adopt_target`）或明确清空。若上次交接尚未完成
-            // 又再次缩放，中间目标从未显示过，直接释放。
+            // 已画出有效画面（`Presentation::Ready`）或明确清空。若上次交接
+            // 尚未完成又再次缩放，中间目标从未显示过，直接释放。
             if self.retired.is_none() {
                 self.retired = Some(old_front);
+                self.retired_has_frame = self.front_has_frame;
             } else {
                 egui_renderer.free_texture(&old_front.texture_id);
                 freed_size_bytes = freed_size_bytes.saturating_add(old_front.size_bytes);
@@ -380,6 +390,7 @@ impl RenderContext {
             self.width = width;
             self.height = height;
             self.needs_render = true; // fresh texture, must re-render
+            self.front_has_frame = false;
             self.target_generation = self.target_generation.wrapping_add(1);
             self.plot_back_bytes(0);
         });
@@ -421,11 +432,45 @@ impl RenderContext {
         self.display_target().texture_id
     }
 
+    /// 当前是否存在可安全展示的画面（当前目标已提交或尺寸交接预览仍有效）。
+    pub(crate) fn has_displayable_frame(&self) -> bool {
+        if self.retired.is_some() {
+            self.retired_has_frame
+        } else {
+            self.front_has_frame
+        }
+    }
+
+    /// 按内容层结论统一决策纹理接管，避免各视图在未画出新画面时提前
+    /// 释放 retired 预览或继续暴露非法旧内容。
+    pub(crate) fn apply_presentation(&mut self, state: Presentation) {
+        match state {
+            Presentation::Ready => {
+                self.front_has_frame = true;
+                self.adopt_target();
+            }
+            Presentation::Pending => {}
+            Presentation::Cleared => {
+                self.front_has_frame = false;
+                self.adopt_target();
+            }
+        }
+    }
+
+    /// 同步当前文档身份：切文档立即阻断旧画面展示，等待新文档首帧提交。
+    pub(crate) fn sync_document(&mut self, doc_id: u64) {
+        if self.document_id == Some(doc_id) {
+            return;
+        }
+        if self.document_id.is_some() {
+            self.apply_presentation(Presentation::Cleared);
+        }
+        self.document_id = Some(doc_id);
+    }
+
     /// 采用当前渲染目标作为显示对象并释放尺寸交接保留的旧纹理。
-    ///
-    /// 内容层在新目标提交了有效画面后调用；切换文档/内容明确清空时也可调用，
-    /// 让旧画面立刻退休而不是继续占用显存。
-    pub fn adopt_target(&mut self) {
+    fn adopt_target(&mut self) {
+        self.retired_has_frame = false;
         let Some(retired) = self.retired.take() else {
             return;
         };
@@ -496,6 +541,7 @@ impl RenderContext {
         #[cfg(feature = "tracy")]
         let _release_span = tracy_client::span!("PR::BackSwapRelease");
         let old_front = std::mem::replace(&mut self.front, next_front);
+        self.front_has_frame = false;
         let mut egui_renderer = self.wgpu_state.renderer.write();
         egui_renderer.free_texture(&old_front.texture_id);
         yinhe_memtrace::sub_gpu_resource(old_front.size_bytes);
@@ -577,10 +623,13 @@ impl RenderContext {
             renderer.draw(&mut encoder, self.preview_view(), self.width, self.height);
             self.submit_commands(encoder, renderer);
             self.needs_render = false;
-            // 同步绘制当帧即完成交接：新目标已含有效画面，释放旧尺寸预览。
-            self.adopt_target();
+            // 同步绘制当帧即产生有效画面：按公共呈现结论完成接交接。
+            self.apply_presentation(Presentation::Ready);
         }
 
+        if !self.has_displayable_frame() {
+            return;
+        }
         painter.image(
             self.preview_texture_id(),
             rect,
@@ -594,15 +643,15 @@ impl RenderContext {
     /// Used when a `RenderThreadHandle` is performing the GPU rendering
     /// asynchronously.  This method only displays the latest texture content.
     pub fn paint_texture_only(
-        &mut self,
+        &self,
         width: u32,
         height: u32,
         painter: &egui::Painter,
         rect: egui::Rect,
     ) {
-        // 异步 CPU/render_thread 路径不保留旧尺寸预览，直接显示当前目标；
-        // 与 GPU Cull 渐进路径的画面交接分开，避免旧纹理一直不退役。
-        self.adopt_target();
+        if !self.has_displayable_frame() {
+            return;
+        }
         let uv_max = self.uv_max_for((width, height));
         let uv_rect =
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(uv_max.0, uv_max.1));
@@ -620,6 +669,9 @@ impl RenderContext {
         dest_rect: egui::Rect,
         uv_rect: egui::Rect,
     ) {
+        if !self.has_displayable_frame() {
+            return;
+        }
         let clip_rect = clip_rect.intersect(painter.clip_rect());
         painter.with_clip_rect(clip_rect).image(
             self.preview_texture_id(),
@@ -685,6 +737,31 @@ mod tests {
         assert_eq!(ctx.target_generation(), 2);
         ctx.ensure_size(0, 0);
         assert_eq!(ctx.actual_size(), (60, 40));
+
+        // 公共呈现结论：Pending 保留旧目标/尺寸预览，Ready 才结束交接，
+        // Cleared 立即阻断旧画面（切文档/不兼容布局/合法清空）。
+        ctx.apply_presentation(Presentation::Ready);
+        assert!(ctx.has_displayable_frame());
+        let kept_id = ctx.preview_texture_id();
+        ctx.ensure_size(90, 60);
+        assert!(ctx.has_retired());
+        assert!(ctx.has_displayable_frame());
+        assert_eq!(ctx.preview_texture_id(), kept_id);
+        ctx.apply_presentation(Presentation::Pending);
+        assert!(ctx.has_retired(), "Pending 不得提前释放 retired 预览");
+        assert_eq!(ctx.preview_texture_id(), kept_id);
+        ctx.apply_presentation(Presentation::Ready);
+        assert!(!ctx.has_retired());
+        assert!(ctx.has_displayable_frame());
+        let front_id = ctx.preview_texture_id();
+        ctx.ensure_size(100, 70);
+        ctx.sync_document(1);
+        ctx.sync_document(2);
+        assert!(!ctx.has_displayable_frame(), "切文档必须立即失效旧画面");
+        assert!(!ctx.has_retired());
+        ctx.apply_presentation(Presentation::Ready);
+        assert!(ctx.has_displayable_frame());
+        assert_ne!(ctx.preview_texture_id(), front_id);
 
         let completion = GpuCompletion::watch(&state.queue, None, true);
         let encoder = state.device.create_command_encoder(&Default::default());

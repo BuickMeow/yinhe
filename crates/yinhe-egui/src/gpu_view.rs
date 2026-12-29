@@ -12,7 +12,7 @@ pub(crate) use display::HorizontalDisplay;
 #[cfg(test)]
 pub(crate) use placement::texture_placement;
 pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, content_insets_parts};
-pub(crate) use plan::{FrameOutput, PaintPlan, present_paint_plan};
+pub(crate) use plan::{FrameOutput, PaintPlan, Presentation, present_paint_plan};
 pub(crate) use wake::UiWake;
 
 #[cfg(test)]

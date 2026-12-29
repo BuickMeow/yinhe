@@ -58,7 +58,7 @@ impl ProgressiveState {
 
         if !req.renderer.supports_progressive_batches() {
             req.render_ctx.release_back();
-            req.render_ctx.adopt_target();
+            req.render_ctx.apply_presentation(Presentation::Cleared);
             self.invalidate_texture();
             return FrameOutput {
                 paint: PaintPlan::LegacyDraw,
@@ -80,7 +80,7 @@ impl ProgressiveState {
         if self.doc_id.is_some_and(|d| d != ctx.doc_id) {
             req.render_ctx.release_back();
             // 切换文档必须立即丢弃旧文档纹理，交接预览也不能继续显示。
-            req.render_ctx.adopt_target();
+            req.render_ctx.apply_presentation(Presentation::Cleared);
             self.clear_frame();
         }
         self.doc_id = Some(ctx.doc_id);
@@ -237,8 +237,8 @@ impl ProgressiveState {
         let status = job.status(version, uniforms);
         if generation_ok && status.can_continue() {
             if render_ctx.swap_and_release_back() {
-                // 新尺寸新画面已就位：释放旧尺寸交接预览，切换显示对象。
-                render_ctx.adopt_target();
+                // 新尺寸新画面已就位：按公共呈现结论释放旧尺寸预览并显示新目标。
+                render_ctx.apply_presentation(Presentation::Ready);
                 self.front = Some(job.into_frame());
                 self.front_changed_at = Some(Instant::now());
                 self.seed_horizontal(

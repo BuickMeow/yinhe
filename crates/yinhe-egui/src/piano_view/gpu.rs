@@ -293,6 +293,9 @@ pub(crate) fn upload_and_prepare(
     let mut paint = PaintPlan::LegacyDraw;
     let mut repaint = false;
     let mut version = None;
+    let mut cpu_render_facts: Option<(bool, bool)> = None;
+    // 切文档立即阻断旧文档纹理展示，等待新文档首帧提交。
+    render_ctx.sync_document(doc_id);
     let mut job = yinhe_wgpu::build_render_job(
         w,
         h,
@@ -306,6 +309,7 @@ pub(crate) fn upload_and_prepare(
     job.uniforms.note_label_enabled = u32::from(note_labels_enabled);
     job.uniforms.unfilled_factor = note_unfilled_factor.clamp(0.0, 1.0);
     job.uniforms.exclude_mask = exclude_mask;
+    let overlay_uniforms = job.uniforms;
     // 底图与最终合成叠加层共用样式资源；排除表用调用方指纹去重上传。
     pianoroll.upload_track_colors(&job.track_colors);
     pianoroll.upload_selection(&job.selection);
@@ -431,99 +435,151 @@ pub(crate) fn upload_and_prepare(
         repaint = out.repaint;
     } else {
         render_ctx.release_back();
-        render_ctx.adopt_target();
         progressive.invalidate_texture();
+        // 异步 render_thread 路径：新帧完成前保留旧目标/尺寸交接预览；
+        // 文档身份变化时 sync_document 已先阻断旧内容。
+        render_ctx.apply_presentation(crate::gpu_view::Presentation::Pending);
+        if let Some(rt) = render_thread {
+            let (aw, ah) = render_ctx.actual_size();
+            let target_generation = render_ctx.target_generation();
+            rt.update_target(render_ctx.preview_view().clone(), aw, ah, target_generation);
+            job.exclude_table = exclude_table.to_vec();
+            let mut notes_instances = Vec::new();
+            let notes_cache_key = if let Some(midi) = midi {
+                let source_tag = midi_arc
+                    .map(|a| std::sync::Arc::as_ptr(a) as usize as u64)
+                    .unwrap_or(0);
+                let changed = note_cache.update(&yinhe_wgpu::NoteCacheParams {
+                    midi,
+                    view,
+                    width: w as f32,
+                    height: h as f32,
+                    track_visible,
+                    track_selected: &z_selected,
+                    hidden_notes,
+                    hidden_hash,
+                    selection: Some(selected),
+                    note_revisions,
+                    lod_enabled,
+                    source_tag,
+                });
+                if changed {
+                    notes_instances = note_cache.take_instances();
+                }
+                note_cache.cache_key()
+            } else {
+                1
+            };
+            let note_layers = vec![yinhe_wgpu::NoteLayerData {
+                instances: notes_instances,
+                cache_key: notes_cache_key,
+                force: false,
+            }];
+            let render_job = yinhe_wgpu::RenderJob {
+                width: job.width,
+                height: job.height,
+                uniforms: overlay_uniforms,
+                track_colors: job.track_colors,
+                selection: job.selection,
+                exclude_table: job.exclude_table,
+                note_layers,
+                note_label_atlas: if note_labels_enabled {
+                    note_label_atlas
+                } else {
+                    None
+                },
+                target_generation,
+                doc_id,
+            };
+            let content_key = render_job.fingerprint();
+            // 先轮询一次，让已提交 GPU 工作的完成回调落地，再判断当前内容
+            // 是否已可展示；随后送回新任务并在完成时由 render thread 唤醒。
+            render_ctx.poll_device();
+            let rendered = rt.is_content_rendered(target_generation, content_key);
+            render_ctx.apply_presentation(if rendered {
+                crate::gpu_view::Presentation::Ready
+            } else {
+                crate::gpu_view::Presentation::Pending
+            });
+            cpu_render_facts = Some((render_ctx.has_displayable_frame(), rendered));
+            rt.send_job(render_job);
+        } else {
+            cpu_render_facts = Some((render_ctx.has_displayable_frame(), true));
+        }
     }
 
     // 松手交接：当前帧没有音符 Ghost 时，若上一帧预览内容已被模型接受、
-    // 源音符在前缓冲隐藏且底图尚未追平当前数据版本，则沿用最后一份 Ghost；
+    // 源音符在底图隐藏且底图尚未追平当前数据版本，则沿用最后一份 Ghost；
     // 底图一旦完整呈现当前数据版本立即撤掉，取消/拒绝/切页立即失效。
-    if cull_ready {
-        let facts = GhostHandoffFacts {
+    let ghost_facts = if cull_ready {
+        GhostHandoffFacts {
             doc_id,
             display_active: matches!(paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_)),
             hidden_empty: hidden_notes.is_empty_hidden(),
             front_shows_data: version.is_some_and(|v| progressive.front_shows_raw_data(v.data)),
-        };
-        let choice = ghost_handoff.update(facts, ghost_notes, ghost_selected, midi);
-        if choice == GhostHandoffChoice::Retained
-            && let Some((retained_notes, retained_selected)) = ghost_handoff.retained()
-        {
-            let handoff_overlay = pianoroll.prepare_immediate_note_overlay(
-                &job.uniforms,
-                overlay_viewport_px,
-                overlay_viewport_origin_px,
-                |out| {
-                    build_pr_ghost_layer(
-                        out,
-                        view,
-                        retained_notes,
-                        retained_selected,
-                        erase_preview,
-                        velocity_hover,
-                    );
-                },
-            );
-            if let Some(overlay) = handoff_overlay {
-                ghost_overlay = Some(overlay);
-            } else {
-                ghost_handoff.clear();
-            }
         }
     } else {
-        ghost_handoff.clear();
+        let (display_active, front_shows_data) =
+            cpu_render_facts.unwrap_or((render_ctx.has_displayable_frame(), false));
+        GhostHandoffFacts {
+            doc_id,
+            display_active,
+            hidden_empty: hidden_notes.is_empty_hidden(),
+            front_shows_data,
+        }
+    };
+    if !hidden_notes.is_empty_hidden() {
+        ghost_handoff.remember_hidden_sources(hidden_notes);
     }
-
-    if !cull_ready && let Some(rt) = render_thread {
-        // Async path (no cull): build instances on this thread, send to render thread
-        let (aw, ah) = render_ctx.actual_size();
-        rt.update_target(render_ctx.preview_view().clone(), aw, ah);
-        job.exclude_table = exclude_table.to_vec();
-        let mut notes_instances = Vec::new();
-        let notes_cache_key = if let Some(midi) = midi {
-            let source_tag = midi_arc
-                .map(|a| std::sync::Arc::as_ptr(a) as usize as u64)
-                .unwrap_or(0);
-            let changed = note_cache.update(&yinhe_wgpu::NoteCacheParams {
-                midi,
-                view,
-                width: w as f32,
-                height: h as f32,
-                track_visible,
-                track_selected: &z_selected,
-                hidden_notes,
-                hidden_hash,
-                selection: Some(selected),
-                note_revisions,
-                lod_enabled,
-                source_tag,
-            });
-            if changed {
-                notes_instances = note_cache.take_instances();
-            }
-            note_cache.cache_key()
-        } else {
-            1
-        };
-        let note_layers = vec![yinhe_wgpu::NoteLayerData {
-            instances: notes_instances,
-            cache_key: notes_cache_key,
-            force: false,
-        }];
-        rt.send_job(yinhe_wgpu::RenderJob {
-            width: job.width,
-            height: job.height,
-            uniforms: job.uniforms,
-            track_colors: job.track_colors,
-            selection: job.selection,
-            exclude_table: job.exclude_table,
-            note_layers,
-            note_label_atlas: if note_labels_enabled {
-                note_label_atlas
-            } else {
-                None
+    let choice = ghost_handoff.update(ghost_facts, ghost_notes, ghost_selected, midi);
+    if choice == GhostHandoffChoice::Retained
+        && let Some((retained_notes, retained_selected)) = ghost_handoff.retained()
+    {
+        let handoff_overlay = pianoroll.prepare_immediate_note_overlay(
+            &overlay_uniforms,
+            overlay_viewport_px,
+            overlay_viewport_origin_px,
+            |out| {
+                build_pr_ghost_layer(
+                    out,
+                    view,
+                    retained_notes,
+                    retained_selected,
+                    erase_preview,
+                    velocity_hover,
+                );
             },
-        });
+        );
+        if let Some(overlay) = handoff_overlay {
+            ghost_overlay = Some(overlay);
+        } else {
+            ghost_handoff.clear();
+        }
+    }
+    if !cull_ready
+        && !hidden_notes.is_empty_hidden()
+        && !cpu_render_facts.is_some_and(|(_, front_shows_data)| front_shows_data)
+    {
+        // CPU render_thread 尚未画出隐藏源之后的底图：先不叠目标 Ghost，
+        // 等完成唤醒后的下一帧新底图就绪再合成，避免旧源与目标双影。
+        ghost_overlay = None;
+    }
+    if !cull_ready
+        && ghost_overlay.is_none()
+        && hidden_notes.is_empty_hidden()
+        && !cpu_render_facts.is_some_and(|(_, front_shows_data)| front_shows_data)
+        && let Some(sources) = ghost_handoff.source_preview(midi)
+    {
+        // 取消/恢复帧：旧底图仍隐藏源，恢复底图尚未完成；临时补位源音符，
+        // 避免源目标瞬时空缺，底图追平后立即撤掉。
+        ghost_overlay = pianoroll.prepare_immediate_note_overlay(
+            &overlay_uniforms,
+            overlay_viewport_px,
+            overlay_viewport_origin_px,
+            |out| {
+                build_pr_ghost_layer(out, view, sources, false, erase_preview, velocity_hover);
+            },
+        );
     }
 
     // ── Perf probe (only when YIN_PERF=1) ──
