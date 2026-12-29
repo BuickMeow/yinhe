@@ -1,10 +1,12 @@
-//! 版本与构建标识：Version 取根 Cargo.toml，Build 取 git 提交总数，Commit 取短哈希。
+//! 版本与构建标识：Version 取 Cargo 注入的 workspace 继承版本，
+//! Build 取 git 提交总数，Commit 取短哈希。
 //!
-//! 与 `crates/yinhe-egui/build.rs` 使用同一来源，保证本地打包、CI 产物与界面显示一致。
+//! 与 `crates/yinhe-egui/build.rs` 共用 `version_shared.rs` 的 Git 读取与回退规则，
+//! 保证本地打包、CI 产物与界面显示一致。
 
-use std::fs;
-use std::path::Path;
-use std::process::Command;
+mod version_shared {
+    include!("../../crates/yinhe-egui/version_shared.rs");
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct VersionInfo {
@@ -33,56 +35,16 @@ impl VersionInfo {
 pub(crate) fn version_info() -> VersionInfo {
     let root = crate::cmd::workspace_root();
     VersionInfo {
-        version: workspace_version(&root).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
-        build: git(&root, &["rev-list", "--count", "HEAD"])
-            .filter(|s| s.chars().all(|c| c.is_ascii_digit()))
-            .unwrap_or_else(|| "0".to_string()),
-        commit: git(&root, &["rev-parse", "--short", "HEAD"])
-            .unwrap_or_else(|| "unknown".to_string()),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        build: version_shared::git_build(&root),
+        commit: version_shared::git_short_commit(&root),
     }
-}
-
-fn workspace_version(root: &Path) -> Option<String> {
-    let text = fs::read_to_string(root.join("Cargo.toml")).ok()?;
-    let mut in_workspace_package = false;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            in_workspace_package = line == "[workspace.package]";
-            continue;
-        }
-        if !in_workspace_package {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim() == "version"
-        {
-            let version = value.trim().trim_matches('"').to_string();
-            if !version.is_empty() {
-                return Some(version);
-            }
-        }
-    }
-    None
-}
-
-fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn version_info_formats_expected_names() {
@@ -99,11 +61,58 @@ mod tests {
         assert_eq!(info.package_stem(), "Yinhe-0.1.0-Build-3894");
     }
 
+    fn workspace_package_version_from_manifest(text: &str) -> Option<String> {
+        let mut in_section = false;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.starts_with('[') {
+                in_section = line == "[workspace.package]";
+                continue;
+            }
+            if in_section
+                && let Some((key, value)) = line.split_once('=')
+                && key.trim() == "version"
+            {
+                let version = value.trim().trim_matches('"').to_string();
+                if !version.is_empty() {
+                    return Some(version);
+                }
+            }
+        }
+        None
+    }
+
     #[test]
     fn live_metadata_uses_root_version_and_numeric_build() {
         let info = version_info();
-        assert!(!info.version.is_empty());
+        let root = crate::cmd::workspace_root();
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("root Cargo.toml");
+        let expected =
+            workspace_package_version_from_manifest(&manifest).expect("workspace version");
+        assert_eq!(
+            env!("CARGO_PKG_VERSION"),
+            expected,
+            "xtask 必须继承 workspace 版本"
+        );
+        assert_eq!(info.version, expected);
         assert!(info.build.chars().all(|c| c.is_ascii_digit()));
         assert!(!info.commit.is_empty());
+    }
+
+    #[test]
+    fn shared_git_fallbacks_without_git_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "yinhe-xtask-version-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(version_shared::git_build(&dir), "0");
+        assert_eq!(version_shared::git_short_commit(&dir), "unknown");
+        assert_eq!(version_shared::normalize_build(Some("12a")), "0");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
