@@ -155,6 +155,7 @@ impl GhostBenchDriver {
             viewport.1,
             viewport.0,
             viewport.1,
+            (0, 0),
             viewport,
             0.0,
             false,

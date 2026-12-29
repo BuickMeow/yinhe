@@ -61,10 +61,11 @@ pub struct Uniforms {
     pub tick_origin: u32,
     /// 世界坐标自动化曲线的快照窗口起点 tick；实例 x 存相对该原点的 tick。
     pub automation_tick_origin: u32,
-    /// 保持 Uniforms 16 字节对齐；预留给后续标量字段。
-    pub reserved_0: u32,
-    pub reserved_1: u32,
-    pub reserved_2: u32,
+    /// 最终合成路径的绘制视口物理像素原点（egui callback 的 viewport 偏移）。
+    /// 底图离屏渲染保持 0；片元由窗口物理坐标重建局部坐标时先扣除该原点。
+    pub viewport_origin_x: f32,
+    pub viewport_origin_y: f32,
+    pub reserved: u32,
     /// PR 力度显示方式：0=底部向上填充，1=从左向右填充，2=深浅颜色。
     /// 编码见 `yinhe_editor_core::audio_settings::VelocityFillMode::shader_code`。
     pub velocity_fill_mode: u32,

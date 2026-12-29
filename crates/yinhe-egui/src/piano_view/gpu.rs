@@ -161,6 +161,7 @@ pub(crate) fn upload_and_prepare(
     h: u32,
     pw: u32,
     ph: u32,
+    overlay_viewport_origin_px: (u32, u32),
     overlay_viewport_px: (u32, u32),
     min_border_width: f32,
     note_outline: bool,
@@ -306,16 +307,21 @@ pub(crate) fn upload_and_prepare(
     let ghost_overlay = has_ghost_overlay.then(|| {
         #[cfg(feature = "tracy")]
         let _ghost_build_span = tracy_client::span!("PR::GhostOverlay");
-        pianoroll.prepare_immediate_note_overlay(&job.uniforms, overlay_viewport_px, |out| {
-            build_pr_ghost_layer(
-                out,
-                view,
-                ghost_notes,
-                ghost_selected,
-                erase_preview,
-                velocity_hover,
-            );
-        })
+        pianoroll.prepare_immediate_note_overlay(
+            &job.uniforms,
+            overlay_viewport_px,
+            overlay_viewport_origin_px,
+            |out| {
+                build_pr_ghost_layer(
+                    out,
+                    view,
+                    ghost_notes,
+                    ghost_selected,
+                    erase_preview,
+                    velocity_hover,
+                );
+            },
+        )
     });
     let ghost_overlay = ghost_overlay.flatten();
     if cull_ready {

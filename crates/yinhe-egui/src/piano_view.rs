@@ -493,9 +493,17 @@ pub fn show(
     let mut t_prepare_end = None;
     let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
     let ppp = ui.ctx().pixels_per_point();
+    let overlay_viewport_left_px = (content_rect.min.x * ppp).round();
+    let overlay_viewport_top_px = (content_rect.min.y * ppp).round();
+    let overlay_viewport_right_px = (content_rect.max.x * ppp).round();
+    let overlay_viewport_bottom_px = (content_rect.max.y * ppp).round();
+    let overlay_viewport_origin_px = (
+        overlay_viewport_left_px.max(0.0) as u32,
+        overlay_viewport_top_px.max(0.0) as u32,
+    );
     let overlay_viewport_px = (
-        ((content_rect.max.x * ppp).round() - (content_rect.min.x * ppp).round()).max(1.0) as u32,
-        ((content_rect.max.y * ppp).round() - (content_rect.min.y * ppp).round()).max(1.0) as u32,
+        (overlay_viewport_right_px - overlay_viewport_left_px).max(1.0) as u32,
+        (overlay_viewport_bottom_px - overlay_viewport_top_px).max(1.0) as u32,
     );
     let prepared = {
         #[cfg(feature = "tracy")]
@@ -534,6 +542,7 @@ pub fn show(
             h,
             pw,
             ph,
+            overlay_viewport_origin_px,
             overlay_viewport_px,
             min_border_width,
             note_outline,

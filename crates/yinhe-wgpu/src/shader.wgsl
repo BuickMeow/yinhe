@@ -81,9 +81,9 @@ struct Uniforms {
     note_label_enabled: u32,
     tick_origin: u32,
     automation_tick_origin: u32, // 世界自动化曲线快照窗口起点 tick（实例 x 为相对 tick）
-    reserved_0: u32,
-    reserved_1: u32,
-    reserved_2: u32,
+    viewport_origin_x: f32, // 合成视口物理像素原点，重建局部坐标前扣除
+    viewport_origin_y: f32,
+    reserved: u32,
     velocity_fill_mode: u32, // 0=bottom-up, 1=left-to-right, 2=color fade
     velocity_marker_radius: f32, // AM 力度圆点半径（屏幕 px；桌面 4，移动端 6）
     velocity_line_width: f32, // AM gate 横线宽度（屏幕 px）
@@ -891,9 +891,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var p = (in.uv - 0.5) * in.half_size * 2.0;
     if in.note_space != 0u {
         // 音符由窗口物理像素坐标与 flat 中心精确重建局部坐标，避免大矩形
-        // 裁剪/平移时线性插值产生的 1 ulp 抖动。
+        // 裁剪/平移时线性插值产生的 1 ulp 抖动。合成回调的 viewport 原点非零，
+        // 必须先扣除再换算到局部逻辑坐标；底图离屏渲染原图为 (0,0)。
         let scale = vec2<f32>(u.viewport_scale_x, u.viewport_scale_y);
-        p = in.clip_position.xy * scale - in.quad_center;
+        let local_px = in.clip_position.xy - vec2<f32>(u.viewport_origin_x, u.viewport_origin_y);
+        p = local_px * scale - in.quad_center;
     }
 
     // Fast path: no rounded corners — 外缘保守 0.5px 硬边防漏底+消 epsilon 闪，内缘平滑保留 <1px 边框平均色

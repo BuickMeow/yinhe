@@ -127,7 +127,7 @@ fn immediate_ghost_moves_and_cancels_without_touching_base_texture() {
         out
     };
     let overlay = renderer
-        .prepare_immediate_note_overlay(&base, viewport, |out| {
+        .prepare_immediate_note_overlay(&base, viewport, (0, 0), |out| {
             out.extend(ghost(50, 100));
         })
         .expect("单音符 Ghost 应生成即时叠加层");
@@ -157,7 +157,7 @@ fn immediate_ghost_moves_and_cancels_without_touching_base_texture() {
 
     // 移到新位置：旧位置恢复底图像素，新位置立即出现，无残影。
     let moved = renderer
-        .prepare_immediate_note_overlay(&base, viewport, |out| {
+        .prepare_immediate_note_overlay(&base, viewport, (0, 0), |out| {
             out.extend(ghost(0, 20));
         })
         .expect("移动后仍应有叠加层");
@@ -184,7 +184,7 @@ fn immediate_ghost_moves_and_cancels_without_touching_base_texture() {
     // 取消拖动：空实例不创建回调，底图始终未被写入过 Ghost，不会残留。
     assert!(
         renderer
-            .prepare_immediate_note_overlay(&base, viewport, |_| {})
+            .prepare_immediate_note_overlay(&base, viewport, (0, 0), |_| {})
             .is_none(),
         "空 Ghost 不应生成叠加快照"
     );
@@ -198,8 +198,276 @@ fn immediate_ghost_moves_and_cancels_without_touching_base_texture() {
     assert_eq!(after_cancel, base_pixels, "取消后底图与初始底图一致");
 }
 
-/// 连续拖动回归：每次输入当帧叠加层即更新（0 帧延迟），底图不重建/不取消，
-/// 并记录叠加层上传量；用于覆盖慢 GPU 场景之外的主路径。
+/// 生产 painter → egui-wgpu PaintCallback → 最终颜色附件：
+/// 不同 DPI、非整数/非零 viewport 下 Ghost 仍位于底图对应位置且不越界。
+#[test]
+fn immediate_ghost_callback_viewport_matches_dpi_and_offset() {
+    struct GhostCallbackApp {
+        overlay: yinhe_wgpu::ImmediateNoteOverlay,
+        rect: egui::Rect,
+    }
+    impl eframe::App for GhostCallbackApp {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            let painter = ui.painter();
+            painter.rect_filled(ui.max_rect(), 0.0, egui::Color32::from_rgb(10, 20, 30));
+            crate::piano_view::immediate_overlay::paint(painter, self.rect, &self.overlay);
+        }
+    }
+
+    let screen = egui::vec2(640.0, 480.0);
+    let rect = egui::Rect::from_min_max(egui::pos2(137.25, 91.5), egui::pos2(457.25, 291.5));
+    for ppp in [1.0f32, 1.25, 2.0] {
+        let left = (rect.min.x * ppp).round();
+        let top = (rect.min.y * ppp).round();
+        let right = (rect.max.x * ppp).round();
+        let bottom = (rect.max.y * ppp).round();
+        let origin = (left.max(0.0) as u32, top.max(0.0) as u32);
+        let viewport_px = (
+            (right - left).max(1.0) as u32,
+            (bottom - top).max(1.0) as u32,
+        );
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(screen)
+            .with_pixels_per_point(ppp)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(|cc| {
+                let wgpu_state = cc
+                    .wgpu_render_state
+                    .as_ref()
+                    .expect("kittest wgpu render state");
+                let mut renderer = yinhe_wgpu::InstanceRenderer::new(
+                    wgpu_state.device.clone(),
+                    wgpu_state.queue.clone(),
+                    wgpu_state.target_format,
+                );
+                renderer.upload_track_colors(&[[1.0, 0.2, 0.1, 1.0]]);
+                let mut uniforms = Uniforms {
+                    width: rect.width(),
+                    height: rect.height(),
+                    pixels_per_tick: 2.0,
+                    key_height: 20.0,
+                    mode: 1,
+                    track_count: 1,
+                    scroll_y: 1300.0,
+                    key_count: 128,
+                    row_count: 128,
+                    ..Default::default()
+                };
+                uniforms.keyboard_width = 0.0;
+                let overlay = renderer
+                    .prepare_immediate_note_overlay(&uniforms, viewport_px, origin, |out| {
+                        yinhe_wgpu::build_ghost_note(out, 50, 100, 60, 0, 100, false);
+                    })
+                    .expect("Ghost 应生成即时叠加层");
+                GhostCallbackApp { overlay, rect }
+            });
+        for _ in 0..4 {
+            harness.step();
+        }
+        let image = harness
+            .render()
+            .expect("egui_wgpu 渲染生产 PaintCallback 失败");
+        let w = image.width();
+        let h = image.height();
+        assert!(w > 0 && h > 0);
+        let bg = image.get_pixel(0, 0).0;
+        let local_center_x = 50.0 * 2.0 + 4.0;
+        let local_center_y = (127.0 - 60.0) * 20.0 - 1300.0 + 10.0;
+        let sx = viewport_px.0 as f32 / rect.width();
+        let sy = viewport_px.1 as f32 / rect.height();
+        let expected_x = (origin.0 as f32 + local_center_x * sx).round() as u32;
+        let expected_y = (origin.1 as f32 + local_center_y * sy).round() as u32;
+        let mut found_center = false;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let x = (expected_x as i32 + dx).clamp(0, w as i32 - 1) as u32;
+                let y = (expected_y as i32 + dy).clamp(0, h as i32 - 1) as u32;
+                let p = image.get_pixel(x, y).0;
+                if p[0] > p[1] && p[0] > p[2] {
+                    found_center = true;
+                }
+            }
+        }
+        assert!(
+            found_center,
+            "ppp={ppp} 非零 viewport 中心附近应显示红色 Ghost，期望约 ({expected_x},{expected_y})"
+        );
+        let mut visible = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let p = image.get_pixel(x, y).0;
+                let red_dominant = p[0] > p[1] && p[0] > p[2];
+                if red_dominant {
+                    visible += 1;
+                    let in_viewport = x >= origin.0
+                        && x < origin.0 + viewport_px.0
+                        && y >= origin.1
+                        && y < origin.1 + viewport_px.1;
+                    assert!(
+                        in_viewport,
+                        "ppp={ppp} Ghost 像素 ({x},{y}) 越出调用方 viewport 范围 {origin:?}+{viewport_px:?}"
+                    );
+                }
+            }
+        }
+        assert!(visible > 0, "ppp={ppp} Ghost 必须有可见像素");
+        for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+            assert_eq!(
+                image.get_pixel(x, y).0,
+                bg,
+                "ppp={ppp} 视口外背景不得被改动"
+            );
+        }
+    }
+}
+
+/// 真实 egui-wgpu 回调视口原点非零：底图在 (0,0) 渲染，Ghost 在偏移视口内合成，
+/// 局部坐标必须扣除视口物理原点；再独立内缩 scissor 验证形状不漂移。
+#[test]
+fn immediate_ghost_renders_at_nonzero_callback_viewport() {
+    let viewport = (320u32, 200u32);
+    let attachment = (640u32, 480u32);
+    let origin = (137u32, 91u32);
+    let Some(LowLoadFixture {
+        wgpu_state,
+        mut renderer,
+        base,
+        ..
+    }) = low_load_fixture(viewport, LowLoadScene::Empty, 60.0)
+    else {
+        return;
+    };
+    let base = normalized_base(base, viewport);
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let format = wgpu_state.target_format;
+    let clear = wgpu::Color {
+        r: 0.1,
+        g: 0.2,
+        b: 0.3,
+        a: 1.0,
+    };
+    let render_offset = |origin: (u32, u32),
+                         target_size: (u32, u32),
+                         viewport_rect: (u32, u32),
+                         scissor: Option<(u32, u32, u32, u32)>,
+                         overlay: &yinhe_wgpu::ImmediateNoteOverlay|
+     -> Vec<[u8; 4]> {
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ghost_offset_target"),
+            size: wgpu::Extent3d {
+                width: target_size.0,
+                height: target_size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ghost_offset_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_viewport(
+                origin.0 as f32,
+                origin.1 as f32,
+                viewport_rect.0 as f32,
+                viewport_rect.1 as f32,
+                0.0,
+                1.0,
+            );
+            let sc = scissor.unwrap_or((0, 0, target_size.0, target_size.1));
+            pass.set_scissor_rect(sc.0, sc.1, sc.2, sc.3);
+            overlay.paint(&mut pass);
+        }
+        queue.submit([enc.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        super::read_rgba(&device, &queue, &target, target_size.0, target_size.1)
+    };
+
+    let reference_overlay = renderer
+        .prepare_immediate_note_overlay(&base, viewport, (0, 0), |out| {
+            yinhe_wgpu::build_ghost_note(out, 50, 100, 60, 0, 100, false);
+        })
+        .expect("参考 Ghost 应生成即时叠加层");
+    let reference = render_offset((0, 0), viewport, viewport, None, &reference_overlay);
+    let center = ghost_center_pixel(&base, 50, 60, base.pixels_per_tick);
+    let reference_center = reference[(center.1 * viewport.0 + center.0) as usize];
+    let reference_bg = reference[0];
+
+    let overlay = renderer
+        .prepare_immediate_note_overlay(&base, viewport, origin, |out| {
+            yinhe_wgpu::build_ghost_note(out, 50, 100, 60, 0, 100, false);
+        })
+        .expect("非零 viewport Ghost 应生成即时叠加层");
+    let pixels = render_offset(origin, attachment, viewport, None, &overlay);
+    let expected = (origin.0 + center.0, origin.1 + center.1);
+    let got = pixels[(expected.1 * attachment.0 + expected.0) as usize];
+    assert!(
+        got[0] > got[1] && got[0] > got[2],
+        "非零 viewport 中 Ghost 应显示在初始位置中心 {expected:?}，实际 {got:?}"
+    );
+    assert_eq!(got, reference_center, "非零 viewport 中心颜色应与参考一致");
+    let mut visible = 0usize;
+    for y in 0..viewport.1 {
+        for x in 0..viewport.0 {
+            let got_px = pixels[((origin.1 + y) * attachment.0 + origin.0 + x) as usize];
+            assert_eq!(
+                got_px,
+                reference[(y * viewport.0 + x) as usize],
+                "偏移 viewport 裁出的完整图像必须与 (0,0) 参考逐像素一致，首个差异在局部 ({x},{y})"
+            );
+            if got_px != reference_bg {
+                visible += 1;
+            }
+        }
+    }
+    assert!(visible > 0, "Ghost 必须有非空可见面积");
+    assert_eq!(
+        pixels[(origin.1 * attachment.0 + origin.0 - 1) as usize],
+        pixels[0],
+        "viewport 左外侧不得被 Ghost 污染"
+    );
+
+    // 独立内缩 scissor：可见部分保持原位置，scissor 外保持背景。
+    let inset = (origin.0 + 20, origin.1 + 10, 260, 160);
+    let clipped = render_offset(origin, attachment, viewport, Some(inset), &overlay);
+    for y in 0..viewport.1 {
+        for x in 0..viewport.0 {
+            let px = pixels[((origin.1 + y) * attachment.0 + origin.0 + x) as usize];
+            let clipped_px = clipped[((origin.1 + y) * attachment.0 + origin.0 + x) as usize];
+            let in_scissor = (20..280).contains(&x) && (10..170).contains(&y);
+            if in_scissor {
+                assert_eq!(clipped_px, px, "scissor 内 ({x},{y}) 不得漂移");
+            } else {
+                assert_eq!(
+                    clipped_px, reference_bg,
+                    "scissor 外 ({x},{y}) 必须保持背景"
+                );
+            }
+        }
+    }
+}
 #[test]
 fn continuous_ghost_drag_updates_pixels_without_base_rebuild() {
     let viewport = (320u32, 200u32);
@@ -238,7 +506,7 @@ fn continuous_ghost_drag_updates_pixels_without_base_rebuild() {
     let mut previous: Option<(u32, u32)> = None;
     for (seq, &tick) in input_positions.iter().enumerate() {
         let overlay = renderer
-            .prepare_immediate_note_overlay(&base, viewport, |out| {
+            .prepare_immediate_note_overlay(&base, viewport, (0, 0), |out| {
                 yinhe_wgpu::build_ghost_note(out, tick, tick + 10, 60, 0, 100, false);
             })
             .expect("每次 Ghost 输入都应生成即时叠加层");
@@ -321,7 +589,7 @@ fn immediate_ghost_renders_while_gpu_busy_and_under_zoom_and_lod() {
     });
     let ghost_upload =
         |renderer: &mut yinhe_wgpu::InstanceRenderer, uniforms: &Uniforms, viewport: (u32, u32)| {
-            renderer.prepare_immediate_note_overlay(uniforms, viewport, |out| {
+            renderer.prepare_immediate_note_overlay(uniforms, viewport, (0, 0), |out| {
                 yinhe_wgpu::build_ghost_note(out, 50, 100, 60, 0, 100, false);
             })
         };
@@ -479,6 +747,7 @@ fn ghost_changes_do_not_touch_base_version_or_work() {
             viewport.1,
             viewport.0,
             viewport.1,
+            (0, 0),
             viewport,
             0.0,
             false,
@@ -641,7 +910,7 @@ fn immediate_ghost_aligns_over_lod_summary_base() {
         viewport.1,
     );
     let overlay = renderer
-        .prepare_immediate_note_overlay(&base, viewport, |out| {
+        .prepare_immediate_note_overlay(&base, viewport, (0, 0), |out| {
             yinhe_wgpu::build_ghost_note(out, 100_000, 200_000, 50, 0, 100, false);
         })
         .expect("摘要底图上仍应有 Ghost 叠加层");
@@ -677,7 +946,7 @@ fn immediate_ghost_group_upload_reports_workload_and_draws() {
     let queue = wgpu_state.queue.clone();
     let count = 3000usize;
     let overlay = renderer
-        .prepare_immediate_note_overlay(&base, viewport, |out| {
+        .prepare_immediate_note_overlay(&base, viewport, (0, 0), |out| {
             out.reserve(count);
             for i in 0..count {
                 yinhe_wgpu::build_ghost_note(

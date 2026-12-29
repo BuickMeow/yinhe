@@ -416,9 +416,13 @@ impl InstanceRenderer {
         &mut self,
         uniforms: &Uniforms,
         viewport_px: (u32, u32),
+        viewport_origin_px: (u32, u32),
         build: impl FnOnce(&mut Vec<NoteInstance>),
     ) -> Option<ImmediateNoteOverlay> {
-        let scaled = Self::scaled_uniforms(uniforms, viewport_px.0.max(1), viewport_px.1.max(1));
+        let mut scaled =
+            Self::scaled_uniforms(uniforms, viewport_px.0.max(1), viewport_px.1.max(1));
+        scaled.viewport_origin_x = viewport_origin_px.0 as f32;
+        scaled.viewport_origin_y = viewport_origin_px.1 as f32;
         crate::util::write_uniforms_if_changed(
             &self.queue,
             self.render.immediate_uniform_buffer.inner(),
