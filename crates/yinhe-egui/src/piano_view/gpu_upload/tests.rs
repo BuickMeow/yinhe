@@ -1989,7 +1989,19 @@ fn hidden_toggle_with_note_entries_patches_only_changed_instances() {
         after.note_bytes - before.note_bytes
     );
     assert_eq!(after.note_calls - before.note_calls, 1);
-    assert!(!out.partial_eligible, "纯显隐变化不走音符增量局部刷新路径");
+    assert!(
+        out.partial_eligible,
+        "带几何条目的隐藏切换应按受影响行局部刷新而不是整层重建"
+    );
+    assert_eq!(
+        out.note_edits,
+        vec![DirtyKeyRange {
+            key: 60,
+            tick_lo: 0,
+            tick_hi: 95
+        }],
+        "隐藏切换的脏范围必须覆盖全部旧/新隐藏音符"
+    );
     assert_eq!(
         cache.done_hidden_entries.as_deref().map(<[_]>::len),
         Some(5)

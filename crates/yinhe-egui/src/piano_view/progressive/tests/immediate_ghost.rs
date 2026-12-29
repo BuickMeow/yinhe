@@ -1150,6 +1150,9 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
     ));
 
     // 拖动帧：同帧隐藏源音符并显示新位置 Ghost（与生产拖动帧一致）。
+    // 强制整帧超预算：隐藏变化必须走局部矩形刷新，不能退回整层隐藏渐进。
+    let partial_before = progressive.partial_refresh_stats().0;
+    progressive.force_chunk_budget(1);
     let dragged = frame!(
         &old_midi,
         &hidden_drag,
@@ -1157,7 +1160,12 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
         1,
         vec![(60, 90, 60, 0, 100)]
     );
+    progressive.force_chunk_budget(4096);
     poll();
+    assert!(
+        progressive.partial_refresh_stats().0 > partial_before,
+        "编辑开始隐藏源音符应局部刷新底图而不是清空/重建整层"
+    );
     let drag_overlay = dragged.ghost_overlay.expect("拖动帧应有 Ghost 叠加层");
     let drag_display = copy_and_composite_overlay(
         &device,

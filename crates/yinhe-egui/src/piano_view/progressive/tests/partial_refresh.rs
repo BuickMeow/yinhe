@@ -1571,8 +1571,8 @@ fn placed_after_detail_with_shifted_ring_stays_horizontal_not_blank() {
     );
 }
 
-/// 前缓冲落后时连续编辑：在途提交导致局部刷新跳过后，各次编辑的脏范围
-/// 必须跨帧保留并在后续帧合并重绘；否则只重绘最后一笔会永久漏掉前面的音符。
+/// 连续编辑：在途提交期间局部矩形仍按队列顺序立即重绘，不丢上一笔；
+/// 低预算暂时跳过时脏范围跨帧保留并在预算恢复后合并补画，不退化整帧重建。
 #[test]
 fn pending_note_edits_merge_across_in_flight_and_retry() {
     use crate::paint_budget::SharedFrameBudget;
@@ -1587,8 +1587,7 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         mut render_ctx,
         mut base,
     } = fx;
-    // 键盘列不对齐使横向环画布不建立，走固定前缓冲局部刷新路径，
-    // 这样单靠后续编辑无法借环画布失效退回整帧掩盖漏绘。
+    // 键盘列不对齐使横向环画布不建立，走固定前缓冲局部刷新路径。
     base.keyboard_width = 61.3;
     let device = wgpu_state.device.clone();
     let queue = wgpu_state.queue.clone();
@@ -1610,13 +1609,14 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
+    let full_before = state.perf_snapshot().full_redraws;
     let busy = || {
         InFlight::test_pending(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             false,
         )))
     };
 
-    // 编辑 1：key48 新增一个可见音符，但 GPU 上一提交仍在途 → 局部刷新跳过。
+    // 编辑 1：上一提交仍在途时编辑，局部矩形仍立即提交，前缓冲不保留旧像素。
     let mut k48 = key48_notes();
     k48.push(yinhe_wgpu::NoteInstance {
         start_tick: 340,
@@ -1631,7 +1631,7 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         tick_hi: 350,
     }];
     state.in_flight = Some(busy());
-    let _ = custom_frame(
+    let out = custom_frame(
         &mut state,
         &mut renderer,
         &mut render_ctx,
@@ -1644,15 +1644,28 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         Some(&r1),
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert_eq!(state.partial_refresh_stats().3, 1, "在途时应跳过局部刷新");
-    assert_eq!(
-        state.front.as_ref().expect("旧前缓冲").version.data,
-        11,
-        "跳过后前缓冲仍是旧数据版本"
+    assert!(
+        matches!(out.paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_)),
+        "在途编辑后仍应显示有效画面"
     );
+    let (refreshes, rects, _, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0, "在途时局部矩形仍应按队列顺序提交");
+    assert_eq!(refreshes, 1);
+    assert_eq!(rects, 1);
+    assert_eq!(state.front.as_ref().expect("前缓冲").version.data, 12);
+    let pixels = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &base);
+    assert_eq!(pixels, reference, "在途局刷后画面应与完整重绘一致");
 
-    // 在途提交完成，但随后又来了编辑 2：两次范围必须合并重绘。
+    // 编辑 2：预算不足时暂缓局部刷新，两处脏范围必须保留到下一帧合并补画。
     state.in_flight = None;
+    state.force_chunk_budget(1);
     let mut k52 = rich_key_notes(1);
     k52.push(yinhe_wgpu::NoteInstance {
         start_tick: 150,
@@ -1660,12 +1673,30 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         packed: yinhe_wgpu::NoteInstance::pack(52, 0, 120),
     });
     k52.sort_by_key(|n| n.start_tick);
-    assert!(renderer.try_incremental_key_upload(52, &k52, 2));
-    let r2 = [super::super::DirtyKeyRange {
-        key: 52,
-        tick_lo: 150,
-        tick_hi: 160,
-    }];
+    assert!(renderer.try_incremental_key_upload(52, &k52, 3));
+    let r2 = [
+        super::super::DirtyKeyRange {
+            key: 52,
+            tick_lo: 150,
+            tick_hi: 160,
+        },
+        super::super::DirtyKeyRange {
+            key: 48,
+            tick_lo: 420,
+            tick_hi: 430,
+        },
+    ];
+    let k48_more = {
+        let mut notes = k48.clone();
+        notes.push(yinhe_wgpu::NoteInstance {
+            start_tick: 420,
+            end_tick: 430,
+            packed: yinhe_wgpu::NoteInstance::pack(48, 0, 120),
+        });
+        notes.sort_by_key(|n| n.start_tick);
+        notes
+    };
+    assert!(renderer.try_incremental_key_upload(48, &k48_more, 3));
     let out = custom_frame(
         &mut state,
         &mut renderer,
@@ -1682,76 +1713,45 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         out.paint,
         PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
     ));
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let (refreshes, rects, _, skipped) = state.partial_refresh_stats();
-    assert_eq!(skipped, 1, "第二次编辑应直接成功局部刷新");
-    assert_eq!(refreshes, 1);
-    assert_eq!(rects, 2, "两次编辑的脏 key 行都必须重绘");
-    assert_eq!(state.front.as_ref().expect("新前缓冲").version.data, 13);
-    let pixels = read_rgba(
-        &device,
-        &queue,
-        render_ctx.front_texture(),
-        viewport.0,
-        viewport.1,
+    assert_eq!(
+        state.partial_refresh_stats().3,
+        1,
+        "多矩形超出预算时应暂缓局部刷新"
     );
-    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &base);
-    assert_eq!(pixels, reference, "合并重绘后不得丢失第一次编辑的音符");
+    assert_eq!(
+        state.front.as_ref().expect("旧前缓冲").version.data,
+        12,
+        "暂缓时前缓冲仍是旧数据版本"
+    );
 
-    // 再模拟一次在途跳过且没有新编辑：下一帧应直接用保留范围补画，
-    // 不得退化成整帧重建。
-    let mut k48_more = k48;
-    k48_more.push(yinhe_wgpu::NoteInstance {
-        start_tick: 420,
-        end_tick: 430,
-        packed: yinhe_wgpu::NoteInstance::pack(48, 0, 120),
-    });
-    k48_more.sort_by_key(|n| n.start_tick);
-    assert!(renderer.try_incremental_key_upload(48, &k48_more, 3));
-    let r3 = [super::super::DirtyKeyRange {
-        key: 48,
-        tick_lo: 420,
-        tick_hi: 430,
-    }];
-    state.in_flight = Some(busy());
-    let _ = custom_frame(
-        &mut state,
-        &mut renderer,
-        &mut render_ctx,
-        &mut budget,
-        &base,
-        viewport,
-        14,
-        14,
-        11,
-        Some(&r3),
-    );
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert_eq!(state.partial_refresh_stats().3, 2);
+    // 预算恢复且没有新编辑：上一帧保留的全部脏范围应合并补画。
+    state.force_chunk_budget(4096);
     state.in_flight = None;
-    let full_before = state.perf_snapshot().full_redraws;
-    let _ = custom_frame(
+    let out = custom_frame(
         &mut state,
         &mut renderer,
         &mut render_ctx,
         &mut budget,
         &base,
         viewport,
-        14,
-        14,
+        13,
+        13,
         11,
         None,
     );
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    assert_eq!(
-        state.partial_refresh_stats().0,
-        2,
-        "无新编辑时应重试保留的局部范围"
-    );
+    assert!(matches!(
+        out.paint,
+        PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
+    ));
+    let (refreshes, rects, _, _) = state.partial_refresh_stats();
+    assert_eq!(refreshes, 2, "预算恢复后应补画保留的局部范围");
+    assert_eq!(rects, 3, "两次暂缓编辑的脏 key 行都必须重绘");
+    assert_eq!(state.front.as_ref().expect("新前缓冲").version.data, 13);
     assert_eq!(
         state.perf_snapshot().full_redraws,
         full_before,
-        "补齐保留范围不应触发整帧重绘"
+        "补齐保留范围不应退化整帧重绘"
     );
     let pixels = read_rgba(
         &device,
@@ -1761,7 +1761,105 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         viewport.1,
     );
     let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &base);
-    assert_eq!(pixels, reference, "延迟补齐后画面应与完整重绘一致");
+    assert_eq!(pixels, reference, "合并重绘后不得丢失任何一次编辑");
+}
+
+/// 编辑开始时隐藏源音符的局部刷新不得因上一提交仍在途而跳过/留下旧像素：
+/// 局部矩形在已提交命令之后按队列顺序执行，源位置立即清掉、旁观音符连续。
+#[test]
+fn hidden_edit_start_refreshes_local_rect_during_in_flight_without_stale_source() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some(fx) = rich_fixture(viewport) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    for _ in 0..3 {
+        let _ = custom_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            viewport,
+            11,
+            11,
+            11,
+            None,
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    assert!(state.horizontal().is_some(), "初始整帧后应建立横向画布");
+    let mut notes = key48_notes();
+    let removed = notes
+        .iter()
+        .copied()
+        .find(|n| n.start_tick == 166)
+        .expect("fixture note at 166");
+    notes.retain(|n| n.start_tick != removed.start_tick);
+    assert!(renderer.try_incremental_key_upload(48, &notes, 2));
+    let dirty = [super::super::DirtyKeyRange {
+        key: 48,
+        tick_lo: 166,
+        tick_hi: removed.end_tick.max(167),
+    }];
+    state.in_flight = Some(InFlight::test_pending(std::sync::Arc::new(
+        std::sync::atomic::AtomicBool::new(false),
+    )));
+    let full_before = state.perf_snapshot().full_redraws;
+    let out = custom_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        viewport,
+        12,
+        12,
+        11,
+        Some(&dirty),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(matches!(
+        out.paint,
+        PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
+    ));
+    let (refreshes, _, _, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0, "在途时局部矩形仍应按队列顺序立即提交");
+    assert_eq!(refreshes, 1);
+    assert_eq!(
+        state.front.as_ref().expect("前缓冲").version.data,
+        12,
+        "局部刷新后前缓冲版本应立即追平"
+    );
+    assert_eq!(
+        state.perf_snapshot().full_redraws,
+        full_before,
+        "单音符隐藏不得退化为整帧重建"
+    );
+    let pixels = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &base);
+    assert_eq!(
+        pixels, reference,
+        "源音符移除后画布必须与完整重绘一致（旁观音符保持连续）"
+    );
 }
 
 /// 同一帧同时改变音符几何与选区高亮（例如组选拖动松手后会平移选框）：

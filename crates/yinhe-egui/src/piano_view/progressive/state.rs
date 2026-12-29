@@ -93,6 +93,7 @@ impl ProgressiveState {
         let style_dirty_ranges = req.style_dirty_ranges;
         if self.try_pending_partial_note_refresh(
             &mut *req.renderer,
+            &mut *req.render_ctx,
             &ctx,
             dirty_ranges,
             style_dirty_ranges,
@@ -130,9 +131,11 @@ impl ProgressiveState {
     /// 前缓冲尚未包含的每次数据/样式版本跃迁都必须有局部范围覆盖；任一
     /// 跃迁没有范围（例如回退整键重建）就标记为不完整，直到前缓冲通过整帧
     /// 或隐藏渐进真正追上该版本再恢复局部刷新。
+    #[allow(clippy::too_many_arguments)]
     fn try_pending_partial_note_refresh(
         &mut self,
         renderer: &mut yinhe_wgpu::InstanceRenderer,
+        render_ctx: &mut RenderContext,
         ctx: &FrameCtx,
         dirty_ranges: Option<&[DirtyKeyRange]>,
         style_dirty_ranges: Option<&[DirtyKeyRange]>,
@@ -204,7 +207,7 @@ impl ProgressiveState {
             self.pending_dirty.style = style_taken;
             return false;
         }
-        if self.try_partial_note_refresh(renderer, ctx, &effective) {
+        if self.try_partial_note_refresh(renderer, render_ctx, ctx, &effective) {
             self.pending_dirty.clear_ranges();
             true
         } else {

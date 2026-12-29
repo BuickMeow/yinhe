@@ -383,6 +383,36 @@ fn dirty_ranges_from_edits(edits: &[yinhe_wgpu::IncrementalKeyEdit]) -> Vec<Dirt
     out
 }
 
+fn dirty_ranges_from_hidden_toggles(
+    toggles: &[(u8, yinhe_types::Note, bool)],
+) -> Vec<DirtyKeyRange> {
+    let mut spans: [Option<(u32, u32)>; KEY_COUNT] = [None; KEY_COUNT];
+    for &(key, note, _) in toggles {
+        let idx = key as usize;
+        if idx >= KEY_COUNT {
+            continue;
+        }
+        let lo = note.start_tick;
+        let hi = note.end_tick.max(note.start_tick.saturating_add(1));
+        spans[idx] = Some(match spans[idx] {
+            Some((old_lo, old_hi)) => (old_lo.min(lo), old_hi.max(hi)),
+            None => (lo, hi),
+        });
+    }
+    spans
+        .into_iter()
+        .enumerate()
+        .filter_map(|(key, span)| {
+            let (tick_lo, tick_hi) = span?;
+            Some(DirtyKeyRange {
+                key: key as u8,
+                tick_lo,
+                tick_hi,
+            })
+        })
+        .collect()
+}
+
 fn collect_hidden_entries(
     hidden_notes: &dyn HiddenFilter,
 ) -> Option<Arc<[yinhe_types::HiddenNoteEntry]>> {
@@ -631,9 +661,19 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
             } else {
                 None
             };
+            let hidden_ranges = hidden_toggles
+                .as_deref()
+                .map(dirty_ranges_from_hidden_toggles);
             let hidden_handled = hidden_toggles.is_some_and(|toggles| {
                 toggles.is_empty() || pianoroll.try_incremental_hidden_upload(midi_src, &toggles)
             });
+            if hidden_handled
+                && let Some(ranges) = hidden_ranges.as_deref()
+                && !ranges.is_empty()
+            {
+                outcome.partial_eligible = true;
+                outcome.note_edits = ranges.to_vec();
+            }
             let keys = (0..KEY_COUNT).filter_map(|i| {
                 let bit = affected[i / 64] & (1u64 << (i % 64)) != 0;
                 bit.then_some(i as u8)

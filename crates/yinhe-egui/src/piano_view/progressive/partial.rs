@@ -23,12 +23,13 @@ impl ProgressiveState {
     pub(super) fn try_partial_note_refresh(
         &mut self,
         renderer: &mut yinhe_wgpu::InstanceRenderer,
+        render_ctx: &mut RenderContext,
         ctx: &FrameCtx,
         dirty: &[DirtyKeyRange],
     ) -> bool {
         #[cfg(feature = "tracy")]
         let _partial_span = tracy_client::span!("PR::PartialRefresh");
-        if self.in_flight.is_some() || self.task.is_some() {
+        if matches!(&self.task, Some(RenderTask::Detail(detail)) if detail.visible) {
             return self.skip_partial_refresh();
         }
         // 尺寸切换后旧前缓冲元数据描述的是交接中的旧纹理，不能局部重绘新目标。
@@ -110,6 +111,10 @@ impl ProgressiveState {
         } else {
             // 变化完全在当前纹理覆盖范围之外：旧像素仍然有效，只更新版本。
             self.metrics.partial_refreshes = self.metrics.partial_refreshes.saturating_add(1);
+        }
+        if self.task.take().is_some() {
+            // 前缓冲已由局部矩形直接追平，隐藏后缓冲/待交换结果已无意义。
+            render_ctx.release_back();
         }
 
         if let Some(front) = self.front.as_mut() {
