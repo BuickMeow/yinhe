@@ -1,30 +1,30 @@
-//! 循环环画布的最终合成：横/纵双轴接缝拆分与覆盖区外 Clamp。
+//! 循环画布的最终合成：横/纵双轴接缝拆分与覆盖区外 Clamp。
 
 use eframe::egui;
 
-use super::super::placement::ContentInsets;
-use super::super::*;
+use super::placement::ContentInsets;
+use crate::render_context::RenderContext;
 
 /// 单纹理循环覆盖区合成：把当前视口有效内容区映射到已有纹理的循环列。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HorizontalDisplay {
-    pub(super) texture_w: u32,
-    pub(super) texture_h: u32,
-    pub(super) view_w: f32,
-    pub(super) view_h: f32,
-    pub(super) insets: ContentInsets,
-    pub(super) old_anchor_o: f64,
-    pub(super) old_kb_phys: i64,
-    pub(super) covered_c0: i64,
-    pub(super) covered_len: i64,
-    pub(super) ratio: f64,
-    pub(super) cur_o: f64,
-    pub(super) cur_sx: f64,
-    pub(super) old_sy: f64,
-    pub(super) anchor_scroll_y: f32,
-    pub(super) cur_scroll_y: f32,
-    pub(super) covered_r0: i64,
-    pub(super) covered_r_len: i64,
+    pub(crate) texture_w: u32,
+    pub(crate) texture_h: u32,
+    pub(crate) view_w: f32,
+    pub(crate) view_h: f32,
+    pub(crate) insets: ContentInsets,
+    pub(crate) old_anchor_o: f64,
+    pub(crate) old_kb_phys: i64,
+    pub(crate) covered_c0: i64,
+    pub(crate) covered_len: i64,
+    pub(crate) ratio: f64,
+    pub(crate) cur_o: f64,
+    pub(crate) cur_sx: f64,
+    pub(crate) old_sy: f64,
+    pub(crate) anchor_scroll_y: f32,
+    pub(crate) cur_scroll_y: f32,
+    pub(crate) covered_r0: i64,
+    pub(crate) covered_r_len: i64,
 }
 
 impl HorizontalDisplay {

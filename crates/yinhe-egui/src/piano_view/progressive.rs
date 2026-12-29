@@ -24,7 +24,6 @@ mod feedback;
 mod horizontal;
 mod metrics;
 mod partial;
-mod placement;
 mod pump;
 mod state;
 
@@ -34,8 +33,8 @@ use metrics::{DiagState, PrMetrics};
 #[cfg(test)]
 mod tests;
 
+use crate::gpu_view::{FrameOutput, HorizontalDisplay, PaintPlan, TexturePlacement, ViewParams};
 use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
-pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, texture_placement};
 pub(crate) use pump::{PrPumpHandle, PrRender};
 
 /// 单次普通音符编辑影响的保守世界范围（按 key 一行 + tick 区间）。
@@ -47,19 +46,6 @@ pub(crate) struct DirtyKeyRange {
     pub key: u8,
     pub tick_lo: u32,
     pub tick_hi: u32,
-}
-
-/// 当前帧由 GPU Cull 路径返回给覆盖层的绘制计划。
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum PaintPlan {
-    /// 沿用旧路径：由覆盖层调用 `RenderContext::paint` 同步绘制并显示。
-    LegacyDraw,
-    /// 当前纹理按 placement 重投影显示，缺失区域由 ClampToEdge 自动补齐。
-    Preview(TexturePlacement),
-    /// 横向纯平移：单纹理循环寻址合成，只补画新增列。
-    Horizontal(horizontal::HorizontalDisplay),
-    /// 没有有效内容（切换文档/数据失效且 GPU 仍忙）：本帧不画旧内容。
-    Blank,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,7 +192,7 @@ impl DisplayedFrame {
         &self,
         uniforms: &Uniforms,
         actual: (u32, u32),
-    ) -> Option<horizontal::HorizontalDisplay> {
+    ) -> Option<HorizontalDisplay> {
         self.active_canvas()?.display(&self.scene, uniforms, actual)
     }
 
@@ -214,7 +200,7 @@ impl DisplayedFrame {
         &self,
         uniforms: &Uniforms,
         actual: (u32, u32),
-    ) -> Option<horizontal::HorizontalDisplay> {
+    ) -> Option<HorizontalDisplay> {
         self.preview_canvas()?
             .display(&self.scene, uniforms, actual)
     }
@@ -398,18 +384,7 @@ pub(super) struct FrameCtx {
 impl FrameCtx {
     fn from_request(req: &FrameRequest<'_>) -> Self {
         let actual = req.render_ctx.actual_size();
-        let uv_max = (
-            if actual.0 > 0 {
-                (req.requested_physical.0 as f32 / actual.0 as f32).min(1.0)
-            } else {
-                1.0
-            },
-            if actual.1 > 0 {
-                (req.requested_physical.1 as f32 / actual.1 as f32).min(1.0)
-            } else {
-                1.0
-            },
-        );
+        let uv_max = req.render_ctx.uv_max_for(req.requested_physical);
         Self {
             target: req.render_ctx.preview_view().clone(),
             device: req.render_ctx.device().clone(),
@@ -425,12 +400,6 @@ impl FrameCtx {
             selected_has_notes: req.selected_has_notes,
         }
     }
-}
-
-/// 每帧调度结果。
-pub(crate) struct FrameOutput {
-    pub paint: PaintPlan,
-    pub repaint: bool,
 }
 
 /// 松手后等待真实底图接管时保留的最后一份音符 Ghost 内容。

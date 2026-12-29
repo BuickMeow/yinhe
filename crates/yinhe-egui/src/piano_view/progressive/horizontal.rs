@@ -9,13 +9,11 @@
 //! - GPU 渐进批次只针对新增列，取消未完成切片不会污染覆盖区；
 //! - 最终合成按覆盖区循环分段采样，覆盖区外按最近有效列 Clamp。
 
-use super::placement::content_insets_parts;
 use super::*;
+use crate::gpu_view::{HorizontalDisplay, content_insets_parts};
 
-mod display;
 mod plan;
 
-pub(crate) use display::HorizontalDisplay;
 use plan::{plan_diagonal_batch, plan_horizontal_batch};
 
 /// 横向增量画布建立被拒的结构化原因（诊断/Tracy 与回归统计用）。

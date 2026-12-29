@@ -453,26 +453,26 @@ impl ProgressiveState {
                 .as_ref()
                 .is_some_and(|front| front.can_sample_as_fixed());
             if fixed_sample {
-                let paint = self.paint_for_current(&scene, ctx);
+                let paint = self.paint_for_current(ctx);
                 return self.output(paint, true);
             }
             if let Some(out) = self.compose_horizontal(ctx, &scene) {
                 return out;
             }
-            let paint = self.preview_paint(ctx, &scene);
+            let paint = self.preview_paint(ctx);
             return self.output(paint, true);
         }
         match &self.task {
             Some(RenderTask::Detail(detail)) => {
                 let paint = if detail.visible {
-                    self.paint_for_current(&scene, ctx)
+                    self.paint_for_current(ctx)
                 } else {
-                    self.preview_paint(ctx, &scene)
+                    self.preview_paint(ctx)
                 };
                 return self.output(paint, true);
             }
             Some(RenderTask::WaitingSwap(_)) => {
-                let paint = self.preview_paint(ctx, &scene);
+                let paint = self.preview_paint(ctx);
                 return self.output(paint, true);
             }
             None => {}
@@ -487,9 +487,9 @@ impl ProgressiveState {
             .as_ref()
             .is_some_and(|front| front.preview_canvas().is_some());
         let paint = if has_preview_canvas {
-            self.preview_paint(ctx, &scene)
+            self.preview_paint(ctx)
         } else {
-            self.paint_for_current(&scene, ctx)
+            self.paint_for_current(ctx)
         };
         let repaint = self.more_work_pending(renderer, ctx, &scene);
         self.output(paint, repaint)
@@ -497,7 +497,7 @@ impl ProgressiveState {
 
     /// 隐藏渐进/等待交换期间显示的旧完整画面：旧横向环画布优先，
     /// 否则按旧前缓冲的 placement 重投影到最新视口。
-    fn preview_paint(&self, ctx: &FrameCtx, scene: &ViewParams) -> PaintPlan {
+    fn preview_paint(&self, ctx: &FrameCtx) -> PaintPlan {
         if let Some(front) = self.front.as_ref()
             && front.preview_canvas().is_some()
         {
@@ -506,7 +506,7 @@ impl ProgressiveState {
                 None => PaintPlan::Blank,
             };
         }
-        self.paint_for_current(scene, ctx)
+        self.paint_for_current(ctx)
     }
 
     /// 横向显示合成：画布有效性已由 `prepare` 统一校验，这里只负责取显示与
@@ -583,7 +583,7 @@ impl ProgressiveState {
         chunks <= budget_chunks(self.gpu_ms_per_chunk)
     }
 
-    pub(super) fn paint_for_current(&self, scene: &ViewParams, ctx: &FrameCtx) -> PaintPlan {
+    pub(super) fn paint_for_current(&self, ctx: &FrameCtx) -> PaintPlan {
         let Some(front) = self.front.as_ref() else {
             return PaintPlan::Blank;
         };
@@ -591,10 +591,7 @@ impl ProgressiveState {
             return PaintPlan::Blank;
         }
         let current = ViewParams::from_uniforms(&ctx.uniforms);
-        if front.scene.bits_eq(scene) {
-            return PaintPlan::Preview(TexturePlacement::identity(&current, front.uv_max));
-        }
-        match texture_placement(&front.scene, &current, front.uv_max) {
+        match front.scene.placement_to(&current, front.uv_max) {
             Some(p) => PaintPlan::Preview(p),
             None => PaintPlan::Blank,
         }

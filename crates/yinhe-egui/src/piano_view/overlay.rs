@@ -61,7 +61,7 @@ pub(crate) fn draw_overlays(
     pianoroll: &mut yinhe_wgpu::InstanceRenderer,
     pw: u32,
     ph: u32,
-    paint_plan: &super::progressive::PaintPlan,
+    paint_plan: &crate::gpu_view::PaintPlan,
     ghost_overlay: Option<&yinhe_wgpu::ImmediateNoteOverlay>,
     playing_keys: &[Option<u16>; yinhe_types::KEY_COUNT],
     track_colors: &[[f32; 4]],
@@ -130,34 +130,22 @@ pub(crate) fn draw_overlays(
     // Paint wgpu content into the content_rect (notes only — grid moved to egui)
     // render_ctx::paint
     if cull_ready {
-        use super::progressive::PaintPlan;
-        match paint_plan {
-            PaintPlan::LegacyDraw => {
-                render_ctx.paint(
-                    pianoroll,
-                    pw,
-                    ph,
-                    "pianoroll_frame",
-                    painter,
-                    content_rect,
-                    true,
-                );
-            }
-            PaintPlan::Preview(placement) => {
-                placement.paint(render_ctx, painter, content_rect);
-            }
-            PaintPlan::Horizontal(display) => {
-                display.paint(render_ctx, painter, content_rect);
-            }
-            PaintPlan::Blank => {}
-        }
+        crate::gpu_view::present_paint_plan(
+            paint_plan,
+            pianoroll,
+            render_ctx,
+            (pw, ph),
+            "pianoroll_frame",
+            painter,
+            content_rect,
+        );
     } else {
         render_ctx.paint_texture_only(pw, ph, painter, content_rect);
     }
 
     // 即时叠加层（Ghost/擦除预览/悬停）合成在底图之上、键盘/选框/播放头之下。
     if let Some(overlay) = ghost_overlay {
-        super::immediate_overlay::paint(painter, content_rect, overlay);
+        crate::immediate_overlay::paint(painter, content_rect, overlay);
     }
 
     // ── Keyboard (drawn by egui on top of the wgpu texture) ──

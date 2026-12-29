@@ -13,6 +13,7 @@ use eframe::egui;
 use yinhe_types::{ArRowLayout, ArrangementView};
 use yinhe_wgpu::{InstanceRenderer, MAX_TRACKS, Uniforms};
 
+use crate::gpu_view::{ContentSignature, present_paint_plan};
 use crate::render_context::RenderContext;
 use crate::widgets::tools_panel::Tool;
 
@@ -249,7 +250,7 @@ pub fn show(
     // 逻辑行布局身份与行高解耦：等比行高缩放可重投影旧纹理；
     // 折叠/重排/非等比展开动画会改变身份并触发失效。
     let layout_identity = row_layout.layout_identity();
-    let mut data_sig = crate::piano_view::progressive::ContentSignature::new();
+    let mut data_sig = ContentSignature::new();
     // 文档身份用会话内稳定 doc_id；不再使用模型 Arc 指针或全局 revision，
     // 避免写时复制/样式/混音参数变化让 AR 音符层失效。
     data_sig.u64(cfg.doc_id);
@@ -387,7 +388,7 @@ pub fn show(
     );
     // AR 单纹理调度：保持一致时零 GPU 工作；移动/缩放先重投影旧画面，
     // 忙时复用，能整帧完成或停稳/旧画面将失去覆盖时再提交整帧。
-    let mut csig = crate::piano_view::progressive::ContentSignature::new();
+    let mut csig = ContentSignature::new();
     csig.u64(data_sig);
     csig.uniforms_content(&uniforms);
     csig.u64(tc_colors.len() as u64);
@@ -470,16 +471,15 @@ pub fn show(
         note_request,
         repaint_ctx: Some(ui.ctx().clone()),
     });
-    match out.paint {
-        crate::piano_view::progressive::PaintPlan::Preview(placement) => {
-            placement.paint(render_ctx, &painter, rect);
-        }
-        crate::piano_view::progressive::PaintPlan::Blank => {}
-        crate::piano_view::progressive::PaintPlan::LegacyDraw
-        | crate::piano_view::progressive::PaintPlan::Horizontal(_) => {
-            render_ctx.paint(renderer, pw, ph, "arrangement_frame", &painter, rect, true);
-        }
-    }
+    present_paint_plan(
+        &out.paint,
+        renderer,
+        render_ctx,
+        (pw, ph),
+        "arrangement_frame",
+        &painter,
+        rect,
+    );
     if out.repaint {
         ui.ctx().request_repaint();
     }

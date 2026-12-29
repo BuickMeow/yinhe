@@ -20,8 +20,8 @@ use super::note_build::{
 };
 use super::note_worker::NoteWorker;
 
+use crate::gpu_view::{FrameOutput, PaintPlan, TexturePlacement, ViewParams};
 use crate::paint_budget::{CanvasKind, SharedFrameBudget};
-use crate::piano_view::progressive::{PaintPlan, TexturePlacement, ViewParams, texture_placement};
 use crate::render_context::RenderContext;
 
 /// AR 每帧 CPU 准备耗时样本（窗口重建/摘要聚合/自动化准备）。
@@ -155,11 +155,6 @@ pub(crate) struct ArrFrameRequest<'a> {
     pub note_request: Option<ArrNoteBuildInputs>,
     /// 后台结果完成时主动唤醒 UI 重绘。
     pub repaint_ctx: Option<eframe::egui::Context>,
-}
-
-pub(crate) struct ArrFrameOutput {
-    pub paint: PaintPlan,
-    pub repaint: bool,
 }
 
 #[derive(Default)]
@@ -431,11 +426,7 @@ impl ArrScheduler {
 
     fn preview_for(&self, scene: &ViewParams) -> Option<TexturePlacement> {
         let front = self.front?;
-        if front.scene.bits_eq(scene) {
-            Some(TexturePlacement::identity(scene, front.uv_max))
-        } else {
-            texture_placement(&front.scene, scene, front.uv_max)
-        }
+        front.scene.placement_to(scene, front.uv_max)
     }
 
     fn ensure_note_worker(&mut self, repaint_ctx: Option<&eframe::egui::Context>) {
@@ -641,7 +632,7 @@ impl ArrScheduler {
         true
     }
 
-    pub(crate) fn frame(&mut self, req: ArrFrameRequest<'_>) -> ArrFrameOutput {
+    pub(crate) fn frame(&mut self, req: ArrFrameRequest<'_>) -> FrameOutput {
         #[cfg(feature = "tracy")]
         let _sched_span = tracy_client::span!("AR::Scheduler");
         let prep = req.prep;
@@ -662,7 +653,7 @@ impl ArrScheduler {
 
         let (actual_w, actual_h) = req.render_ctx.actual_size();
         if actual_w == 0 || actual_h == 0 {
-            return ArrFrameOutput {
+            return FrameOutput {
                 paint: PaintPlan::Blank,
                 repaint: false,
             };
@@ -818,10 +809,7 @@ impl ArrScheduler {
             }
         }
 
-        let uv_max = (
-            (req.requested_physical.0 as f32 / actual_w as f32).min(1.0),
-            (req.requested_physical.1 as f32 / actual_h as f32).min(1.0),
-        );
+        let uv_max = req.render_ctx.uv_max_for(req.requested_physical);
         let scene = ViewParams::from_uniforms(req.uniforms);
         self.last_scene = Some(scene);
 
@@ -858,7 +846,7 @@ impl ArrScheduler {
             }
             #[cfg(feature = "tracy")]
             tracy_client::plot!("AR waiting note layer", 1.0);
-            return ArrFrameOutput {
+            return FrameOutput {
                 paint,
                 repaint: false,
             };
@@ -889,7 +877,7 @@ impl ArrScheduler {
                 .preview_for(&scene)
                 .map(PaintPlan::Preview)
                 .unwrap_or(PaintPlan::Blank);
-            return ArrFrameOutput {
+            return FrameOutput {
                 paint,
                 repaint: false,
             };
@@ -913,7 +901,7 @@ impl ArrScheduler {
                 #[cfg(feature = "tracy")]
                 tracy_client::plot!("AR old texture age ms", age_ms);
             }
-            return ArrFrameOutput {
+            return FrameOutput {
                 paint,
                 repaint: repaint_ctx.is_none(),
             };
@@ -963,7 +951,7 @@ impl ArrScheduler {
         #[cfg(feature = "tracy")]
         tracy_client::plot!("AR texture draws", self.perf.draws as f64);
         self.record_effective_display();
-        ArrFrameOutput {
+        FrameOutput {
             paint: PaintPlan::Preview(TexturePlacement::identity(&scene, uv_max)),
             repaint: false,
         }
@@ -1056,7 +1044,7 @@ mod tests {
         content_sig: u64,
         data_sig: u64,
         force_redraw: bool,
-    ) -> ArrFrameOutput {
+    ) -> FrameOutput {
         budget.begin_frame();
         scheduler.frame(ArrFrameRequest {
             render_ctx,
@@ -1077,7 +1065,8 @@ mod tests {
     fn ar_texture_placement_handles_zero_key_height_and_scroll() {
         let old = ViewParams::from_uniforms(&ar_uniforms(10.0, 80.0, 0.1, 1280.0));
         let new = ViewParams::from_uniforms(&ar_uniforms(50.0, 120.0, 0.2, 1280.0));
-        let p = texture_placement(&old, &new, (1.0, 1.0)).expect("AR 平移/缩放应可重投影");
+        let p = crate::gpu_view::texture_placement(&old, &new, (1.0, 1.0))
+            .expect("AR 平移/缩放应可重投影");
         // x: 时间缩放 2x；旧竖线 x=0 映射到新坐标：
         // 200*(1-2) + 10*2 - 50 = -230。
         let expected_min_x = 200.0 * (1.0 - 2.0) + 10.0 * 2.0 - 50.0;
@@ -1134,15 +1123,15 @@ mod tests {
     #[test]
     fn overlap_detects_when_old_view_no_longer_covers_any_current_content() {
         let old = ViewParams::from_uniforms(&ar_uniforms(0.0, 0.0, 1.0, 1000.0));
-        let same = texture_placement(&old, &old, (1.0, 1.0)).unwrap();
+        let same = crate::gpu_view::texture_placement(&old, &old, (1.0, 1.0)).unwrap();
         assert!(same.has_valid_overlap());
         // 轻微平移仍与旧画面有重叠：可继续重投影复用。
         let slightly = ViewParams::from_uniforms(&ar_uniforms(300.0, 0.0, 1.0, 1000.0));
-        let partial = texture_placement(&old, &slightly, (1.0, 1.0)).unwrap();
+        let partial = crate::gpu_view::texture_placement(&old, &slightly, (1.0, 1.0)).unwrap();
         assert!(partial.has_valid_overlap());
         // 平移超过一个视口：旧画面完全失去覆盖，必须推进新画面。
         let far = ViewParams::from_uniforms(&ar_uniforms(1200.0, 0.0, 1.0, 1000.0));
-        let lost = texture_placement(&old, &far, (1.0, 1.0)).unwrap();
+        let lost = crate::gpu_view::texture_placement(&old, &far, (1.0, 1.0)).unwrap();
         assert!(
             !lost.has_valid_overlap(),
             "旧画面与当前视口无重叠时必须推进新画面"
@@ -1387,7 +1376,7 @@ mod tests {
         viewport: (u32, u32),
         request: Option<ArrNoteBuildInputs>,
         repaint: Option<eframe::egui::Context>,
-    ) -> (ArrFrameOutput, std::time::Duration) {
+    ) -> (FrameOutput, std::time::Duration) {
         budget.begin_frame();
         let t = Instant::now();
         let out = scheduler.frame(ArrFrameRequest {

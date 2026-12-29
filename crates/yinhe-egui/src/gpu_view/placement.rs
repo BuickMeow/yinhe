@@ -233,7 +233,7 @@ impl TexturePlacement {
     /// - 超出有效内容的一侧按最近的首/末音乐列对称 Clamp，不采样固定控制区
     ///   的透明像素；
     /// - UV 不越出 `uv_max`。
-    pub(super) fn pieces(&self, content_rect: egui::Rect) -> Vec<(egui::Rect, egui::Rect)> {
+    pub(crate) fn pieces(&self, content_rect: egui::Rect) -> Vec<(egui::Rect, egui::Rect)> {
         if self.size_x <= 0.0
             || self.size_y <= 0.0
             || self.view_w <= 0.0
@@ -426,22 +426,22 @@ impl TexturePlacement {
 /// 影响一张纹理像素映射的视口参数（来自 GPU uniforms）。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewParams {
-    pub(super) width: f32,
-    pub(super) height: f32,
-    pub(super) scroll_x: f32,
-    pub(super) scroll_y: f32,
-    pub(super) pixels_per_tick: f32,
-    pub(super) key_height: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
+    pub(crate) pixels_per_tick: f32,
+    pub(crate) key_height: f32,
     /// AR 每行行高（mode==2；PR 为 0）。
-    pub(super) lane_height: f32,
-    pub(super) keyboard_width: f32,
-    pub(super) tick_origin: u32,
-    pub(super) orientation: u32,
-    pub(super) mode: u32,
-    pub(super) key_count: u32,
-    pub(super) key_offset: u32,
-    pub(super) row_count: u32,
-    pub(super) layout_hash: u32,
+    pub(crate) lane_height: f32,
+    pub(crate) keyboard_width: f32,
+    pub(crate) tick_origin: u32,
+    pub(crate) orientation: u32,
+    pub(crate) mode: u32,
+    pub(crate) key_count: u32,
+    pub(crate) key_offset: u32,
+    pub(crate) row_count: u32,
+    pub(crate) layout_hash: u32,
 }
 
 impl ViewParams {
@@ -541,6 +541,20 @@ impl ViewParams {
             && self.height.is_finite()
             && o.width.is_finite()
             && o.height.is_finite()
+    }
+
+    /// 旧视口画面映射到当前视口的统一入口：同视口直接恒等放置，
+    /// 可变换布局按仿射重投影，不兼容返回 None（由调用方决定 Blank/重建）。
+    pub(crate) fn placement_to(
+        &self,
+        current: &Self,
+        uv_max: (f32, f32),
+    ) -> Option<TexturePlacement> {
+        if self.bits_eq(current) {
+            Some(TexturePlacement::identity(current, uv_max))
+        } else {
+            texture_placement(self, current, uv_max)
+        }
     }
 }
 

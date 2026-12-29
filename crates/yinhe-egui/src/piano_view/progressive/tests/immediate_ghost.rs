@@ -210,7 +210,7 @@ fn immediate_ghost_callback_viewport_matches_dpi_and_offset() {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
             let painter = ui.painter();
             painter.rect_filled(ui.max_rect(), 0.0, egui::Color32::from_rgb(10, 20, 30));
-            crate::piano_view::immediate_overlay::paint(painter, self.rect, &self.overlay);
+            crate::immediate_overlay::paint(painter, self.rect, &self.overlay);
         }
     }
 

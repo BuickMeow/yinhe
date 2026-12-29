@@ -1,7 +1,9 @@
 //! PR 渐进调度纯逻辑回归测试。
 
-use super::placement::{TexturePlacement, ViewParams, texture_placement};
 use super::*;
+use crate::gpu_view::{
+    ContentSignature, FrameOutput, PaintPlan, TexturePlacement, ViewParams, texture_placement,
+};
 use yinhe_wgpu::Uniforms;
 
 use crate::test_support::{headless_render_state, read_rgba};
@@ -603,7 +605,7 @@ fn render_full_reference(
 
 /// 按 egui nearest 采样规则，把 HorizontalDisplay 逻辑片段映射回物理像素。
 fn sample_horizontal_display(
-    display: &super::horizontal::HorizontalDisplay,
+    display: &crate::gpu_view::HorizontalDisplay,
     uniforms: &Uniforms,
     viewport: (u32, u32),
     texture_pixels: &[[u8; 4]],

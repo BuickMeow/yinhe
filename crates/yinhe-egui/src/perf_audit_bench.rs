@@ -25,12 +25,11 @@ use yinhe_wgpu::{InstanceRenderer, ProgressiveLayer, Uniforms};
 use crate::broken_world_bench::{
     PR_KW, gpu_device, load_scene, make_pr_uniforms, track_colors, wait_gpu,
 };
+use crate::gpu_view::{ContentSignature, PaintPlan};
 use crate::paint_budget::SharedFrameBudget;
 use crate::piano_view::gpu_upload::plan::UploadAction;
 use crate::piano_view::gpu_upload::{GpuUploadState, UploadOutcome, UploadSyncState, upload};
-use crate::piano_view::progressive::{
-    ContentSignature, ContentVersion, FrameRequest, PaintPlan, ProgressiveState,
-};
+use crate::piano_view::progressive::{ContentVersion, FrameRequest, ProgressiveState};
 use crate::render_context::RenderContext;
 
 fn env_u64(name: &str, default: u64) -> u64 {

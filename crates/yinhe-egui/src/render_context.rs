@@ -143,7 +143,6 @@ impl RenderContext {
             .expect("wgpu backend required")
             .into();
         let device = &wgpu_state.device;
-        let format = wgpu_state.target_format;
 
         // wgpu 默认把未捕获错误当 fatal 直接 panic，而这个 panic 发生在
         // winit 的 macOS 事件回调（extern "C" 边界）里无法 unwind，整个进程
@@ -157,28 +156,7 @@ impl RenderContext {
 
         // 共享的 device-lost 回调（同一 device 只注册一次，见 `DEVICE_LOST`）。
         let device_lost = shared_device_lost(device);
-
-        let front = Self::create_target(
-            device,
-            &mut wgpu_state.renderer.write(),
-            format,
-            width,
-            height,
-        );
-
-        Self {
-            wgpu_state,
-            front,
-            retired: None,
-            back: None,
-            target_generation: 1,
-            width,
-            height,
-            needs_render: true, // fresh texture, needs first render
-            device_lost,
-            #[cfg(test)]
-            back_allocations: 0,
-        }
+        Self::from_parts(wgpu_state, width, height, device_lost)
     }
 
     /// Create a `RenderContext` from an existing `Arc<RenderState>`.
@@ -191,12 +169,18 @@ impl RenderContext {
         width: u32,
         height: u32,
     ) -> Self {
+        let device_lost = shared_device_lost(&wgpu_state.device);
+        Self::from_parts(wgpu_state, width, height, device_lost)
+    }
+
+    fn from_parts(
+        wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
+        width: u32,
+        height: u32,
+        device_lost: Arc<AtomicBool>,
+    ) -> Self {
         let device = &wgpu_state.device;
         let format = wgpu_state.target_format;
-
-        // 共享的 device-lost 回调（同一 device 只注册一次，见 `DEVICE_LOST`）。
-        let device_lost = shared_device_lost(device);
-
         let front = Self::create_target(
             device,
             &mut wgpu_state.renderer.write(),
@@ -218,6 +202,12 @@ impl RenderContext {
             #[cfg(test)]
             back_allocations: 0,
         }
+    }
+
+    /// 请求的物理尺寸映射到实际纹理的 UV 上限（尺寸被设备上限裁剪时钳到 1）。
+    pub(crate) fn uv_max_for(&self, requested: (u32, u32)) -> (f32, f32) {
+        let max = preview_uv_max(requested.0, requested.1, self.width, self.height);
+        (max.x, max.y)
     }
 
     /// Access the shared wgpu `RenderState` (for creating additional
@@ -539,7 +529,7 @@ impl RenderContext {
             return;
         }
 
-        let uv_max = preview_uv_max(width, height, self.width, self.height);
+        let uv_max = self.uv_max_for((width, height));
 
         let do_render = self.needs_render || content_changed;
 
@@ -559,7 +549,7 @@ impl RenderContext {
         painter.image(
             self.preview_texture_id(),
             rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), uv_max),
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(uv_max.0, uv_max.1)),
             egui::Color32::WHITE,
         );
     }
@@ -578,8 +568,9 @@ impl RenderContext {
         // 异步 CPU/render_thread 路径不保留旧尺寸预览，直接显示当前目标；
         // 与 GPU Cull 渐进路径的画面交接分开，避免旧纹理一直不退役。
         self.adopt_target();
-        let uv_max = preview_uv_max(width, height, self.width, self.height);
-        let uv_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), uv_max);
+        let uv_max = self.uv_max_for((width, height));
+        let uv_rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(uv_max.0, uv_max.1));
         self.paint_front_placed(painter, painter.clip_rect(), rect, uv_rect);
     }
 

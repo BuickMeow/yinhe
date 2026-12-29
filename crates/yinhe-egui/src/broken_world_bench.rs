@@ -30,6 +30,7 @@ use yinhe_wgpu::{InstanceRenderer, Uniforms};
 
 use crate::arrange::ArrScheduler;
 use crate::arrange::scheduler::{ArrFrameRequest, ArrPerfSnapshot, ArrPrepSample};
+use crate::gpu_view::ContentSignature;
 use crate::paint_budget::SharedFrameBudget;
 use crate::piano_view::progressive::{
     ContentVersion, FrameRequest, ProgressivePerfSnapshot, ProgressiveState,
@@ -1424,7 +1425,7 @@ impl RawUndoDriver {
             &self.doc.data.model.note_revisions,
             Some(&self.doc.data.model.region_revisions),
         );
-        let mut data = crate::piano_view::progressive::ContentSignature::new();
+        let mut data = ContentSignature::new();
         data.u64(1);
         data.u64(note_sig);
         data.u64(self.tv_hash);

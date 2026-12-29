@@ -12,9 +12,8 @@ use yinhe_core::YinModel;
 use yinhe_types::{HiddenFilter, KEY_COUNT, PianoRollView};
 
 use super::gpu_upload;
-use super::progressive::{
-    ContentSignature, DirtyKeyRange, FrameRequest, PaintPlan, ProgressiveState,
-};
+use super::progressive::{DirtyKeyRange, FrameRequest, ProgressiveState};
+use crate::gpu_view::{ContentSignature, PaintPlan};
 
 /// GPU 准备阶段的输出：含覆盖层本帧的绘制计划。
 pub(crate) struct GpuPrepared {

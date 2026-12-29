@@ -19,8 +19,10 @@ mod dialogs;
 mod file_dialog;
 mod file_loader;
 mod fonts;
+mod gpu_view;
 #[cfg(test)]
 mod i18n_tests;
+mod immediate_overlay;
 mod isolated_insert;
 mod mix;
 mod paint_budget;

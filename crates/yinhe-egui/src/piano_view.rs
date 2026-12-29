@@ -18,7 +18,6 @@ pub(crate) mod drag;
 mod follow;
 pub(crate) mod gpu;
 pub(crate) mod gpu_upload;
-mod immediate_overlay;
 mod interaction;
 pub(crate) mod keyboard;
 mod layout;
@@ -494,7 +493,7 @@ pub fn show(
     let velocity_summary_gen_before = pianoroll.velocity_summary_gen();
     let ppp = ui.ctx().pixels_per_point();
     let (overlay_viewport_origin_px, overlay_viewport_px) =
-        immediate_overlay::callback_viewport(content_rect, ppp);
+        crate::immediate_overlay::callback_viewport(content_rect, ppp);
     let prepared = {
         #[cfg(feature = "tracy")]
         let _prepare_span = tracy_client::span!("PR::Prepare");

@@ -89,10 +89,7 @@ impl ProgressiveState {
         // 只有布局身份不兼容或完全没有前缓冲时才显示空白。
         let front_preview_ok = has_preview_canvas
             || horizontal_preview_ok
-            || matches!(
-                self.paint_for_current(&job.scene, ctx),
-                PaintPlan::Preview(_)
-            );
+            || matches!(self.paint_for_current(ctx), PaintPlan::Preview(_));
         // 有可复用旧画面时把渐进绘制藏到按需后缓冲，旧前缓冲原样显示并
         // 跟随最新视口重投影；连续缩放取消旧任务时 ensure_back_view 直接
         // 复用已有 back，不反复申请释放。

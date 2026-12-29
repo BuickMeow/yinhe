@@ -161,8 +161,7 @@ pub(crate) fn render_panel_content(
     // 专属管线合成到最终画面，不写底图，也不占用自动化曲线 Ghost 层。
     let velocity_overlay = velocity_preview.and_then(|preview| {
         let ppp = ui.ctx().pixels_per_point();
-        let (origin_px, viewport_px) =
-            crate::piano_view::immediate_overlay::callback_viewport(grid_rect, ppp);
+        let (origin_px, viewport_px) = crate::immediate_overlay::callback_viewport(grid_rect, ppp);
         let pack = |c: egui::Color32| -> u32 {
             let [r, g, b, a] = c.to_array();
             yinhe_wgpu::pack_rgba(
@@ -220,7 +219,7 @@ pub(crate) fn render_panel_content(
         content_changed,
     );
     if let Some(overlay) = &velocity_overlay {
-        crate::piano_view::immediate_overlay::paint(painter, grid_rect, overlay);
+        crate::immediate_overlay::paint(painter, grid_rect, overlay);
     }
 }
 pub(crate) fn draw_panel_overlay(
