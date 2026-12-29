@@ -88,73 +88,6 @@ fn note_edit(
     .enabled(target.id != 0)
 }
 
-fn push_region_generation(
-    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
-    doc: MenuDocIdentity,
-    grid_step: u32,
-    tick: f64,
-) {
-    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
-    use yinhe_editor_core::document::mirinae_edit::RegionVelocityPreset;
-    use yinhe_types::{RegionGrid, RegionGridAlign};
-    let step = grid_step.max(1);
-    let mut region = Menu::new();
-    region.item(MenuItem::new(
-        t!("menu.region.grid_none"),
-        TimelineMenuAction::new(doc, TimelineCommand::RegionSetGrid { grid: None }),
-    ));
-    region.separator();
-    region.item(MenuItem::new(
-        t!("menu.region.grid_global"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 1.0)),
-            },
-        ),
-    ));
-    region.item(MenuItem::new(
-        t!("menu.region.grid_row"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 1.0)),
-            },
-        ),
-    ));
-    region.item(MenuItem::new(
-        t!("menu.region.grid_global_half"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 0.5)),
-            },
-        ),
-    ));
-    region.item(MenuItem::new(
-        t!("menu.region.grid_row_half"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 0.5)),
-            },
-        ),
-    ));
-    region.separator();
-    for (label, preset) in [
-        ("menu.region.velocity_fixed", RegionVelocityPreset::Fixed),
-        ("menu.region.velocity_linear", RegionVelocityPreset::Linear),
-        ("menu.region.velocity_row", RegionVelocityPreset::Row),
-    ] {
-        region.item(MenuItem::new(
-            t!(label),
-            TimelineMenuAction::new(doc, TimelineCommand::RegionSetVelocityPreset { preset }),
-        ));
-    }
-    let _ = tick;
-    menu.submenu(Submenu::new(t!("menu.region.group").as_ref(), region));
-}
-
 fn classify_pr_target(
     hit: Option<&super::drag::NoteHit>,
     selected: &yinhe_core::Selection,
@@ -314,7 +247,7 @@ pub(crate) fn build_menu(
                 t!("menu.operation.group.cleanup").as_ref(),
                 cleanup,
             ));
-            push_region_generation(&mut menu, doc, ctx.grid_step, tick);
+            crate::arrange::region_menu::push_region_generation_menu(&mut menu, doc, ctx.grid_step);
             menu.separator();
             menu.item(MenuItem::new(
                 t!("panel.tab.batch"),

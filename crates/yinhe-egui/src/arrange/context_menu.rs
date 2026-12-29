@@ -14,7 +14,7 @@ use crate::widgets::action_menu::PopupRow;
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
 use yinhe_editor_core::document::mirinae_edit::RegionVelocityPreset;
 use yinhe_types::AutomationTarget;
-use yinhe_types::{RegionGrid, RegionGridAlign};
+use yinhe_types::RegionGrid;
 
 /// 时间线右键菜单动作：携带打开菜单时的文档身份，执行前复核。
 #[derive(Clone)]
@@ -310,7 +310,7 @@ pub(crate) fn build(
             EditAction::RasterizeRegions,
             tick,
         );
-        push_region_generation_menu(&mut menu, ctx.doc, ctx.grid_step);
+        super::region_menu::push_region_generation_menu(&mut menu, ctx.doc, ctx.grid_step);
         menu.separator();
         menu.item(MenuItem::new(
             t!("panel.tab.batch"),
@@ -408,70 +408,6 @@ pub(crate) fn build(
         );
     }
     menu
-}
-
-/// 区域对象的非破坏性网格与力度渐变预设子菜单（PR/AR 共用）。
-fn push_region_generation_menu(
-    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
-    doc: MenuDocIdentity,
-    grid_step: u32,
-) {
-    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
-    let step = grid_step.max(1);
-    let mut region = Menu::new();
-    region.item(MenuItem::new(
-        t!("menu.region.grid_none"),
-        TimelineMenuAction::new(doc, TimelineCommand::RegionSetGrid { grid: None }),
-    ));
-    region.separator();
-    region.item(MenuItem::new(
-        t!("menu.region.grid_global"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 1.0)),
-            },
-        ),
-    ));
-    region.item(MenuItem::new(
-        t!("menu.region.grid_row"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 1.0)),
-            },
-        ),
-    ));
-    region.item(MenuItem::new(
-        t!("menu.region.grid_global_half"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::Grid, 0.5)),
-            },
-        ),
-    ));
-    region.item(MenuItem::new(
-        t!("menu.region.grid_row_half"),
-        TimelineMenuAction::new(
-            doc,
-            TimelineCommand::RegionSetGrid {
-                grid: Some(RegionGrid::new(step, RegionGridAlign::RowStart, 0.5)),
-            },
-        ),
-    ));
-    region.separator();
-    for (label, preset) in [
-        ("menu.region.velocity_fixed", RegionVelocityPreset::Fixed),
-        ("menu.region.velocity_linear", RegionVelocityPreset::Linear),
-        ("menu.region.velocity_row", RegionVelocityPreset::Row),
-    ] {
-        region.item(MenuItem::new(
-            t!(label),
-            TimelineMenuAction::new(doc, TimelineCommand::RegionSetVelocityPreset { preset }),
-        ));
-    }
-    menu.submenu(Submenu::new(t!("menu.region.group").as_ref(), region));
 }
 
 fn push_am_edit(

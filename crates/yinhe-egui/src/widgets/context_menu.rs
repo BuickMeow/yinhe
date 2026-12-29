@@ -62,6 +62,16 @@ impl<T> MenuItem<T> {
         self.selected = selected;
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn payload(&self) -> Option<&T> {
+        self.payload.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
 }
 
 /// 二级子菜单。`menu` 的宽度在展开时单独测量。
@@ -86,6 +96,21 @@ impl<T> Submenu<T> {
     pub(crate) fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu(&self) -> &Menu<T> {
+        &self.menu
     }
 }
 
@@ -126,6 +151,11 @@ impl<T> Menu<T> {
     pub(crate) fn submenu(&mut self, submenu: Submenu<T>) -> &mut Self {
         self.entries.push(MenuEntry::Submenu(submenu));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> &[MenuEntry<T>] {
+        &self.entries
     }
 
     /// 顶层菜单项标签（测试与无障碍检查用）。

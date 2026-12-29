@@ -15,6 +15,7 @@ pub(crate) use types::{
 };
 pub use view::show;
 pub(crate) mod context_menu;
+pub(crate) mod region_menu;
 pub(crate) mod track_panel;
 pub(crate) mod view_ui;
 
