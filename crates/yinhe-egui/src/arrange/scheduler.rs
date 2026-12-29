@@ -192,6 +192,44 @@ enum NoteRejectReason {
     NoRequest,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CompletedNoteAction {
+    Defer,
+    Reject(NoteRejectReason),
+    Handle,
+}
+
+/// 对已完成的后台音符结果只作一次决定：延期、拒收或上传。
+fn decide_completed_note(
+    meta: ArrNoteBuildMeta,
+    current: Option<ArrNoteBuildMeta>,
+    gpu_cover: Option<ArrNoteBuildMeta>,
+    model: Option<&yinhe_core::YinModel>,
+) -> CompletedNoteAction {
+    let Some(current) = current else {
+        return CompletedNoteAction::Reject(NoteRejectReason::NoRequest);
+    };
+    if !candidate_still_valid(&meta, &current, model) {
+        return CompletedNoteAction::Reject(NoteRejectReason::Identity);
+    }
+    match gpu_cover {
+        None if meta.covers(&current) => CompletedNoteAction::Handle,
+        None => CompletedNoteAction::Reject(NoteRejectReason::Coverage),
+        Some(gpu) if gpu.same_build_params(&current) => {
+            if meta.same_build_params(&current) {
+                CompletedNoteAction::Defer
+            } else {
+                CompletedNoteAction::Reject(NoteRejectReason::Superseded)
+            }
+        }
+        Some(_) if !meta.covers(&current) => {
+            CompletedNoteAction::Reject(NoteRejectReason::Coverage)
+        }
+        Some(gpu) if gpu.same_build_params(&meta) => CompletedNoteAction::Defer,
+        Some(_) => CompletedNoteAction::Handle,
+    }
+}
+
 /// 已提交的后台构建是否应协作取消：只对身份/候选窗口内容失效或已完全
 /// 离开当前视口的旧请求取消；同文档缩放导致的窗口变化不取消仍有效的工作。
 fn note_request_should_cancel(
@@ -672,39 +710,22 @@ impl ArrScheduler {
             None
         };
         if let Some(meta) = completed_meta {
-            if let Some(current) = current_note_meta {
-                if !candidate_still_valid(&meta, &current, current_model) {
-                    if let Some(output) = self.take_completed_with_key(meta.key) {
+            let action =
+                decide_completed_note(meta, current_note_meta, gpu_cover_before, current_model);
+            if matches!(action, CompletedNoteAction::Defer) {
+                self.note_deferred(meta);
+            } else if let Some(output) = self.take_completed_with_key(meta.key) {
+                self.note_deferred_key = None;
+                match action {
+                    CompletedNoteAction::Defer => unreachable!(),
+                    CompletedNoteAction::Reject(reason) => {
                         drop(output);
-                        self.note_deferred_key = None;
                         self.note_received();
-                        self.reject_note_result(NoteRejectReason::Identity);
+                        self.reject_note_result(reason);
                     }
-                } else if let Some(gpu) = gpu_cover_before {
-                    if gpu.same_build_params(&current) {
-                        if meta.same_build_params(&current) {
-                            // GPU 层已覆盖当前视口且参数精确；新窗口即使暂时不覆盖
-                            // 当前视口，也可作为下一步移动的预取留在已完成邮箱。
-                            self.note_deferred(meta);
-                        } else if let Some(output) = self.take_completed_with_key(meta.key) {
-                            drop(output);
-                            self.note_deferred_key = None;
-                            self.note_received();
-                            self.reject_note_result(NoteRejectReason::Superseded);
-                        }
-                    } else if !meta.covers(&current) {
-                        if let Some(output) = self.take_completed_with_key(meta.key) {
-                            drop(output);
-                            self.note_deferred_key = None;
-                            self.note_received();
-                            self.reject_note_result(NoteRejectReason::Coverage);
-                        }
-                    } else if gpu.same_build_params(&meta) {
-                        // 与当前 GPU 层参数相同的覆盖结果对当前可见像素无变化，
-                        // 等 GPU 层失效或参数推进后再取用。
-                        self.note_deferred(meta);
-                    } else if let Some(output) = self.take_completed_with_key(meta.key) {
-                        self.note_deferred_key = None;
+                    CompletedNoteAction::Handle => {
+                        let current =
+                            current_note_meta.expect("handle action requires current request");
                         self.handle_note_output(
                             req.renderer,
                             current,
@@ -713,28 +734,7 @@ impl ArrScheduler {
                             output,
                         );
                     }
-                } else if !meta.covers(&current) {
-                    if let Some(output) = self.take_completed_with_key(meta.key) {
-                        drop(output);
-                        self.note_deferred_key = None;
-                        self.note_received();
-                        self.reject_note_result(NoteRejectReason::Coverage);
-                    }
-                } else if let Some(output) = self.take_completed_with_key(meta.key) {
-                    self.note_deferred_key = None;
-                    self.handle_note_output(
-                        req.renderer,
-                        current,
-                        current_model,
-                        current_hidden_keys,
-                        output,
-                    );
                 }
-            } else if let Some(output) = self.take_completed_with_key(meta.key) {
-                drop(output);
-                self.note_deferred_key = None;
-                self.note_received();
-                self.reject_note_result(NoteRejectReason::NoRequest);
             }
         } else if self.note_worker.is_some() {
             self.note_deferred_key = None;
