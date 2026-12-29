@@ -423,30 +423,20 @@ impl InstanceRenderer {
         viewport_origin_px: (u32, u32),
         build: impl FnOnce(&mut Vec<NoteInstance>),
     ) -> Option<ImmediateNoteOverlay> {
-        let mut scaled =
-            Self::scaled_uniforms(uniforms, viewport_px.0.max(1), viewport_px.1.max(1));
-        scaled.viewport_origin_x = viewport_origin_px.0 as f32;
-        scaled.viewport_origin_y = viewport_origin_px.1 as f32;
-        crate::util::write_uniforms_if_changed(
+        Self::prepare_immediate_overlay(
+            &self.device,
             &self.queue,
-            self.render.immediate_uniform_buffer.inner(),
             &mut self.cached_immediate_uniforms,
-            scaled,
-        );
-        let slot = self
-            .immediate_notes
-            .get_or_insert_with(|| LayerSlot::new(&self.device));
-        slot.upload_force(&self.device, &self.queue, build);
-        let chunks = slot.draw_chunks();
-        if chunks.is_empty() {
-            return None;
-        }
-        Some(ImmediateNoteOverlay {
-            pipeline: self.render.immediate_note_pipeline.clone(),
-            bind_group: self.render.immediate_bind_group.clone(),
-            index_buffer: self.render.index_buffer.inner().clone(),
-            chunks,
-        })
+            self.render.immediate_uniform_buffer.inner(),
+            &mut self.immediate_notes,
+            self.render.immediate_note_pipeline.clone(),
+            &self.render.immediate_bind_group,
+            self.render.index_buffer.inner(),
+            *uniforms,
+            viewport_px,
+            viewport_origin_px,
+            build,
+        )
     }
 
     /// 准备 AM 力度拖动预览的即时叠加层：复用即时 uniforms/bind group 与
@@ -471,28 +461,60 @@ impl InstanceRenderer {
             velocity_marker_radius,
             127.0,
         );
+        Self::prepare_immediate_overlay(
+            &self.device,
+            &self.queue,
+            &mut self.cached_immediate_uniforms,
+            self.render.immediate_uniform_buffer.inner(),
+            &mut self.immediate_velocities,
+            self.render.immediate_velocity_pipeline.clone(),
+            &self.render.immediate_bind_group,
+            self.render.index_buffer.inner(),
+            uniforms,
+            viewport_px,
+            viewport_origin_px,
+            build,
+        )
+    }
+
+    /// 即时叠加层唯一资源路径：缩放视口 uniforms、写入独立即时缓冲、
+    /// 上传实例槽并封装最终合成快照。PR 与 AM 只提供各自的 uniforms/
+    /// pipeline/实例槽，不再各自维护视口换算与资源绑定。
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_immediate_overlay<T: bytemuck::Pod>(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cached_immediate_uniforms: &mut Option<Uniforms>,
+        immediate_uniform_buffer: &wgpu::Buffer,
+        slot: &mut Option<LayerSlot<T>>,
+        pipeline: wgpu::RenderPipeline,
+        bind_group: &wgpu::BindGroup,
+        index_buffer: &wgpu::Buffer,
+        uniforms: Uniforms,
+        viewport_px: (u32, u32),
+        viewport_origin_px: (u32, u32),
+        build: impl FnOnce(&mut Vec<T>),
+    ) -> Option<ImmediateNoteOverlay> {
         let mut scaled =
             Self::scaled_uniforms(&uniforms, viewport_px.0.max(1), viewport_px.1.max(1));
         scaled.viewport_origin_x = viewport_origin_px.0 as f32;
         scaled.viewport_origin_y = viewport_origin_px.1 as f32;
         crate::util::write_uniforms_if_changed(
-            &self.queue,
-            self.render.immediate_uniform_buffer.inner(),
-            &mut self.cached_immediate_uniforms,
+            queue,
+            immediate_uniform_buffer,
+            cached_immediate_uniforms,
             scaled,
         );
-        let slot = self
-            .immediate_velocities
-            .get_or_insert_with(|| LayerSlot::new(&self.device));
-        slot.upload_force(&self.device, &self.queue, build);
+        let slot = slot.get_or_insert_with(|| LayerSlot::new(device));
+        slot.upload_force(device, queue, build);
         let chunks = slot.draw_chunks();
         if chunks.is_empty() {
             return None;
         }
         Some(ImmediateNoteOverlay {
-            pipeline: self.render.immediate_velocity_pipeline.clone(),
-            bind_group: self.render.immediate_bind_group.clone(),
-            index_buffer: self.render.index_buffer.inner().clone(),
+            pipeline,
+            bind_group: bind_group.clone(),
+            index_buffer: index_buffer.clone(),
             chunks,
         })
     }
