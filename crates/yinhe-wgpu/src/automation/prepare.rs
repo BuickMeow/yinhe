@@ -2521,4 +2521,81 @@ mod tests {
             assert_eq!(far, 0, "ppu={ppu} 空白区域不应有像素");
         }
     }
+
+    /// 24 旧数据键像素对照：旧消费端按 revision 拼键时，正确的 PR 力度摘要
+    /// 会被拒收，整张离屏纹理为 0 像素；改为共享生产数据键后同一离屏目标
+    /// 必须恢复可见力度像素，且空白区域保持透明。
+    #[test]
+    fn stale_revision_key_paints_zero_pixels_and_shared_key_restores_pixels() {
+        use std::sync::Arc;
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (width, height) = (240u32, 100u32);
+        let model = Arc::new(velocity_test_model());
+        let visible = [true];
+        let doc_id = 17u64;
+        let revision = 9001u64;
+        let key = velocity_key_for(doc_id, &model, &visible);
+        let legacy_key = revision ^ crate::hash_bools(&visible).rotate_left(32);
+        assert_ne!(key, legacy_key, "旧 revision 键必须与实际数据键不同");
+        let window = VelocitySummary::view_window(0.1, 0, 2200).expect("0.1 摘要档");
+        let mut producer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let snapshot = wait_velocity_summary(&mut producer, &model, &visible, key, window);
+        let mut am = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        am.set_velocity_summary_shared(Some(snapshot));
+        let view = velocity_test_view(0.1);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("velocity24_legacy_target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&Default::default());
+
+        let (_, stale_stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision, legacy_key);
+        assert_eq!(stale_stats.instances, 0, "旧键必须拒收正确摘要");
+        let mut enc = device.create_command_encoder(&Default::default());
+        am.draw(&mut enc, &target_view, width, height);
+        queue.submit([enc.finish()]);
+        let stale_px = read_rgba(&device, &queue, &target, width, height);
+        let stale_nonzero = stale_px.iter().filter(|p| p[3] != 0).count();
+        println!(
+            "[velocity24-legacy] legacy_key={legacy_key} stale_instances={} stale_nonzero_px={stale_nonzero}",
+            stale_stats.instances
+        );
+        assert_eq!(stale_nonzero, 0, "旧键拒收摘要后底图应完全透明");
+
+        let (rebuilt, good_stats) =
+            prepare_velocity_frame(&mut am, &view, &model, &visible, revision, key);
+        assert!(
+            rebuilt && good_stats.instances > 0,
+            "共享数据键必须恢复力度实例"
+        );
+        let mut enc = device.create_command_encoder(&Default::default());
+        am.draw(&mut enc, &target_view, width, height);
+        queue.submit([enc.finish()]);
+        let px = read_rgba(&device, &queue, &target, width, height);
+        let non_zero = px.iter().filter(|p| p[3] != 0).count();
+        let far = (215..width)
+            .flat_map(|x| (0..height).map(move |y| (x, y)))
+            .filter(|&(x, y)| px[(y * width + x) as usize][3] != 0)
+            .count();
+        println!(
+            "[velocity24-legacy] shared_key={key} good_instances={} non_zero_px={non_zero} far_px={far}",
+            good_stats.instances
+        );
+        assert!(non_zero > 0, "共享数据键应画出可见力度像素");
+        assert_eq!(far, 0, "空白区域不应有力度像素");
+    }
 }
