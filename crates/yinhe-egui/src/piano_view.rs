@@ -531,7 +531,7 @@ pub fn show(
             note_revisions,
             pending_note_deltas,
             upload_sync,
-            &ghost_notes,
+            ghost_notes,
             ghost_selected,
             &erase_preview,
             velocity_hover,

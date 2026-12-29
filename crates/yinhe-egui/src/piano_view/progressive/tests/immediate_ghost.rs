@@ -737,7 +737,7 @@ fn ghost_changes_do_not_touch_base_version_or_work() {
             &note_revisions,
             d,
             u,
-            ghost,
+            ghost.to_vec(),
             ghost_selected,
             erase,
             hover,
@@ -982,4 +982,306 @@ fn immediate_ghost_group_upload_reports_workload_and_draws() {
     let center = ghost_center_pixel(&base, 30, 60, base.pixels_per_tick);
     let px = shown[(center.1 * viewport.0 + center.0) as usize];
     assert_ne!(px, [0, 0, 0, 0], "群组 Ghost 应实际绘制");
+}
+
+/// 松手交接：拖动时源音符在底图隐藏、Ghost 在目标位置；模型提交帧若 GPU
+/// 仍在途，保留同一 Ghost 直到真实底图完整呈现新数据；底图追平后立即撤掉
+/// Ghost，全过程无空帧、双影或残留；未被模型接受的预览（取消/提交被拒）立即丢弃。
+#[test]
+fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double() {
+    use crate::piano_view::gpu::upload_and_prepare;
+    use crate::piano_view::gpu_upload::UploadSyncState;
+    use crate::render_context::RenderContext;
+    use std::collections::HashSet;
+    use yinhe_types::{HiddenNoteEntry, HiddenNotes, PianoRollView};
+
+    let viewport = (320u32, 200u32);
+    let Some(wgpu_state) = super::headless_render_state() else {
+        return;
+    };
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut renderer =
+        yinhe_wgpu::InstanceRenderer::new(device.clone(), queue.clone(), wgpu_state.target_format);
+    let mut ctx = RenderContext::from_render_state(wgpu_state.clone(), viewport.0, viewport.1);
+    let mut progressive = ProgressiveState::default();
+    let mut note_cache = yinhe_wgpu::NoteLayerCache::new(1);
+    let mut upload_sync = UploadSyncState::default();
+    let view = PianoRollView {
+        key_height: 10.0,
+        viewport_h: viewport.1 as f32,
+        base: yinhe_types::TimelineViewBase {
+            pixels_per_tick: 2.0,
+            scroll_x: 0.0,
+            scroll_y: 620.0,
+            left_panel_width: 60.0,
+            dirty: true,
+            track_panel_row_height: 40.0,
+            track_panel_scroll_y: 0.0,
+            follow_target: None,
+            follow_anim_start: 0.0,
+            follow_anim_elapsed: 0.0,
+        },
+        ..Default::default()
+    };
+    let selected = yinhe_core::Selection::default();
+    let track_visible = [true, true];
+    let track_selected = HashSet::new();
+    let track_colors = [[0.85f32, 0.25, 0.2, 1.0], [0.25, 0.75, 0.35, 1.0]];
+    let exclude_table: [[u32; 2]; 0] = [];
+    let tv_hash = yinhe_wgpu::hash_bools(&track_visible);
+    let old_midi = yinhe_test_helpers::make_midi(vec![(60, 10, 160, 0, 100)]);
+    let new_midi = yinhe_test_helpers::make_midi(vec![(60, 110, 260, 0, 100)]);
+    let old_revs = [0u64; yinhe_types::KEY_COUNT];
+    let mut new_revs = [0u64; yinhe_types::KEY_COUNT];
+    new_revs[60] = 1;
+    let job = yinhe_wgpu::build_render_job(
+        viewport.0,
+        viewport.1,
+        &view,
+        &selected,
+        &track_colors,
+        0.0,
+        false,
+        0,
+    );
+    let source_px = ghost_center_pixel(&job.uniforms, 10, 60, 2.0);
+    let target_px = ghost_center_pixel(&job.uniforms, 110, 60, 2.0);
+    let is_red = |p: [u8; 4]| p[0] > p[1] && p[0] > p[2];
+
+    let mut hidden_drag = HiddenNotes::default();
+    hidden_drag.insert_entry(HiddenNoteEntry::from_note(1, 60, 10, 160, 0, 100));
+    let empty_hidden = HiddenNotes::default();
+    let frame = |r: &mut yinhe_wgpu::InstanceRenderer,
+                 c: &mut RenderContext,
+                 p: &mut ProgressiveState,
+                 cache: &mut yinhe_wgpu::NoteLayerCache,
+                 sync: &mut UploadSyncState,
+                 midi: &dyn yinhe_types::NoteSource,
+                 hidden: &HiddenNotes,
+                 revs: &[u64; yinhe_types::KEY_COUNT],
+                 revision: u64,
+                 ghost: Vec<(u32, u32, u8, u16, u8)>|
+     -> crate::piano_view::gpu::GpuPrepared {
+        let mut pending = Vec::new();
+        let mut prep = None;
+        upload_and_prepare(
+            r,
+            cache,
+            c,
+            p,
+            None,
+            &view,
+            Some(midi),
+            None,
+            &selected,
+            &track_visible,
+            &track_selected,
+            None,
+            hidden,
+            &track_colors,
+            revision,
+            1,
+            0,
+            tv_hash,
+            0,
+            revs,
+            &mut pending,
+            sync,
+            ghost,
+            true,
+            &[],
+            None,
+            &exclude_table,
+            0,
+            0,
+            viewport.0,
+            viewport.1,
+            viewport.0,
+            viewport.1,
+            (0, 0),
+            viewport,
+            0.0,
+            false,
+            0,
+            0.75,
+            true,
+            false,
+            false,
+            None,
+            false,
+            &mut prep,
+        )
+    };
+    let poll = || {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    };
+
+    // 初始底图：静止帧建立 Raw 前缓冲，源音符出现。
+    let _ = frame(
+        &mut renderer,
+        &mut ctx,
+        &mut progressive,
+        &mut note_cache,
+        &mut upload_sync,
+        &old_midi,
+        &empty_hidden,
+        &old_revs,
+        1,
+        Vec::new(),
+    );
+    poll();
+    let _ = frame(
+        &mut renderer,
+        &mut ctx,
+        &mut progressive,
+        &mut note_cache,
+        &mut upload_sync,
+        &old_midi,
+        &empty_hidden,
+        &old_revs,
+        1,
+        Vec::new(),
+    );
+    poll();
+    let base = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+    assert!(is_red(
+        base[(source_px.1 * viewport.0 + source_px.0) as usize]
+    ));
+
+    // 拖动帧：同帧隐藏源音符并显示新位置 Ghost（与生产拖动帧一致）。
+    let dragged = frame(
+        &mut renderer,
+        &mut ctx,
+        &mut progressive,
+        &mut note_cache,
+        &mut upload_sync,
+        &old_midi,
+        &hidden_drag,
+        &old_revs,
+        1,
+        vec![(110, 260, 60, 0, 100)],
+    );
+    poll();
+    let drag_overlay = dragged.ghost_overlay.expect("拖动帧应有 Ghost 叠加层");
+    let drag_display = copy_and_composite_overlay(
+        &device,
+        &queue,
+        ctx.front_texture(),
+        wgpu_state.target_format,
+        viewport,
+        &drag_overlay,
+    );
+    assert!(
+        !is_red(drag_display[(source_px.1 * viewport.0 + source_px.0) as usize]),
+        "拖动时源音符应已从底图隐藏"
+    );
+    assert!(
+        is_red(drag_display[(target_px.1 * viewport.0 + target_px.0) as usize]),
+        "拖动时目标位置应显示 Ghost"
+    );
+
+    // 模型提交后 GPU 仍在途：底图尚未更新，必须继续显示保留 Ghost 补位。
+    let fake_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    progressive.in_flight = Some(InFlight {
+        done: std::sync::Arc::clone(&fake_done),
+        done_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        started: std::time::Instant::now(),
+        chunks: 1,
+        update_budget: false,
+        timing_id: None,
+        waited_frames: 0,
+    });
+    let busy = frame(
+        &mut renderer,
+        &mut ctx,
+        &mut progressive,
+        &mut note_cache,
+        &mut upload_sync,
+        &new_midi,
+        &empty_hidden,
+        &new_revs,
+        2,
+        Vec::new(),
+    );
+    let busy_overlay = busy
+        .ghost_overlay
+        .expect("底图未更新且模型已接受 Ghost 时应保留叠加层");
+    let busy_display = copy_and_composite_overlay(
+        &device,
+        &queue,
+        ctx.front_texture(),
+        wgpu_state.target_format,
+        viewport,
+        &busy_overlay,
+    );
+    assert!(
+        !is_red(busy_display[(source_px.1 * viewport.0 + source_px.0) as usize]),
+        "在途帧源位置不得出现旧音符双影"
+    );
+    assert!(
+        is_red(busy_display[(target_px.1 * viewport.0 + target_px.0) as usize]),
+        "在途帧目标位置不得出现空帧"
+    );
+
+    // GPU 空闲后真实底图提交：同一帧立即撤掉 Ghost，由真实音符接管。
+    progressive.in_flight = None;
+    let settled = frame(
+        &mut renderer,
+        &mut ctx,
+        &mut progressive,
+        &mut note_cache,
+        &mut upload_sync,
+        &new_midi,
+        &empty_hidden,
+        &new_revs,
+        2,
+        Vec::new(),
+    );
+    poll();
+    assert!(
+        settled.ghost_overlay.is_none(),
+        "真实底图追平后必须立即撤掉 Ghost"
+    );
+    let settled_base = read_rgba(&device, &queue, ctx.front_texture(), viewport.0, viewport.1);
+    assert!(
+        !is_red(settled_base[(source_px.1 * viewport.0 + source_px.0) as usize]),
+        "交接后源位置不得有残留"
+    );
+    assert!(
+        is_red(settled_base[(target_px.1 * viewport.0 + target_px.0) as usize]),
+        "交接后目标位置须由真实底图音符接管"
+    );
+
+    // 未被模型接受的预览（取消或被重叠规则拒绝）必须立即丢弃，不残留在底图上。
+    let preview = frame(
+        &mut renderer,
+        &mut ctx,
+        &mut progressive,
+        &mut note_cache,
+        &mut upload_sync,
+        &new_midi,
+        &empty_hidden,
+        &new_revs,
+        2,
+        vec![(300, 400, 60, 0, 100)],
+    );
+    assert!(preview.ghost_overlay.is_some(), "取消前应有预览");
+    let canceled = frame(
+        &mut renderer,
+        &mut ctx,
+        &mut progressive,
+        &mut note_cache,
+        &mut upload_sync,
+        &new_midi,
+        &empty_hidden,
+        &new_revs,
+        2,
+        Vec::new(),
+    );
+    poll();
+    assert!(
+        canceled.ghost_overlay.is_none(),
+        "模型不存在的预览不得作为交接 Ghost 残留"
+    );
 }

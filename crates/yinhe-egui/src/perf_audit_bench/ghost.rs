@@ -144,7 +144,7 @@ impl GhostBenchDriver {
             &model.note_revisions,
             &mut self.doc.data.pending_gpu_note_deltas,
             &mut self.upload_sync,
-            ghost,
+            ghost.to_vec(),
             ghost_selected,
             erase,
             hover,

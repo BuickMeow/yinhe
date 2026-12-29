@@ -69,6 +69,42 @@ pub(crate) fn build_pr_ghost_layer(
     }
 }
 
+/// 保留的 Ghost 内容是否已在当前模型中按相同几何/轨道/力度存在（含重复次数）。
+///
+/// 松手提交后模型包含预览目标；取消、提交被拦或目标变化时则不一致，应立刻
+/// 丢弃保留 Ghost，不能把过期预览留在新底图上。
+fn ghost_notes_match_model(
+    midi: Option<&dyn yinhe_types::NoteSource>,
+    notes: &[(u32, u32, u8, u16, u8)],
+) -> bool {
+    use std::collections::HashMap;
+    let Some(midi) = midi else {
+        return false;
+    };
+    if notes.is_empty() {
+        return false;
+    }
+    let mut needed: HashMap<(u32, u32, u8, u16, u8), usize> = HashMap::new();
+    for &note in notes {
+        *needed.entry(note).or_insert(0) += 1;
+    }
+    needed
+        .into_iter()
+        .all(|((start, end, key, track, velocity), count)| {
+            midi.key_notes(key)
+                .range(start, start.saturating_add(1))
+                .filter(|n| {
+                    n.start_tick == start
+                        && n.end_tick == end
+                        && n.track == track
+                        && n.velocity == velocity
+                })
+                .take(count)
+                .count()
+                == count
+        })
+}
+
 /// 选区高亮可能影响的 key 集合（矩形键域 ∪ 排除表键）。
 ///
 /// 局部样式刷新只需按 key 行重绘：选区矩形/筛选/成员变化只可能改变落在
@@ -145,7 +181,7 @@ pub(crate) fn upload_and_prepare(
     note_revisions: &[u64; KEY_COUNT],
     pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
     upload_sync: &mut gpu_upload::UploadSyncState,
-    ghost_notes: &[(u32, u32, u8, u16, u8)],
+    ghost_notes: Vec<(u32, u32, u8, u16, u8)>,
     ghost_selected: bool,
     // 右键擦除拖拽中的深色预览音符 `(start_tick, end_tick, key, track)`：
     // 以选中态深色叠加在音符原位（ghost 层最顶），提示哪些会被删。
@@ -315,7 +351,7 @@ pub(crate) fn upload_and_prepare(
                 build_pr_ghost_layer(
                     out,
                     view,
-                    ghost_notes,
+                    &ghost_notes,
                     ghost_selected,
                     erase_preview,
                     velocity_hover,
@@ -323,7 +359,7 @@ pub(crate) fn upload_and_prepare(
             },
         )
     });
-    let ghost_overlay = ghost_overlay.flatten();
+    let mut ghost_overlay = ghost_overlay.flatten();
     if cull_ready {
         pianoroll.upload_uniforms(job.uniforms);
 
@@ -440,6 +476,54 @@ pub(crate) fn upload_and_prepare(
         render_ctx.release_back();
         render_ctx.adopt_target();
         progressive.invalidate_texture();
+    }
+
+    // 松手交接：当前帧没有音符 Ghost 时，若上一帧预览内容已被模型接受、
+    // 源音符在前缓冲隐藏且底图尚未追平当前数据版本，则沿用最后一份 Ghost；
+    // 底图一旦完整呈现当前数据版本立即撤掉，取消/拒绝/切页立即失效。
+    if cull_ready {
+        let progressive_display = matches!(paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_));
+        if !progressive_display {
+            progressive.clear_ghost_handoff();
+        } else if !ghost_notes.is_empty() {
+            let source_safe = hidden_notes.is_empty_hidden()
+                || version.is_some_and(|v| progressive.front_shows_raw_data(v.data));
+            progressive.retain_ghost_handoff(ghost_notes, ghost_selected, source_safe);
+        } else {
+            let retained_valid = progressive.ghost_handoff().is_some_and(|ghost| {
+                ghost.source_safe && ghost_notes_match_model(midi, &ghost.notes)
+            });
+            if !retained_valid || version.is_some_and(|v| progressive.front_shows_raw_data(v.data))
+            {
+                progressive.clear_ghost_handoff();
+            } else if let Some(ghost) = progressive.ghost_handoff() {
+                let mut handoff_overlay = None;
+                if let Some(overlay) = pianoroll.prepare_immediate_note_overlay(
+                    &job.uniforms,
+                    overlay_viewport_px,
+                    overlay_viewport_origin_px,
+                    |out| {
+                        build_pr_ghost_layer(
+                            out,
+                            view,
+                            &ghost.notes,
+                            ghost.selected,
+                            erase_preview,
+                            velocity_hover,
+                        );
+                    },
+                ) {
+                    handoff_overlay = Some(overlay);
+                }
+                if let Some(overlay) = handoff_overlay {
+                    ghost_overlay = Some(overlay);
+                } else {
+                    progressive.clear_ghost_handoff();
+                }
+            }
+        }
+    } else {
+        progressive.clear_ghost_handoff();
     }
 
     if !cull_ready && let Some(rt) = render_thread {
