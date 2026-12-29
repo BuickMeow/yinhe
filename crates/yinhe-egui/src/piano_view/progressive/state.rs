@@ -47,7 +47,7 @@ impl ProgressiveState {
         {
             #[cfg(feature = "tracy")]
             let _poll_span = tracy_client::span!("PR::DevicePoll");
-            let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
+            req.render_ctx.poll_device();
         }
         self.poll_gpu_feedback(req.renderer);
         self.finish_in_flight(frame_gap);
@@ -71,7 +71,7 @@ impl ProgressiveState {
             self.try_finish_pending_swap(req.render_ctx, req.uniforms, req.version);
         }
         let ctx = FrameCtx::from_request(&req);
-        if ctx.actual.0 == 0 || ctx.actual.1 == 0 {
+        if ctx.frame.actual.0 == 0 || ctx.frame.actual.1 == 0 {
             return FrameOutput {
                 paint: PaintPlan::Blank,
                 repaint: false,
@@ -262,8 +262,7 @@ impl ProgressiveState {
 
     /// 校验/失效旧任务（只在 UI 帧参数变化或后台推进前调用）。
     fn prepare(&mut self, ctx: &FrameCtx) {
-        if self.target_generation != ctx.generation {
-            self.target_generation = ctx.generation;
+        if self.target_epoch.sync(ctx.frame.generation) {
             // 尺寸切换：共享呈现层保留上一帧纹理作为过渡预览。保留 front
             // 元数据继续按旧场景重投影显示，只作废旧目标上的渐进任务。
             self.task = None;
@@ -288,7 +287,7 @@ impl ProgressiveState {
                     .map(|reason| (true, reason))
             } else if !slot
                 .canvas
-                .layout_compatible(&front.scene, &ctx.uniforms, ctx.actual)
+                .layout_compatible(&front.scene, &ctx.uniforms, ctx.frame.actual)
             {
                 Some((false, horizontal::InvalidateReason::Layout))
             } else {
@@ -414,10 +413,9 @@ impl ProgressiveState {
         let has_active = match &self.task {
             Some(RenderTask::Detail(_)) => true,
             Some(RenderTask::WaitingSwap(_)) => false,
-            None => self
-                .front
-                .as_ref()
-                .is_some_and(|front| front.active_horizontal_pending(&ctx.uniforms, ctx.actual)),
+            None => self.front.as_ref().is_some_and(|front| {
+                front.active_horizontal_pending(&ctx.uniforms, ctx.frame.actual)
+            }),
         };
         if !has_active {
             return false;
@@ -501,7 +499,7 @@ impl ProgressiveState {
         if let Some(front) = self.front.as_ref()
             && front.preview_canvas().is_some()
         {
-            return match front.preview_horizontal_display(&ctx.uniforms, ctx.actual) {
+            return match front.preview_horizontal_display(&ctx.uniforms, ctx.frame.actual) {
                 Some(display) => PaintPlan::Horizontal(display),
                 None => PaintPlan::Blank,
             };
@@ -516,9 +514,9 @@ impl ProgressiveState {
             let front = self.front.as_ref()?;
             let canvas = front.active_canvas()?;
             (
-                canvas.display(&front.scene, &ctx.uniforms, ctx.actual)?,
+                canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual)?,
                 front.matches(ctx.version, scene),
-                front.active_horizontal_pending(&ctx.uniforms, ctx.actual),
+                front.active_horizontal_pending(&ctx.uniforms, ctx.frame.actual),
                 front.uv_max,
             )
         };
@@ -543,7 +541,7 @@ impl ProgressiveState {
             return true;
         };
         if front.active_canvas().is_some() {
-            return front.active_horizontal_pending(&ctx.uniforms, ctx.actual);
+            return front.active_horizontal_pending(&ctx.uniforms, ctx.frame.actual);
         }
         let layer = desired_layer(renderer, &ctx.uniforms, ctx.lod_enabled);
         !front.is_current(ctx.version, scene, layer)

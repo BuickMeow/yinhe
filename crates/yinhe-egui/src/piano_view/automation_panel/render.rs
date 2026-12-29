@@ -39,9 +39,8 @@ pub(crate) fn render_panel_content(
     paint_budget: &mut crate::paint_budget::SharedFrameBudget,
     velocity_preview: Option<&VelocityPreview>,
 ) {
-    if let yinhe_wgpu::GpuTimingPoll::Ready(timing) = renderer.poll_gpu_timing() {
-        paint_budget.add_gpu_observation(crate::paint_budget::CanvasKind::Am, timing.total_ms);
-    }
+    let poll = renderer.poll_gpu_timing();
+    paint_budget.record_timing_poll(crate::paint_budget::CanvasKind::Am, poll);
     let gw = grid_rect.width() as u32;
     let gh = grid_rect.height() as u32;
     render_ctx.ensure_size(gpw, gph);
@@ -56,10 +55,7 @@ pub(crate) fn render_panel_content(
     };
     let mut am_stats = yinhe_wgpu::AutomationPrepStats::default();
     let am_prep_started = std::time::Instant::now();
-    let wake: Option<yinhe_wgpu::AutomationCurveWake> = Some(Box::new({
-        let ctx = ui.ctx().clone();
-        move || ctx.request_repaint()
-    }));
+    let wake = crate::gpu_view::UiWake::from_ctx(ui.ctx()).automation_wake();
     let gpu_dirty = prepare_automation_with_stats_and_wake(
         renderer,
         0,

@@ -1610,14 +1610,10 @@ fn pending_note_edits_merge_across_in_flight_and_retry() {
         );
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    let busy = || InFlight {
-        done: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        done_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        started: std::time::Instant::now(),
-        chunks: 1,
-        update_budget: false,
-        timing_id: None,
-        waited_frames: 0,
+    let busy = || {
+        InFlight::test_pending(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))
     };
 
     // 编辑 1：key48 新增一个可见音符，但 GPU 上一提交仍在途 → 局部刷新跳过。

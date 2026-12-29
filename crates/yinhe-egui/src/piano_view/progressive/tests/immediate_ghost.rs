@@ -2,6 +2,7 @@
 
 use super::low_load::{LowLoadFixture, LowLoadScene, low_load_fixture};
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 fn normalized_base(mut base: Uniforms, viewport: (u32, u32)) -> Uniforms {
     base.width = viewport.0 as f32;
@@ -579,15 +580,7 @@ fn immediate_ghost_renders_while_gpu_busy_and_under_zoom_and_lod() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     // 模拟底图仍有慢 GPU 提交在途：即时叠加不等待它。
     let fake_done = std::sync::Arc::new(AtomicBool::new(false));
-    state.in_flight = Some(InFlight {
-        done: std::sync::Arc::clone(&fake_done),
-        done_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        started: std::time::Instant::now(),
-        chunks: 1,
-        update_budget: false,
-        timing_id: None,
-        waited_frames: 0,
-    });
+    state.in_flight = Some(InFlight::test_pending(std::sync::Arc::clone(&fake_done)));
     let ghost_upload =
         |renderer: &mut yinhe_wgpu::InstanceRenderer, uniforms: &Uniforms, viewport: (u32, u32)| {
             renderer.prepare_immediate_note_overlay(uniforms, viewport, (0, 0), |out| {
@@ -1188,15 +1181,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
 
     // 模型提交后 GPU 仍在途：底图尚未更新，必须继续显示保留 Ghost 补位。
     let fake_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    progressive.in_flight = Some(InFlight {
-        done: std::sync::Arc::clone(&fake_done),
-        done_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        started: std::time::Instant::now(),
-        chunks: 1,
-        update_budget: false,
-        timing_id: None,
-        waited_frames: 0,
-    });
+    progressive.in_flight = Some(InFlight::test_pending(std::sync::Arc::clone(&fake_done)));
     let busy = frame(
         &mut renderer,
         &mut ctx,

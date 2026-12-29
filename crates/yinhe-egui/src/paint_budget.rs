@@ -34,6 +34,13 @@ impl Default for SharedFrameBudget {
 }
 
 impl SharedFrameBudget {
+    /// 消费一次 `InstanceRenderer::poll_gpu_timing` 结果并记录到共享观测槽。
+    pub(crate) fn record_timing_poll(&mut self, kind: CanvasKind, poll: yinhe_wgpu::GpuTimingPoll) {
+        if let yinhe_wgpu::GpuTimingPoll::Ready(timing) = poll {
+            self.record_gpu(kind, timing.total_ms);
+        }
+    }
+
     /// 每个 UI 帧入口调用一次：清空本帧各画布已用量。
     pub(crate) fn begin_frame(&mut self) {
         self.frame_used_ms = [0.0; CANVAS_COUNT];

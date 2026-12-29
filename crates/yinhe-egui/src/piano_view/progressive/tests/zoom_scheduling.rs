@@ -268,15 +268,7 @@ fn zoom_while_gpu_busy_shows_only_old_stretched_then_atomic_new_frame() {
 
     // 模拟 GPU 仍忙（上一提交在途）：缩放帧必须只显示旧画面拉伸。
     let fake_done = std::sync::Arc::new(AtomicBool::new(false));
-    state.in_flight = Some(InFlight {
-        done: std::sync::Arc::clone(&fake_done),
-        done_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        started: std::time::Instant::now(),
-        chunks: 1,
-        update_budget: false,
-        timing_id: None,
-        waited_frames: 0,
-    });
+    state.in_flight = Some(InFlight::test_pending(std::sync::Arc::clone(&fake_done)));
     let out = run_progressive_frame_sig(
         &mut state,
         &mut renderer,

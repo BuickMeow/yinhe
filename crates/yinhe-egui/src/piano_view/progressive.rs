@@ -9,13 +9,12 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use yinhe_types::KEY_COUNT;
 use yinhe_wgpu::{SUMMARY_BLOCK_TICKS, Uniforms};
 
-use crate::render_context::RenderContext;
+use crate::render_context::{CanvasFrameInfo, GpuCompletion, RenderContext};
 
 mod budget;
 mod detail;
@@ -33,7 +32,9 @@ use metrics::{DiagState, PrMetrics};
 #[cfg(test)]
 mod tests;
 
-use crate::gpu_view::{FrameOutput, HorizontalDisplay, PaintPlan, TexturePlacement, ViewParams};
+use crate::gpu_view::{
+    FrameOutput, HorizontalDisplay, PaintPlan, TargetEpoch, TexturePlacement, ViewParams,
+};
 use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
 pub(crate) use pump::{PrPumpHandle, PrRender};
 
@@ -174,7 +175,7 @@ impl DisplayedFrame {
             Some(horizontal::InvalidateReason::Data)
         } else if self.version.style_changed(ctx.version) {
             Some(horizontal::InvalidateReason::Style)
-        } else if !canvas.layout_compatible(&self.scene, &ctx.uniforms, ctx.actual) {
+        } else if !canvas.layout_compatible(&self.scene, &ctx.uniforms, ctx.frame.actual) {
             Some(horizontal::InvalidateReason::Layout)
         } else {
             None
@@ -247,7 +248,7 @@ impl RenderJob {
             version: ctx.version,
             scene: ViewParams::from_uniforms(&ctx.uniforms),
             uniforms: ctx.uniforms,
-            uv_max: ctx.uv_max,
+            uv_max: ctx.frame.uv_max,
             requested: ctx.requested_physical,
             layer,
         }
@@ -319,10 +320,26 @@ enum RenderTask {
     WaitingSwap(SwapPending),
 }
 
+#[cfg(test)]
+impl InFlight {
+    /// 测试构造一个永不完成的在途提交，验证忙时只复用旧画面。
+    pub(super) fn test_pending(done: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            completion: GpuCompletion {
+                done,
+                done_at: Some(Arc::new(std::sync::Mutex::new(None))),
+            },
+            started: Instant::now(),
+            chunks: 1,
+            update_budget: false,
+            timing_id: None,
+            waited_frames: 0,
+        }
+    }
+}
+
 struct InFlight {
-    done: Arc<AtomicBool>,
-    /// GPU 完成回调时间（用于统计队列空闲间隔与真实提交完成耗时）。
-    done_at: Arc<std::sync::Mutex<Option<Instant>>>,
+    completion: GpuCompletion,
     started: Instant,
     chunks: u64,
     update_budget: bool,
@@ -370,9 +387,7 @@ pub(super) struct FrameCtx {
     pub target: wgpu::TextureView,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pub actual: (u32, u32),
-    pub generation: u64,
-    pub uv_max: (f32, f32),
+    pub frame: CanvasFrameInfo,
     pub uniforms: Uniforms,
     pub version: ContentVersion,
     pub doc_id: u64,
@@ -383,15 +398,11 @@ pub(super) struct FrameCtx {
 
 impl FrameCtx {
     fn from_request(req: &FrameRequest<'_>) -> Self {
-        let actual = req.render_ctx.actual_size();
-        let uv_max = req.render_ctx.uv_max_for(req.requested_physical);
         Self {
             target: req.render_ctx.preview_view().clone(),
             device: req.render_ctx.device().clone(),
             queue: req.render_ctx.queue().clone(),
-            actual,
-            generation: req.render_ctx.target_generation(),
-            uv_max,
+            frame: req.render_ctx.frame_info(req.requested_physical),
             uniforms: *req.uniforms,
             version: req.version,
             doc_id: req.doc_id,
@@ -483,7 +494,7 @@ pub(crate) struct ProgressiveState {
     next_submit_seq: u64,
     /// 基准/测试显式锁定的 chunk 预算（None = 使用实测预算）。
     forced_budget_chunks: Option<u64>,
-    target_generation: u64,
+    target_epoch: TargetEpoch,
     /// 已建立纹理对应的文档身份；切换文档时用于丢弃旧文档预览。
     doc_id: Option<u64>,
     prev_scene: Option<ViewParams>,
@@ -634,7 +645,7 @@ impl ProgressiveState {
         let in_flight_done = self
             .in_flight
             .as_ref()
-            .is_none_or(|f| f.done.load(std::sync::atomic::Ordering::Acquire));
+            .is_none_or(|f| f.completion.is_done());
         if !in_flight_done || self.task.is_some() {
             return false;
         }

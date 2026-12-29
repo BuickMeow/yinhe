@@ -861,7 +861,7 @@ impl ArDriver {
             requested_physical: self.viewport,
             paint_budget: budget,
             note_request: None,
-            repaint_ctx: None,
+            wake: crate::gpu_view::UiWake::default(),
         });
     }
 

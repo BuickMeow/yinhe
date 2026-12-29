@@ -1,6 +1,9 @@
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use crate::gpu_view::UiWake;
 
 /// 全局 device-lost 标志：同一 device 只注册一次回调，所有 `RenderContext`
 /// 共享同一个 `Arc<AtomicBool>`。
@@ -92,6 +95,56 @@ fn axis_uv_max(requested: u32, actual: u32) -> f32 {
         return 1.0;
     }
     (requested as f32 / actual as f32).min(1.0)
+}
+
+/// 一帧渲染目标的公共几何事实：实际纹理尺寸、目标代次与请求尺寸对应的 UV 上限。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CanvasFrameInfo {
+    pub actual: (u32, u32),
+    pub generation: u64,
+    pub uv_max: (f32, f32),
+}
+
+/// 一次已提交 GPU 工作的完成信号；按需记录完成时刻并可广播 UI 唤醒。
+pub(crate) struct GpuCompletion {
+    pub(crate) done: Arc<AtomicBool>,
+    pub(crate) done_at: Option<Arc<Mutex<Option<Instant>>>>,
+}
+
+impl GpuCompletion {
+    pub(crate) fn watch(queue: &wgpu::Queue, wake: Option<&UiWake>, capture_time: bool) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_at = capture_time.then(|| Arc::new(Mutex::new(None)));
+        let done2 = Arc::clone(&done);
+        let done_at2 = done_at.clone();
+        let wake = wake.cloned();
+        queue.on_submitted_work_done(move || {
+            if let Some(slot) = done_at2
+                && let Ok(mut guard) = slot.lock()
+            {
+                *guard = Some(Instant::now());
+            }
+            done2.store(true, Ordering::Release);
+            if let Some(wake) = &wake {
+                wake.notify();
+            }
+        });
+        Self { done, done_at }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.done.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn wait_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.done)
+    }
+
+    pub(crate) fn take_done_at(&self) -> Option<Instant> {
+        self.done_at
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()))
+    }
 }
 
 /// 根据请求显示尺寸与纹理实际尺寸计算 UV 上限。
@@ -208,6 +261,30 @@ impl RenderContext {
     pub(crate) fn uv_max_for(&self, requested: (u32, u32)) -> (f32, f32) {
         let max = preview_uv_max(requested.0, requested.1, self.width, self.height);
         (max.x, max.y)
+    }
+
+    /// 当前帧目标几何、代次与 UV 上限的统一快照。
+    pub(crate) fn frame_info(&self, requested: (u32, u32)) -> CanvasFrameInfo {
+        CanvasFrameInfo {
+            actual: (self.width, self.height),
+            generation: self.target_generation,
+            uv_max: self.uv_max_for(requested),
+        }
+    }
+
+    /// 非阻塞轮询设备完成状态；调用方自行决定是否记录 Tracy/诊断。
+    pub(crate) fn poll_device(&self) {
+        let _ = self.device().poll(wgpu::PollType::Poll);
+    }
+
+    /// 提交调用方已编码的命令并通知时间戳计时器发起异步读回。
+    pub(crate) fn submit_commands(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        renderer: &mut yinhe_wgpu::InstanceRenderer,
+    ) {
+        self.queue().submit(std::iter::once(encoder.finish()));
+        renderer.notify_submitted();
     }
 
     /// Access the shared wgpu `RenderState` (for creating additional
@@ -539,8 +616,7 @@ impl RenderContext {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
             // 视口用纹理实际尺寸（可能小于期望尺寸），避免渲染目标外裁剪
             renderer.draw(&mut encoder, self.preview_view(), self.width, self.height);
-            self.queue().submit(std::iter::once(encoder.finish()));
-            renderer.notify_submitted();
+            self.submit_commands(encoder, renderer);
             self.needs_render = false;
             // 同步绘制当帧即完成交接：新目标已含有效画面，释放旧尺寸预览。
             self.adopt_target();

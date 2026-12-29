@@ -6,7 +6,6 @@
 //!   这样队列里先前的上传/其他提交不会混入本批次成本。设备不支持或偶发
 //!   无效时退回提交完成延迟（仅在无法获得 GPU 时间戳时使用）。
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use yinhe_wgpu::GpuTimingPoll;
@@ -19,10 +18,12 @@ impl ProgressiveState {
     }
 
     /// 后台推进器等待当前提交完成所需的句柄（设备 + 完成标志）。
-    pub(super) fn submission_wait(&self) -> Option<(wgpu::Device, Arc<AtomicBool>)> {
+    pub(super) fn submission_wait(
+        &self,
+    ) -> Option<(wgpu::Device, Arc<std::sync::atomic::AtomicBool>)> {
         let ctx = self.ctx.as_ref()?;
         let f = self.in_flight.as_ref()?;
-        Some((ctx.device.clone(), Arc::clone(&f.done)))
+        Some((ctx.device.clone(), f.completion.wait_flag()))
     }
 
     /// 后台推进器轮询提交状态：处理映射/时间戳并清理已完成的在途提交。
@@ -44,7 +45,7 @@ impl ProgressiveState {
         };
         let observed_ms = f.started.elapsed().as_secs_f64() * 1000.0;
         self.diag.last_observed_ms = observed_ms;
-        if !f.done.load(Ordering::Acquire) {
+        if !f.completion.is_done() {
             f.waited_frames = f.waited_frames.saturating_add(1);
             self.diag.last_waited = f.waited_frames;
             self.metrics.in_flight_waits = self.metrics.in_flight_waits.saturating_add(1);
@@ -54,7 +55,7 @@ impl ProgressiveState {
         let chunks = f.chunks;
         let update_budget = f.update_budget;
         let timing_id = f.timing_id;
-        let done_at = f.done_at.lock().ok().and_then(|mut guard| guard.take());
+        let done_at = f.completion.take_done_at();
         if let Some(at) = done_at {
             let exec_ms = at.saturating_duration_since(f.started).as_secs_f64() * 1000.0;
             #[cfg(feature = "tracy")]
@@ -158,16 +159,7 @@ impl ProgressiveState {
             self.metrics.gpu_idle_count = self.metrics.gpu_idle_count.saturating_add(1);
         }
         let started = Instant::now();
-        let done = Arc::new(AtomicBool::new(false));
-        let done2 = Arc::clone(&done);
-        let done_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
-        let done_at2 = Arc::clone(&done_at);
-        ctx.queue.on_submitted_work_done(move || {
-            if let Ok(mut guard) = done_at2.lock() {
-                *guard = Some(Instant::now());
-            }
-            done2.store(true, Ordering::Release);
-        });
+        let completion = GpuCompletion::watch(&ctx.queue, None, true);
         self.diag.last_submitted = chunks;
         let timing_id = if gpu_timed {
             let id = self.next_submit_seq;
@@ -184,8 +176,7 @@ impl ProgressiveState {
             None
         };
         self.in_flight = Some(InFlight {
-            done,
-            done_at,
+            completion,
             started,
             chunks,
             update_budget: update_budget && timing_id.is_none(),

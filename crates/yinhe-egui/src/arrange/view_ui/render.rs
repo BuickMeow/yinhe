@@ -5,6 +5,8 @@ use yinhe_wgpu::{InstanceRenderer, build_ghost_notes, layer_cache_key};
 
 use super::types::GhostNote;
 
+use crate::gpu_view::UiWake;
+
 /// 绘制轨道条纹背景。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_track_lanes(
@@ -631,7 +633,7 @@ pub(crate) fn prepare_automation(
     offsets_hash: u64,
     revision: u64,
     active_tool: crate::widgets::tools_panel::Tool,
-    repaint_ctx: Option<&eframe::egui::Context>,
+    wake: &UiWake,
 ) -> yinhe_wgpu::AutomationPrepStats {
     use crate::widgets::tools_panel::Tool;
     let show_anchors = matches!(
@@ -639,6 +641,8 @@ pub(crate) fn prepare_automation(
         Tool::Pencil | Tool::Select | Tool::SelectVertical
     );
     let _ = (vh, wh);
+    let _ = (vh, wh);
+    let repaint_ctx = wake.context();
     let mut am_render: Vec<yinhe_wgpu::ArrAutomationLane<'_>> = Vec::new();
     for r in am_rows {
         let (lane, track) = match r.sub {
@@ -696,12 +700,7 @@ pub(crate) fn prepare_automation(
         am_lane_content_signature(&am_render)
     };
     let am_key = layer_cache_key(&[am_data_sig, tv_hash, offsets_hash, u64::from(show_anchors)]);
-    let wake: Option<yinhe_wgpu::AutomationCurveWake> = repaint_ctx.map(|ctx| {
-        Box::new({
-            let ctx = ctx.clone();
-            move || ctx.request_repaint()
-        }) as yinhe_wgpu::AutomationCurveWake
-    });
+    let wake = wake.automation_wake();
     let mut stats = yinhe_wgpu::AutomationPrepStats::default();
     yinhe_wgpu::prepare_arr_automation_with_stats_and_wake(
         renderer,

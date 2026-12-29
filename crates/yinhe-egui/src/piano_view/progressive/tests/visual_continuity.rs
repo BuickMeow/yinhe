@@ -278,15 +278,9 @@ fn size_change_keeps_retired_preview_until_new_target_ready() {
     let old_texture_id = render_ctx.preview_texture_id();
 
     // 模拟上一帧提交仍在途：尺寸切换当帧无法提交新目标画面。
-    state.in_flight = Some(InFlight {
-        done: std::sync::Arc::new(AtomicBool::new(false)),
-        done_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        started: Instant::now(),
-        chunks: 1,
-        update_budget: false,
-        timing_id: None,
-        waited_frames: 0,
-    });
+    state.in_flight = Some(InFlight::test_pending(std::sync::Arc::new(
+        AtomicBool::new(false),
+    )));
 
     // 面板展开/收起连续两帧改变尺寸：交接预览始终是最初那张有效画面。
     render_ctx.ensure_size(viewport.0, 150);

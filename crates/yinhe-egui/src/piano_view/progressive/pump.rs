@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::ProgressiveState;
+use crate::gpu_view::UiWake;
 
 /// PR 渲染器与渐进状态放在同一个锁内：UI 帧与后台推进器互斥访问。
 pub(crate) struct PrRender {
@@ -54,9 +55,10 @@ impl PrPumpHandle {
         });
         let thread_channel = Arc::clone(&channel);
         let weak = Arc::downgrade(pr);
+        let wake = UiWake::from_ctx(&ctx);
         let _ = std::thread::Builder::new()
             .name("yinhe-pr-pump".to_string())
-            .spawn(move || pump_thread(weak, thread_channel, ctx));
+            .spawn(move || pump_thread(weak, thread_channel, wake));
         Self { channel }
     }
 
@@ -83,7 +85,7 @@ fn lock_pr(pr: &Arc<Mutex<PrRender>>) -> std::sync::MutexGuard<'_, PrRender> {
     }
 }
 
-fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, ctx: egui::Context) {
+fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, wake: UiWake) {
     let mut seen_seq = 0u64;
     loop {
         {
@@ -130,7 +132,7 @@ fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, ctx: egui
                 (submitted, wait)
             };
             if submitted {
-                ctx.request_repaint();
+                wake.notify();
             }
             let Some((device, done)) = wait else {
                 break;
@@ -157,7 +159,7 @@ fn pump_thread(weak: Weak<Mutex<PrRender>>, channel: Arc<PumpChannel>, ctx: egui
                 break;
             }
             // 提交完成：主动唤醒 UI 重绘，并回到循环顶评估是否继续推进。
-            ctx.request_repaint();
+            wake.notify();
         }
     }
 }

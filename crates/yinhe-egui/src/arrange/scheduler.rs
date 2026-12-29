@@ -9,7 +9,6 @@
 //! - 数据失效时不再显示旧几何，等 GPU 空闲后立即绘制新内容。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use yinhe_wgpu::{GpuTimingPoll, InstanceRenderer, NoteInstance, Uniforms};
@@ -20,9 +19,9 @@ use super::note_build::{
 };
 use super::note_worker::NoteWorker;
 
-use crate::gpu_view::{FrameOutput, PaintPlan, TexturePlacement, ViewParams};
+use crate::gpu_view::{FrameOutput, PaintPlan, TargetEpoch, TexturePlacement, UiWake, ViewParams};
 use crate::paint_budget::{CanvasKind, SharedFrameBudget};
-use crate::render_context::RenderContext;
+use crate::render_context::{GpuCompletion, RenderContext};
 
 /// AR 每帧 CPU 准备耗时样本（窗口重建/摘要聚合/自动化准备）。
 #[derive(Clone, Copy, Debug, Default)]
@@ -135,10 +134,6 @@ struct ArrFront {
 const KEY_WORDS: usize = yinhe_types::KEY_COUNT.div_ceil(64);
 type NoteKeyMask = [u64; KEY_WORDS];
 
-struct ArrInFlight {
-    done: Arc<AtomicBool>,
-}
-
 pub(crate) struct ArrFrameRequest<'a> {
     pub render_ctx: &'a mut RenderContext,
     pub renderer: &'a mut InstanceRenderer,
@@ -154,14 +149,14 @@ pub(crate) struct ArrFrameRequest<'a> {
     /// 当前视口期望的后台音符构建请求；None 走旧同步预置图层路径（基准/旧测试）。
     pub note_request: Option<ArrNoteBuildInputs>,
     /// 后台结果完成时主动唤醒 UI 重绘。
-    pub repaint_ctx: Option<eframe::egui::Context>,
+    pub wake: UiWake,
 }
 
 #[derive(Default)]
 pub(crate) struct ArrScheduler {
     front: Option<ArrFront>,
-    in_flight: Option<ArrInFlight>,
-    target_generation: u64,
+    in_flight: Option<GpuCompletion>,
+    target_epoch: TargetEpoch,
     last_scene: Option<ViewParams>,
     perf: ArrPerfSnapshot,
     prep_window: ArrPrepAccum,
@@ -339,7 +334,7 @@ impl ArrScheduler {
         self.front = None;
         self.in_flight = None;
         self.last_scene = None;
-        self.target_generation = 0;
+        self.target_epoch.reset();
         self.gpu_note_meta = None;
         self.front_updated_at = None;
         self.note_submitted_meta = None;
@@ -395,7 +390,9 @@ impl ArrScheduler {
         renderer: &mut InstanceRenderer,
         paint_budget: &mut SharedFrameBudget,
     ) {
-        match renderer.poll_gpu_timing() {
+        let poll = renderer.poll_gpu_timing();
+        paint_budget.record_timing_poll(CanvasKind::Ar, poll);
+        match poll {
             GpuTimingPoll::Ready(t) => {
                 self.perf.gpu_ready = self.perf.gpu_ready.saturating_add(1);
                 self.perf.gpu_total_ms_sum += t.total_ms;
@@ -405,7 +402,6 @@ impl ArrScheduler {
                     Some(old) => old * 0.7 + t.total_ms * 0.3,
                     None => t.total_ms,
                 });
-                paint_budget.record_gpu(CanvasKind::Ar, t.total_ms);
             }
             GpuTimingPoll::Invalid => {
                 self.perf.gpu_invalid = self.perf.gpu_invalid.saturating_add(1);
@@ -415,11 +411,7 @@ impl ArrScheduler {
     }
 
     fn finish_in_flight(&mut self) {
-        if self
-            .in_flight
-            .as_ref()
-            .is_some_and(|f| f.done.load(Ordering::Acquire))
-        {
+        if self.in_flight.as_ref().is_some_and(GpuCompletion::is_done) {
             self.in_flight = None;
         }
     }
@@ -429,16 +421,12 @@ impl ArrScheduler {
         front.scene.placement_to(scene, front.uv_max)
     }
 
-    fn ensure_note_worker(&mut self, repaint_ctx: Option<&eframe::egui::Context>) {
+    fn ensure_note_worker(&mut self, wake: &UiWake) {
         if self.note_worker.is_some() {
             return;
         }
-        let ctx = repaint_ctx.cloned();
-        if let Some(worker) = NoteWorker::spawn(move || {
-            if let Some(ctx) = &ctx {
-                ctx.request_repaint();
-            }
-        }) {
+        let wake = wake.clone();
+        if let Some(worker) = NoteWorker::spawn(move || wake.notify()) {
             self.note_worker = Some(worker);
         }
     }
@@ -638,20 +626,19 @@ impl ArrScheduler {
         let prep = req.prep;
         self.record_prep(prep);
         let mut note_request = req.note_request;
-        let repaint_ctx = req.repaint_ctx.clone();
-        let _ = req.render_ctx.device().poll(wgpu::PollType::Poll);
+        let wake = req.wake.clone();
+        req.render_ctx.poll_device();
         self.poll_timing(req.renderer, req.paint_budget);
         self.finish_in_flight();
 
-        let target_generation = req.render_ctx.target_generation();
-        if self.target_generation != target_generation {
-            self.target_generation = target_generation;
+        let frame = req.render_ctx.frame_info(req.requested_physical);
+        if self.target_epoch.sync(frame.generation) {
             // 尺寸切换：共享呈现层保留上一张有效纹理作为过渡预览；保留
             // front 元数据继续重投影显示，只解除旧目标上的在途阻塞。
             self.in_flight = None;
         }
 
-        let (actual_w, actual_h) = req.render_ctx.actual_size();
+        let (actual_w, actual_h) = frame.actual;
         if actual_w == 0 || actual_h == 0 {
             return FrameOutput {
                 paint: PaintPlan::Blank,
@@ -674,7 +661,7 @@ impl ArrScheduler {
             .map(|request| Arc::clone(&request.model));
         let current_model = model_arc.as_deref();
         if current_note_meta.is_some() {
-            self.ensure_note_worker(repaint_ctx.as_ref());
+            self.ensure_note_worker(&wake);
         }
         if let Some(worker) = self.note_worker.as_ref() {
             let completed = worker.builds_completed();
@@ -809,7 +796,7 @@ impl ArrScheduler {
             }
         }
 
-        let uv_max = req.render_ctx.uv_max_for(req.requested_physical);
+        let uv_max = frame.uv_max;
         let scene = ViewParams::from_uniforms(req.uniforms);
         self.last_scene = Some(scene);
 
@@ -903,7 +890,7 @@ impl ArrScheduler {
             }
             return FrameOutput {
                 paint,
-                repaint: repaint_ctx.is_none(),
+                repaint: !wake.is_some(),
             };
         }
 
@@ -923,18 +910,9 @@ impl ArrScheduler {
                 });
         req.renderer
             .draw(&mut enc, req.render_ctx.preview_view(), actual_w, actual_h);
-        req.render_ctx.queue().submit([enc.finish()]);
-        req.renderer.notify_submitted();
-        let done = Arc::new(AtomicBool::new(false));
-        let done2 = Arc::clone(&done);
-        let gpu_wake = repaint_ctx.clone();
-        req.render_ctx.queue().on_submitted_work_done(move || {
-            done2.store(true, Ordering::Release);
-            if let Some(ctx) = &gpu_wake {
-                ctx.request_repaint();
-            }
-        });
-        self.in_flight = Some(ArrInFlight { done });
+        req.render_ctx.submit_commands(enc, req.renderer);
+        let completion = GpuCompletion::watch(req.render_ctx.queue(), Some(&wake), false);
+        self.in_flight = Some(completion);
         self.front = Some(ArrFront {
             content_sig: req.content_sig,
             data_sig: req.data_sig,
@@ -1057,7 +1035,7 @@ mod tests {
             requested_physical: viewport,
             paint_budget: budget,
             note_request: None,
-            repaint_ctx: None,
+            wake: UiWake::default(),
         })
     }
 
@@ -1098,8 +1076,9 @@ mod tests {
 
         // GPU 忙时仅放大行高并保持同一滚动锚点：用 ay=新/旧、by=旧scroll*ay-新scroll
         // 重投影旧画面，不得 Blank。
-        scheduler.in_flight = Some(ArrInFlight {
+        scheduler.in_flight = Some(GpuCompletion {
             done: Arc::new(AtomicBool::new(false)),
+            done_at: None,
         });
         base.lane_height = 80.0;
         base.scroll_y = 80.0;
@@ -1210,8 +1189,9 @@ mod tests {
         assert_ne!(moved_pixels, first_pixels, "新视口应立即更新像素");
 
         // GPU 在途：新视口请求只显示旧画面并请求下一帧，不叠加提交。
-        scheduler.in_flight = Some(ArrInFlight {
+        scheduler.in_flight = Some(GpuCompletion {
             done: Arc::new(AtomicBool::new(false)),
+            done_at: None,
         });
         let mut moved2 = base;
         moved2.scroll_x = 20.0;
@@ -1231,8 +1211,9 @@ mod tests {
         assert_eq!(scheduler.perf_snapshot().draws, 2);
 
         // 数据失效且 GPU 仍忙：不得显示旧几何。
-        scheduler.in_flight = Some(ArrInFlight {
+        scheduler.in_flight = Some(GpuCompletion {
             done: Arc::new(AtomicBool::new(false)),
+            done_at: None,
         });
         let out = run_ar_frame(
             &mut scheduler,
@@ -1390,7 +1371,7 @@ mod tests {
             requested_physical: viewport,
             paint_budget: budget,
             note_request: request,
-            repaint_ctx: repaint,
+            wake: UiWake::new(repaint),
         });
         (out, t.elapsed())
     }
@@ -2652,8 +2633,9 @@ mod tests {
         assert_eq!(perf.note_results_rejected, 0, "窗口变化不应拒收后台结果");
 
         // GPU 忙时连续反向缩放：继续重投影旧画面，不返回 Blank。
-        scheduler.in_flight = Some(ArrInFlight {
+        scheduler.in_flight = Some(GpuCompletion {
             done: Arc::new(AtomicBool::new(false)),
+            done_at: None,
         });
         for ppu in [0.26f32, 0.325, 0.3, 0.26, 0.325] {
             let mut u = base;
@@ -2986,8 +2968,9 @@ mod tests {
             .move_note_at(30, 700, note.track, note_id, 30, 900)
             .expect("move tick 700 -> 900");
         let moved_third = Arc::new(moved_third);
-        scheduler.in_flight = Some(ArrInFlight {
+        scheduler.in_flight = Some(GpuCompletion {
             done: Arc::new(AtomicBool::new(false)),
+            done_at: None,
         });
         let (out_busy, _) = step_async_frame(
             &mut scheduler,

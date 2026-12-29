@@ -32,7 +32,7 @@ impl ProgressiveState {
             return self.skip_partial_refresh();
         }
         // 尺寸切换后旧前缓冲元数据描述的是交接中的旧纹理，不能局部重绘新目标。
-        if self.target_generation != ctx.generation {
+        if !self.target_epoch.is_current(ctx.frame.generation) {
             return self.skip_partial_refresh();
         }
         let Some(front) = self.front.as_ref() else {
@@ -64,8 +64,8 @@ impl ProgressiveState {
         let use_horizontal = if let Some(slot) = front.horizontal.as_ref() {
             let canvas = &slot.canvas;
             let clean = !canvas.has_pending()
-                && canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.actual)
-                && !canvas.pending_for(&front.scene, &ctx.uniforms, ctx.actual);
+                && canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.frame.actual)
+                && !canvas.pending_for(&front.scene, &ctx.uniforms, ctx.frame.actual);
             if !clean {
                 return self.skip_partial_refresh();
             }
@@ -123,9 +123,9 @@ impl ProgressiveState {
         if !use_horizontal {
             self.seed_horizontal(
                 &ctx.uniforms,
-                ctx.actual,
+                ctx.frame.actual,
                 ctx.requested_physical,
-                ctx.uv_max,
+                ctx.frame.uv_max,
             );
         }
         true
@@ -140,7 +140,7 @@ impl ProgressiveState {
         use_horizontal: bool,
     ) -> Option<(Vec<yinhe_wgpu::ProgressiveRectBatch>, u64)> {
         let u = &ctx.uniforms;
-        let actual = ctx.actual;
+        let actual = ctx.frame.actual;
         if actual.0 == 0 || actual.1 == 0 || u.width <= 0.0 || u.height <= 0.0 {
             return None;
         }
