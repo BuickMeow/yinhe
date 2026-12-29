@@ -1485,8 +1485,29 @@ fn hidden_drag_release_move_and_undo_uploads() {
                 note.velocity,
             ));
         }
-        let (_, hb, ha) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
+        let (hide_out, hb, ha) = upload_now(&mut renderer, &mut doc, &hidden, &mut cache);
         let hide_bytes = ha.note_bytes - hb.note_bytes;
+        assert!(
+            hide_out.partial_eligible,
+            "LOD={lod_enabled} 隐藏开始应给出局部刷新范围"
+        );
+        assert_eq!(hide_out.note_edits.len(), 1, "仅受影响的 key60 需要重绘");
+        assert_eq!(hide_out.note_edits[0].key, 60);
+        if lod_enabled {
+            assert_eq!(
+                (
+                    hide_out.note_edits[0].tick_lo,
+                    hide_out.note_edits[0].tick_hi
+                ),
+                (0, u32::MAX),
+                "摘要层按整 key 行局部重绘"
+            );
+        } else {
+            assert!(
+                hide_out.note_edits[0].tick_lo <= 50 && hide_out.note_edits[0].tick_hi >= 150,
+                "Raw 层脏范围覆盖被隐藏音符的完整 tick 跨度"
+            );
+        }
 
         // 释放帧：解除隐藏并提交移动。
         hidden.clear();

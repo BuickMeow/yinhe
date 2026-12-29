@@ -929,6 +929,100 @@ fn summary_lod_horizontal_pan_matches_full_render() {
     assert_eq!(mismatches, 0, "摘要横向平移必须与强制摘要整帧逐像素一致");
 }
 
+/// LOD 摘要层隐藏导致的整 key 行脏范围必须走局部矩形刷新，不得后退为整帧
+/// 隐藏重建；像素与更新后的完整摘要绘制逐像素一致。
+#[test]
+fn summary_hidden_key_row_refreshes_locally_without_full_redraw() {
+    use crate::paint_budget::SharedFrameBudget;
+
+    let viewport = (320u32, 200u32);
+    let Some((wgpu_state, mut renderer, mut render_ctx, base)) = summary_fixture(viewport) else {
+        return;
+    };
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = SharedFrameBudget::default();
+    state.force_chunk_budget(4096);
+    let frame = |state: &mut ProgressiveState,
+                 renderer: &mut yinhe_wgpu::InstanceRenderer,
+                 render_ctx: &mut crate::render_context::RenderContext,
+                 budget: &mut SharedFrameBudget,
+                 data_sig: u64,
+                 dirty: Option<&[super::super::DirtyKeyRange]>| {
+        budget.begin_frame();
+        renderer.upload_uniforms(base);
+        state.frame(FrameRequest {
+            render_ctx,
+            renderer,
+            uniforms: &base,
+            version: ContentVersion::new(data_sig, 11),
+            doc_id: 1,
+            dirty_ranges: dirty,
+            style_dirty_ranges: dirty,
+            requested_physical: viewport,
+            lod_enabled: true,
+            selected_has_notes: true,
+        })
+    };
+    let _ = frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        11,
+        None,
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(matches!(
+        state.front.as_ref().expect("摘要整帧").quality,
+        RenderedQuality::Summary(0)
+    ));
+    let full_before = state.perf_snapshot().full_redraws;
+
+    // 更新 key48 摘要（模拟隐藏一个可见音符后整键摘要重建）。
+    let mut notes = key48_notes();
+    notes.retain(|n| n.start_tick != 166);
+    let summary = yinhe_wgpu::build_key_summary(48, &notes, yinhe_wgpu::SUMMARY_BLOCK_TICKS[0]);
+    assert!(renderer.try_incremental_summary_key(0, 48, &summary));
+    let dirty = [super::super::DirtyKeyRange {
+        key: 48,
+        tick_lo: 0,
+        tick_hi: u32::MAX,
+    }];
+    let out = frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        12,
+        Some(&dirty),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let (refreshes, rects, _, skipped) = state.partial_refresh_stats();
+    assert_eq!(skipped, 0, "摘要整 key 行脏范围应允许局部刷新");
+    assert_eq!(refreshes, 1);
+    assert_eq!(rects, 1);
+    assert_eq!(
+        state.perf_snapshot().full_redraws,
+        full_before,
+        "摘要局部刷新不得退化整帧耗时"
+    );
+    assert!(matches!(
+        out.paint,
+        PaintPlan::Preview(_) | PaintPlan::Horizontal(_)
+    ));
+    let raw = read_rgba(
+        &device,
+        &queue,
+        render_ctx.front_texture(),
+        viewport.0,
+        viewport.1,
+    );
+    let reference = render_full_reference(&wgpu_state, &mut renderer, viewport, &base);
+    assert_eq!(raw, reference, "摘要局部刷新必须与完整摘要重绘逐像素一致");
+}
+
 /// 回归 a929825c：摘要横向画布缩放失效后，pump_horizontal 以 None 请求整帧
 /// 重绘，前缓冲质量必须来自绘制端实际返回层（Summary），不能误记为 Raw。
 #[test]

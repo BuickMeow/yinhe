@@ -51,10 +51,18 @@ impl ProgressiveState {
         if data_changed && dirty.is_empty() {
             return self.skip_partial_refresh();
         }
-        if !matches!(front.quality, RenderedQuality::Raw)
-            || front.uv_max.0 < 1.0 - 1e-4
-            || front.uv_max.1 < 1.0 - 1e-4
+        let Some(layer) = front.quality.layer() else {
+            return self.skip_partial_refresh();
+        };
+        // 摘要层的段代表会随块内聚合变化移动，只有整 key 行脏范围才允许局刷。
+        if layer != yinhe_wgpu::ProgressiveLayer::Raw
+            && !dirty
+                .iter()
+                .all(|r| r.tick_lo == 0 && r.tick_hi == u32::MAX)
         {
+            return self.skip_partial_refresh();
+        }
+        if front.uv_max.0 < 1.0 - 1e-4 || front.uv_max.1 < 1.0 - 1e-4 {
             return self.skip_partial_refresh();
         }
 
@@ -79,7 +87,7 @@ impl ProgressiveState {
         };
 
         let Some((batches, total_chunks)) =
-            self.plan_partial_batches(renderer, ctx, dirty, use_horizontal)
+            self.plan_partial_batches(renderer, ctx, dirty, use_horizontal, layer)
         else {
             return self.skip_partial_refresh();
         };
@@ -143,6 +151,7 @@ impl ProgressiveState {
         ctx: &FrameCtx,
         dirty: &[DirtyKeyRange],
         use_horizontal: bool,
+        layer: yinhe_wgpu::ProgressiveLayer,
     ) -> Option<(Vec<yinhe_wgpu::ProgressiveRectBatch>, u64)> {
         let u = &ctx.uniforms;
         let actual = ctx.frame.actual;
@@ -200,18 +209,8 @@ impl ProgressiveState {
                 let bot_r = top_r + kh_log * canvas.anchor_sy;
                 let r0 = (top_r.floor() as i64).saturating_sub(1);
                 let r1 = (bot_r.ceil() as i64).saturating_add(1);
-                let (tasks, chunks, _, _) = canvas.plan_region_tasks(
-                    renderer,
-                    u,
-                    yinhe_wgpu::ProgressiveLayer::Raw,
-                    c0,
-                    c1,
-                    r0,
-                    r1,
-                    false,
-                    false,
-                    true,
-                )?;
+                let (tasks, chunks, _, _) = canvas
+                    .plan_region_tasks(renderer, u, layer, c0, c1, r0, r1, false, false, true)?;
                 total_chunks = total_chunks.saturating_add(chunks);
                 batches.extend(tasks);
             } else {
@@ -256,12 +255,8 @@ impl ProgressiveState {
                 work_u.scroll_x = 0.0;
                 work_u.tick_origin = tl;
                 work_u.width = (f64::from(th - tl) * ppu).max(1.0) as f32;
-                let work = renderer.progressive_visible_work_in_keys(
-                    yinhe_wgpu::ProgressiveLayer::Raw,
-                    &work_u,
-                    range.key,
-                    range.key,
-                );
+                let work =
+                    renderer.progressive_visible_work_in_keys(layer, &work_u, range.key, range.key);
                 let mut render_u = *u;
                 let x_offset = f64::from(u.keyboard_width) - f64::from(u.scroll_x);
                 let origin = i64::from(u.tick_origin);
@@ -282,7 +277,7 @@ impl ProgressiveState {
                     ),
                     clear_rect: true,
                     uniforms: render_u,
-                    layer: yinhe_wgpu::ProgressiveLayer::Raw,
+                    layer,
                     segments: work.ranges,
                     phase: yinhe_wgpu::ProgressivePhase::Both,
                     finish: true,

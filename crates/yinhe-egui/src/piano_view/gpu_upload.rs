@@ -413,6 +413,20 @@ fn dirty_ranges_from_hidden_toggles(
         .collect()
 }
 
+/// 摘要层按整 key 行重绘：摘要段代表音符可能跨块移动，不能用单音符 tick 范围裁剪。
+fn full_key_dirty_ranges(mask: &[u64; KEY_COUNT / 64]) -> Vec<DirtyKeyRange> {
+    (0..KEY_COUNT)
+        .filter_map(|key| {
+            let bit = mask[key / 64] & (1u64 << (key % 64)) != 0;
+            bit.then_some(DirtyKeyRange {
+                key: key as u8,
+                tick_lo: 0,
+                tick_hi: u32::MAX,
+            })
+        })
+        .collect()
+}
+
 fn collect_hidden_entries(
     hidden_notes: &dyn HiddenFilter,
 ) -> Option<Arc<[yinhe_types::HiddenNoteEntry]>> {
@@ -678,8 +692,9 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                 let bit = affected[i / 64] & (1u64 << (i % 64)) != 0;
                 bit.then_some(i as u8)
             });
-            if !hidden_handled
-                && !upload_dirty_keys(
+            let mut dirty_uploaded = false;
+            if !hidden_handled {
+                if upload_dirty_keys(
                     pianoroll,
                     midi_src,
                     hidden_notes,
@@ -688,21 +703,41 @@ pub fn upload(state: GpuUploadState) -> UploadOutcome {
                     note_revisions,
                     lod_enabled,
                     keys,
-                )
-            {
-                if !full_upload(
-                    pianoroll,
-                    midi_src,
-                    hidden_notes,
-                    &build_tracks,
-                    track_visible,
-                    note_revisions,
-                    lod_enabled,
-                    cancel,
                 ) {
-                    return outcome;
+                    dirty_uploaded = true;
+                } else {
+                    if !full_upload(
+                        pianoroll,
+                        midi_src,
+                        hidden_notes,
+                        &build_tracks,
+                        track_visible,
+                        note_revisions,
+                        lod_enabled,
+                        cancel,
+                    ) {
+                        return outcome;
+                    }
+                    full_done = true;
                 }
-                full_done = true;
+            }
+            if dirty_uploaded
+                && plan.hidden_changed
+                && !plan.tv_changed
+                && !plan.revision_changed
+                && !region_changed
+                && new_hidden_entries.is_some()
+                && sync.done_hidden_entries.is_some()
+            {
+                // LOD 摘要层隐藏变化：受影响 key 的原始层与摘要已整键重建，
+                // 前纹理由整 key 行局部重绘更新，避免等后台全层重建出现双影。
+                // 仅对可枚举隐藏集合生效；旧式位置集合 key_mask 为全 key，
+                // 无法精确限定受影响行，继续走整帧路径。
+                let ranges = full_key_dirty_ranges(&affected);
+                if !ranges.is_empty() {
+                    outcome.partial_eligible = true;
+                    outcome.note_edits = ranges;
+                }
             }
         }
         UploadAction::Incremental => {
