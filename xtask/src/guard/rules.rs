@@ -425,7 +425,7 @@ fn add_crate_path(
             }
         }
         "yinhe-editor-core" => {
-            if rel.contains("history") {
+            if rel.contains("history") || rel.contains("document/undo") || rel.contains("/undo") {
                 add_behavior(planner, Behavior::EditHistory, path, reason);
             } else if rel.contains("selection_handle")
                 || rel.contains("edit_state")
@@ -750,6 +750,31 @@ mod tests {
         }
         assert!(plan.items.iter().all(|i| !i.reasons.is_empty()));
         assert!(plan.hits.iter().any(|h| h.behavior.contains("选区")));
+    }
+
+    #[test]
+    fn edit_history_undo_module_selects_history_gpu_audio_and_bench() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let plan = build_plan(
+            root,
+            &ws(),
+            &scope_for(vec![modified(
+                "crates/yinhe-editor-core/src/document/undo.rs",
+            )]),
+        );
+        let ids = ids(&plan);
+        for required in [
+            "editor-history",
+            "editor-lib",
+            "egui-actions",
+            "egui-progressive",
+            "audio-correctness",
+            "document-edit",
+            "bench-edit",
+            "bench-quick",
+        ] {
+            assert!(ids.contains(&required), "缺少 {required}: {ids:?}");
+        }
     }
 
     #[test]
