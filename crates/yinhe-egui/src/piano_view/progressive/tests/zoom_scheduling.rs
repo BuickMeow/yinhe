@@ -274,6 +274,7 @@ fn zoom_while_gpu_busy_shows_only_old_stretched_then_atomic_new_frame() {
         started: std::time::Instant::now(),
         chunks: 1,
         update_budget: false,
+        timing_id: None,
         waited_frames: 0,
     });
     let out = run_progressive_frame_sig(

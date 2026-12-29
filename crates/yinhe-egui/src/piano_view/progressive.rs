@@ -340,6 +340,8 @@ struct InFlight {
     started: Instant,
     chunks: u64,
     update_budget: bool,
+    /// 本提交对应的 GPU Timestamp Query 元数据编号（None = 未计时）。
+    timing_id: Option<u64>,
     waited_frames: u32,
 }
 
@@ -347,8 +349,12 @@ struct InFlight {
 /// 配对，避免前一笔时间戳被错配到后一笔更大批次上导致预算失控。
 #[derive(Clone, Copy)]
 struct PendingTiming {
+    id: u64,
     chunks: u64,
     full_frame: bool,
+    update_budget: bool,
+    /// 时间戳偶发无效时退回的提交完成耗时（只在 finish_in_flight 补充）。
+    wall_sample: Option<(f64, u64)>,
 }
 
 /// 每帧传给渐进调度器的输入。
@@ -439,6 +445,8 @@ pub(crate) struct ProgressiveState {
     pending_timing: VecDeque<PendingTiming>,
     /// 实测每 chunk GPU 耗时 EWMA（毫秒；0 = 尚无样本）。
     gpu_ms_per_chunk: f64,
+    /// 递增的提交编号，用于把完成耗时补写到对应 GPU 时间戳元数据项。
+    next_submit_seq: u64,
     /// 基准/测试显式锁定的 chunk 预算（None = 使用实测预算）。
     forced_budget_chunks: Option<u64>,
     target_generation: u64,

@@ -1147,6 +1147,54 @@ fn gpu_per_chunk_estimate_is_smoothed_against_single_outlier() {
     assert!((state.gpu_ms_per_chunk - 0.015).abs() < 1e-9);
 }
 
+#[test]
+fn zero_or_invalid_timing_samples_do_not_shrink_budget() {
+    let mut state = ProgressiveState::default();
+    state.record_gpu_ms_per_chunk(10.0, 1000);
+    let base = state.gpu_ms_per_chunk;
+    state.record_gpu_ms_per_chunk(0.0, 1000);
+    state.record_gpu_ms_per_chunk(-1.0, 1000);
+    state.record_gpu_ms_per_chunk(f64::NAN, 1000);
+    state.record_gpu_ms_per_chunk(10.0, 0);
+    assert_eq!(state.gpu_ms_per_chunk, base);
+}
+
+/// 异常慢样本把预算压低后，后续满批的真实完成耗时（含固定同步开销）
+/// 必须逐批把预算拉回；固定开销在小批次被摊大也不能让预算永久锁死。
+#[test]
+fn slow_sample_budget_recovers_through_full_batches() {
+    let mut state = ProgressiveState::default();
+    state.record_gpu_ms_per_chunk(5.0, 100);
+    let normal_budget = state.budget_chunks();
+    assert!(normal_budget > 10);
+    // 一次提交混入 500ms 的异常耗时。
+    state.record_gpu_ms_per_chunk(500.0, normal_budget);
+    let collapsed = state.budget_chunks();
+    assert!(collapsed < normal_budget);
+    let mut batch = collapsed;
+    let mut steps = 0;
+    // 固定 0.5ms 完成开销会让稳态预算略低于无开销的理论值，但不阻止恢复。
+    let recovered = normal_budget * 4 / 5;
+    while state.budget_chunks() < recovered && steps < 32 {
+        // 满批真实完成时间 = 0.5ms 固定完成开销 + 正常每 chunk 5/100ms。
+        let sample_total_ms = 0.5 + batch as f64 * (5.0 / 100.0);
+        assert!(batch >= state.budget_chunks(), "只有满批才参与校准");
+        state.record_gpu_ms_per_chunk(sample_total_ms, batch);
+        batch = state.budget_chunks();
+        steps += 1;
+    }
+    assert!(
+        steps > 0 && steps < 32,
+        "预算应在有限满批内恢复，实际 {steps}"
+    );
+    assert!(
+        state.budget_chunks() >= recovered,
+        "慢样本后预算应恢复到接近正常水平，实际 {} / {}",
+        state.budget_chunks(),
+        normal_budget
+    );
+}
+
 /// 横向纯平移：只补新增列，最终合成必须与同视口完整绘制逐像素一致。
 #[test]
 fn horizontal_pan_matches_full_render_pixel_exact() {
@@ -2344,3 +2392,90 @@ mod low_load;
 mod partial_refresh;
 mod visual_continuity;
 mod zoom_scheduling;
+
+/// 队列里先前的 GPU 工作（例如编辑上传）不得混进本批渐进补全的预算样本：
+/// 预算必须采用 GPU Timestamp Query 的纯执行耗时，而不是队列完成延迟。
+#[test]
+fn queued_gpu_work_before_batch_does_not_contaminate_budget() {
+    let Some(fx) = rich_fixture((320u32, 200u32)) else {
+        return;
+    };
+    let RichFixture {
+        wgpu_state,
+        mut renderer,
+        mut render_ctx,
+        base,
+    } = fx;
+    if !renderer.supports_gpu_timestamps() {
+        return;
+    }
+    let device = wgpu_state.device.clone();
+    let queue = wgpu_state.queue.clone();
+    let mut state = ProgressiveState::default();
+    let mut budget = crate::paint_budget::SharedFrameBudget::default();
+    state.force_chunk_budget(1);
+    let _ = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        (320, 200),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    assert!(state.detail().is_some(), "预算 1 应进入分批补全");
+
+    // 在下一批渐进提交之前塞入大量队列工作，模拟编辑/上传尚未完成。
+    let size = 64 * 1024 * 1024u64;
+    let src = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("probe_src"),
+        size,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let dst = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("probe_dst"),
+        size,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..200 {
+        enc.copy_buffer_to_buffer(&src, 0, &dst, 0, size);
+    }
+    queue.submit([enc.finish()]);
+    let _ = run_progressive_frame(
+        &mut state,
+        &mut renderer,
+        &mut render_ctx,
+        &mut budget,
+        &base,
+        (320, 200),
+    );
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    for _ in 0..4 {
+        let _ = run_progressive_frame(
+            &mut state,
+            &mut renderer,
+            &mut render_ctx,
+            &mut budget,
+            &base,
+            (320, 200),
+        );
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if state.metrics.gpu_ready > 0 {
+            break;
+        }
+    }
+    assert!(
+        state.metrics.gpu_ready > 0,
+        "应读回本批 GPU 时间戳，实际 {}",
+        state.metrics.gpu_ready
+    );
+    assert!(
+        state.gpu_ms_per_chunk > 0.0 && state.gpu_ms_per_chunk < 5.0,
+        "预算样本应只反映单 chunk GPU 执行耗时，不得包含队列中大量拷贝，实际 {}ms",
+        state.gpu_ms_per_chunk
+    );
+    let _ = src;
+}

@@ -235,7 +235,11 @@ impl ProgressiveState {
         let gpu_timed = renderer.last_submit_gpu_timed();
         // 只有真正用满当前预算的批次才用于校准；pump 的时间窗截断小批次
         // 不参与 EWMA，避免固定完成延迟把小批次算成高每 chunk 成本。
-        let update_budget = !segments.is_empty() && chunks >= self.budget_chunks();
+        // 支持时间戳的设备只接受带时间戳批次的纯 GPU 耗时；本批因时间戳
+        // 查询正忙而未计时时跳过，绝不退回可能混入队列上传的完成延迟。
+        let update_budget = !segments.is_empty()
+            && chunks >= self.budget_chunks()
+            && (gpu_timed || !renderer.supports_gpu_timestamps());
         if finish {
             if !visible {
                 // 隐藏渐进完成：先等最后一批 GPU 完成，再由 UI 线程校验并

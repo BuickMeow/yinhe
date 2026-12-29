@@ -585,6 +585,7 @@ fn immediate_ghost_renders_while_gpu_busy_and_under_zoom_and_lod() {
         started: std::time::Instant::now(),
         chunks: 1,
         update_budget: false,
+        timing_id: None,
         waited_frames: 0,
     });
     let ghost_upload =

@@ -2,8 +2,9 @@
 //!
 //! 只保留两件事：
 //! - 单在途提交的完成跟踪（供 UI 帧与后台推进器等待/续提交）；
-//! - 用真实提交完成延迟更新 `gpu_ms_per_chunk` EWMA，驱动统一预算；
-//!   GPU Timestamp Query 结果保留用于图表诊断与整帧统计。
+//! - 优先用 GPU Timestamp Query 的纯执行耗时更新 `gpu_ms_per_chunk` EWMA；
+//!   这样队列里先前的上传/其他提交不会混入本批次成本。设备不支持或偶发
+//!   无效时退回提交完成延迟（仅在无法获得 GPU 时间戳时使用）。
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -52,12 +53,19 @@ impl ProgressiveState {
         let waited = f.waited_frames;
         let chunks = f.chunks;
         let update_budget = f.update_budget;
+        let timing_id = f.timing_id;
         let done_at = f.done_at.lock().ok().and_then(|mut guard| guard.take());
         if let Some(at) = done_at {
             let exec_ms = at.saturating_duration_since(f.started).as_secs_f64() * 1000.0;
             #[cfg(feature = "tracy")]
             tracy_client::plot!("PR done exec ms", exec_ms);
-            if update_budget && chunks > 0 {
+            if let Some(id) = timing_id {
+                // 若对应 GPU 时间戳结果还未来得及读回，先暂存完成耗时作为
+                // 时间戳 Invalid 时的兜底；Ready 时只采用纯 GPU 执行耗时。
+                if let Some(p) = self.pending_timing.iter_mut().find(|p| p.id == id) {
+                    p.wall_sample = Some((exec_ms, chunks));
+                }
+            } else if update_budget && chunks > 0 {
                 self.record_gpu_ms_per_chunk(exec_ms, chunks);
             }
             self.last_gpu_done_at = Some(at);
@@ -78,23 +86,33 @@ impl ProgressiveState {
                 self.metrics.gpu_render_ms_sum += timing.render_ms;
                 self.diag.last_gpu_ms = Some(timing.total_ms);
                 if let Some(p) = self.pending_timing.pop_front() {
-                    let _chunks = p.chunks.max(timing.chunks);
+                    let chunks = p.chunks.max(timing.chunks);
                     if p.full_frame {
                         self.metrics.record_full_gpu_ms(timing.total_ms);
+                    }
+                    if p.update_budget && chunks > 0 {
+                        // GPU 时间戳只覆盖本批 compute/render pass，不含队列中
+                        // 先前上传/提交的等待时间，避免预算被一次上传打崩。
+                        self.record_gpu_ms_per_chunk(timing.total_ms, chunks);
                     }
                     #[cfg(feature = "tracy")]
                     {
                         tracy_client::plot!("PR GPU ms", timing.total_ms);
                         tracy_client::plot!("PR GPU compute ms", timing.compute_ms);
                         tracy_client::plot!("PR GPU render ms", timing.render_ms);
-                        tracy_client::plot!("PR GPU chunks", _chunks as f64);
+                        tracy_client::plot!("PR GPU chunks", chunks as f64);
                         tracy_client::plot!("PR gpu_ms_per_chunk", self.gpu_ms_per_chunk);
                     }
                 }
             }
             GpuTimingPoll::Invalid => {
                 self.metrics.gpu_invalid = self.metrics.gpu_invalid.saturating_add(1);
-                self.pending_timing.pop_front();
+                if let Some(p) = self.pending_timing.pop_front()
+                    && p.update_budget
+                    && let Some((total_ms, chunks)) = p.wall_sample
+                {
+                    self.record_gpu_ms_per_chunk(total_ms, chunks);
+                }
             }
             GpuTimingPoll::Pending | GpuTimingPoll::Idle => {}
         }
@@ -102,7 +120,8 @@ impl ProgressiveState {
 
     /// 用真实提交完成耗时更新每 chunk 耗时估计；EWMA 避免单次抖动样本打崩预算。
     pub(super) fn record_gpu_ms_per_chunk(&mut self, total_ms: f64, chunks: u64) {
-        if chunks == 0 || !total_ms.is_finite() || total_ms < 0.0 {
+        // 0/非有限耗时不是有效的正工作量样本；把 0 当成本只会无依据放大预算。
+        if chunks == 0 || !total_ms.is_finite() || total_ms <= 0.0 {
             return;
         }
         let sample = total_ms / chunks as f64;
@@ -138,6 +157,7 @@ impl ProgressiveState {
             self.metrics.gpu_idle_ms_sum += idle_ms;
             self.metrics.gpu_idle_count = self.metrics.gpu_idle_count.saturating_add(1);
         }
+        let started = Instant::now();
         let done = Arc::new(AtomicBool::new(false));
         let done2 = Arc::clone(&done);
         let done_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
@@ -149,16 +169,27 @@ impl ProgressiveState {
             done2.store(true, Ordering::Release);
         });
         self.diag.last_submitted = chunks;
-        if gpu_timed {
-            self.pending_timing
-                .push_back(PendingTiming { chunks, full_frame });
-        }
+        let timing_id = if gpu_timed {
+            let id = self.next_submit_seq;
+            self.next_submit_seq = self.next_submit_seq.wrapping_add(1);
+            self.pending_timing.push_back(PendingTiming {
+                id,
+                chunks,
+                full_frame,
+                update_budget,
+                wall_sample: None,
+            });
+            Some(id)
+        } else {
+            None
+        };
         self.in_flight = Some(InFlight {
             done,
             done_at,
-            started: Instant::now(),
+            started,
             chunks,
-            update_budget,
+            update_budget: update_budget && timing_id.is_none(),
+            timing_id,
             waited_frames: 0,
         });
     }

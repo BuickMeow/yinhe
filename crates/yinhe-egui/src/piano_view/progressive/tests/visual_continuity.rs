@@ -284,6 +284,7 @@ fn size_change_keeps_retired_preview_until_new_target_ready() {
         started: Instant::now(),
         chunks: 1,
         update_budget: false,
+        timing_id: None,
         waited_frames: 0,
     });
 
