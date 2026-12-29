@@ -49,6 +49,7 @@ pub(crate) fn render_panel_content(
     max_val_f: f32,
     panel_ghost: Option<AutomationGhost>,
     revision: u64,
+    doc_id: u64,
     velocity_data_key: u64,
     panel_index: usize,
     combo_width: f32,
@@ -64,6 +65,20 @@ pub(crate) fn render_panel_content(
     let gw = grid_rect.width() as u32;
     let gh = grid_rect.height() as u32;
     render_ctx.ensure_size(gpw, gph);
+    let document_changed = render_ctx.sync_document(doc_id);
+    let retained_id = ui
+        .scope_id()
+        .with(("yinhe_am_velocity_retained", panel_index));
+    if document_changed {
+        // 旧文档的力度层/提交预览不是新文档的安全替代，立即清空等待新内容；
+        // 同文档编辑仍保留旧力度层作为显式过期预览。
+        ui.ctx()
+            .data_mut(|d| d.remove_temp::<RetainedVelocityPreview>(retained_id));
+        if panel.show_velocity {
+            renderer.clear_velocity_summary();
+            renderer.upload_velocity_layer(0, 0, |_| {});
+        }
+    }
     let lanes: Vec<&AutomationLane> = if panel.selected_target == AutomationTarget::Tempo {
         vec![tempo_lane]
     } else {
@@ -183,9 +198,6 @@ pub(crate) fn render_panel_content(
             track_selected,
             (vis_lo_u, vis_hi_u),
         );
-    let retained_id = ui
-        .scope_id()
-        .with(("yinhe_am_velocity_retained", panel_index));
     if !panel.show_velocity {
         ui.ctx()
             .data_mut(|d| d.remove_temp::<RetainedVelocityPreview>(retained_id));
@@ -528,6 +540,7 @@ mod tests {
         model: Arc<YinModel>,
         key: u64,
         revision: u64,
+        doc_id: u64,
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
@@ -582,6 +595,7 @@ mod tests {
                 127.0,
                 None,
                 self.revision,
+                self.doc_id,
                 self.key,
                 0,
                 0.0,
@@ -679,6 +693,7 @@ mod tests {
                 model: Arc::clone(&model_init),
                 key,
                 revision: 3,
+                doc_id,
                 device,
                 queue,
                 format,
@@ -891,6 +906,7 @@ mod tests {
                     model: model_init,
                     key,
                     revision: 4,
+                    doc_id: 17,
                     device,
                     queue,
                     format,
@@ -1306,6 +1322,7 @@ mod tests {
                 model: Arc::clone(&model_init),
                 key,
                 revision: 3,
+                doc_id,
                 device,
                 queue,
                 format,
@@ -1462,6 +1479,7 @@ mod tests {
         selection: yinhe_core::Selection,
         budget: crate::paint_budget::SharedFrameBudget,
         revision0: u64,
+        doc_id: u64,
         ghost0: Option<AutomationGhost>,
         velocity_key: u64,
         grid0: egui::Rect,
@@ -1495,6 +1513,7 @@ mod tests {
                 127.0,
                 self.ghost0.clone(),
                 self.revision0,
+                self.doc_id,
                 0,
                 0,
                 0.0,
@@ -1524,6 +1543,7 @@ mod tests {
                 127.0,
                 None,
                 self.revision0,
+                self.doc_id,
                 self.velocity_key,
                 1,
                 0.0,
@@ -1653,6 +1673,7 @@ mod tests {
                 selection: yinhe_core::Selection::default(),
                 budget: crate::paint_budget::SharedFrameBudget::default(),
                 revision0: 3,
+                doc_id,
                 ghost0: None,
                 velocity_key: key,
                 grid0: top_grid,
@@ -1776,6 +1797,158 @@ mod tests {
         assert!(
             app.renderer0.curve_layer_instance_count(0) > 0,
             "面板 0 曲线层保持独立非空"
+        );
+    }
+    /// 切换文档时旧文档力度层与提交预览不是新文档的安全替代：首帧即
+    /// 阻断旧纹理并清空旧力度，等待新文档摘要后显示新力度条。
+    #[test]
+    fn velocity_panel_document_switch_clears_old_doc_preview() {
+        let screen = egui::vec2(320.0, 160.0);
+        let grid = grid_rect();
+        let panel = velocity_panel(0.1);
+        let model = Arc::new(velocity_model());
+        let visible = vec![true];
+        let key = velocity_key(17, &model, &visible);
+        let window = summary_window_for(&panel);
+        let model_init = Arc::clone(&model);
+        let visible_init = visible.clone();
+        let panel_init = panel.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(screen)
+            .with_pixels_per_point(1.0)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(move |cc| {
+                let wgpu_state = cc
+                    .wgpu_render_state
+                    .clone()
+                    .expect("kittest wgpu render state");
+                let device = wgpu_state.device.clone();
+                let queue = wgpu_state.queue.clone();
+                let format = wgpu_state.target_format;
+                let snapshot = wait_summary(
+                    &device,
+                    &queue,
+                    format,
+                    &model_init,
+                    &visible_init,
+                    key,
+                    window,
+                );
+                let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+                renderer.set_velocity_summary_shared(Some(snapshot));
+                let render_ctx =
+                    RenderContext::from_render_state(Arc::new(wgpu_state), GRID_W, GRID_H);
+                VelocityPanelApp {
+                    renderer,
+                    render_ctx,
+                    panel: panel_init,
+                    model: model_init,
+                    key,
+                    revision: 3,
+                    doc_id: 17,
+                    device,
+                    queue,
+                    format,
+                    tempo_lane: AutomationLane {
+                        target: AutomationTarget::Tempo,
+                        track: 0,
+                        events: Vec::new(),
+                    },
+                    track_colors: vec![[0.95, 0.12, 0.08, 1.0]],
+                    track_visible: visible_init,
+                    track_selected: HashSet::new(),
+                    budget: crate::paint_budget::SharedFrameBudget::default(),
+                    preview: None,
+                    preview_world: Vec::new(),
+                    velocity_commit: false,
+                    grid,
+                }
+            });
+        for _ in 0..4 {
+            harness.step();
+        }
+        let initial = harness.render().expect("旧文档力度面板渲染失败");
+        let note1 = (
+            (PANEL_X + 100.0 * 0.1).round() as u32,
+            (PANEL_Y + marker_y(&panel, 100)).round() as u32,
+        );
+        let note2 = (
+            (PANEL_X + 500.0 * 0.1).round() as u32,
+            (PANEL_Y + marker_y(&panel, 40)).round() as u32,
+        );
+        assert!(has_color_near(&initial, note1, 4, red_marker));
+        assert!(has_color_near(&initial, note2, 4, red_marker));
+        assert_eq!(harness.state().renderer.velocity_markers().len(), 4);
+
+        let mut model_new = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model_new.load_track_notes(vec![vec![NoteEvent {
+            id: 0,
+            start_tick: 1200,
+            end_tick: 1500,
+            key: 60,
+            velocity: 80,
+        }]]);
+        model_new.rebuild();
+        let model_new = Arc::new(model_new);
+        let key_new = velocity_key(18, &model_new, &visible);
+        {
+            let app = harness.state_mut();
+            app.doc_id = 18;
+            app.model = Arc::clone(&model_new);
+            app.key = key_new;
+            app.revision += 1;
+        }
+        harness.step();
+        let switched = harness.render().expect("切文档首帧渲染失败");
+        assert!(
+            red_in_rect(&switched, grid) == 0,
+            "切文档后旧文档力度条不得残留到新文档首帧"
+        );
+        assert!(
+            harness.state().renderer.velocity_markers().is_empty(),
+            "切文档必须清空旧文档力度实例"
+        );
+        assert!(
+            harness.state().render_ctx.has_displayable_frame(),
+            "新文档空底图提交后不应停在无画面状态"
+        );
+
+        {
+            let app = harness.state_mut();
+            let snapshot = wait_summary(
+                &app.device,
+                &app.queue,
+                app.format,
+                &model_new,
+                &visible,
+                key_new,
+                summary_window_for(&app.panel),
+            );
+            app.renderer.set_velocity_summary_shared(Some(snapshot));
+        }
+        harness.step();
+        harness.step();
+        let shown = harness.render().expect("新文档力度摘要渲染失败");
+        let new_note = (
+            (PANEL_X + 1200.0 * 0.1).round() as u32,
+            (PANEL_Y + marker_y(&panel, 80)).round() as u32,
+        );
+        assert!(
+            has_color_near(&shown, new_note, 5, red_marker),
+            "新文档摘要到达后应显示新力度条 {new_note:?}"
+        );
+        assert!(
+            !has_color_near(&shown, note1, 3, red_marker),
+            "旧文档力度条不得在新文档画面中残留"
+        );
+        assert!(
+            !has_color_near(&shown, note2, 3, red_marker),
+            "旧文档旁观力度条不得残留"
         );
     }
 }

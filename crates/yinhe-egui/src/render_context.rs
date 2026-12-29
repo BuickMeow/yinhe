@@ -400,7 +400,7 @@ impl RenderContext {
     ///
     /// 尺寸双向跟随：GUI 缩放（zoom_factor）或窗口 resize 改变 ppp 后，
     /// 视口像素尺寸可能变大也可能变小，必须双向重建。旧纹理不会立刻释放，
-    /// 而是保留为交接预览，直到内容层调用 `adopt_target`。
+    /// 而是保留为交接预览，直到内容层调用 `apply_presentation(Ready/Cleared)`。
     pub fn ensure_size(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -458,14 +458,17 @@ impl RenderContext {
     }
 
     /// 同步当前文档身份：切文档立即阻断旧画面展示，等待新文档首帧提交。
-    pub(crate) fn sync_document(&mut self, doc_id: u64) {
+    /// 返回本帧是否发生文档切换（首次绑定返回 false）。
+    pub(crate) fn sync_document(&mut self, doc_id: u64) -> bool {
         if self.document_id == Some(doc_id) {
-            return;
+            return false;
         }
-        if self.document_id.is_some() {
+        let changed = self.document_id.is_some();
+        if changed {
             self.apply_presentation(Presentation::Cleared);
         }
         self.document_id = Some(doc_id);
+        changed
     }
 
     /// 采用当前渲染目标作为显示对象并释放尺寸交接保留的旧纹理。
@@ -756,7 +759,8 @@ mod tests {
         let front_id = ctx.preview_texture_id();
         ctx.ensure_size(100, 70);
         ctx.sync_document(1);
-        ctx.sync_document(2);
+        assert!(ctx.sync_document(2), "文档变化必须报告切换");
+        assert!(!ctx.sync_document(2));
         assert!(!ctx.has_displayable_frame(), "切文档必须立即失效旧画面");
         assert!(!ctx.has_retired());
         ctx.apply_presentation(Presentation::Ready);

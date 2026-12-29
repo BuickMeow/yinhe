@@ -719,6 +719,7 @@ pub fn show(
         sel_hint,
         min_border_width,
         revision,
+        doc_id,
         velocity_data_key,
         feedback,
         &theme,
