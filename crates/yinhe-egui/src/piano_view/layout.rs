@@ -5,12 +5,9 @@ use eframe::egui;
 use yinhe_types::PianoRollView;
 
 /// 钢琴卷帘主布局结果。
-#[allow(dead_code)]
 pub(crate) struct Layout {
     pub content_rect: egui::Rect,
     pub music_rect: egui::Rect,
-    pub keyboard_rect: egui::Rect,
-    pub ruler_rect: egui::Rect,
     /// PR 固定事件/Clip 边界区（横向）。
     pub event_rows_rect: egui::Rect,
     pub content_y: f32,
@@ -92,32 +89,6 @@ pub(crate) fn compute_layout(
 
     view.clamp_scroll(w as f32, h as f32, total_ticks);
 
-    // 键盘条与标尺占位（与 show 中绘制时的计算一致，避免重复）。
-    let keyboard_rect = if vertical {
-        let kb_bottom = rect.max.y - crate::widgets::scrollbar::SCROLLBAR_H;
-        egui::Rect::from_min_max(
-            egui::pos2(content_rect.min.x, kb_bottom - kb_w),
-            egui::pos2(content_right_x, kb_bottom),
-        )
-    } else {
-        egui::Rect::from_min_max(
-            egui::pos2(content_rect.min.x, content_rect.min.y),
-            egui::pos2(content_rect.min.x + kb_w, content_rect.max.y),
-        )
-    };
-    let ruler_rect = if vertical {
-        egui::Rect::from_min_max(
-            egui::pos2(rect.min.x, content_y),
-            egui::pos2(rect.min.x + super::types::RULER_H, content_bottom),
-        )
-    } else {
-        // 横向：ruler 贴在 PR 内容顶部（其上方为 transport bar，无 control_bar）
-        egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + kb_w, ruler_band_y),
-            egui::pos2(content_right_x, ruler_band_y + super::types::RULER_H),
-        )
-    };
-
     let event_rows_rect = if vertical || event_rows_h <= 0.0 {
         egui::Rect::from_min_max(rect.min, rect.min)
     } else {
@@ -133,8 +104,6 @@ pub(crate) fn compute_layout(
     Some(Layout {
         content_rect,
         music_rect,
-        keyboard_rect,
-        ruler_rect,
         event_rows_rect,
         content_y,
         content_bottom,

@@ -33,14 +33,11 @@ pub(crate) fn sync_renderer_count(
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct FrameCtx {
     pub orig_heights: Vec<f32>,
     pub max_scroll: f32,
-    pub scroll_y: f32,
     pub panels_area_rect: egui::Rect,
     pub old_clip: egui::Rect,
-    pub vbar_rect: egui::Rect,
     pub y_offset: f32,
     pub visible_top: f32,
     pub visible_bottom: f32,
@@ -93,10 +90,8 @@ pub(crate) fn begin_frame(
     FrameCtx {
         orig_heights,
         max_scroll,
-        scroll_y,
         panels_area_rect,
         old_clip,
-        vbar_rect,
         y_offset,
         visible_top,
         visible_bottom,
