@@ -7,6 +7,8 @@ pub(crate) mod audio_import;
 pub(crate) mod audio_library;
 pub(crate) mod audio_recording;
 pub(crate) mod audio_state;
+mod audio_status;
+mod audio_transport;
 pub(crate) mod automation_actions;
 pub(crate) mod autosave;
 pub(crate) mod clipboard_sync;

@@ -122,6 +122,10 @@ pub(crate) struct AudioState {
     pub last_evicted_per_key: u64,
     pub last_evicted_global: u64,
     pub last_rejected_onsets: u64,
+    /// 本帧音频实时诊断快照：由每帧 poll 更新，标题栏只读取不推进状态机。
+    pub live_underrun: UnderrunStatus,
+    pub live_voice_limited: bool,
+    pub live_master_overload: bool,
     /// 诊断：Play/Resume 发出时刻（音频确认播放时打印等待时长）。
     pub pending_playback_since: Option<std::time::Instant>,
     /// teardown 后台线程回收的 insert / instrument 处理器（渲染线程 join
@@ -208,6 +212,9 @@ impl AudioState {
             last_evicted_per_key: 0,
             last_evicted_global: 0,
             last_rejected_onsets: 0,
+            live_underrun: UnderrunStatus::None,
+            live_voice_limited: false,
+            live_master_overload: false,
             pending_playback_since: None,
             pending_teardown_returns: None,
             pending_doc_activate: None,
@@ -244,6 +251,9 @@ impl AudioState {
         self.last_evicted_per_key = 0;
         self.last_evicted_global = 0;
         self.last_rejected_onsets = 0;
+        self.live_underrun = UnderrunStatus::None;
+        self.live_voice_limited = false;
+        self.live_master_overload = false;
         self.clear_underrun_alerts();
     }
 

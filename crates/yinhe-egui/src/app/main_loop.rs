@@ -691,6 +691,7 @@ impl eframe::App for App {
         crate::theme::apply_to_ctx(ui.ctx());
 
         // ── Custom title bar（含左侧常驻菜单条）──
+        self.poll_audio_live_status();
         let live_status = self.title_bar_live_status();
         let title_outcome = {
             let workspace = self.docs.workspace();
