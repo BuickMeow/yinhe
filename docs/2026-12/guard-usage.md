@@ -51,7 +51,7 @@ cargo xtask guard hooks status|install|uninstall [pre-commit|pre-push|all]
 
 - 状态区分：通过 / 失败 / 受阻 / 未测 / 不适用。必需项失败、超时、零命中、执行错误、缺样本或设备跳过都不会返回成功；条件项（GPU 设备、真实 MIDI、SFZ）缺环境时报告「未测」，不计为通过。
 - 每个测试组解析 libtest 的所有 `test result:` 行，累计套件数、通过、失败、忽略与过滤数量；过滤后 `passed=0`、输出没有测试结果、退出码非零或超时（>120 秒）均判失败。
-- 构建（`cargo test --no-run` / release bench build）与测试运行分开计时；报告包含构建耗时与检查/测试耗时。
+- 构建（`cargo test --no-run` / release bench build）与测试运行分开计时；报告包含构建耗时与检查/测试耗时。guard 为测试进程设置 `RUST_MIN_STACK=8388608`，与 Linux CI 测试线程默认栈对齐（macOS 调试构建的部分移动端场景测试栈帧会超过测试线程默认栈；生产线程栈限制不变）。
 - 测试输出中的 `GUARD_SKIP:` 与 `MISSING MIDI SAMPLE` 是可识别跳过证据；GPU 无适配器、缺少 MIDI/SFZ 样本的提前 return 已补标记。
 - 基准执行 `yinhe-bench quick --no-history --rounds 3` / `edit --rounds 3`，校验 `ok`、`workload_ok`、每个 case 的 `correctness`/`workload_ok`、必需用例存在及所有 Undo/Redo case 的 `stats_rescan_notes=0`；不传 `baseline` 参数，不会覆盖 `perf/baseline.json`。
 

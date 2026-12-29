@@ -222,6 +222,18 @@ fn run_process(
     log_path: &Path,
     stdout_path: Option<&Path>,
 ) -> ProcessResult {
+    run_process_env(program, args, cwd, timeout, log_path, stdout_path, &[])
+}
+
+fn run_process_env(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    log_path: &Path,
+    stdout_path: Option<&Path>,
+    envs: &[(&str, &str)],
+) -> ProcessResult {
     let command = display_cmd(program, args);
     let start = Instant::now();
     if let Some(parent) = log_path.parent() {
@@ -255,6 +267,9 @@ fn run_process(
     };
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd).args(args);
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
     if let Some(stdout_path) = stdout_path {
         if let Some(parent) = stdout_path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -753,13 +768,16 @@ pub fn execute(
                 }
                 let args = spec.test_args();
                 let log_path = logs_dir.join(format!("{}.log", item.id));
-                let process = run_process(
+                // 测试线程与 Linux CI 默认 8 MiB 栈对齐；macOS 测试线程默认较低，
+                // 调试构建下移动端场景用例的大栈帧会溢出，但生产线程栈限制不变。
+                let process = run_process_env(
                     "cargo",
                     &args,
                     root,
                     Duration::from_secs(spec.timeout_secs),
                     &log_path,
                     None,
+                    &[("RUST_MIN_STACK", "8388608")],
                 );
                 if let Some(err) = &process.spawn_error {
                     result.status = Status::Blocked;

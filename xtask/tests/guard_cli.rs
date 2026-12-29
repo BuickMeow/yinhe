@@ -106,7 +106,8 @@ impl TempRepo {
 
 fn run_guard(repo: &Path, args: &[&str], stdin: Option<&str>) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_xtask"));
-    cmd.current_dir(repo)
+    cmd.env_remove("CARGO_TARGET_DIR")
+        .current_dir(repo)
         .args(args)
         .stdin(if stdin.is_some() {
             Stdio::piped()

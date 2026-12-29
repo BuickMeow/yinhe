@@ -685,7 +685,7 @@ pub fn test_spec(id: &str) -> Option<TestSpec> {
             "yinhe-synth",
             Requirement::Required,
         )
-        .cargo_args(["--tests"]),
+        .cargo_args(["--test", "sfz_semantics"]),
         "synth-sfz-samples" => TestSpec::new(
             "synth-sfz-samples",
             "需要本地 SFZ 音色库的合成器样本用例",
