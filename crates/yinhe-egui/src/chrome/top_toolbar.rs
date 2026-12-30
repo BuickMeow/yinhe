@@ -234,6 +234,7 @@ mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable as _;
     use rust_i18n::t;
+    use std::sync::Arc;
 
     #[derive(Default)]
     struct State {
@@ -323,5 +324,66 @@ mod tests {
             Some(QuantizePreset::Fraction(1, 16))
         );
         assert_eq!(out.set_quantize_arrange, None, "AR 不应被 PR 磁吸切换影响");
+    }
+
+    #[test]
+    fn for_frame_placeholders_without_doc_and_resolves_doc_views_independently() {
+        // 无工程普通模式：工具栏不显示。
+        assert!(TopToolbarState::for_frame(None, Tool::Select, false).is_none());
+
+        // 无工程自定义模式：占位 AR 1/4、PR 1/16、PPQ 480，双 auto 维持 1/16。
+        let placeholder = TopToolbarState::for_frame(None, Tool::Pencil, true).unwrap();
+        assert!(!placeholder.has_doc);
+        assert_eq!(placeholder.active_tool, Tool::Pencil);
+        assert_eq!(placeholder.quantize_arrange, QuantizePreset::Fraction(1, 4));
+        assert_eq!(
+            placeholder.quantize_arrange_last,
+            QuantizePreset::Fraction(1, 4)
+        );
+        assert_eq!(
+            placeholder.quantize_pianoroll,
+            QuantizePreset::Fraction(1, 16)
+        );
+        assert_eq!(
+            placeholder.quantize_pianoroll_last,
+            QuantizePreset::Fraction(1, 16)
+        );
+        assert_eq!(placeholder.ppq, 480);
+        assert_eq!(placeholder.ar_auto, QuantizePreset::Fraction(1, 16));
+        assert_eq!(placeholder.pr_auto, QuantizePreset::Fraction(1, 16));
+
+        // 有工程：ppq/拍号取自文档，当前与上一次量化原样保留；
+        // 同缩放下 AR Auto 不细于拍线、PR Auto 允许拍线以下细分。
+        let mut doc = yinhe_editor_core::Document::empty();
+        let model = Arc::make_mut(&mut doc.data.model);
+        model.meta.ppq = 960;
+        Arc::make_mut(&mut model.tempo_map).time_sig_default = (3, 2);
+        doc.edit.quantize_arrange = QuantizePreset::Auto;
+        doc.edit.quantize_arrange_last = QuantizePreset::Fraction(1, 8);
+        doc.edit.quantize_pianoroll = QuantizePreset::Auto;
+        doc.edit.quantize_pianoroll_last = QuantizePreset::Fraction(1, 32);
+        doc.edit.arrange_view.base.pixels_per_tick = 10.0;
+        doc.edit.pianoroll_view.base.pixels_per_tick = 10.0;
+        let state = TopToolbarState::for_frame(Some(&doc), Tool::Pencil, false).unwrap();
+        assert!(state.has_doc);
+        assert_eq!(state.ppq, 960);
+        assert_eq!(state.active_tool, Tool::Pencil);
+        assert_eq!(state.quantize_arrange, QuantizePreset::Auto);
+        assert_eq!(state.quantize_arrange_last, QuantizePreset::Fraction(1, 8));
+        assert_eq!(state.quantize_pianoroll, QuantizePreset::Auto);
+        assert_eq!(
+            state.quantize_pianoroll_last,
+            QuantizePreset::Fraction(1, 32)
+        );
+        assert!(
+            state.ar_auto.tick_interval(960) >= 960,
+            "AR Auto 不得细于拍线: {:?}",
+            state.ar_auto
+        );
+        assert!(
+            state.pr_auto.tick_interval(960) < 960,
+            "PR Auto 应允许拍线以下细分: {:?}",
+            state.pr_auto
+        );
     }
 }
