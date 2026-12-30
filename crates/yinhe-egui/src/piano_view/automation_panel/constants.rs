@@ -1,7 +1,5 @@
 use yinhe_types::AutomationTarget;
-use yinhe_types::automation::{
-    BUILTIN_SYNTH_PARAMS, BuiltinParamInfo, CHANNEL_DSP_PARAMS, MidiBinding,
-};
+use yinhe_types::automation::{BUILTIN_SYNTH_PARAMS, CHANNEL_DSP_PARAMS};
 
 use crate::theme;
 
@@ -12,31 +10,20 @@ use crate::theme;
 /// `channel == None`（无具体设备通道）时只返回 Tempo。
 pub fn automation_targets(channel: Option<u8>) -> Vec<AutomationTarget> {
     let mut out = vec![AutomationTarget::Tempo];
-    let Some(channel) = channel else {
+    if channel.is_none() {
         return out;
-    };
+    }
     out.extend(
         BUILTIN_SYNTH_PARAMS
             .iter()
-            .map(|p| builtin_target(p, channel)),
+            .map(AutomationTarget::from_builtin_param),
     );
     out.extend(
         CHANNEL_DSP_PARAMS
             .iter()
-            .map(|p| builtin_target(p, channel)),
+            .map(AutomationTarget::from_builtin_param),
     );
     out
-}
-
-/// 内置参数 → 自动化目标：统一为**低层 MIDI 目标**（CC / PitchBend / RPN），
-/// 不再生成 `ChannelInstrument` 设备参数（内置音源只吃 MIDI）。
-/// BUILTIN_SYNTH_PARAMS 与 CHANNEL_DSP_PARAMS 共用（dock 旋钮生成 XSynth 目标同样复用）。
-pub(crate) fn builtin_target(p: &BuiltinParamInfo, _channel: u8) -> AutomationTarget {
-    match p.midi {
-        MidiBinding::Cc(cc) => AutomationTarget::CC { controller: cc },
-        MidiBinding::PitchBend => AutomationTarget::PitchBend,
-        MidiBinding::Rpn(n) => AutomationTarget::Rpn { parameter: n },
-    }
 }
 
 /// 锚点命中半径（像素）。鼠标在此半径内点击视为选中该锚点。
@@ -54,32 +41,6 @@ pub const MARQUEE_THRESHOLD: f32 = 3.0;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yinhe_types::automation::{builtin_synth_param, channel_dsp_param};
-
-    fn find(table: &[BuiltinParamInfo], id: u32) -> &BuiltinParamInfo {
-        table.iter().find(|p| p.id == id).expect("参数表应含该 id")
-    }
-
-    /// 内置参数统一映射为低层 MIDI 目标（CC / PitchBend / RPN）。
-    #[test]
-    fn builtin_target_maps_to_midi_targets() {
-        assert_eq!(
-            builtin_target(find(BUILTIN_SYNTH_PARAMS, builtin_synth_param::SUSTAIN), 5),
-            AutomationTarget::CC { controller: 64 }
-        );
-        assert_eq!(
-            builtin_target(
-                find(BUILTIN_SYNTH_PARAMS, builtin_synth_param::PITCH_BEND),
-                5
-            ),
-            AutomationTarget::PitchBend
-        );
-        assert_eq!(
-            builtin_target(find(CHANNEL_DSP_PARAMS, channel_dsp_param::VOLUME), 5),
-            AutomationTarget::CC { controller: 7 }
-        );
-    }
-
     /// 设备参数列表按通道生成：Tempo + 全部内置参数（低层 MIDI 目标）。
     #[test]
     fn automation_targets_lists_builtin_params() {

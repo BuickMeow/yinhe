@@ -766,6 +766,18 @@ impl AutomationTarget {
         }
     }
 
+    /// 内置参数 → 自动化目标：统一为低层 MIDI 目标（CC / PitchBend / RPN）。
+    ///
+    /// 内置音源只吃 MIDI，不再生成 `ChannelInstrument` 设备参数；
+    /// BUILTIN_SYNTH_PARAMS 与 CHANNEL_DSP_PARAMS 共用。
+    pub fn from_builtin_param(p: &BuiltinParamInfo) -> Self {
+        match p.midi {
+            MidiBinding::Cc(cc) => AutomationTarget::CC { controller: cc },
+            MidiBinding::PitchBend => AutomationTarget::PitchBend,
+            MidiBinding::Rpn(n) => AutomationTarget::Rpn { parameter: n },
+        }
+    }
+
     /// Tempo 的显示/编辑上限（BPM 理论上限）。
     ///
     /// 统一参数模型里 Tempo 是唯一不归一化的量（`display_max() == None`），
@@ -849,6 +861,17 @@ impl AutomationTarget {
         match self.display_max() {
             Some(max) if max > 0.0 => display / max,
             _ => display,
+        }
+    }
+
+    /// 归一化值 → 显示文本（唯一格式化入口）。
+    ///
+    /// 有 MIDI 绑定换算的目标按原始整数显示（CC/PB/RPN），取整；
+    /// Tempo（BPM）与第三方插件参数按小数显示。
+    pub fn format_display_value(&self, value: f32) -> String {
+        match self.display_max() {
+            Some(_) => format!("{}", self.to_display_value(value).round()),
+            None => format!("{value:.2}"),
         }
     }
 
@@ -1938,5 +1961,51 @@ mod easing_presets_tests {
             name: "cutoff".into(),
         };
         assert_eq!(plugin.display_max_or_bound(), 1.0);
+    }
+
+    #[test]
+    fn from_builtin_param_maps_to_midi_targets() {
+        fn find(table: &[BuiltinParamInfo], id: u32) -> &BuiltinParamInfo {
+            table.iter().find(|p| p.id == id).expect("参数表应含该 id")
+        }
+        assert_eq!(
+            AutomationTarget::from_builtin_param(find(
+                BUILTIN_SYNTH_PARAMS,
+                builtin_synth_param::SUSTAIN
+            )),
+            AutomationTarget::CC { controller: 64 }
+        );
+        assert_eq!(
+            AutomationTarget::from_builtin_param(find(
+                BUILTIN_SYNTH_PARAMS,
+                builtin_synth_param::PITCH_BEND
+            )),
+            AutomationTarget::PitchBend
+        );
+        assert_eq!(
+            AutomationTarget::from_builtin_param(find(
+                CHANNEL_DSP_PARAMS,
+                channel_dsp_param::VOLUME
+            )),
+            AutomationTarget::CC { controller: 7 }
+        );
+    }
+
+    #[test]
+    fn format_display_value_formats_midi_integers_and_decimal_bpm() {
+        assert_eq!(
+            AutomationTarget::CC { controller: 7 }.format_display_value(0.5),
+            "64"
+        );
+        assert_eq!(
+            AutomationTarget::Tempo.format_display_value(120.5),
+            "120.50"
+        );
+        let plugin = AutomationTarget::Param {
+            device: ParamDevice::PluginInstrument { channel: 0, uid: 1 },
+            id: 42,
+            name: "cutoff".into(),
+        };
+        assert_eq!(plugin.format_display_value(0.25), "0.25");
     }
 }

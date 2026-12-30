@@ -8,7 +8,7 @@ use yinhe_types::automation::{BUILTIN_SYNTH_PARAMS, CHANNEL_DSP_PARAMS, MidiBind
 /// 名字（如 "Sustain"），CC 绑定参数走低层 CC lane，PB/RPN 保留设备参数。
 #[test]
 fn instrument_targets_merge_channel_dsp_and_builtin_synth() {
-    let params = instrument_targets(4);
+    let params = instrument_targets();
     assert_eq!(
         params.len(),
         CHANNEL_DSP_PARAMS.len() + BUILTIN_SYNTH_PARAMS.len()

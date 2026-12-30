@@ -6,8 +6,6 @@ use rust_i18n::t;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 use yinhe_wgpu::{AutomationGhost, InstanceRenderer, prepare_automation_with_stats_and_wake};
 
-use super::value::format_display_value;
-
 use yinhe_theme::AutomationTargetLabel;
 
 /// 力度提交松手后的预览交接：底图异步摘要追平前继续按世界坐标绘制提交目标，
@@ -391,7 +389,7 @@ pub(crate) fn draw_value_labels(
         if panel.show_velocity || panel.selected_target == AutomationTarget::Tempo {
             format!("{}", v.round() as i32)
         } else {
-            format_display_value(&panel.selected_target, v)
+            panel.selected_target.format_display_value(v)
         }
     };
     let (top_val, mid_val, bot_val) = (fmt(top_val), fmt(mid_val), fmt(bot_val));

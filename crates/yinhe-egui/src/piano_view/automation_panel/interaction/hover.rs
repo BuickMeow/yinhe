@@ -63,7 +63,7 @@ pub(crate) fn tooltip_lines(
             } else if *target == yinhe_types::AutomationTarget::Tempo {
                 format!("{value:.2} BPM")
             } else {
-                super::super::value::format_display_value(target, *value)
+                target.format_display_value(*value)
             };
             (vec![pos_str, val_str], *pos)
         }

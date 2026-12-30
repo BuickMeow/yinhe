@@ -88,10 +88,7 @@ fn build_events(
                     tick: e.tick,
                     kind: EventKind::Automation {
                         label: label.clone(),
-                        value: crate::piano_view::automation_panel::format_display_value(
-                            &lane.target,
-                            e.value,
-                        ),
+                        value: lane.target.format_display_value(e.value),
                     },
                 });
             }
@@ -137,10 +134,7 @@ fn build_events(
                             tick: e.tick,
                             kind: EventKind::Automation {
                                 label: label.clone(),
-                                value: crate::piano_view::automation_panel::format_display_value(
-                                    &lane.target,
-                                    e.value,
-                                ),
+                                value: lane.target.format_display_value(e.value),
                             },
                         });
                     }

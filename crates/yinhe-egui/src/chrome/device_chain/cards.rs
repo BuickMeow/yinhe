@@ -15,13 +15,13 @@ use super::*;
 /// （`ChannelInstrument`）。返回 (target, 显示名, 默认值, 是否居中归零)，
 /// 显示名取参数表自己的名字（如 "Sustain"），不用 CC 目标的通用显示名
 /// （"CC 064 Sustain"）。居中归零来自参数表的 `center` 标记（Pan 等）。
-pub(super) fn instrument_targets(channel: u8) -> Vec<(AutomationTarget, String, f32, bool)> {
+pub(super) fn instrument_targets() -> Vec<(AutomationTarget, String, f32, bool)> {
     CHANNEL_DSP_PARAMS
         .iter()
         .chain(BUILTIN_SYNTH_PARAMS)
         .map(|p| {
             (
-                crate::piano_view::automation_panel::builtin_target(p, channel),
+                AutomationTarget::from_builtin_param(p),
                 p.name.to_string(),
                 // 默认值取参数表（引擎无事件时的实际值，如 Volume/Expression
                 // 满增益 1.0）；不能用 CC 目标的通用默认值（CC7 会得 0）。

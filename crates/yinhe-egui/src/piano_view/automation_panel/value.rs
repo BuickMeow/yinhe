@@ -1,16 +1,5 @@
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 
-/// 归一化值 → 显示文本（唯一格式化入口）。
-///
-/// 有 MIDI 绑定换算的目标按原始整数显示（CC/PB/RPN），取整；
-/// Tempo（BPM）与第三方插件参数按小数显示。
-pub(crate) fn format_display_value(target: &AutomationTarget, value: f32) -> String {
-    match target.display_max() {
-        Some(_) => format!("{}", target.to_display_value(value).round()),
-        None => format!("{value:.2}"),
-    }
-}
-
 /// 计算 target 的值上限。达到此上限时不可再缩小 value_zoom。
 ///
 /// 值空间：非 Tempo 目标统一为归一化 0..1；Tempo 为 BPM 原值（动态上限由

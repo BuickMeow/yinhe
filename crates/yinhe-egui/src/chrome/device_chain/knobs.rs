@@ -82,17 +82,11 @@ pub(super) fn knob_row(ui: &mut egui::Ui, param: &DockParam, actions: &mut Vec<K
                         .color(crate::theme::text_primary()),
                 );
                 let (text, color) = match param.current {
-                    Some(v) => (
-                        crate::piano_view::automation_panel::format_display_value(&param.target, v),
-                        crate::theme::accent(),
-                    ),
+                    Some(v) => (param.target.format_display_value(v), crate::theme::accent()),
                     None => (
                         format!(
                             "{}（默认）",
-                            crate::piano_view::automation_panel::format_display_value(
-                                &param.target,
-                                param.default,
-                            )
+                            param.target.format_display_value(param.default)
                         ),
                         crate::theme::text_muted(),
                     ),

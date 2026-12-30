@@ -468,7 +468,7 @@ fn collect_dock_params(
     display_tick: u32,
 ) -> Vec<DockParam> {
     midi_channel
-        .map(instrument_targets)
+        .map(|_| instrument_targets())
         .unwrap_or_default()
         .into_iter()
         .map(|(target, name, default, centered)| {

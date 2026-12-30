@@ -28,7 +28,6 @@ pub(crate) use dispatch::dispatch_edit_interaction;
 
 pub use constants::*;
 pub use types::*;
-pub(crate) use value::format_display_value;
 use value::{min_value_zoom, panel_max_val, value_upper_bound};
 
 /// Render all automation panels between the pianoroll content and the scrollbar.
@@ -149,7 +148,7 @@ pub fn show_panels(
                 } else if panel.selected_target == AutomationTarget::Tempo {
                     format!("{:.2} BPM", value)
                 } else {
-                    format_display_value(&panel.selected_target, value)
+                    panel.selected_target.format_display_value(value)
                 };
                 let sel_text = if !panel.anchor_sel_rects.is_empty()
                     && let Some(sh) = cfg.sel_hint
