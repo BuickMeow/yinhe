@@ -415,6 +415,17 @@ impl ChannelState {
         action
     }
 
+    /// RPN 线协议足迹：选择器（101/100）与 Data Entry（6/38）当前原始值。
+    /// 无有效选择器时用 MIDI RPN Null（127/127）语义标记，恢复后不会把
+    /// 后续裸 CC6/38 误解析为 Data Entry。
+    pub(crate) fn rpn_cc_footprint(&self) -> [u8; 4] {
+        if self.rpn_selector.mode.is_some() {
+            [self.cc[101], self.cc[100], self.cc[6], self.cc[38]]
+        } else {
+            [127, 127, self.cc[6], self.cc[38]]
+        }
+    }
+
     /// 加载音色库的 `<control> set_ccN=v`：写入通道初始 CC（含 bank LSB 与
     /// 滤波器 CC 的语义字段）。
     pub(crate) fn set_cc_default(&mut self, cc: u8, value: u8) {
@@ -437,30 +448,32 @@ impl ChannelState {
     }
 }
 
-/// chase 应用时的跳过信息（与 yinhe-audio `crate::channel::ChaseSkip` 同语义，
-/// 按 dense 通道索引）：seek 后已被实时事件处理过的控制器，异步 chase
-/// 到达时跳过，避免 seek 前旧值覆盖 seek 后已生效的新值。
-#[derive(Clone, Copy, Debug)]
-pub struct ChaseSkip {
-    /// 每通道 128 bit：bit cc = 该 Raw CC 已被处理。
-    pub cc_mask: [u128; MAX_CHANNELS],
-    pub pitch_bend: [bool; MAX_CHANNELS],
-    pub pbs: [bool; MAX_CHANNELS],
-    pub fine_tune: [bool; MAX_CHANNELS],
-    pub coarse_tune: [bool; MAX_CHANNELS],
-    pub program: [bool; MAX_CHANNELS],
+/// 诊断/回归用只读通道状态快照。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelProbe {
+    pub pitch_bend: f32,
+    pub pitch_bend_sensitivity: f32,
+    pub fine_tune: f32,
+    pub coarse_tune: f32,
+    pub pitch_multiplier: f32,
+    pub program: u8,
+    pub bank: u8,
+    pub bank_lsb: u8,
+    pub cc: [u8; 128],
 }
 
-// [T; 256] 不实现 Default（标准库只覆盖 N<=32），手写。
-impl Default for ChaseSkip {
-    fn default() -> Self {
-        Self {
-            cc_mask: [0; MAX_CHANNELS],
-            pitch_bend: [false; MAX_CHANNELS],
-            pbs: [false; MAX_CHANNELS],
-            fine_tune: [false; MAX_CHANNELS],
-            coarse_tune: [false; MAX_CHANNELS],
-            program: [false; MAX_CHANNELS],
+impl ChannelState {
+    pub(crate) fn debug_probe(&self) -> ChannelProbe {
+        ChannelProbe {
+            pitch_bend: self.pitch_bend,
+            pitch_bend_sensitivity: self.pitch_bend_sensitivity,
+            fine_tune: self.fine_tune,
+            coarse_tune: self.coarse_tune,
+            pitch_multiplier: self.pitch_multiplier(),
+            program: self.program,
+            bank: self.bank,
+            bank_lsb: self.bank_lsb,
+            cc: self.cc,
         }
     }
 }
@@ -468,42 +481,6 @@ impl Default for ChaseSkip {
 /// dense 通道号 → 槽位索引；>= MAX_CHANNELS 返回 None（两个后端共用容量上限）。
 pub fn dense_channel(channel: usize) -> Option<usize> {
     (channel < MAX_CHANNELS).then_some(channel)
-}
-
-/// 扫描一段事件，得出"哪些通道/控制类型已被 chase 覆盖"的位掩码。
-/// RPN/NRPN 现在以标准 CC 序列进入后端；这里同步跟踪选择器，
-/// 在 RPN0/1/2 的 Data Entry 到达时标记 pbs/fine/coarse 跳过位。
-pub fn chase_skip(events: &[crate::SynthEvent]) -> ChaseSkip {
-    let mut skip = ChaseSkip::default();
-    let mut selectors = [RpnSelector::default(); MAX_CHANNELS];
-    for ev in events {
-        let crate::SynthEvent::Control { channel, event, .. } = ev else {
-            continue;
-        };
-        let Some(ch) = dense_channel(*channel as usize) else {
-            continue;
-        };
-        match event {
-            crate::ControlEvent::Raw(cc, value) => {
-                skip.cc_mask[ch] |= 1u128 << cc;
-                if let Some((RpnMode::Rpn, parameter)) =
-                    selectors[ch].handle_cc(*cc, value.round().clamp(0.0, 127.0) as u8)
-                {
-                    match parameter {
-                        0 => skip.pbs[ch] = true,
-                        1 => skip.fine_tune[ch] = true,
-                        2 => skip.coarse_tune[ch] = true,
-                        _ => {}
-                    }
-                }
-            }
-            crate::ControlEvent::ChannelPressure(_) | crate::ControlEvent::KeyPressure { .. } => {}
-            crate::ControlEvent::PitchBend(_) => skip.pitch_bend[ch] = true,
-            crate::ControlEvent::ProgramChange(_) => skip.program[ch] = true,
-            crate::ControlEvent::PercussionMode(_) => {}
-        }
-    }
-    skip
 }
 
 /// xsynth `calculate_curve`：CC72/73 值缩放 region 原始时长（秒）。
@@ -646,28 +623,6 @@ mod tests {
         }
         assert!((ch.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
         assert!((ch.coarse_tune - 6.0).abs() < 1e-5);
-
-        // ChaseSkip：标准 CC 序列到达 Data Entry 时分别标记 pbs/fine/coarse。
-        let raw = |cc, v| crate::SynthEvent::Control {
-            sample: 0,
-            channel: 0,
-            event: ControlEvent::Raw(cc, v),
-        };
-        let events = vec![
-            raw(101, 0.0),
-            raw(100, 0.0),
-            raw(6, 2.0),
-            raw(101, 0.0),
-            raw(100, 1.0),
-            raw(6, 64.0),
-            raw(101, 0.0),
-            raw(100, 2.0),
-            raw(6, 64.0),
-        ];
-        let skip = chase_skip(&events);
-        assert!(skip.pbs[0] && skip.fine_tune[0] && skip.coarse_tune[0]);
-        assert!(skip.cc_mask[0] & (1u128 << 101) != 0);
-        assert!(skip.cc_mask[0] & (1u128 << 6) != 0);
     }
 
     /// RPN/NRPN 选择器互斥、Null 清除，以及无有效选择时 CC6/38 是普通 CC。

@@ -547,9 +547,9 @@ fn test_muted_track_cc_skipped_in_chase() {
 }
 
 /// 回归测试（cyber-night 根因）：从第 2 小节（tick 768）开始播放时，
-/// 渲染器先 dispatch 了 seek 点处的 PBS=48 / CC7=80，异步 chase 结果后到。
-/// `apply_chase_result` 必须跳过已 dispatch 的控制器，否则 PBS 会被覆盖回
-/// seek 前的 2（弯音幅度全错）、CC7 覆盖回 100。
+/// 渲染器先 dispatch 了 seek 点及之后的事件，异步 chase 结果后到。
+/// `apply_chase_result` 必须跳过已 dispatch 的控制器，否则旧快照会覆盖
+/// 实时事件（例如 t1536 的新 PitchBend）。
 #[test]
 fn test_chase_after_seek_skips_dispatched_controllers() {
     let model = Arc::new(make_chase_model());
@@ -562,21 +562,33 @@ fn test_chase_after_seek_skips_dispatched_controllers() {
     // seek 后 current_tick = sample_to_tick(seek_sample) = 768
     assert_eq!(engine.current_tick(), 768, "seek 位置应反查回 768 tick");
 
-    // 渲染器第一帧：dispatch seek 点及之后的事件（含 t768 的 PBS=48、CC7=80）
-    engine.dispatch_and_find_next(768, 768 + 512);
+    // 真实渲染推进到 t1536 之后：dispatch 并消费 seek 点及之后的事件
+    //（含 t768 的 PBS=48 / CC7=80、t1536 的新 PitchBend；快照里 PB 还是 t336 旧值）
+    engine.playback.playing = true;
+    let mut out = vec![0.0f32; 512 * 2];
+    while engine.current_tick() < 1600 {
+        engine.render(&mut out);
+    }
 
-    // worker 异步算出的 chase 快照：seek 之前的状态
-    // worker 异步算出的 chase 快照：seek 之前的状态（查询式：直接查模型 lane）
+    // worker 异步算出的 chase 快照（右连续：t768 及之前的事件已生效）
     let states =
         crate::spawn::compute_chase_states_for_test(&model, 768, &engine.playback.skip_track);
     assert_eq!(
         states[0].as_ref().unwrap().pitch_bend_sensitivity,
-        2.0,
-        "seek 前 PBS=2"
+        48.0,
+        "t768 的 PBS=48 已包含在快照内"
     );
-    assert_eq!(states[0].as_ref().unwrap().volume, 100, "seek 前 CC7=100");
+    assert_eq!(
+        states[0].as_ref().unwrap().volume,
+        80,
+        "t768 的 CC7=80 已包含在快照内"
+    );
+    assert!(
+        (states[0].as_ref().unwrap().pitch_bend - 0.0).abs() < 1e-6,
+        "快照的 PB 还是 t336 的中心值"
+    );
 
-    // 修复核心：已 dispatch 的控制器必须在 chase 中跳过
+    // 修复核心：已 dispatch 的控制器必须在 chase 中跳过，t1536 的新 PB 不能被覆盖
     let skip = engine.chase_skip();
     assert!(
         skip.pbs[0],
@@ -588,14 +600,27 @@ fn test_chase_after_seek_skips_dispatched_controllers() {
         "t768 的 CC7=80 已 dispatch，chase 必须跳过 CC7"
     );
     assert!(
-        !skip.pitch_bend[0],
-        "t1536 的 PitchBend 尚未 dispatch，chase 应恢复 seek 前的 PB 值"
+        skip.pitch_bend[0],
+        "t1536 的 PitchBend 已 dispatch，chase 必须跳过 PB，保留实时新值"
     );
 
-    // 应用 chase 结果（跳过逻辑的行为由 events_to_send 单测覆盖）
+    // 应用 chase 结果后，实时 dispatch 的新 PB 必须保留，其余状态照常恢复
     engine.apply_chase_result(&states, &[]);
+    let dense = engine.channel_layout.dense_for(0);
+    let probe = engine
+        .synth
+        .cpu_synth
+        .debug_channel_probe(dense)
+        .expect("通道状态");
+    let expected_pb = (10892.0 - 8192.0) / 8192.0;
+    assert!(
+        (probe.pitch_bend - expected_pb).abs() < 1e-4,
+        "t1536 的新 PitchBend 不能被晚到 chase 覆盖: {} vs {}",
+        probe.pitch_bend,
+        expected_pb
+    );
     // seek 后继续渲染不应 panic，且后续事件照常 dispatch
-    engine.dispatch_and_find_next(768 + 512, 768 + 2048);
+    engine.dispatch_and_find_next(1600, 2048);
 }
 
 #[test]
@@ -1169,15 +1194,17 @@ fn test_chase_query_linear_interpolation() {
         "target == 段末 tick 取曲线终点"
     );
 
-    // target 在第一条事件之前：无事件 → None（chase 应用时不触碰通道）
+    // target == 第一条事件 tick：右连续语义，事件在起点已生效
     let states = crate::spawn::compute_chase_states_for_test(&model, 0, &[false]);
-    assert!(
-        states[0].is_none(),
-        "target 前无事件应返回 None，应用 chase 时保持通道现状"
+    assert_eq!(
+        states[0].as_ref().map(|s| s.volume),
+        Some(100),
+        "tick 0 的事件在 tick 0 已生效"
     );
 }
 
-/// Step 段边界：保持最后一条事件值（与播放事件流 `tick < target` 语义一致）。
+/// Step 段边界：右连续语义，tick 等于事件 tick 时取该事件的新值
+/// （与播放 dispatch 在 tick 起点应用事件一致）。
 #[test]
 fn test_chase_query_step_keeps_last_value() {
     // CC10 pan：tick 0 = 100（Step）→ tick 480 = 20（Step）。
@@ -1204,12 +1231,12 @@ fn test_chase_query_step_keeps_last_value() {
     let states = crate::spawn::compute_chase_states_for_test(&model, 240, &[false]);
     assert_eq!(states[0].as_ref().unwrap().pan, 100, "Step 段保持上一值");
 
-    // 边界：target == 下一事件 tick，Step 语义保持 100（t480 的事件由 dispatch 处理）
+    // 边界：target == 事件 tick，Step 取新值 20（事件在该 tick 已生效）
     let states = crate::spawn::compute_chase_states_for_test(&model, 480, &[false]);
     assert_eq!(
         states[0].as_ref().unwrap().pan,
-        100,
-        "Step 在事件 tick 处仍保持旧值"
+        20,
+        "Step 在事件 tick 处取新值"
     );
 
     // 段后：20
@@ -1253,12 +1280,12 @@ fn test_chase_query_program_change_last_before_target() {
     );
     let states = crate::spawn::compute_chase_states_for_test(&model, 960, &[false]);
     assert_eq!(states[0].as_ref().unwrap().program, 20);
-    // target == PC tick：该 PC 由 dispatch 处理，chase 取更早的
+    // target == PC tick：右连续语义，该 PC 在该 tick 已生效
     let states = crate::spawn::compute_chase_states_for_test(&model, 480, &[false]);
     assert_eq!(
         states[0].as_ref().unwrap().program,
-        5,
-        "t480 的 PC 不参与（== target）"
+        20,
+        "t480 的 PC 在 target 生效（== target）"
     );
 }
 
@@ -1275,7 +1302,7 @@ fn test_chase_query_matches_flattened_scan() {
         let cc = crate::audio_model::flatten_automation_to_cc_events(&model, 1);
         let mut old = [crate::channel::ChannelState::default(); 256];
         for e in cc.iter() {
-            if e.tick >= target {
+            if e.tick > target {
                 break;
             }
             old[e.channel as usize].apply(&e.event);

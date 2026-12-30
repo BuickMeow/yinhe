@@ -384,7 +384,7 @@ pub(crate) fn compute_chase_states(
             }
         }
         for pc in &track.program_change {
-            if pc.tick < target_tick {
+            if pc.tick <= target_tick {
                 push_program_change(pc, ch as u32, track_idx as u16, out);
             }
         }

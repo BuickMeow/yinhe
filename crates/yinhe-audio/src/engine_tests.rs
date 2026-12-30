@@ -721,6 +721,8 @@ fn tail_peak(engine: &mut AudioEngine) -> f32 {
 
 #[path = "engine_tests/audio_correctness.rs"]
 mod audio_correctness;
+#[path = "engine_tests/chase_sync.rs"]
+mod chase_sync;
 #[path = "engine_tests/dispatch.rs"]
 mod dispatch;
 #[path = "engine_tests/lifecycle.rs"]

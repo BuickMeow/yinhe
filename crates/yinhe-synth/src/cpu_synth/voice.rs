@@ -944,6 +944,11 @@ impl CpuVoice {
 
     /// 段边界换速（弯音/调音/LFO）：复刻 WGSL 的 time 校正，
     /// 保持"上一帧末 + 新速度"的位置连续。
+    #[cfg(test)]
+    pub(super) fn debug_pitch_mult_and_speed(&self) -> (f32, f32) {
+        (self.pitch_mult, self.speed)
+    }
+
     pub(super) fn set_speed(&mut self, multiplier: f32, block_frame: u32, block_start_abs: u64) {
         self.pitch_mult = multiplier;
         let new_speed = self.base_speed * multiplier * self.lfo_pitch_mult;

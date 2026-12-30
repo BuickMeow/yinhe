@@ -1935,3 +1935,60 @@ fn parallel_track_fx_and_tails_match_single_track_runs() {
         "尾音阶段仍应输出湿声"
     );
 }
+
+#[test]
+fn late_chase_updates_existing_voice_pitch() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    let sfz = dir.path().join("tone.sfz");
+    let sr = 48_000u32;
+    let mut w = hound::WavWriter::create(
+        &wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: sr,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..4800 {
+        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
+        w.write_sample((s * i16::MAX as f32) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+    std::fs::write(&sfz, "<region>\nsample=tone.wav key=60\n").unwrap();
+    let mut synth = CpuSynth::new(sr);
+    synth.load_dense_soundfonts(0, &[sfz]).unwrap();
+    synth.load_events(vec![SynthEvent::NoteOn {
+        track: 0,
+        sample: 0,
+        channel: 0,
+        key: 60,
+        velocity: 100,
+        end_sample: 100_000,
+    }]);
+    let mut bufs = buffers(512);
+    synth.render_range(&mut bufs, 0, 512);
+    assert_eq!(synth.voices.len(), 1);
+    let (pm0, sp0) = synth.voices[0].debug_pitch_mult_and_speed();
+    assert!((pm0 - 1.0).abs() < 1e-6);
+    // 异步 chase 在 NoteOn 之后到达：RPN2 = +12 半音（CC101=0,100=2,6=76）
+    synth.apply_chase(
+        0,
+        &[
+            ControlEvent::Raw(101, 0.0),
+            ControlEvent::Raw(100, 2.0),
+            ControlEvent::Raw(6, 76.0),
+        ],
+    );
+    let (pm1, sp1) = synth.voices[0].debug_pitch_mult_and_speed();
+    assert!(
+        (pm1 - 2.0).abs() < 1e-5,
+        "existing voice pitch multiplier must follow chase tuning"
+    );
+    assert!(
+        (sp1 / sp0 - 2.0).abs() < 1e-4,
+        "existing voice playback speed must double"
+    );
+}

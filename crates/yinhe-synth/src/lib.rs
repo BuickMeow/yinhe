@@ -22,7 +22,7 @@ pub mod sf_parser;
 pub mod sfz;
 mod voice_params;
 
-pub use channel_state::{ChaseSkip, MAX_CHANNELS};
+pub use channel_state::{ChannelProbe, MAX_CHANNELS};
 
 pub use biquad::biquad_coeffs;
 pub use cpu_synth::{CpuSynth, VoiceStats, build_render_pool, render_thread_count};

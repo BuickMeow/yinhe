@@ -2,7 +2,7 @@
 
 use yinhe_mixer::PluginEvent;
 
-use crate::channel::{ChannelState, ChaseSkip};
+use crate::channel::{ChannelState, ChaseSkip, RPN_SELECTOR_CC_MASK};
 use crate::engine::AudioEngine;
 
 impl AudioEngine {
@@ -38,18 +38,37 @@ impl AudioEngine {
             let Some(state) = &states[ch as usize] else {
                 continue;
             };
-            // yinhe CPU 后端：把同一份快照转成后端控制事件应用
-            //（skip 用 CpuSynth 自己的 [chase_base, cursor) 区间统计）。
+            // yinhe CPU 后端：同一份快照与 skip（engine 在 dispatch 时打点）。
+            // 语义 RPN 重放会改写 101/100/6/38，重放后统一合并这组线协议足迹：
+            // seek 后已被实时 dispatch 的 CC 取后端现值，其余取快照最终值。
             {
-                let skip = {
-                    let backend_skip = self.synth.cpu_synth.chase_skip();
-                    crate::synth_events::translate_backend_skip(&self.channel_layout, &backend_skip)
-                };
+                let ch_idx = ch as usize;
                 let mut events: Vec<yinhe_synth::ControlEvent> = Vec::new();
-                for ev in state.events_to_send(ch as usize, &skip) {
+                for ev in &state.events_to_send(ch_idx, &skip) {
                     events.extend_from_slice(
-                        crate::synth_events::to_backend_control_events(&ev).as_slice(),
+                        crate::synth_events::to_backend_control_events(ev).as_slice(),
                     );
+                }
+                let dirty = skip.cc_mask[ch_idx] & RPN_SELECTOR_CC_MASK;
+                let snap_footprint = state.rpn_cc_footprint();
+                if dirty != 0 || snap_footprint.is_some() {
+                    let saved = if dirty != 0 {
+                        self.synth
+                            .cpu_synth
+                            .rpn_cc_footprint(dense)
+                            .unwrap_or([0; 4])
+                    } else {
+                        [0; 4]
+                    };
+                    let snap = snap_footprint.unwrap_or(saved);
+                    for (i, cc) in [101u8, 100, 6, 38].into_iter().enumerate() {
+                        let val = if dirty & (1u128 << cc) != 0 {
+                            saved[i]
+                        } else {
+                            snap[i]
+                        };
+                        events.push(yinhe_synth::ControlEvent::Raw(cc, f32::from(val)));
+                    }
                 }
                 if !events.is_empty() {
                     self.synth.cpu_synth.apply_chase(dense, &events);

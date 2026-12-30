@@ -1,11 +1,9 @@
-//! yinhe-synth 事件转换：`AudioEvent` → 后端控制事件、后端 ChaseSkip → 引擎掩码。
+//! yinhe-synth 事件转换：`AudioEvent` → 后端控制事件。
 //!
 //! 所有 RPN/NRPN 都在这里统一拆成标准 MIDI CC 序列（与插件出口同一套
 //! `rpn_cc_sequence`），yinhe-synth 只消费 Raw CC，不认识任何专有 RPN 事件。
 
 use crate::audio_model::ControlEvent;
-
-use crate::channel::ChaseSkip;
 
 /// 一条 `AudioEvent` 展开后的后端控制事件（RPN/NRPN 最多 4 条 CC）。
 pub(crate) struct BackendControlEvents {
@@ -31,29 +29,6 @@ impl BackendControlEvents {
     pub(crate) fn as_slice(&self) -> &[yinhe_synth::ControlEvent] {
         &self.events[..self.len]
     }
-}
-
-/// yinhe-synth 后端的 `ChaseSkip`（按 dense 槽位索引）→ audio 侧 `ChaseSkip`
-/// （按源通道 0..256 索引）。
-pub(crate) fn translate_backend_skip(
-    layout: &crate::channel_layout::ChannelLayout,
-    backend_skip: &yinhe_synth::ChaseSkip,
-) -> ChaseSkip {
-    let mut skip = ChaseSkip::default();
-    for ch in 0..256usize {
-        let dense = layout.dense_for(ch);
-        if dense == u32::MAX || (dense as usize) >= yinhe_synth::MAX_CHANNELS {
-            continue;
-        }
-        let idx = dense as usize;
-        skip.cc_mask[ch] = backend_skip.cc_mask[idx];
-        skip.pitch_bend[ch] = backend_skip.pitch_bend[idx];
-        skip.pbs[ch] = backend_skip.pbs[idx];
-        skip.fine_tune[ch] = backend_skip.fine_tune[idx];
-        skip.coarse_tune[ch] = backend_skip.coarse_tune[idx];
-        skip.program[ch] = backend_skip.program[idx];
-    }
-    skip
 }
 
 /// 事件流 `AudioEvent` → yinhe-synth 控制事件（RPN/NRPN 展开为标准 CC 序列）。

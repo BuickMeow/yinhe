@@ -2,7 +2,7 @@
 //!
 //! 行为对齐 xsynth（`parity` 语义），与其余音源层共用：
 //! - `sf_parser`：音色库解析与 (key, vel) 参数快照（`KeyInfo`）；
-//! - `ChannelState`/`ChaseSkip`：CC/RPN/弯音/鼓组状态机与 chase 跳过；
+//! - `ChannelState`：CC/RPN/弯音/鼓组状态机；
 //! - `SynthEvent`/`ControlEvent` 事件模型；
 //! - `voice_params`：per-voice 参数展开（speed/增益/声像/滤波/包络）。
 //!
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 use yinhe_mixer::ChannelBuffers;
 
-use crate::channel_state::{ChannelState, ChaseSkip, MAX_CHANNELS, dense_channel};
+use crate::channel_state::{ChannelState, MAX_CHANNELS, dense_channel};
 use crate::cpu_synth::voice::{CpuVoice, ENV_RELEASE};
 use crate::effects::TrackFx;
 use crate::events::{ControlEvent, SynthEvent};
@@ -208,8 +208,6 @@ pub struct CpuSynth {
     event_cursor: usize,
     /// 当前渲染位置（绝对 sample）。
     sample_position: u64,
-    /// 最近一次 seek 的 event_cursor（chase_skip 的区间起点）。
-    chase_base: usize,
     max_voices: usize,
     eviction_scratch: Vec<eviction::Group>,
     /// 每 (channel, key) 活跃 voice 上限（含 release 层；None = 不限制）。
@@ -313,7 +311,6 @@ impl CpuSynth {
             events: Vec::new(),
             event_cursor: 0,
             sample_position: 0,
-            chase_base: 0,
             max_voices: DEFAULT_MAX_VOICES,
             eviction_scratch: Vec::new(),
             key_voice_limit: Some(DEFAULT_KEY_VOICE_LIMIT),
@@ -458,7 +455,6 @@ impl CpuSynth {
         self.reset_channels();
         self.reset_track_meters();
         self.sample_position = 0;
-        self.chase_base = 0;
         self.apply_cc_defaults();
     }
 
@@ -617,7 +613,6 @@ impl CpuSynth {
         self.sample_position = sample;
         self.events.clear();
         self.event_cursor = 0;
-        self.chase_base = 0;
         self.voices.clear();
         self.voice_stats.active = 0;
         self.voice_stats.fading = 0;
@@ -649,11 +644,6 @@ impl CpuSynth {
         }
     }
 
-    /// chase 跳过掩码（seek 后已实时处理的控制事件区间 `[chase_base, cursor)`）。
-    pub fn chase_skip(&self) -> ChaseSkip {
-        crate::channel_state::chase_skip(&self.events[self.chase_base..self.event_cursor])
-    }
-
     /// 应用 chase 通道状态快照（seek 后由外部驱动；frame = 0 → 下一块开头生效）。
     pub fn apply_chase(&mut self, dense: u32, events: &[ControlEvent]) {
         for &ev in events {
@@ -676,6 +666,18 @@ impl CpuSynth {
     /// 诊断/回归：事件队列首个事件的 sample（无事件返回 None）。
     pub fn debug_first_event_sample(&self) -> Option<u64> {
         self.events.first().map(|e| e.sample())
+    }
+
+    /// 读取通道的 RPN 选择器/Data Entry 原始 CC 足迹（chase 后恢复用）。
+    pub fn rpn_cc_footprint(&self, dense: u32) -> Option<[u8; 4]> {
+        self.channels
+            .get(dense as usize)
+            .map(|c| c.rpn_cc_footprint())
+    }
+
+    /// 诊断/回归：读取某 dense 通道的当前控制状态。
+    pub fn debug_channel_probe(&self, dense: u32) -> Option<crate::channel_state::ChannelProbe> {
+        self.channels.get(dense as usize).map(|c| c.debug_probe())
     }
 
     /// 增量渲染 `[offset, offset + frames)` 到混音台 planar 缓冲（覆盖写本段区间）。
@@ -864,10 +866,9 @@ impl CpuSynth {
         self.sample_position = sample_start + frames as u64;
         prof_add(&PROF_BLOCK_END_NS, t_end);
         prof_add(&PROF_RENDER_NS, t_prof);
-        // 已消费事件周期性压缩（长播放不积累；chase_base 同步平移）。
+        // 已消费事件周期性压缩（长播放不积累）。
         if self.event_cursor > 4096 {
             self.events.drain(..self.event_cursor);
-            self.chase_base = self.chase_base.saturating_sub(self.event_cursor);
             self.event_cursor = 0;
         }
     }
