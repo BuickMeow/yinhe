@@ -48,7 +48,7 @@ pub(crate) fn show_modal(
             width: 520.0,
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: true,
-            scope: crate::chrome::modal::ModalScope::Application,
+            scope: crate::view_interaction::modal_input::ModalScope::Application,
             doc_id: Some(notice.doc_id),
             draggable: false,
         },

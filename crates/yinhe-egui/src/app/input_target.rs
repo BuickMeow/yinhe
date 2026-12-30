@@ -204,7 +204,7 @@ impl App {
     /// 内部模态已由 `chrome::modal` 登记；独立 viewport 的弹窗状态在此汇总，
     /// 避免原生菜单事件只在 `modal_open` 上过滤而漏掉设置/筛选/未保存等窗口。
     fn modal_surface_open(&self, ctx: &egui::Context) -> bool {
-        if crate::chrome::modal::any_modal_open(ctx) {
+        if crate::view_interaction::modal_input::any_modal_open(ctx) {
             return true;
         }
         let ui = &self.settings.audio().ui_session;

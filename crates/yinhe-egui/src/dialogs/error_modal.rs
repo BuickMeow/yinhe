@@ -25,7 +25,7 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
             width: 460.0,
             dismiss: crate::chrome::modal::ModalDismiss::ESC_ONLY,
             alert: true,
-            scope: crate::chrome::modal::ModalScope::Application,
+            scope: crate::view_interaction::modal_input::ModalScope::Application,
             doc_id: None,
             draggable: false,
         },

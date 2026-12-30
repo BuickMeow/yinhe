@@ -73,7 +73,7 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut AudioSettings) -> bool {
         settings.ui_session.top_bar_customize_original = Some(settings.top_bar.items.clone());
     }
     let modal_id = egui::Id::unique(MODAL_ID);
-    crate::chrome::modal::lock_application(ctx, modal_id);
+    crate::view_interaction::modal_input::lock_application(ctx, modal_id);
     set_hovered_from_modal(ctx, None);
 
     let dark = crate::theme::dark_mode();

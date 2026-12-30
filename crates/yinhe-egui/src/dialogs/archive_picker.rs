@@ -101,7 +101,7 @@ pub(crate) fn show_modal(
         width: 560.0,
         dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
         alert: false,
-        scope: crate::chrome::modal::ModalScope::Viewport,
+        scope: crate::view_interaction::modal_input::ModalScope::Viewport,
         doc_id: None,
         draggable: true,
     };
@@ -352,7 +352,7 @@ pub(crate) fn show_password_prompt_modal(
             width: 460.0,
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: false,
-            scope: crate::chrome::modal::ModalScope::Viewport,
+            scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,
             draggable: false,
         },

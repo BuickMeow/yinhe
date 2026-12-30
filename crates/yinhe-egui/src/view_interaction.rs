@@ -6,6 +6,8 @@ use yinhe_editor_core::quantize::QuantizePreset;
 
 use crate::tool::Tool;
 
+pub(crate) mod modal_input;
+
 pub use yinhe_editor_core::follow::{
     FOLLOW_PAGE_DURATION, FollowMode, compute_follow_scroll, follow_page_lerp, total_ticks_padded,
 };
@@ -354,7 +356,7 @@ pub(crate) fn record_popup_state(ctx: &egui::Context) {
 /// 还有上一帧的弹层打开。
 pub(crate) fn popup_blocks_pointer(ctx: &egui::Context) -> bool {
     egui::Popup::is_any_open(ctx)
-        || crate::chrome::modal::blocks_input(ctx)
+        || modal_input::blocks_input(ctx)
         || ctx
             .data(|d| d.get_temp::<bool>(popup_open_snapshot_id()))
             .unwrap_or(false)

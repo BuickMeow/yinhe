@@ -29,7 +29,7 @@ pub(crate) fn show_settings_modal(
             width: 420.0,
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: false,
-            scope: crate::chrome::modal::ModalScope::Viewport,
+            scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id,
             draggable: false,
         },

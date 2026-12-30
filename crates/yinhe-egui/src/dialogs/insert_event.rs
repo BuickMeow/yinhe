@@ -44,7 +44,7 @@ fn show_param_window(
             width: size[0],
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: false,
-            scope: crate::chrome::modal::ModalScope::Viewport,
+            scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: Some(doc_id),
             draggable: false,
         },

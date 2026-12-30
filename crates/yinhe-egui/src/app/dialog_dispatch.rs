@@ -590,7 +590,8 @@ impl App {
             .active_doc
             .and_then(|idx| self.docs.workspace().documents.get(idx))
             .map(|doc| doc.doc_id);
-        if crate::chrome::modal::active_modal_doc(ctx).is_some_and(|bound| Some(bound) != active_id)
+        if crate::view_interaction::modal_input::active_modal_doc(ctx)
+            .is_some_and(|bound| Some(bound) != active_id)
         {
             crate::chrome::modal::release_current(ctx);
         }
@@ -604,7 +605,7 @@ impl App {
             }
             // 错误仍在队列前端（或刚关上等待下一帧刷新）：封锁所有窗口输入。
             if self.platform.notifications.front_error().is_some() {
-                crate::chrome::modal::lock_application(
+                crate::view_interaction::modal_input::lock_application(
                     ctx,
                     egui::Id::unique("yinhe_blocking_error_lock"),
                 );

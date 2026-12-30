@@ -20,7 +20,7 @@ pub(crate) fn show_modal(ctx: &egui::Context, open: &mut bool, mem_mb: f64, meta
             width: 330.0,
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: false,
-            scope: crate::chrome::modal::ModalScope::Viewport,
+            scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,
             draggable: false,
         },

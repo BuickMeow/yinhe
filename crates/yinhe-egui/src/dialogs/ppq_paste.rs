@@ -90,7 +90,7 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
             width: 480.0,
             dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
             alert: true,
-            scope: crate::chrome::modal::ModalScope::Viewport,
+            scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,
             draggable: false,
         },

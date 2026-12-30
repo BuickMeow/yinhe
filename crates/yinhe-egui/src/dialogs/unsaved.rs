@@ -8,8 +8,9 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::app::PendingFileAction;
-use crate::chrome::modal::{ModalButton, ModalDismiss, ModalFooter, ModalOptions, ModalScope};
+use crate::chrome::modal::{ModalButton, ModalDismiss, ModalFooter, ModalOptions};
 use crate::ui_kit::typography::{self, TypeStyle};
+use crate::view_interaction::modal_input::ModalScope;
 
 pub(crate) enum Action {
     None,
@@ -153,7 +154,7 @@ mod tests {
         h.run();
         h.run();
         h.get_by_role(egui::Role::AlertDialog);
-        assert!(crate::chrome::modal::blocks_input(&h.ctx));
+        assert!(crate::view_interaction::modal_input::blocks_input(&h.ctx));
         let close_label = t!("common.close").to_string();
         assert!(
             h.query_by_label(close_label.as_str()).is_none(),
