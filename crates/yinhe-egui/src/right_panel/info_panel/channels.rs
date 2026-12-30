@@ -143,7 +143,7 @@ fn commit_pending(doc: &mut Document, pending: PendingInstrument, out: &mut Chan
 
 /// 显示通道面板。
 pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
-    crate::right_panel::region_hint(ui, t!("hint.panel.channels").as_ref());
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.channels").as_ref());
     let mut out = ChannelsOut::default();
     let rows = collect_channels(doc);
     if rows.is_empty() {

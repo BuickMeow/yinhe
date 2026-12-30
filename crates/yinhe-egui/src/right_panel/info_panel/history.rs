@@ -19,7 +19,7 @@ fn label_text(label: &str) -> String {
 /// 列表顺序：最上方 = 最远的 future，向下到当前状态，再向下到最早的 past。
 /// 点击任意行会跳到“该步骤完成之后”的状态，future 保留，可继续点其它行。
 pub(crate) fn show(ui: &mut egui::Ui, doc: &Document) -> Option<usize> {
-    crate::right_panel::region_hint(ui, rust_i18n::t!("hint.panel.history"));
+    crate::widgets::hint::region_hint(ui, rust_i18n::t!("hint.panel.history"));
     let past = doc.undo_labels();
     let future = doc.redo_labels();
     let past_len = past.len();

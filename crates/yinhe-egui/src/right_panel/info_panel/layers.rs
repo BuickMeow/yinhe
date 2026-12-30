@@ -38,7 +38,7 @@ pub(crate) fn show(
     info_content: &mut Option<crate::right_panel::InfoContent>,
     midi_only: bool,
 ) -> LayersOutcome {
-    crate::right_panel::region_hint(ui, t!("hint.panel.layers"));
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.layers"));
     let num_tracks = doc.data.model.tracks.len();
     if num_tracks == 0 {
         crate::widgets::hint::empty_hint(ui, t!("track.no_tracks").as_ref());

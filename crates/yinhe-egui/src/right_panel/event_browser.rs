@@ -13,7 +13,7 @@ pub use unified::show_events;
 
 /// 「歌曲统计」选项卡：工程名称 / 作者 / PPQ / 事件统计。
 pub fn show_song(ui: &mut egui::Ui, doc: Option<&Document>) {
-    crate::right_panel::region_hint(ui, rust_i18n::t!("hint.panel.song"));
+    crate::widgets::hint::region_hint(ui, rust_i18n::t!("hint.panel.song"));
     let Some(doc) = doc else {
         crate::widgets::hint::empty_hint(ui, rust_i18n::t!("common.no_document").as_ref());
         return;

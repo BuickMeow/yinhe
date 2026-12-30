@@ -23,7 +23,7 @@ const ICON_SIZE: f32 = 16.0;
 
 /// 显示 MIX 图层列表（通道级）。返回恒 `false`（通道顺序由数据决定，无结构变化）。
 pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
-    crate::right_panel::region_hint(ui, t!("hint.panel.layers"));
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.layers"));
     let conductor_idx = doc.edit.track_cache.conductor_idx;
     let groups = CaGroups::from_model(&doc.data.model, conductor_idx);
     let total = groups.rows.len();

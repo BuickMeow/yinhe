@@ -32,7 +32,7 @@ pub(super) fn show_anchor_info(
     node: Option<ChannelId>,
     info_content: &mut Option<InfoContent>,
 ) {
-    crate::right_panel::region_hint(ui, t!("hint.panel.anchor"));
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.anchor"));
     // 值编辑器在显示空间工作：上限按 target 换算（Tempo 用理论边界）。
     let max_val = target.display_max_or_bound();
 

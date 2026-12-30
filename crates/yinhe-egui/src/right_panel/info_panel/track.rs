@@ -39,7 +39,7 @@ pub(crate) fn show_track_info(
     doc: &mut Document,
     profile: Profile,
 ) -> TrackInfoOut {
-    crate::right_panel::region_hint(ui, t!("hint.panel.info_track"));
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.info_track"));
     let num_tracks = doc.data.model.tracks.len();
     if num_tracks == 0 {
         crate::widgets::hint::empty_hint(ui, t!("track.no_tracks").as_ref());
@@ -154,7 +154,7 @@ fn show_conductor_fields(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize
     if Some(track_idx as u16) != doc.edit.track_cache.conductor_idx {
         return false;
     }
-    crate::right_panel::region_hint(ui, t!("hint.panel.info_conductor"));
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.info_conductor"));
     ui.add_space(crate::theme::GAP);
     row_card(ui, |ui| {
         if !doc.data.model.meta.name.is_empty() {

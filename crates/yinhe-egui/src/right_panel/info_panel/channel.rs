@@ -60,7 +60,7 @@ pub(crate) fn show_channel_info(
     per_track_supported: bool,
     profile: Profile,
 ) -> ChannelInfoOut {
-    crate::right_panel::region_hint(ui, t!("hint.panel.info_channel"));
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.info_channel"));
     let Some(ch) = resolve_channel(doc, info_content) else {
         crate::widgets::hint::empty_hint(ui, t!("panel.select_track_hint").as_ref());
         return ChannelInfoOut::default();

@@ -9,6 +9,8 @@ use crate::ui_kit::components;
 use crate::ui_kit::controls::{self, ButtonKind};
 use crate::ui_kit::tokens::Tokens;
 
+mod panel;
+
 pub(crate) fn viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("batch_dialog")
 }
@@ -67,7 +69,7 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, doc: Option<&m
                                 .show(ui, |ui| {
                                     let mut slot = doc_cb.borrow_mut();
                                     if let Some(d) = slot.as_deref_mut() {
-                                        crate::right_panel::info_panel::show_batch(ui, d);
+                                        panel::show_batch(ui, d);
                                     } else {
                                         let _ = crate::ui_kit::typography::text_wrapped(
                                             ui,

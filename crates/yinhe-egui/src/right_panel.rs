@@ -51,19 +51,6 @@ pub enum InfoContent {
     Channel(yinhe_types::ChannelId),
 }
 
-/// 面板区低优先级讲解：仅当指针悬停在该面板可见区域（`clip_rect`）时写入。
-///
-/// 多栏停靠下每个子面板都会渲染并调用本函数；若无条件写入，后渲染的栏会
-/// 覆盖掉指针真正所在栏的提示。用 clip 判定保证只有指针所在面板生效。
-pub(crate) fn region_hint(ui: &egui::Ui, text: impl Into<String>) {
-    let hovered = ui
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|p| ui.clip_rect().contains(p));
-    if hovered {
-        crate::widgets::hint::set_region(ui.ctx(), text);
-    }
-}
-
 /// 侧栏面板一帧的返回值：结构变化、跳转请求、历史跳转、宽度变化、
 /// 混音改动、路由改动、改动前混音快照、请求打开内置音源配置。
 type PanelShowOut = (

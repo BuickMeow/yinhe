@@ -70,6 +70,19 @@ pub(crate) fn set_region(ctx: &egui::Context, text: impl Into<String>) {
     write(ctx, text, P_REGION);
 }
 
+/// 面板区低优先级讲解：仅当指针悬停在该面板可见区域（`clip_rect`）时写入。
+///
+/// 多栏停靠下每个子面板都会渲染并调用本函数；若无条件写入，后渲染的栏会
+/// 覆盖掉指针真正所在栏的提示。用 clip 判定保证只有指针所在面板生效。
+pub(crate) fn region_hint(ui: &egui::Ui, text: impl Into<String>) {
+    let hovered = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| ui.clip_rect().contains(p));
+    if hovered {
+        set_region(ui.ctx(), text);
+    }
+}
+
 /// 控件悬停时设置提示（高优先级）。
 pub(crate) fn hover(ctx: &egui::Context, resp: &egui::Response, text: impl Into<String>) {
     if resp.hovered() {

@@ -12,7 +12,7 @@ use crate::dialogs::sf_list::{SfListOptions, SfListStyle, sf_list_with, soundfon
 
 /// 渲染侧栏音色库面板。返回列表是否被修改。
 pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
-    crate::right_panel::region_hint(ui, t!("hint.panel.soundfont").as_ref());
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.soundfont").as_ref());
 
     let mut changed = soundfont_toolbar(ui, settings);
     ui.add_space(crate::scaling::scaled_font(ui.ctx(), 8.0));

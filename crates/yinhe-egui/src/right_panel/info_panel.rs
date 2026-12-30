@@ -2,7 +2,6 @@
 //!
 //! 由右栏多栏布局按选项卡类型分发：
 //! - `Track` → [`show_track`]：自动化锚点信息优先，否则音轨属性。
-//! - `Batch` → [`show_batch`]：选框批量改值/变速/翻转。
 //! - `Layers` → [`show_layers`]：每轨的选中 / 可见 / 锁定。
 //! - `History` → [`show_history`]：撤销/重做栈标签。
 //! - `Summary` → [`show_summary`]：当前选中轨的音轨统计。
@@ -17,7 +16,7 @@ mod history;
 mod layers;
 mod layers_groups;
 mod layers_mix;
-pub(crate) mod selection;
+mod selection;
 mod summary;
 mod track;
 
@@ -183,9 +182,4 @@ pub(crate) fn show_summary(ui: &mut egui::Ui, doc: &mut Document) {
 /// 「选框统计」选项卡：选框位置/数量/跨度等只读信息。
 pub(crate) fn show_selection_info(ui: &mut egui::Ui, doc: &Document) {
     selection::show_info(ui, doc);
-}
-
-/// 「批处理」选项卡：对选框批量改值（力度/键位/…）、变速、翻转。
-pub(crate) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
-    selection::show_batch(ui, doc);
 }

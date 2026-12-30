@@ -299,7 +299,7 @@ pub fn show_events(
         crate::widgets::hint::empty_hint(ui, t!("panel.select_event_hint").as_ref());
         return None;
     };
-    crate::right_panel::region_hint(ui, t!("hint.panel.event_table"));
+    crate::widgets::hint::region_hint(ui, t!("hint.panel.event_table"));
     maintain_state(doc, state);
     let auto_automation = sync_auto_automation_filter(doc, state);
     let bar_lookup = BarLookup::build(
