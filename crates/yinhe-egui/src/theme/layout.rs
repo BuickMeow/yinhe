@@ -1,5 +1,6 @@
 // ── Layout constants ──
-pub const TITLE_BAR_H: f32 = crate::ui_kit::tokens::density::TITLE_BAR_H;
+/// 标题栏高度（32px）：主标题栏、旧式弹窗与 UI Kit 弹窗共用的设计基准。
+pub const TITLE_BAR_H: f32 = 32.0;
 pub const RULER_H: f32 = 20.0;
 /// AR / 通道 AR 标尺高度：事件行移出标尺后，AR 标尺可以更矮。
 pub const AR_RULER_H: f32 = 20.0;

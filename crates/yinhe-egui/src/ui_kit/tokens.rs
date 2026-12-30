@@ -157,7 +157,7 @@ pub(crate) mod density {
     /// 设置页行步长。
     pub(crate) const SETTINGS_ROW_STEP: f32 = 32.0;
     /// macOS 子窗口标题栏高度。
-    pub(crate) const TITLE_BAR_H: f32 = 32.0;
+    pub(crate) const TITLE_BAR_H: f32 = crate::theme::TITLE_BAR_H;
 }
 
 /// 文字语义色；由具体控件决定特殊态（如禁用或按钮主色）。
