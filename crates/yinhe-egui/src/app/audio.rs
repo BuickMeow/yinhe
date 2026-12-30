@@ -501,7 +501,7 @@ impl App {
                     self.settings.audio_mut().profile,
                 )),
             });
-        audio.handle.set_skip_tracks(doc.compute_skip_mask());
+        crate::audio_sync::sync_skip_tracks(doc, Some(audio));
         audio.set_am_ms(std::sync::Arc::new(doc.edit.arr_am_ms.clone()));
         self.audio.library.push_all_to_engine(&audio.handle);
         let sample_rate = audio.sample_rate;
@@ -689,8 +689,7 @@ impl App {
         });
 
         // Send initial mute/solo state (latest-wins 槽，必达)
-        let skip = doc.compute_skip_mask();
-        audio.handle.set_skip_tracks(skip);
+        crate::audio_sync::sync_skip_tracks(doc, Some(audio));
 
         // AM lane M/S 试听旁通：引擎重建后必须重发，否则 UI 按钮点亮但旁通静默丢失。
         audio.set_am_ms(std::sync::Arc::new(doc.edit.arr_am_ms.clone()));

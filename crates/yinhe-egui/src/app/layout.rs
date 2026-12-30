@@ -6,7 +6,8 @@ use yinhe_editor_core::profile::Cap;
 
 pub mod chord;
 pub mod content;
-pub mod sel_hint;
+#[cfg(test)]
+mod sel_hint;
 
 /// `Panel::right` 占位：扣出右栏区域并返回其矩形（含岛间 gap 与右缘 8px 留白）。
 /// 必须在 dock 之前调用，保证右栏占整条、dock 只在左区（见回归测试）。

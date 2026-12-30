@@ -239,7 +239,9 @@ impl App {
             .as_ref()
             .map(|a| a.handle.is_playing())
             .unwrap_or(false);
-        let sel_hint = Self::compute_sel_hint(&self.docs.workspace_mut().documents[idx]);
+        let sel_hint = yinhe_editor_core::sel_hint::compute_sel_hint(
+            &self.docs.workspace_mut().documents[idx],
+        );
 
         let mut close = false;
         let mut cur_rect: Option<egui::Rect> = None;

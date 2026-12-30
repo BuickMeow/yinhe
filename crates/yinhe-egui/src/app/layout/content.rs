@@ -144,7 +144,9 @@ impl App {
         let mut follow_mode = self.follow_mode;
 
         // 讲解行选框统计（存在选框时 Some；PR/AR/AM 互斥，单一来源）
-        let sel_hint = Self::compute_sel_hint(&self.docs.workspace_mut().documents[idx]);
+        let sel_hint = yinhe_editor_core::sel_hint::compute_sel_hint(
+            &self.docs.workspace_mut().documents[idx],
+        );
 
         // Arrangement view（工程走带；浮动窗口打开时主窗口让位）
         if has_arr {

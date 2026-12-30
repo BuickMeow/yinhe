@@ -99,10 +99,10 @@ impl App {
                 self.notify_audio_model_changed();
                 // M/S undo/redo 只改了 track_overrides，不会触发音符重载；
                 // 这里统一重发 skip mask，保证静音/独奏立即回到音频引擎。
-                let skip = self.docs.workspace_mut().documents[idx].compute_skip_mask();
-                if let Some(audio) = &self.audio.state.handle {
-                    audio.handle.set_skip_tracks(skip);
-                }
+                crate::audio_sync::sync_skip_tracks(
+                    &self.docs.workspace().documents[idx],
+                    self.audio.state.handle.as_ref(),
+                );
                 if self.docs.workspace_mut().documents[idx].mixer != before_mixer {
                     self.push_mixer_state_to_engine(idx);
                 }

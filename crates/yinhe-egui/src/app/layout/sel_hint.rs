@@ -1,18 +1,8 @@
-//! 选框提示薄壳：计算已下沉至 yinhe-editor-core::sel_hint。
-
-use crate::app::App;
-use yinhe_editor_core::document::Document;
-use yinhe_editor_core::sel_hint::SelHintInfo;
-
-impl App {
-    pub(crate) fn compute_sel_hint(doc: &Document) -> Option<SelHintInfo> {
-        yinhe_editor_core::sel_hint::compute_sel_hint(doc)
-    }
-}
+//! 选框提示的界面侧回归：计算规则已下沉至 yinhe-editor-core::sel_hint。
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use yinhe_editor_core::sel_hint::compute_sel_hint;
     use yinhe_test_helpers::make_test_document;
     use yinhe_types::{AnchorSelRect, AutomationPanelView, AutomationTarget};
 
@@ -24,7 +14,7 @@ mod tests {
             .selected
             .add_rect_track(0, 960, 60, 60, 0, u16::MAX);
 
-        let hint = App::compute_sel_hint(&doc).expect("PR 选框应生成选框信息");
+        let hint = compute_sel_hint(&doc).expect("PR 选框应生成选框信息");
         assert_eq!(hint.count, 2);
         assert_eq!(hint.span, "1.1.000→1.3.000");
     }
@@ -37,7 +27,7 @@ mod tests {
             .selected
             .add_rect_track(0, 960, 60, 60, 0, u16::MAX);
 
-        let hint = App::compute_sel_hint(&doc).expect("AR 选框应生成选框信息");
+        let hint = compute_sel_hint(&doc).expect("AR 选框应生成选框信息");
         assert_eq!(hint.count, 2);
         assert_eq!(hint.span, "1.1.000→1.3.000");
     }
@@ -59,7 +49,7 @@ mod tests {
             ..Default::default()
         });
 
-        let hint = App::compute_sel_hint(&doc).expect("AM 选框应生成选框信息");
+        let hint = compute_sel_hint(&doc).expect("AM 选框应生成选框信息");
         assert_eq!(hint.count, 2);
         assert_eq!(hint.span, "1.1.000→1.1.240");
     }
@@ -67,6 +57,6 @@ mod tests {
     #[test]
     fn sel_hint_none_without_selection() {
         let doc = make_test_document();
-        assert!(App::compute_sel_hint(&doc).is_none());
+        assert!(compute_sel_hint(&doc).is_none());
     }
 }
