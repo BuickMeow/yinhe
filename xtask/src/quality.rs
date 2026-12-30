@@ -18,6 +18,26 @@ fn git(args: &[&str]) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
+// 只负责提示人工复核。与 guard 中能判定对错的依赖方向分开。
+const WATCH: &[&str] = &["App", "Document", "InstanceRenderer", "ProgressiveState"];
+
+fn fields<'a>(source: &'a str, header: &str) -> impl Iterator<Item = &'a str> {
+    source
+        .lines()
+        .skip_while(move |line| *line != header)
+        .skip(1)
+        .take_while(|line| !line.starts_with('}'))
+        .filter_map(|line| {
+            let line = line.strip_prefix("    ")?;
+            let (left, _) = line.split_once(':')?;
+            let name = left.rsplit(' ').next()?;
+            (!line.starts_with([' ', '/', '#'])
+                && !name.is_empty()
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+            .then_some(line)
+        })
+}
+
 fn snapshot(rev: &str) -> Result<BTreeMap<String, usize>, String> {
     let id = git(&[
         "rev-parse",
@@ -43,21 +63,28 @@ fn snapshot(rev: &str) -> Result<BTreeMap<String, usize>, String> {
         *stats.entry("源码行数".to_owned()).or_default() += n;
         *stats.entry("非空文件".to_owned()).or_default() += 1;
     }
-    let hits = git(&[
-        "grep",
-        "-E",
-        "^impl [[:alnum:]_]+ \\{|allow\\(clippy::too_many_arguments\\)",
-        id,
-        "--",
-        paths[0],
-        paths[1],
-    ])?;
+    let pattern = format!(
+        r"^impl [[:alnum:]_]+ \{{|allow\(clippy::too_many_arguments\)|^(pub(\(crate\))? )?struct ({}) \{{",
+        WATCH.join("|")
+    );
+    let hits = git(&["grep", "-E", &pattern, id, "--", paths[0], paths[1]])?;
     for line in hits.lines() {
         let mut parts = line.splitn(3, ':');
         let [_, Some(path), Some(code)] = [parts.next(), parts.next(), parts.next()] else {
             return Err("无法解析 Git 引用".into());
         };
-        if let Some(name) = code
+        if let Some((_, decl)) = code.split_once("struct ")
+            && let Some(name) = decl.strip_suffix(" {")
+            && WATCH.contains(&name)
+        {
+            let source = git(&["show", &format!("{id}:{path}")])?;
+            let mut count = 0;
+            for field in fields(&source, code) {
+                stats.insert(format!("复核 {name} 字段 {field}"), 1);
+                count += 1;
+            }
+            stats.insert(format!("核心 {name} 直接字段"), count);
+        } else if let Some(name) = code
             .strip_prefix("impl ")
             .and_then(|s| s.split_once(" {"))
             .map(|p| p.0)
@@ -68,6 +95,9 @@ fn snapshot(rev: &str) -> Result<BTreeMap<String, usize>, String> {
                 .split('/')
                 .next()
                 .unwrap_or(path);
+            if WATCH.contains(&name) {
+                stats.insert(format!("复核 {name} 实现 {path}"), 1);
+            }
             if owners.insert((path, name)) {
                 *stats.entry(format!("impl {package}::{name}")).or_default() += 1;
             }
@@ -104,9 +134,28 @@ pub fn run(args: &[String]) -> ExitCode {
         if key.starts_with("文件 ") && a.max(b) < 1000 {
             continue;
         }
-        if a != b || !key.starts_with("impl ") {
+        if key.starts_with("复核 ") {
+            if a != b {
+                println!("{} {key}", if b > a { "+" } else { "-" });
+            }
+        } else if a != b
+            || !key.starts_with("impl ")
+            || WATCH.iter().any(|n| key.ends_with(&format!("::{n}")))
+        {
             println!("{key}  {a} → {b}  ({:+})", b as i64 - a as i64);
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn field_review_ignores_comments_and_neighbouring_types() {
+        let src = "pub struct App {\n    /// 注意: 例子\n    pub(crate) docs: host::Docs,\n    gpu: GPU,\n}\nstruct Other {\n    x: X,\n}";
+        assert_eq!(
+            super::fields(src, "pub struct App {").collect::<Vec<_>>(),
+            ["pub(crate) docs: host::Docs,", "gpu: GPU,"]
+        );
+    }
 }

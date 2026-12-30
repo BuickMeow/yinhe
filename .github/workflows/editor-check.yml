@@ -73,7 +73,22 @@ jobs:
           echo "base=${base}" >> "$GITHUB_OUTPUT"
           echo "guard 比较基点: ${base}"
       - name: 自动选测并运行编辑回归
-        run: cargo xtask guard --base "${{ steps.range.outputs.base }}" --profile editor
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+        run: cargo xtask guard --base "$BASE" --profile editor
+      - name: 复核核心对象职责变化
+        if: always() && steps.range.outcome == 'success'
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+        run: |
+          set -euo pipefail
+          if [[ "$BASE" =~ ^0+$ ]]; then
+            echo "首次推送没有比较基点，展示当前结构" >> "$GITHUB_STEP_SUMMARY"
+            BASE=HEAD
+          fi
+          base=$(git merge-base -- "$BASE" HEAD)
+          echo "### 核心对象与源码变化（只提示，新增状态请说明归属）" >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask quality --base "$base" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
       - name: 上传 guard 报告
         if: always()
         uses: actions/upload-artifact@v4
