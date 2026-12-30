@@ -137,38 +137,6 @@ pub struct BaseColors {
 }
 
 impl BaseColors {
-    /// 当前背景是否为暗基底：与全系统同一判据（白字/黑字谁对比度高，`base.is_dark()` 为真表示亮墨色胜出）。
-    pub fn is_dark(&self) -> bool {
-        crate::color::light_ink_wins(crate::color::relative_luminance(self.bg))
-    }
-
-    /// 互换背景与文字以得到对向明暗方案（每家族双 accent：强调色随目标明暗微调）。
-    ///
-    /// - bg ↔ text 互换，selection/border 保留（派生侧已忽略，旧配置兼容）
-    /// - accent 保持色相但按目标明暗各调一档：浅底时向黑混 18%（压暗保证对比），
-    ///   深底时向白混 14%（提亮），与 `derive_theme` 的 light/dark 两套 token 同向
-    pub fn inverted(&self) -> Self {
-        let new_bg = self.text;
-        let new_text = self.bg;
-        let new_is_dark = crate::color::light_ink_wins(crate::color::relative_luminance(new_bg));
-        let new_accent = if new_is_dark {
-            // 深底：强调色提亮 14%（暗色主题中浅色 accent 更通透）
-            self.accent.mix(Rgba::new(255, 255, 255, 255), 0.14)
-        } else {
-            // 浅底：强调色压暗 18%（浅色主题中深色 accent 对比更强）
-            self.accent.mix(Rgba::new(0, 0, 0, 255), 0.18)
-        };
-        Self {
-            bg: new_bg,
-            text: new_text,
-            accent: new_accent,
-            selection: self.selection,
-            danger: self.danger,
-            border: self.border,
-            warning: self.warning,
-        }
-    }
-
     pub fn preset_by_name(name: &str) -> Option<Self> {
         Self::PRESETS
             .iter()
