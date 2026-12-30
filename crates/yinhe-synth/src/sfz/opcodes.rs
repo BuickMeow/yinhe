@@ -3,7 +3,7 @@
 //! SFZ 的 opcode 名带编号后缀（`xfin_locc14`、`on_hicc64`、`set_cc20`），
 //! 统一按「前缀 + 尾随数字」拆分，避免为 128 个 CC 各写一条分支。
 
-use crate::sf_parser::FilterType;
+use super::types::FilterType;
 
 use super::types::{Ampeg, CcGate, GateDir, Lfo, LoopMode, OnGate, Trigger};
 

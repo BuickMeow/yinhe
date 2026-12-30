@@ -7,7 +7,19 @@
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use crate::sf_parser::FilterType;
+/// 滤波器类型（渲染器编码见 [`filter_type_code`]，默认二阶低通）。
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum FilterType {
+    /// 一阶低通。
+    LowPassPole,
+    /// 二阶低通（默认）。
+    #[default]
+    LowPass,
+    /// 二阶高通。
+    HighPass,
+    /// 二阶带通。
+    BandPass,
+}
 
 /// 采样触发时机（SFZ `trigger`）。
 ///

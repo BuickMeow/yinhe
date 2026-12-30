@@ -13,19 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-/// 滤波器类型（渲染器编码见 [`filter_type_code`]，默认二阶低通）。
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
-pub enum FilterType {
-    /// 一阶低通。
-    LowPassPole,
-    /// 二阶低通（默认）。
-    #[default]
-    LowPass,
-    /// 二阶高通。
-    HighPass,
-    /// 二阶带通。
-    BandPass,
-}
+use crate::sfz::FilterType;
 
 /// 与 Butterworth 一致的 Q（低通基准）。
 const Q_BUTTERWORTH: f32 = std::f32::consts::FRAC_1_SQRT_2;

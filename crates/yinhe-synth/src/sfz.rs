@@ -17,4 +17,6 @@ pub mod region;
 pub mod types;
 
 pub use region::parse;
-pub use types::{Ampeg, CcGate, GateDir, Lfo, LoopMode, OnGate, SfzFile, SfzRegion, Trigger};
+pub use types::{
+    Ampeg, CcGate, FilterType, GateDir, Lfo, LoopMode, OnGate, SfzFile, SfzRegion, Trigger,
+};
