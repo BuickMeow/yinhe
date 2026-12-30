@@ -28,6 +28,56 @@ pub struct TopToolbarState {
     pub pr_auto: QuantizePreset,
 }
 
+impl TopToolbarState {
+    pub(crate) fn for_frame(
+        doc: Option<&yinhe_editor_core::Document>,
+        active_tool: Tool,
+        customizing: bool,
+    ) -> Option<Self> {
+        let Some(doc) = doc else {
+            // 无工程时只有自定义预览需要占位值，不能写入用户量化设置。
+            let ar = QuantizePreset::Fraction(1, 4);
+            let pr = QuantizePreset::Fraction(1, 16);
+            return customizing.then_some(Self {
+                has_doc: false,
+                active_tool,
+                quantize_arrange: ar,
+                quantize_arrange_last: ar,
+                quantize_pianoroll: pr,
+                quantize_pianoroll_last: pr,
+                ppq: 480,
+                ar_auto: pr,
+                pr_auto: pr,
+            });
+        };
+        let edit = &doc.edit;
+        let ppq = doc.data.model.meta.ppq;
+        let (num, den) = doc.data.model.tempo_map.time_sig_default;
+        let resolve = |preset: QuantizePreset, scale, pr| {
+            preset.resolved_with_time_sig(scale, ppq, num, den, pr)
+        };
+        Some(Self {
+            has_doc: true,
+            active_tool,
+            quantize_arrange: edit.quantize_arrange,
+            quantize_arrange_last: edit.quantize_arrange_last,
+            quantize_pianoroll: edit.quantize_pianoroll,
+            quantize_pianoroll_last: edit.quantize_pianoroll_last,
+            ppq,
+            ar_auto: resolve(
+                edit.quantize_arrange,
+                edit.arrange_view.base.pixels_per_tick as f32,
+                false,
+            ),
+            pr_auto: resolve(
+                edit.quantize_pianoroll,
+                edit.pianoroll_view.base.pixels_per_tick as f32,
+                true,
+            ),
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct TopToolbarResponse {
     pub set_tool: Option<Tool>,

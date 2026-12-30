@@ -371,57 +371,11 @@ impl eframe::App for App {
                 || !d.edit.chan_ar_sel.is_empty()
         }) || self.has_selected_automation_anchors()
             || self.has_selected_ar_automation();
-        let customizing_top_bar = self.settings.audio().ui_session.show_top_bar_customize;
-        let top_state = action_doc
-            .map(|doc| {
-                let ppq = doc.data.model.meta.ppq;
-                let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
-                let ar_auto = doc.edit.quantize_arrange.resolved_with_time_sig(
-                    doc.edit.arrange_view.base.pixels_per_tick as f32,
-                    ppq,
-                    sig_num,
-                    sig_den,
-                    false,
-                );
-                let pr_auto = doc.edit.quantize_pianoroll.resolved_with_time_sig(
-                    doc.edit.pianoroll_view.base.pixels_per_tick as f32,
-                    ppq,
-                    sig_num,
-                    sig_den,
-                    true,
-                );
-                crate::chrome::top_toolbar::TopToolbarState {
-                    has_doc: true,
-                    active_tool: self.active_tool,
-                    quantize_arrange: doc.edit.quantize_arrange,
-                    quantize_arrange_last: doc.edit.quantize_arrange_last,
-                    quantize_pianoroll: doc.edit.quantize_pianoroll,
-                    quantize_pianoroll_last: doc.edit.quantize_pianoroll_last,
-                    ppq,
-                    ar_auto,
-                    pr_auto,
-                }
-            })
-            .or_else(|| {
-                customizing_top_bar.then(|| {
-                    let compile_default =
-                        yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 16);
-                    crate::chrome::top_toolbar::TopToolbarState {
-                        has_doc: false,
-                        active_tool: self.active_tool,
-                        quantize_arrange: yinhe_editor_core::quantize::QuantizePreset::Fraction(
-                            1, 4,
-                        ),
-                        quantize_arrange_last:
-                            yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 4),
-                        quantize_pianoroll: compile_default,
-                        quantize_pianoroll_last: compile_default,
-                        ppq: 480,
-                        ar_auto: compile_default,
-                        pr_auto: compile_default,
-                    }
-                })
-            });
+        let top_state = crate::chrome::top_toolbar::TopToolbarState::for_frame(
+            action_doc,
+            self.active_tool,
+            self.settings.audio().ui_session.show_top_bar_customize,
+        );
         let mut transport_response = action_bar::show_with_top(
             ui,
             &mut action_bar::ActionBarContext {
