@@ -11,167 +11,9 @@ use super::menu::{menu_item_button, popup_scroll, separator};
 use crate::ui_kit::layout::item_pad;
 use crate::ui_kit::popup;
 
-/// 一个菜单项：点击后返回 `T` 并关闭菜单。
-pub(crate) struct MenuItem<T> {
-    label: String,
-    action_id: &'static str,
-    icon: Option<egui_material_icons::MaterialIcon>,
-    icon_rotation: f32,
-    enabled: bool,
-    selected: bool,
-    payload: Option<T>,
-}
-
-impl<T> MenuItem<T> {
-    pub(crate) fn new(label: impl Into<String>, payload: T) -> Self {
-        Self {
-            label: label.into(),
-            action_id: "",
-            icon: None,
-            icon_rotation: 0.0,
-            enabled: true,
-            selected: false,
-            payload: Some(payload),
-        }
-    }
-
-    /// 对应快捷键动作 id：用于显示快捷键文本与无障碍命令标识。
-    pub(crate) fn action_id(mut self, id: &'static str) -> Self {
-        self.action_id = id;
-        self
-    }
-
-    pub(crate) fn icon(mut self, icon: egui_material_icons::MaterialIcon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    /// 前导图标旋转角（弧度）。
-    pub(crate) fn icon_rotation(mut self, angle: f32) -> Self {
-        self.icon_rotation = angle;
-        self
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn payload(&self) -> Option<&T> {
-        self.payload.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-}
-
-/// 二级子菜单。`menu` 的宽度在展开时单独测量。
-pub(crate) struct Submenu<T> {
-    label: String,
-    icon: Option<egui_material_icons::MaterialIcon>,
-    enabled: bool,
-    menu: Menu<T>,
-}
-
-impl<T> Submenu<T> {
-    pub(crate) fn new(label: impl Into<String>, menu: Menu<T>) -> Self {
-        Self {
-            label: label.into(),
-            icon: None,
-            enabled: true,
-            menu,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn label(&self) -> &str {
-        &self.label
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
-    #[cfg(test)]
-    pub(crate) fn menu(&self) -> &Menu<T> {
-        &self.menu
-    }
-}
-
-pub(crate) enum MenuEntry<T> {
-    Item(MenuItem<T>),
-    Separator,
-    Submenu(Submenu<T>),
-}
-
-/// 声明式菜单内容。每帧打开时从当前上下文重建，关闭时不分配。
-pub(crate) struct Menu<T> {
-    entries: Vec<MenuEntry<T>>,
-}
-
-impl<T> Default for Menu<T> {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-}
+use crate::menu_model::{Menu, MenuEntry};
 
 impl<T> Menu<T> {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn item(&mut self, item: MenuItem<T>) -> &mut Self {
-        self.entries.push(MenuEntry::Item(item));
-        self
-    }
-
-    pub(crate) fn separator(&mut self) -> &mut Self {
-        self.entries.push(MenuEntry::Separator);
-        self
-    }
-
-    pub(crate) fn submenu(&mut self, submenu: Submenu<T>) -> &mut Self {
-        self.entries.push(MenuEntry::Submenu(submenu));
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn entries(&self) -> &[MenuEntry<T>] {
-        &self.entries
-    }
-
-    /// 顶层菜单项标签（测试与无障碍检查用）。
-    #[cfg(test)]
-    pub(crate) fn item_labels(&self) -> Vec<&str> {
-        self.entries
-            .iter()
-            .filter_map(|entry| match entry {
-                MenuEntry::Item(item) => Some(item.label.as_str()),
-                MenuEntry::Submenu(submenu) => Some(submenu.label.as_str()),
-                MenuEntry::Separator => None,
-            })
-            .collect()
-    }
-
     /// 菜单内容所需宽度（含每行左右内边距、快捷键列、子菜单箭头列）。
     pub(crate) fn content_width(&self, ctx: &egui::Context) -> f32 {
         self.entries
@@ -452,6 +294,7 @@ pub(crate) fn show_for_container<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::menu_model::{MenuItem, Submenu};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
 

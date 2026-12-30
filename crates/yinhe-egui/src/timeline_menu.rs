@@ -4,12 +4,13 @@
 //! 选框外提供粘贴 / 插入 / 自动化等背景动作。菜单只产出命令，不直接改
 //! `Document`，避免在渲染借用期内制造第二套 undo/音频同步路径。
 
+pub(crate) mod region_menu;
+
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::chrome::action_bar::EditAction;
-use crate::chrome::insert_actions::InsertAction;
-use crate::widgets::action_menu::PopupRow;
+use crate::edit_action::EditAction;
+use crate::insert_action::InsertAction;
 
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
 use yinhe_editor_core::document::mirinae_edit::RegionVelocityPreset;
@@ -147,14 +148,14 @@ impl TimelineMenuCtx {
 }
 
 fn push_edit(
-    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    menu: &mut crate::menu_model::Menu<TimelineMenuAction>,
     doc: MenuDocIdentity,
     label: impl Into<String>,
     action: EditAction,
     tick: f64,
 ) {
     menu.item(
-        crate::widgets::context_menu::MenuItem::new(
+        crate::menu_model::MenuItem::new(
             label,
             TimelineMenuAction::new(doc, TimelineCommand::Edit { action, tick }),
         )
@@ -163,14 +164,14 @@ fn push_edit(
 }
 
 fn push_context(
-    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    menu: &mut crate::menu_model::Menu<TimelineMenuAction>,
     doc: MenuDocIdentity,
     label: impl Into<String>,
     id: &'static str,
     tick: f64,
 ) {
     menu.item(
-        crate::widgets::context_menu::MenuItem::new(
+        crate::menu_model::MenuItem::new(
             label,
             TimelineMenuAction::new(doc, TimelineCommand::Context { id, tick }),
         )
@@ -179,10 +180,8 @@ fn push_context(
 }
 
 /// 构建时间线右键菜单（菜单只声明命令，不直接改文档）。
-pub(crate) fn build(
-    ctx: &TimelineMenuCtx,
-) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
-    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+pub(crate) fn build(ctx: &TimelineMenuCtx) -> crate::menu_model::Menu<TimelineMenuAction> {
+    use crate::menu_model::{Menu, MenuItem, Submenu};
     let mut menu = Menu::new();
     let tick = ctx.menu_tick();
     if ctx.inside_selection && ctx.has_selection {
@@ -310,7 +309,7 @@ pub(crate) fn build(
             EditAction::RasterizeRegions,
             tick,
         );
-        super::region_menu::push_region_generation_menu(&mut menu, ctx.doc, ctx.grid_step);
+        region_menu::push_region_generation_menu(&mut menu, ctx.doc, ctx.grid_step);
         menu.separator();
         menu.item(MenuItem::new(
             t!("panel.tab.batch"),
@@ -411,14 +410,14 @@ pub(crate) fn build(
 }
 
 fn push_am_edit(
-    menu: &mut crate::widgets::context_menu::Menu<TimelineMenuAction>,
+    menu: &mut crate::menu_model::Menu<TimelineMenuAction>,
     doc: MenuDocIdentity,
     label: impl Into<String>,
     action: EditAction,
     tick: f64,
 ) {
     menu.item(
-        crate::widgets::context_menu::MenuItem::new(
+        crate::menu_model::MenuItem::new(
             label,
             TimelineMenuAction::new(doc, TimelineCommand::AmEditSelection { action, tick }),
         )
@@ -439,7 +438,7 @@ pub(crate) enum AnchorMenuKind {
 pub(crate) fn build_anchor_menu(
     kind: AnchorMenuKind,
     ctx: &TimelineMenuCtx,
-) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
+) -> crate::menu_model::Menu<TimelineMenuAction> {
     match kind {
         AnchorMenuKind::Timeline => build(ctx),
         AnchorMenuKind::Automation => build_am(ctx),
@@ -447,10 +446,8 @@ pub(crate) fn build_anchor_menu(
 }
 
 /// 构建 AM 自动化右键菜单：只包含自动化锚点可执行的命令。
-pub(crate) fn build_am(
-    ctx: &TimelineMenuCtx,
-) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
-    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+pub(crate) fn build_am(ctx: &TimelineMenuCtx) -> crate::menu_model::Menu<TimelineMenuAction> {
+    use crate::menu_model::{Menu, MenuItem, Submenu};
     let doc = ctx.doc;
     let tick = ctx.menu_tick();
     let mut menu = Menu::new();
@@ -642,8 +639,8 @@ pub(crate) struct MidiClipMenuCtx {
 /// 构建 AR MIDI Clip 专属菜单：分割、合并、在 PR 中编辑。
 pub(crate) fn build_midi_clip(
     ctx: &MidiClipMenuCtx,
-) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
-    use crate::widgets::context_menu::{Menu, MenuItem};
+) -> crate::menu_model::Menu<TimelineMenuAction> {
+    use crate::menu_model::{Menu, MenuItem};
     let mut menu = Menu::new();
     let tick = ctx.tick.max(0.0) as u32;
     let can_split = ctx.clip_start < tick && tick < ctx.clip_end;

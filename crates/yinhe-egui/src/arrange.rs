@@ -14,8 +14,7 @@ pub(crate) use types::{
     ArrDragDelta, ArrSelRect, ArrangeData, ArrangeEdit, ArrangeLayout, ArrangeViewCfg,
 };
 pub use view::show;
-pub(crate) mod context_menu;
-pub(crate) mod region_menu;
+pub(crate) mod clip_popup;
 pub(crate) mod track_panel;
 pub(crate) mod view_ui;
 

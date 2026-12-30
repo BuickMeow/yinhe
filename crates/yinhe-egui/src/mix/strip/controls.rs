@@ -145,7 +145,7 @@ fn show_volume_context_menu(
     actions: &mut Vec<MixAction>,
 ) -> bool {
     let clicked = crate::widgets::context_menu::show_for_response(resp, || {
-        use crate::widgets::context_menu::{Menu, MenuItem};
+        use crate::menu_model::{Menu, MenuItem};
         let mut menu = Menu::new();
         if let Some(action) = volume_automation_action(target) {
             menu.item(MenuItem::new(
@@ -176,7 +176,7 @@ fn show_pan_context_menu(
     actions: &mut Vec<MixAction>,
 ) -> bool {
     let clicked = crate::widgets::context_menu::show_for_response(resp, || {
-        use crate::widgets::context_menu::{Menu, MenuItem};
+        use crate::menu_model::{Menu, MenuItem};
         let mut menu = Menu::new();
         if let Some(action) = pan_automation_action(target) {
             menu.item(MenuItem::new(
@@ -342,7 +342,7 @@ fn send_context_menu(
     actions: &mut Vec<MixAction>,
 ) {
     let clicked = crate::widgets::context_menu::show_for_response(resp, || {
-        use crate::widgets::context_menu::{Menu, MenuItem};
+        use crate::menu_model::{Menu, MenuItem};
         let mut menu = Menu::new();
         let enable_label = if amount > 0.0 {
             t!("mix.send_disable")

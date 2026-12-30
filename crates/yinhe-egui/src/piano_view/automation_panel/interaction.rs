@@ -381,9 +381,9 @@ pub(crate) fn handle_automation_interaction(
         let pos = ictx
             .pos
             .unwrap_or_else(|| egui::pos2(panel_rect.min.x, panel_rect.min.y));
-        crate::widgets::anchor_popup::request(
+        crate::anchor_popup::request(
             &egui_ctx,
-            crate::widgets::anchor_popup::make_request(
+            crate::anchor_popup::make_request(
                 &egui_ctx,
                 track_idx,
                 lidx,

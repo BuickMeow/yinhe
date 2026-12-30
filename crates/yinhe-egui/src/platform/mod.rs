@@ -62,7 +62,7 @@ pub enum MenuAction {
     /// 轨道菜单「编组选中轨」。
     TrackGroup,
     /// 插入菜单动作（透传；含弹窗类）。
-    Insert(crate::chrome::insert_actions::InsertAction),
+    Insert(crate::insert_action::InsertAction),
     /// 播放菜单「播放/暂停」（Space）。
     TogglePlay,
     /// 播放菜单「停止」（Esc）。

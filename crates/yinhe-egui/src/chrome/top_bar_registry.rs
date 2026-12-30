@@ -8,9 +8,10 @@ use yinhe_editor_core::audio_settings::top_bar::{
 };
 use yinhe_editor_core::profile::Cap;
 
-use super::insert_actions::InsertAction;
-use super::menu_actions::{EditAction, FileAction, PlayMenuAction};
+use super::menu_actions::{FileAction, PlayMenuAction};
 use crate::audio_settings::AudioSettings;
+use crate::edit_action::EditAction;
+use crate::insert_action::InsertAction;
 use crate::widgets::action_menu::PopupRow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

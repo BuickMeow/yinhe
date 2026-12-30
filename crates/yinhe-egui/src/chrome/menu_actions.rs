@@ -3,6 +3,7 @@ use rust_i18n::t;
 use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::shortcuts;
 
+use crate::edit_action::EditAction;
 use crate::widgets::action_menu::{MenuGroup, PopupRow};
 use yinhe_editor_core::audio_settings::top_bar::{EDIT_PIN_IDS, FILE_PIN_IDS, PLAY_PIN_IDS};
 
@@ -177,188 +178,6 @@ impl PopupRow for FileAction {
     }
     fn is_enabled(self, has_active: bool, loading: bool) -> bool {
         self.is_enabled(has_active, loading)
-    }
-}
-
-/// 编辑菜单动作
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditAction {
-    Undo,
-    Redo,
-    Cut,
-    Copy,
-    Paste,
-    PasteAtOriginal,
-    PasteFlipped,
-    SelectAll,
-    /// 取消选择（清除当前编辑器全部选区，Esc）。
-    Deselect,
-    SelectNotesOnly,
-    FilterSelection,
-    Duplicate,
-    Delete,
-    TransposeUp,
-    TransposeDown,
-    /// 音符去重（OR）：全曲分析弹窗。
-    OverlapRemover,
-    /// 人性化：给选中音符注入随机偏差（时间/力度/时值）。
-    Humanize,
-    /// 填缝：把框选内音符终点贴合到同轨道下一个不同起点（消除断续与叠音）。
-    FillGaps,
-    /// 合并：把框选内首尾严格相接的同 key 音符合并成一个。
-    MergeNotes,
-    /// 变速：选中音符时值 ×2。
-    LengthDouble,
-    /// 变速：选中音符时值 ÷2。
-    LengthHalf,
-    /// 水平翻转选中音符（时间轴镜像）。
-    FlipHorizontal,
-    /// 垂直翻转选中音符（音高轴镜像）。
-    FlipVertical,
-    /// 网格切割：按当前量化切分选框内音符（清空选框）。
-    GridSplit,
-    /// 栅格化：把选中区域转换为普通音符。
-    RasterizeRegions,
-    /// 水平镜像复制选中对象。
-    MirrorCopyHorizontal,
-    /// 垂直镜像复制选中对象。
-    MirrorCopyVertical,
-}
-
-impl EditAction {
-    pub const ALL: [EditAction; 27] = [
-        EditAction::Undo,
-        EditAction::Redo,
-        EditAction::Cut,
-        EditAction::Copy,
-        EditAction::Paste,
-        EditAction::PasteAtOriginal,
-        EditAction::PasteFlipped,
-        EditAction::SelectAll,
-        EditAction::Deselect,
-        EditAction::SelectNotesOnly,
-        EditAction::FilterSelection,
-        EditAction::Duplicate,
-        EditAction::Delete,
-        EditAction::TransposeUp,
-        EditAction::TransposeDown,
-        EditAction::OverlapRemover,
-        EditAction::Humanize,
-        EditAction::FillGaps,
-        EditAction::MergeNotes,
-        EditAction::LengthDouble,
-        EditAction::LengthHalf,
-        EditAction::FlipHorizontal,
-        EditAction::FlipVertical,
-        EditAction::GridSplit,
-        EditAction::RasterizeRegions,
-        EditAction::MirrorCopyHorizontal,
-        EditAction::MirrorCopyVertical,
-    ];
-
-    pub const fn pinned_index(self) -> usize {
-        match self {
-            EditAction::Undo => 0,
-            EditAction::Redo => 1,
-            EditAction::Cut => 2,
-            EditAction::Copy => 3,
-            EditAction::Paste => 4,
-            EditAction::PasteAtOriginal => 5,
-            EditAction::PasteFlipped => 6,
-            EditAction::SelectAll => 7,
-            EditAction::SelectNotesOnly => 8,
-            EditAction::FilterSelection => 9,
-            EditAction::Duplicate => 10,
-            EditAction::Delete => 11,
-            EditAction::TransposeUp => 12,
-            EditAction::TransposeDown => 13,
-            EditAction::OverlapRemover => 14,
-            EditAction::Humanize => 15,
-            EditAction::FillGaps => 16,
-            EditAction::MergeNotes => 17,
-            EditAction::LengthDouble => 18,
-            EditAction::LengthHalf => 19,
-            EditAction::FlipHorizontal => 20,
-            EditAction::FlipVertical => 21,
-            EditAction::GridSplit => 22,
-            // 新增项追加在末尾，保证旧 pin 持久化数据不错位。
-            EditAction::Deselect => 23,
-            EditAction::RasterizeRegions => 24,
-            EditAction::MirrorCopyHorizontal => 25,
-            EditAction::MirrorCopyVertical => 26,
-        }
-    }
-
-    pub const fn action_id(self) -> &'static str {
-        match self {
-            EditAction::Undo => shortcuts::ACTION_UNDO,
-            EditAction::Redo => shortcuts::ACTION_REDO,
-            EditAction::Cut => shortcuts::ACTION_CUT,
-            EditAction::Copy => shortcuts::ACTION_COPY,
-            EditAction::Paste => shortcuts::ACTION_PASTE,
-            EditAction::PasteAtOriginal => shortcuts::ACTION_PASTE_AT_ORIGINAL,
-            EditAction::PasteFlipped => shortcuts::ACTION_PASTE_FLIPPED,
-            EditAction::SelectAll => shortcuts::ACTION_SELECT_ALL,
-            EditAction::Deselect => shortcuts::ACTION_DESELECT,
-            EditAction::SelectNotesOnly => shortcuts::ACTION_SELECT_NOTES_ONLY,
-            EditAction::FilterSelection => shortcuts::ACTION_FILTER_SELECTION,
-            EditAction::Duplicate => shortcuts::ACTION_DUPLICATE,
-            EditAction::Delete => shortcuts::ACTION_DELETE,
-            EditAction::TransposeUp => shortcuts::ACTION_TRANSPOSE_UP,
-            EditAction::TransposeDown => shortcuts::ACTION_TRANSPOSE_DOWN,
-            EditAction::OverlapRemover => shortcuts::ACTION_OVERLAP_REMOVER,
-            EditAction::Humanize => shortcuts::ACTION_HUMANIZE,
-            EditAction::FillGaps => shortcuts::ACTION_FILL_GAPS,
-            EditAction::MergeNotes => shortcuts::ACTION_MERGE_NOTES,
-            EditAction::LengthDouble => shortcuts::ACTION_LENGTH_DOUBLE,
-            EditAction::LengthHalf => shortcuts::ACTION_LENGTH_HALF,
-            EditAction::FlipHorizontal => shortcuts::ACTION_FLIP_HORIZONTAL,
-            EditAction::FlipVertical => shortcuts::ACTION_FLIP_VERTICAL,
-            EditAction::GridSplit => shortcuts::ACTION_GRID_SPLIT,
-            EditAction::RasterizeRegions => shortcuts::ACTION_RASTERIZE_REGIONS,
-            EditAction::MirrorCopyHorizontal => shortcuts::ACTION_MIRROR_COPY_HORIZONTAL,
-            EditAction::MirrorCopyVertical => shortcuts::ACTION_MIRROR_COPY_VERTICAL,
-        }
-    }
-
-    pub const fn icon(self) -> egui_material_icons::MaterialIcon {
-        match self {
-            EditAction::Undo => ICON_UNDO,
-            EditAction::Redo => ICON_REDO,
-            EditAction::Cut => ICON_CONTENT_CUT,
-            EditAction::Copy => ICON_CONTENT_COPY,
-            EditAction::Paste => ICON_CONTENT_PASTE,
-            EditAction::PasteAtOriginal => ICON_LOCATION_ON,
-            EditAction::PasteFlipped => ICON_FLIP,
-            EditAction::SelectAll => ICON_SELECT_ALL,
-            EditAction::Deselect => ICON_HIGHLIGHT_OFF,
-            EditAction::SelectNotesOnly => ICON_MUSIC_NOTE,
-            EditAction::FilterSelection => ICON_FILTER_ALT,
-            EditAction::Duplicate => ICON_CONTENT_COPY,
-            EditAction::Delete => ICON_DELETE,
-            EditAction::TransposeUp => ICON_DOWNLOAD,
-            EditAction::TransposeDown => ICON_DOWNLOAD,
-            EditAction::OverlapRemover => ICON_STACK_OFF,
-            EditAction::Humanize => ICON_PERSON,
-            EditAction::FillGaps => ICON_COMPARE_ARROWS,
-            EditAction::MergeNotes => ICON_LINE_STYLE,
-            EditAction::LengthDouble => ICON_UPLOAD,
-            EditAction::LengthHalf => ICON_DOWNLOAD,
-            EditAction::FlipHorizontal => ICON_FLIP,
-            EditAction::FlipVertical => ICON_FLIP,
-            EditAction::GridSplit => ICON_GRID_ON,
-            EditAction::RasterizeRegions => ICON_GRID_ON,
-            EditAction::MirrorCopyHorizontal => ICON_FLIP,
-            EditAction::MirrorCopyVertical => ICON_FLIP,
-        }
-    }
-
-    pub fn label_key(self) -> &'static str {
-        crate::shortcuts::action_label_key(self.action_id())
-    }
-
-    fn is_enabled(self, has_active: bool) -> bool {
-        has_active
     }
 }
 
@@ -680,7 +499,7 @@ pub struct ActionBarResponse {
     pub pending_file_action: Option<FileAction>,
     pub pending_edit_action: Option<EditAction>,
     /// 插入菜单点击（None = 未点击）。
-    pub pending_insert_action: Option<super::insert_actions::InsertAction>,
+    pub pending_insert_action: Option<crate::insert_action::InsertAction>,
     pub pending_open_path: Option<String>,
     /// 请求打开「自定义顶部栏」模态（顶部栏右键 / 视图菜单）。
     pub customize_top_bar: bool,
@@ -857,7 +676,7 @@ mod tests {
         assert_eq!(EDIT_PIN_IDS.len(), EditAction::ALL.len());
         assert_eq!(
             INSERT_PIN_IDS.len(),
-            crate::chrome::insert_actions::InsertAction::ALL.len()
+            crate::insert_action::InsertAction::ALL.len()
         );
         assert_eq!(PLAY_PIN_IDS.len(), 8);
         let mut ids: Vec<&str> = Vec::new();

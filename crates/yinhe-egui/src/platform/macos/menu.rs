@@ -113,9 +113,9 @@ impl MenuActionFrom for crate::chrome::action_bar::FileAction {
     }
 }
 
-impl MenuActionFrom for crate::chrome::action_bar::EditAction {
+impl MenuActionFrom for crate::edit_action::EditAction {
     fn to_menu_action(self) -> MenuAction {
-        use crate::chrome::action_bar::EditAction;
+        use crate::edit_action::EditAction;
         match self {
             EditAction::Undo => MenuAction::Undo,
             EditAction::Redo => MenuAction::Redo,
@@ -148,7 +148,7 @@ impl MenuActionFrom for crate::chrome::action_bar::EditAction {
     }
 }
 
-impl MenuActionFrom for crate::chrome::insert_actions::InsertAction {
+impl MenuActionFrom for crate::insert_action::InsertAction {
     fn to_menu_action(self) -> MenuAction {
         MenuAction::Insert(self)
     }

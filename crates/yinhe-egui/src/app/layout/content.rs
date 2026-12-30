@@ -681,7 +681,7 @@ impl App {
                 .workspace_mut()
                 .documents
                 .get_mut(idx)
-                .map(|doc| crate::widgets::clip_popup::show(ui.ctx(), doc))
+                .map(|doc| crate::arrange::clip_popup::show(ui.ctx(), doc))
                 .unwrap_or_default();
             if outcome.audio_changed {
                 self.notify_audio_model_changed();
@@ -735,7 +735,7 @@ impl App {
                 .workspace_mut()
                 .documents
                 .get_mut(idx)
-                .map(|doc| crate::widgets::anchor_popup::show(ui.ctx(), doc))
+                .map(|doc| crate::anchor_popup::show(ui.ctx(), doc))
                 .unwrap_or_default();
             if outcome.changed {
                 self.notify_audio_model_changed();

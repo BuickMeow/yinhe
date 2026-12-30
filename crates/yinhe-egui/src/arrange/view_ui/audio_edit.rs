@@ -197,9 +197,9 @@ pub(crate) fn frame(
                 .cursor_tick
                 .map(|t| data.tempo_map.tick_to_seconds(t.max(0.0) as u64))
                 .unwrap_or(clip.start_seconds + clip.duration_seconds);
-            crate::widgets::clip_popup::request(
+            crate::arrange::clip_popup::request(
                 ui.ctx(),
-                crate::widgets::clip_popup::ClipPopupRequest::audio(
+                crate::arrange::clip_popup::ClipPopupRequest::audio(
                     crate::context_menu_target::active_doc_identity(ui.ctx()).doc_id,
                     pos,
                     track as u16,
@@ -276,8 +276,8 @@ pub(crate) struct AudioMenuCtx {
 
 pub(crate) fn build_audio_menu(
     ctx: &AudioMenuCtx,
-) -> crate::widgets::context_menu::Menu<Option<AudioEditCmd>> {
-    use crate::widgets::context_menu::{Menu, MenuItem};
+) -> crate::menu_model::Menu<Option<AudioEditCmd>> {
+    use crate::menu_model::{Menu, MenuItem};
     let track = ctx.track as usize;
     let id = ctx.clip_id;
     let ids = &ctx.selected_ids;

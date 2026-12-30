@@ -218,8 +218,8 @@ pub(crate) fn draw_overlays(
     }
     if let Some(ctx) = ui.data(|d| d.get_temp::<KeyMenuCtx>(key_menu_id))
         && let Some(action) = crate::widgets::context_menu::show_for_response(&keys_resp, || {
-            use crate::arrange::context_menu::{TimelineCommand, TimelineMenuAction};
-            use crate::widgets::context_menu::{Menu, MenuItem};
+            use crate::menu_model::{Menu, MenuItem};
+            use crate::timeline_menu::{TimelineCommand, TimelineMenuAction};
             let mut menu = Menu::new();
             menu.item(
                 MenuItem::new(
@@ -245,7 +245,7 @@ pub(crate) fn draw_overlays(
             menu
         })
     {
-        crate::arrange::context_menu::queue_actions(ui.ctx(), [action]);
+        crate::timeline_menu::queue_actions(ui.ctx(), [action]);
     }
     if keyboard_blocked {
         // 弹层打开期间不响应琴键点击/双击，避免关闭弹层的一次点击顺手改选区。

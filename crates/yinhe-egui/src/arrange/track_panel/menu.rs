@@ -16,12 +16,12 @@ pub(crate) enum TrackMenuChoice {
 }
 
 fn push_track_item(
-    menu: &mut crate::widgets::context_menu::Menu<TrackMenuChoice>,
+    menu: &mut crate::menu_model::Menu<TrackMenuChoice>,
     label: &str,
     id: &'static str,
     choice: TrackMenuChoice,
 ) {
-    menu.item(crate::widgets::context_menu::MenuItem::new(label, choice).action_id(id));
+    menu.item(crate::menu_model::MenuItem::new(label, choice).action_id(id));
 }
 
 /// 构建并显示音轨右键菜单，返回本帧点击的命令。
@@ -62,7 +62,7 @@ pub(crate) fn show_track_context_menu(
     };
 
     crate::widgets::context_menu::show_for_response(resp, || {
-        use crate::widgets::context_menu::Menu;
+        use crate::menu_model::Menu;
         let mut menu = Menu::new();
         if !is_conductor {
             push_track_item(

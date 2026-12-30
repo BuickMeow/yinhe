@@ -3,7 +3,8 @@
 use eframe::egui;
 
 use crate::app::App;
-use crate::chrome::action_bar::{EditAction, FileAction};
+use crate::chrome::action_bar::FileAction;
+use crate::edit_action::EditAction;
 use yinhe_editor_core::shortcuts;
 
 mod clipboard;

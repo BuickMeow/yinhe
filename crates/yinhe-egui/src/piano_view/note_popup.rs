@@ -12,8 +12,8 @@ use yinhe_editor_core::num_expr::NumOp;
 use yinhe_types::{NOTE_NAMES, Note, NoteSource};
 
 use super::context_menu::{PrMenuCtx, PrMenuKind, build_menu};
-use crate::arrange::context_menu::TimelineMenuAction;
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
+use crate::timeline_menu::TimelineMenuAction;
 
 #[derive(Clone)]
 pub(crate) struct NotePopupRequest {

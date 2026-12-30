@@ -8,9 +8,9 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::app::App;
-use crate::arrange::context_menu::{TimelineCommand, TimelineMenuAction};
-use crate::chrome::action_bar::EditAction;
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
+use crate::edit_action::EditAction;
+use crate::timeline_menu::{TimelineCommand, TimelineMenuAction};
 use yinhe_types::NoteSource;
 
 impl App {

@@ -375,15 +375,15 @@ fn render_rows(
 
         // ── 右键菜单 ──
         let action = crate::widgets::context_menu::show_for_response(&resp, || {
-            let mut menu = crate::widgets::context_menu::Menu::new();
+            let mut menu = crate::menu_model::Menu::new();
             if i > 0 {
-                menu.item(crate::widgets::context_menu::MenuItem::new(
+                menu.item(crate::menu_model::MenuItem::new(
                     t!("sf_list.move_up"),
                     SfAction::MoveUp,
                 ));
             }
             if i + 1 < total {
-                menu.item(crate::widgets::context_menu::MenuItem::new(
+                menu.item(crate::menu_model::MenuItem::new(
                     t!("sf_list.move_down"),
                     SfAction::MoveDown,
                 ));
@@ -391,7 +391,7 @@ fn render_rows(
             if i > 0 || i + 1 < total {
                 menu.separator();
             }
-            menu.item(crate::widgets::context_menu::MenuItem::new(
+            menu.item(crate::menu_model::MenuItem::new(
                 t!("sf_list.delete"),
                 SfAction::Remove,
             ));

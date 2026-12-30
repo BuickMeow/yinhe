@@ -52,8 +52,8 @@ fn build_theme_card_menu(
     rename_label: &str,
     delete_label: &str,
     is_custom: bool,
-) -> crate::widgets::context_menu::Menu<ThemeCardMenu> {
-    use crate::widgets::context_menu::{Menu, MenuItem};
+) -> crate::menu_model::Menu<ThemeCardMenu> {
+    use crate::menu_model::{Menu, MenuItem};
     let mut menu = Menu::new();
     menu.item(MenuItem::new(fav_label, ThemeCardMenu::ToggleFav));
     menu.item(MenuItem::new(copy_label, ThemeCardMenu::Copy));

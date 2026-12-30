@@ -7,9 +7,9 @@ use rust_i18n::t;
 use yinhe_editor_core::document::mirinae_edit::RegionVelocityPreset;
 use yinhe_types::{RegionGrid, RegionGridAlign};
 
-use crate::arrange::context_menu::{TimelineCommand, TimelineMenuAction};
+use super::{TimelineCommand, TimelineMenuAction};
 use crate::context_menu_target::MenuDocIdentity;
-use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+use crate::menu_model::{Menu, MenuItem, Submenu};
 
 /// 把区域生成子菜单追加到给定菜单；`grid_step` 至少为 1 tick。
 pub(crate) fn push_region_generation_menu(
@@ -64,7 +64,7 @@ pub(crate) fn push_region_generation_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widgets::context_menu::MenuEntry;
+    use crate::menu_model::MenuEntry;
 
     fn collect_region_actions() -> Vec<TimelineMenuAction> {
         let doc = MenuDocIdentity {

@@ -124,111 +124,129 @@ impl App {
                 MenuAction::ExportFlp => action_bar::FileAction::ExportFlp,
                 MenuAction::ProjectSettings => action_bar::FileAction::ProjectSettings,
                 MenuAction::Undo => {
-                    self.handle_edit_action(action_bar::EditAction::Undo, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Undo, ui_ctx);
                     continue;
                 }
                 MenuAction::Redo => {
-                    self.handle_edit_action(action_bar::EditAction::Redo, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Redo, ui_ctx);
                     continue;
                 }
                 MenuAction::Cut => {
-                    self.handle_edit_action(action_bar::EditAction::Cut, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Cut, ui_ctx);
                     continue;
                 }
                 MenuAction::Copy => {
-                    self.handle_edit_action(action_bar::EditAction::Copy, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Copy, ui_ctx);
                     continue;
                 }
                 MenuAction::Paste => {
-                    self.handle_edit_action(action_bar::EditAction::Paste, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Paste, ui_ctx);
                     continue;
                 }
                 MenuAction::PasteAtOriginal => {
-                    self.handle_edit_action(action_bar::EditAction::PasteAtOriginal, ui_ctx);
+                    self.handle_edit_action(
+                        crate::edit_action::EditAction::PasteAtOriginal,
+                        ui_ctx,
+                    );
                     continue;
                 }
                 MenuAction::PasteFlipped => {
-                    self.handle_edit_action(action_bar::EditAction::PasteFlipped, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::PasteFlipped, ui_ctx);
                     continue;
                 }
                 MenuAction::SelectAll => {
-                    self.handle_edit_action(action_bar::EditAction::SelectAll, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::SelectAll, ui_ctx);
                     continue;
                 }
                 MenuAction::Deselect => {
-                    self.handle_edit_action(action_bar::EditAction::Deselect, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Deselect, ui_ctx);
                     continue;
                 }
                 MenuAction::SelectNotesOnly => {
-                    self.handle_edit_action(action_bar::EditAction::SelectNotesOnly, ui_ctx);
+                    self.handle_edit_action(
+                        crate::edit_action::EditAction::SelectNotesOnly,
+                        ui_ctx,
+                    );
                     continue;
                 }
                 MenuAction::FilterSelection => {
-                    self.handle_edit_action(action_bar::EditAction::FilterSelection, ui_ctx);
+                    self.handle_edit_action(
+                        crate::edit_action::EditAction::FilterSelection,
+                        ui_ctx,
+                    );
                     continue;
                 }
                 MenuAction::Duplicate => {
-                    self.handle_edit_action(action_bar::EditAction::Duplicate, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Duplicate, ui_ctx);
                     continue;
                 }
                 MenuAction::Delete => {
-                    self.handle_edit_action(action_bar::EditAction::Delete, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Delete, ui_ctx);
                     continue;
                 }
                 MenuAction::TransposeUp => {
-                    self.handle_edit_action(action_bar::EditAction::TransposeUp, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::TransposeUp, ui_ctx);
                     continue;
                 }
                 MenuAction::TransposeDown => {
-                    self.handle_edit_action(action_bar::EditAction::TransposeDown, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::TransposeDown, ui_ctx);
                     continue;
                 }
                 MenuAction::OverlapRemover => {
-                    self.handle_edit_action(action_bar::EditAction::OverlapRemover, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::OverlapRemover, ui_ctx);
                     continue;
                 }
                 MenuAction::Humanize => {
-                    self.handle_edit_action(action_bar::EditAction::Humanize, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::Humanize, ui_ctx);
                     continue;
                 }
                 MenuAction::FillGaps => {
-                    self.handle_edit_action(action_bar::EditAction::FillGaps, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::FillGaps, ui_ctx);
                     continue;
                 }
                 MenuAction::MergeNotes => {
-                    self.handle_edit_action(action_bar::EditAction::MergeNotes, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::MergeNotes, ui_ctx);
                     continue;
                 }
                 MenuAction::LengthDouble => {
-                    self.handle_edit_action(action_bar::EditAction::LengthDouble, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::LengthDouble, ui_ctx);
                     continue;
                 }
                 MenuAction::LengthHalf => {
-                    self.handle_edit_action(action_bar::EditAction::LengthHalf, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::LengthHalf, ui_ctx);
                     continue;
                 }
                 MenuAction::FlipHorizontal => {
-                    self.handle_edit_action(action_bar::EditAction::FlipHorizontal, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::FlipHorizontal, ui_ctx);
                     continue;
                 }
                 MenuAction::FlipVertical => {
-                    self.handle_edit_action(action_bar::EditAction::FlipVertical, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::FlipVertical, ui_ctx);
                     continue;
                 }
                 MenuAction::GridSplit => {
-                    self.handle_edit_action(action_bar::EditAction::GridSplit, ui_ctx);
+                    self.handle_edit_action(crate::edit_action::EditAction::GridSplit, ui_ctx);
                     continue;
                 }
                 MenuAction::RasterizeRegions => {
-                    self.handle_edit_action(action_bar::EditAction::RasterizeRegions, ui_ctx);
+                    self.handle_edit_action(
+                        crate::edit_action::EditAction::RasterizeRegions,
+                        ui_ctx,
+                    );
                     continue;
                 }
                 MenuAction::MirrorCopyHorizontal => {
-                    self.handle_edit_action(action_bar::EditAction::MirrorCopyHorizontal, ui_ctx);
+                    self.handle_edit_action(
+                        crate::edit_action::EditAction::MirrorCopyHorizontal,
+                        ui_ctx,
+                    );
                     continue;
                 }
                 MenuAction::MirrorCopyVertical => {
-                    self.handle_edit_action(action_bar::EditAction::MirrorCopyVertical, ui_ctx);
+                    self.handle_edit_action(
+                        crate::edit_action::EditAction::MirrorCopyVertical,
+                        ui_ctx,
+                    );
                     continue;
                 }
                 MenuAction::TrackGroup => {

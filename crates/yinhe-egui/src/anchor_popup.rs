@@ -11,10 +11,10 @@ use yinhe_editor_core::document::Document;
 use yinhe_theme::AutomationTargetLabel;
 use yinhe_types::{AutomationEvent, AutomationTarget, ChannelId};
 
-use crate::arrange::context_menu::{
+use crate::context_menu_target::{MenuDocIdentity, active_doc_identity};
+use crate::timeline_menu::{
     AnchorMenuKind, TimelineMenuAction, TimelineMenuCtx, build_anchor_menu,
 };
-use crate::context_menu_target::{MenuDocIdentity, active_doc_identity};
 use crate::widgets::anchor_edit::{LaneUndoGuard, lane_guard};
 use yinhe_editor_core::document::automation_edit::move_anchor_edit;
 

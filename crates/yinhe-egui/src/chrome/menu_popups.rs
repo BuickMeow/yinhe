@@ -4,9 +4,10 @@ use crate::widgets::action_menu::{ActionMenuExtra, MenuGroup, show_action_menu};
 use eframe::egui;
 
 use super::menu_actions::{
-    EDIT_GROUPS, EditAction, FILE_GROUPS, FileAction, OPERATION_GROUPS, PlayActions, PlayMenuAction,
+    EDIT_GROUPS, FILE_GROUPS, FileAction, OPERATION_GROUPS, PlayActions, PlayMenuAction,
 };
 use super::recent_files::{recent_files_section, recent_parent_width};
+use crate::edit_action::EditAction;
 use crate::view_interaction::FollowMode;
 use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_types::Orientation;

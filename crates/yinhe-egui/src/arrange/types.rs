@@ -67,7 +67,7 @@ pub(crate) struct ArrangeEdit<'a> {
     /// MIDI Clip 编辑命令（view_ui 产生，本模块统一应用 + undo）。
     pub clip_commands: &'a mut Vec<view_ui::ClipEditCmd>,
     /// 时间线右键菜单动作（由调用方 `App` 落地）。
-    pub menu_actions: &'a mut Vec<context_menu::TimelineMenuAction>,
+    pub menu_actions: &'a mut Vec<crate::timeline_menu::TimelineMenuAction>,
     /// AR 区域拖动预览位移 `(delta_ticks, delta_tracks)`；None = 无预览。
     pub region_preview: &'a mut Option<(i64, i32)>,
 }

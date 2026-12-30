@@ -44,7 +44,7 @@ pub fn show(
     // 双击 Master 行：请求打开设备链（调用方落地）。
     dock_req: &mut Option<crate::right_panel::DockContext>,
     // 音乐区右键菜单动作（调用方 `App` 落地）。
-    menu_actions: &mut Vec<context_menu::TimelineMenuAction>,
+    menu_actions: &mut Vec<crate::timeline_menu::TimelineMenuAction>,
 ) {
     #[cfg(feature = "tracy")]
     let _ar_outer_span = tracy_client::span!("AR::Outer");
@@ -880,7 +880,7 @@ fn draw_arrangement_view<'a>(
     selection_anchor: &mut Option<u16>,
     info_content: &mut Option<crate::right_panel::InfoContent>,
     right_tab: &mut Option<crate::right_panel::RightTab>,
-    menu_actions: &mut Vec<context_menu::TimelineMenuAction>,
+    menu_actions: &mut Vec<crate::timeline_menu::TimelineMenuAction>,
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
     audio_library: &crate::app::audio_library::AudioLibrary,
     total_ticks: f64,

@@ -9,10 +9,10 @@ use rust_i18n::t;
 use yinhe_core::AudioClip;
 use yinhe_editor_core::document::Document;
 
-use crate::arrange::context_menu::{MidiClipMenuCtx, TimelineMenuAction, build_midi_clip};
 use crate::arrange::view_ui::AudioEditCmd;
 use crate::arrange::view_ui::audio_edit::{AudioMenuCtx, build_audio_menu};
 use crate::context_menu_target::MenuDocIdentity;
+use crate::timeline_menu::{MidiClipMenuCtx, TimelineMenuAction, build_midi_clip};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ClipPopupKind {

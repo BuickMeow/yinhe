@@ -10,7 +10,7 @@
 use eframe::egui;
 use rust_i18n::t;
 
-use crate::chrome::insert_actions::InsertAction;
+use crate::insert_action::InsertAction;
 use yinhe_editor_core::history::EventListTarget;
 
 use super::App;

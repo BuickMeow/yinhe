@@ -499,7 +499,7 @@ pub(crate) fn header_context_menu(
     };
 
     let clicked = crate::widgets::context_menu::show_for_response(resp, || {
-        use crate::widgets::context_menu::{Menu, MenuItem};
+        use crate::menu_model::{Menu, MenuItem};
         let mut menu = Menu::new();
         menu.item(MenuItem::new(
             t!("panel.section.channel"),

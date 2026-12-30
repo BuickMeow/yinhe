@@ -134,7 +134,7 @@ impl App {
         // 双击 Master 行 → 打开设备链。
         let mut dock_req: Option<crate::right_panel::DockContext> = None;
         // 音乐区右键菜单动作。
-        let mut menu_actions: Vec<crate::arrange::context_menu::TimelineMenuAction> = Vec::new();
+        let mut menu_actions: Vec<crate::timeline_menu::TimelineMenuAction> = Vec::new();
         let midi_only_automation =
             !self.cap(Cap::MixerAutomation) && !self.cap(Cap::PluginInstrument);
         let audio_edit_enabled = self.cap(Cap::AudioTrack);
@@ -781,7 +781,7 @@ impl App {
             )
         };
 
-        let queued_menu = crate::arrange::context_menu::take_queued_actions(ui.ctx());
+        let queued_menu = crate::timeline_menu::take_queued_actions(ui.ctx());
         if !queued_menu.is_empty() {
             self.apply_timeline_menu_actions(ui.ctx(), queued_menu);
         }

@@ -3,7 +3,6 @@
 use rust_i18n::t;
 
 use crate::app::App;
-use crate::chrome::action_bar;
 
 impl App {
     /// 上下文动作（右键菜单可达，用户可自行分配快捷键）。
@@ -188,11 +187,11 @@ impl App {
     /// - `None`：除全局 undo/redo 外不执行，绝不默认落到 AR/PR。
     pub(crate) fn handle_edit_action(
         &mut self,
-        action: action_bar::EditAction,
+        action: crate::edit_action::EditAction,
         ctx: &egui::Context,
     ) {
         use crate::app::input_target::CommandTarget;
-        use action_bar::EditAction as A;
+        use crate::edit_action::EditAction as A;
         let target = self.command_target(ctx);
         if target.blocks_application_commands() {
             return;
@@ -228,8 +227,12 @@ impl App {
     }
 
     /// PR 目标：编辑动作只作用于 PR 音符选区。
-    fn handle_pr_edit_action(&mut self, action: action_bar::EditAction, ctx: &egui::Context) {
-        use action_bar::EditAction as A;
+    fn handle_pr_edit_action(
+        &mut self,
+        action: crate::edit_action::EditAction,
+        ctx: &egui::Context,
+    ) {
+        use crate::edit_action::EditAction as A;
         match action {
             A::Cut => self.cut_selected_notes_only(),
             A::Copy => self.copy_selected_notes_only(),
@@ -267,9 +270,13 @@ impl App {
     }
 
     /// AR 目标：保持 AR 主框选对音符 / 自动化事件 / 音频片段的联合语义。
-    fn handle_arrange_edit_action(&mut self, action: action_bar::EditAction, ctx: &egui::Context) {
+    fn handle_arrange_edit_action(
+        &mut self,
+        action: crate::edit_action::EditAction,
+        ctx: &egui::Context,
+    ) {
+        use crate::edit_action::EditAction as A;
         use crate::widgets::selection_actions::SelectionAction as S;
-        use action_bar::EditAction as A;
         match action {
             A::Cut => self.cut_selection(),
             A::Copy => self.copy_selection(),
@@ -307,8 +314,8 @@ impl App {
     }
 
     /// AM 目标：只操作自动化锚点，不支持的动作保持 no-op，绝不回退到音符。
-    fn handle_automation_edit_action(&mut self, action: action_bar::EditAction) {
-        use action_bar::EditAction as A;
+    fn handle_automation_edit_action(&mut self, action: crate::edit_action::EditAction) {
+        use crate::edit_action::EditAction as A;
         match action {
             A::Cut => self.cut_automation_anchors(),
             A::Copy => self.copy_automation_anchors(),

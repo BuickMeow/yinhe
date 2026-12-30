@@ -7,6 +7,7 @@ use yinhe_memtrace::TaggedAlloc;
 #[global_allocator]
 static GLOBAL_ALLOC: TaggedAlloc = TaggedAlloc;
 
+mod anchor_popup;
 mod app;
 mod arrange;
 mod audio_settings;
@@ -17,6 +18,7 @@ mod chrome;
 mod cli;
 mod context_menu_target;
 mod dialogs;
+mod edit_action;
 mod escape;
 mod file_dialog;
 mod file_loader;
@@ -25,7 +27,9 @@ mod gpu_view;
 #[cfg(test)]
 mod i18n_tests;
 mod immediate_overlay;
+mod insert_action;
 mod isolated_insert;
+mod menu_model;
 mod mix;
 mod paint_budget;
 #[cfg(test)]
@@ -44,6 +48,7 @@ mod shortcuts;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod timeline_menu;
 mod tool;
 mod ui_kit;
 mod version;

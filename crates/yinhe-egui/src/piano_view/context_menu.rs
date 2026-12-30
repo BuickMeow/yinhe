@@ -12,13 +12,11 @@ use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{AutomationPanelView, PianoRollView, TimeSigEvent};
 
-use crate::arrange::context_menu::{
-    self, AmInsertPoint, TimelineCommand, TimelineMenuAction, TimelineMenuCtx,
-};
-use crate::chrome::action_bar::EditAction;
-use crate::chrome::insert_actions::InsertAction;
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget, active_doc_identity};
+use crate::edit_action::EditAction;
+use crate::insert_action::InsertAction;
 use crate::selection::drag::main_cross_x_y;
+use crate::timeline_menu::{AmInsertPoint, TimelineCommand, TimelineMenuAction, TimelineMenuCtx};
 use crate::widgets::action_menu::PopupRow;
 
 /// PR 菜单的命中目标类别。
@@ -54,8 +52,8 @@ fn selection_edit(
     label: impl Into<String>,
     action: EditAction,
     tick: f64,
-) -> crate::widgets::context_menu::MenuItem<TimelineMenuAction> {
-    crate::widgets::context_menu::MenuItem::new(
+) -> crate::menu_model::MenuItem<TimelineMenuAction> {
+    crate::menu_model::MenuItem::new(
         label,
         TimelineMenuAction::new(doc, TimelineCommand::PrEditSelection { action, tick }),
     )
@@ -70,8 +68,8 @@ fn note_edit(
     action: EditAction,
     tick: f64,
     target: NoteTarget,
-) -> crate::widgets::context_menu::MenuItem<TimelineMenuAction> {
-    crate::widgets::context_menu::MenuItem::new(
+) -> crate::menu_model::MenuItem<TimelineMenuAction> {
+    crate::menu_model::MenuItem::new(
         label,
         TimelineMenuAction::new(
             doc,
@@ -107,10 +105,8 @@ fn classify_pr_target(
     }
 }
 
-pub(crate) fn build_menu(
-    ctx: &PrMenuCtx,
-) -> crate::widgets::context_menu::Menu<TimelineMenuAction> {
-    use crate::widgets::context_menu::{Menu, MenuItem, Submenu};
+pub(crate) fn build_menu(ctx: &PrMenuCtx) -> crate::menu_model::Menu<TimelineMenuAction> {
+    use crate::menu_model::{Menu, MenuItem, Submenu};
     let doc = ctx.doc;
     let tick = ctx.tick;
     let mut menu = Menu::new();
@@ -247,7 +243,11 @@ pub(crate) fn build_menu(
                 t!("menu.operation.group.cleanup").as_ref(),
                 cleanup,
             ));
-            crate::arrange::region_menu::push_region_generation_menu(&mut menu, doc, ctx.grid_step);
+            crate::timeline_menu::region_menu::push_region_generation_menu(
+                &mut menu,
+                doc,
+                ctx.grid_step,
+            );
             menu.separator();
             menu.item(MenuItem::new(
                 t!("panel.tab.batch"),
@@ -448,7 +448,7 @@ pub(crate) fn show_pr_context_menu(
         && let Some(action) =
             crate::widgets::context_menu::show_for_container(&resp, || build_menu(&ctx))
     {
-        context_menu::queue_actions(ui.ctx(), [action]);
+        crate::timeline_menu::queue_actions(ui.ctx(), [action]);
     }
 }
 
@@ -490,7 +490,7 @@ pub(crate) fn show_am_context_menu(
             .iter()
             .any(|r| r.contains(tick as u32, value));
         let has_selection = !panel.anchor_sel_rects.is_empty() || panel.anchor_members.is_some();
-        let hit_anchor = crate::widgets::anchor_popup::opened_this_frame(ui.ctx());
+        let hit_anchor = crate::anchor_popup::opened_this_frame(ui.ctx());
         let ctx = TimelineMenuCtx {
             doc: active_doc_identity(ui.ctx()),
             inside_selection,
@@ -508,9 +508,9 @@ pub(crate) fn show_am_context_menu(
         };
         if hit_anchor {
             // 右键命中锚点：原 AM 菜单并入锚点编辑 popup。
-            crate::widgets::anchor_popup::attach_menu(
+            crate::anchor_popup::attach_menu(
                 ui.ctx(),
-                context_menu::AnchorMenuKind::Automation,
+                crate::timeline_menu::AnchorMenuKind::Automation,
                 ctx,
             );
             ui.data_mut(|d| d.remove::<TimelineMenuCtx>(cid));
@@ -519,17 +519,18 @@ pub(crate) fn show_am_context_menu(
         }
     }
     if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
-        && let Some(action) =
-            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build_am(&ctx))
+        && let Some(action) = crate::widgets::context_menu::show_for_container(&resp, || {
+            crate::timeline_menu::build_am(&ctx)
+        })
     {
-        context_menu::queue_actions(ui.ctx(), [action]);
+        crate::timeline_menu::queue_actions(ui.ctx(), [action]);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chrome::action_bar::EditAction;
+    use crate::edit_action::EditAction;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
 
@@ -592,7 +593,7 @@ mod tests {
             "菜单项位置应稳定，不能在翻转时跳动: {item:?} -> {hovered_rect:?}"
         );
         crate::test_support::click_at(&mut h, item.center());
-        let queued = context_menu::take_queued_actions(&h.ctx);
+        let queued = crate::timeline_menu::take_queued_actions(&h.ctx);
         assert!(
             queued.iter().any(|a| matches!(
                 a.command,
@@ -659,7 +660,7 @@ mod tests {
         let item = h.get_by_label(label.as_ref()).rect();
         assert!(item.bottom() <= 360.0, "插入新点菜单项应在视口内: {item:?}");
         crate::test_support::click_at(&mut h, item.center());
-        let queued = context_menu::take_queued_actions(&h.ctx);
+        let queued = crate::timeline_menu::take_queued_actions(&h.ctx);
         let Some(action) = queued.last() else {
             panic!("点击插入新点应产出命令");
         };
@@ -802,7 +803,7 @@ mod tests {
     /// 三种菜单内容互不串项：背景有新建/粘贴/插入，单音没有粘贴/插入，选区有批处理/取消。
     #[test]
     fn pr_menu_kinds_have_distinct_entries() {
-        fn labels(menu: &crate::widgets::context_menu::Menu<TimelineMenuAction>) -> Vec<String> {
+        fn labels(menu: &crate::menu_model::Menu<TimelineMenuAction>) -> Vec<String> {
             menu.item_labels().into_iter().map(str::to_owned).collect()
         }
 

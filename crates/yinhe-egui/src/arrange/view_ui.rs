@@ -622,7 +622,7 @@ fn arrange_context_menu(
     data: &super::ArrangeData<'_>,
     edit: &mut super::ArrangeEdit<'_>,
 ) {
-    use super::context_menu::{self, TimelineMenuCtx};
+    use crate::timeline_menu::TimelineMenuCtx;
 
     let id = ui.scope_id().with("arr_main_context_menu");
     let resp = ui.interact(music_rect, id, egui::Sense::hover());
@@ -654,9 +654,9 @@ fn arrange_context_menu(
             && let Some((clip_track, clip)) =
                 midi_clip_edit::hit_test(view, &track_geom, data, pos, rect)
         {
-            crate::widgets::clip_popup::request(
+            crate::arrange::clip_popup::request(
                 ui.ctx(),
-                crate::widgets::clip_popup::ClipPopupRequest::midi(
+                crate::arrange::clip_popup::ClipPopupRequest::midi(
                     crate::context_menu_target::active_doc_identity(ui.ctx()).doc_id,
                     pos,
                     clip_track,
@@ -711,11 +711,11 @@ fn arrange_context_menu(
                 if step > 0 { step } else { data.ppq.max(1) / 4 }
             },
         };
-        if crate::widgets::anchor_popup::opened_this_frame(ui.ctx()) {
+        if crate::anchor_popup::opened_this_frame(ui.ctx()) {
             // 右键命中自动化锚点：编辑字段 popup 融合原时间线菜单，不另开第二个菜单。
-            crate::widgets::anchor_popup::attach_menu(
+            crate::anchor_popup::attach_menu(
                 ui.ctx(),
-                context_menu::AnchorMenuKind::Timeline,
+                crate::timeline_menu::AnchorMenuKind::Timeline,
                 ctx,
             );
             ui.data_mut(|d| d.remove::<TimelineMenuCtx>(cid));
@@ -724,8 +724,9 @@ fn arrange_context_menu(
         }
     }
     if let Some(ctx) = ui.data(|d| d.get_temp::<TimelineMenuCtx>(cid))
-        && let Some(action) =
-            crate::widgets::context_menu::show_for_container(&resp, || context_menu::build(&ctx))
+        && let Some(action) = crate::widgets::context_menu::show_for_container(&resp, || {
+            crate::timeline_menu::build(&ctx)
+        })
     {
         edit.menu_actions.push(action);
     }

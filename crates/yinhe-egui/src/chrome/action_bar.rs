@@ -9,8 +9,7 @@ use rust_i18n::t;
 use yinhe_editor_core::audio_settings::TopBarIsland;
 
 pub use super::menu_actions::{
-    ActionBarContext, ActionBarResponse, EDIT_GROUPS, EditAction, FILE_GROUPS, FileAction,
-    OPERATION_GROUPS,
+    ActionBarContext, ActionBarResponse, EDIT_GROUPS, FILE_GROUPS, FileAction, OPERATION_GROUPS,
 };
 use super::menu_actions::{PlayActions, PlayMenuAction};
 #[cfg(target_os = "macos")]
