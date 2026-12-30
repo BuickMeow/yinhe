@@ -321,53 +321,6 @@ pub(crate) fn paint_close_button(
     );
 }
 
-/// 旧式弹窗标题栏的平台布局结果（标题居中，左右按控制区避让）。
-struct LegacyTitleLayout {
-    title_center: egui::Pos2,
-    title_max_width: f32,
-    close_rect: Option<egui::Rect>,
-    drag_rect: egui::Rect,
-}
-
-fn legacy_title_layout(
-    bar_rect: egui::Rect,
-    side: crate::chrome::titlebar_layout::ControlSide,
-    fullscreen: bool,
-) -> LegacyTitleLayout {
-    use crate::chrome::titlebar_layout::{ControlSide, TITLE_CONTROL_GAP, TitleBarInsets};
-    let height = crate::theme::TITLE_BAR_H;
-    // 调用方传入的 Ui::max_rect() 可能是整个面板（CentralPanel 内容之后绘制），
-    // 标题条只占顶部 32 高，不能把整个 max_rect 当标题栏。
-    let bar_rect = egui::Rect::from_min_size(bar_rect.min, egui::vec2(bar_rect.width(), height));
-    let left = TitleBarInsets::dialog(side, fullscreen, 1.0).left;
-    let close_rect = match side {
-        ControlSide::Right => Some(egui::Rect::from_min_size(
-            egui::pos2(bar_rect.max.x - height, bar_rect.min.y),
-            egui::vec2(height, height),
-        )),
-        ControlSide::Left => None,
-    };
-    let right_zone = match side {
-        ControlSide::Right => height,
-        ControlSide::Left => 0.0,
-    };
-    let drag_left = (bar_rect.min.x + left).min(bar_rect.max.x);
-    let drag_rect = egui::Rect::from_min_max(
-        egui::pos2(drag_left, bar_rect.min.y),
-        egui::pos2((bar_rect.max.x - right_zone).max(drag_left), bar_rect.max.y),
-    );
-    let insets = TitleBarInsets {
-        left,
-        right: right_zone,
-    };
-    LegacyTitleLayout {
-        title_center: bar_rect.center(),
-        title_max_width: insets.centered_title_max_width(bar_rect.width(), TITLE_CONTROL_GAP),
-        close_rect,
-        drag_rect,
-    }
-}
-
 /// 单行居中标题，超出可用宽度时从末尾截断并加省略号。
 fn legacy_title_galley(ui: &egui::Ui, title: &str, max_width: f32) -> std::sync::Arc<egui::Galley> {
     let font = egui::FontId::proportional(crate::scaling::scaled_font(
@@ -419,7 +372,7 @@ pub(crate) fn title_bar(ui: &mut egui::Ui, title: &str, close: &mut bool, allow_
         title,
         close,
         allow_maximize,
-        crate::chrome::titlebar_layout::ControlSide::current(),
+        crate::ui_kit::layout::ControlSide::current(),
     );
 }
 
@@ -428,13 +381,14 @@ fn title_bar_for_side(
     title: &str,
     close: &mut bool,
     allow_maximize: bool,
-    side: crate::chrome::titlebar_layout::ControlSide,
+    side: crate::ui_kit::layout::ControlSide,
 ) {
     let height = crate::theme::TITLE_BAR_H;
     let full_rect = ui.max_rect();
     let bar_rect = egui::Rect::from_min_size(full_rect.min, egui::vec2(full_rect.width(), height));
     let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
-    let layout = legacy_title_layout(bar_rect, side, fullscreen);
+    let layout =
+        crate::ui_kit::layout::DialogTitleBarLayout::legacy_dialog(bar_rect, side, fullscreen);
     crate::widgets::a11y::node(
         ui,
         ui.scope_id().with("a11y_title_bar"),
@@ -510,8 +464,8 @@ fn title_bar_for_side(
 
 #[cfg(test)]
 mod raise_tests {
-    use super::{legacy_title_layout, was_reopened};
-    use crate::chrome::titlebar_layout::{ControlSide, TRAFFIC_LIGHT_INSET};
+    use super::was_reopened;
+    use crate::ui_kit::layout::{ControlSide, DialogTitleBarLayout, TRAFFIC_LIGHT_INSET};
 
     /// 连续声明 = 窗口仍开着，不能每帧抢焦点。
     #[test]
@@ -535,7 +489,7 @@ mod raise_tests {
     fn dialog_drag_rect_excludes_custom_close_button() {
         let h = crate::theme::TITLE_BAR_H;
         let bar = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(500.0, h));
-        let other = legacy_title_layout(bar, ControlSide::Right, false);
+        let other = DialogTitleBarLayout::legacy_dialog(bar, ControlSide::Right, false);
         let close = other.close_rect.expect("非 macOS 应绘制自绘关闭按钮");
         assert!(
             other.drag_rect.max.x <= close.min.x && other.drag_rect.intersect(close).area() == 0.0,
@@ -546,7 +500,7 @@ mod raise_tests {
         assert_eq!(other.title_center.x, bar.center().x);
 
         // macOS 原生红绿灯占左侧，拖拽区域从红绿灯右侧开始且不画自绘关闭按钮。
-        let mac = legacy_title_layout(bar, ControlSide::Left, false);
+        let mac = DialogTitleBarLayout::legacy_dialog(bar, ControlSide::Left, false);
         assert!(mac.close_rect.is_none());
         assert_eq!(mac.title_center.x, bar.center().x);
         assert_eq!(mac.drag_rect.min.x, bar.min.x + TRAFFIC_LIGHT_INSET);
@@ -567,7 +521,7 @@ mod raise_tests {
         let h = crate::theme::TITLE_BAR_H;
         let panel = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(620.0, 560.0));
         for side in [ControlSide::Left, ControlSide::Right] {
-            let layout = legacy_title_layout(panel, side, false);
+            let layout = DialogTitleBarLayout::legacy_dialog(panel, side, false);
             assert_eq!(layout.drag_rect.min.y, panel.min.y);
             assert_eq!(layout.drag_rect.max.y, panel.min.y + h);
             assert_eq!(layout.title_center.y, panel.min.y + h * 0.5);

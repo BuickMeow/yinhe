@@ -34,7 +34,7 @@ impl BarMetrics {
         Self::with_side(
             bar_rect,
             fullscreen,
-            crate::chrome::titlebar_layout::ControlSide::current(),
+            crate::ui_kit::layout::ControlSide::current(),
             menu_strip_width,
         )
     }
@@ -43,10 +43,10 @@ impl BarMetrics {
     pub(super) fn with_side(
         bar_rect: egui::Rect,
         fullscreen: bool,
-        side: crate::chrome::titlebar_layout::ControlSide,
+        side: crate::ui_kit::layout::ControlSide,
         menu_strip_width: f32,
     ) -> Self {
-        let insets = crate::chrome::titlebar_layout::TitleBarInsets::main(side, fullscreen);
+        let insets = crate::ui_kit::layout::TitleBarInsets::main(side, fullscreen);
         let menu_x = bar_rect.min.x + insets.left + crate::chrome::titlebar_layout::MENU_EDGE_PAD;
         let menu_rect = egui::Rect::from_min_size(
             egui::pos2(
@@ -74,7 +74,7 @@ impl BarMetrics {
 
     /// 居中标题按钮的最大可用宽度（同时避让左侧菜单条与右侧控制区）。
     pub(super) fn title_max_width(&self) -> f32 {
-        let gap = crate::chrome::titlebar_layout::TITLE_CONTROL_GAP;
+        let gap = crate::ui_kit::layout::TITLE_CONTROL_GAP;
         let left_occupied = self.left_padding
             + crate::chrome::titlebar_layout::MENU_EDGE_PAD
             + self.menu_strip_width;
@@ -245,7 +245,7 @@ mod tests {
     /// 可用内容右界不进入右侧按钮区。
     #[test]
     fn content_reserves_right_buttons_only_on_other_platforms() {
-        use crate::chrome::titlebar_layout::ControlSide;
+        use crate::ui_kit::layout::ControlSide;
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 32.0));
         let other = BarMetrics::with_side(rect, false, ControlSide::Right, 200.0);
         assert_eq!(other.right_inset, 230.0);

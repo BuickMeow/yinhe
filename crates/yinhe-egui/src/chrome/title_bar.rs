@@ -167,9 +167,9 @@ pub(crate) fn show(
             }
 
             // ── 右侧按钮矩形（图钉/设置/非 macOS 窗口按钮）──
-            let right_controls = crate::chrome::titlebar_layout::main_right_controls(
+            let right_controls = crate::ui_kit::layout::main_right_controls(
                 m.bar_rect,
-                crate::chrome::titlebar_layout::ControlSide::current(),
+                crate::ui_kit::layout::ControlSide::current(),
             );
 
             // 空白区（菜单/标题/通知/右侧按钮之外）：窗口拖动 + 双击最大化

@@ -561,53 +561,19 @@ pub(crate) fn nav_item_sized(
     resp
 }
 
-/// 弹窗标题栏的平台布局结果（绘制与几何测试共用）。
-#[derive(Clone, Copy, Debug)]
-struct DialogTitleBarLayout {
-    title_center: egui::Pos2,
-    title_max_width: f32,
-    close_rect: Option<egui::Rect>,
-    drag_rect: egui::Rect,
-}
-
-/// 按平台侧别计算弹窗标题栏布局：标题在整条标题栏居中，左右按控制区避让。
+/// 弹窗标题栏的平台布局（绘制与几何测试共用）。
 fn dialog_titlebar_layout(
     rect: egui::Rect,
     tokens: &Tokens,
-    side: crate::chrome::titlebar_layout::ControlSide,
+    side: crate::ui_kit::layout::ControlSide,
     fullscreen: bool,
-) -> DialogTitleBarLayout {
-    use crate::chrome::titlebar_layout::{
-        ControlSide, DIALOG_CLOSE_MARGIN, DIALOG_CLOSE_SIZE, TITLE_CONTROL_GAP, TitleBarInsets,
-    };
-    let insets = TitleBarInsets::dialog(side, fullscreen, tokens.factor);
-    let close_size = tokens.px(DIALOG_CLOSE_SIZE);
-    let close_rect = match side {
-        ControlSide::Right => Some(egui::Rect::from_min_size(
-            egui::pos2(
-                rect.max.x - tokens.px(DIALOG_CLOSE_MARGIN) - close_size,
-                rect.min.y + (rect.height() - close_size) * 0.5,
-            ),
-            egui::vec2(close_size, close_size),
-        )),
-        ControlSide::Left => None,
-    };
-    let drag_min_x = rect.min.x + insets.left;
-    let drag_max_x = match close_rect {
-        Some(close) => close.min.x - tokens.px(2.0),
-        None => rect.max.x,
-    };
-    let drag_rect = egui::Rect::from_min_max(
-        egui::pos2(drag_min_x.min(rect.max.x), rect.min.y),
-        egui::pos2(drag_max_x.max(drag_min_x), rect.max.y),
-    );
-    DialogTitleBarLayout {
-        title_center: rect.center(),
-        title_max_width: insets
-            .centered_title_max_width(rect.width(), tokens.px(TITLE_CONTROL_GAP)),
-        close_rect,
-        drag_rect,
-    }
+) -> crate::ui_kit::layout::DialogTitleBarLayout {
+    crate::ui_kit::layout::DialogTitleBarLayout::ui_kit_dialog(
+        rect,
+        side,
+        fullscreen,
+        tokens.factor,
+    )
 }
 
 /// 弹窗标题栏（`.titlebar`）：D5 统一 32 高，标题居中。
@@ -628,7 +594,7 @@ pub(crate) fn dialog_titlebar(
         id_salt,
         allow_maximize,
         close,
-        crate::chrome::titlebar_layout::ControlSide::current(),
+        crate::ui_kit::layout::ControlSide::current(),
     )
 }
 
@@ -639,7 +605,7 @@ fn dialog_titlebar_for_side(
     id_salt: &str,
     allow_maximize: bool,
     close: &mut bool,
-    side: crate::chrome::titlebar_layout::ControlSide,
+    side: crate::ui_kit::layout::ControlSide,
 ) -> Response {
     let width = ui.available_width().max(1.0);
     let height = tokens.px(super::tokens::density::TITLE_BAR_H);
@@ -800,7 +766,7 @@ pub(crate) fn dialog_footer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chrome::titlebar_layout::ControlSide;
+    use crate::ui_kit::layout::ControlSide;
     use egui_kittest::kittest::Queryable as _;
 
     #[derive(Default)]
@@ -881,8 +847,7 @@ mod tests {
                 "{side:?} 标题应居中"
             );
             let half = layout.title_max_width * 0.5;
-            let insets =
-                crate::chrome::titlebar_layout::TitleBarInsets::dialog(side, false, tokens.factor);
+            let insets = crate::ui_kit::layout::TitleBarInsets::dialog(side, false, tokens.factor);
             assert!(layout.title_center.x - half >= insets.left - 0.01);
             if side == ControlSide::Right {
                 let close = layout.close_rect.expect("右侧平台应绘制关闭按钮");

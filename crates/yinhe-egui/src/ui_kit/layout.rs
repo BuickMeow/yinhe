@@ -9,6 +9,14 @@
 
 use eframe::egui::{self, Align, Layout, Rect, Sense, Ui, UiBuilder};
 
+mod titlebar;
+
+#[cfg(test)]
+pub(crate) use titlebar::TRAFFIC_LIGHT_INSET;
+pub(crate) use titlebar::{
+    ControlSide, DialogTitleBarLayout, TITLE_CONTROL_GAP, TitleBarInsets, main_right_controls,
+};
+
 /// 盒模型内边距，单位为 egui 逻辑点（调用方用 `Tokens::px` 从设计基准换算）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Padding {
