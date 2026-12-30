@@ -4,7 +4,7 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_audio::InsertTarget;
 
-use crate::mix::plugin_instance::PluginEntry;
+use crate::plugin_instance::PluginEntry;
 use crate::ui_kit::typography::TypeStyle;
 use crate::ui_kit::{ColorRole, Tokens, components, controls, typography};
 use egui_material_icons::icons::*;

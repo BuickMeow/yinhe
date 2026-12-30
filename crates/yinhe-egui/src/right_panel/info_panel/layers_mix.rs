@@ -76,12 +76,12 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                 let row_text = match group.channel {
                     CaChannel::Midi(c) => format!(
                         "{}  {}",
-                        crate::mix::channel_label(c),
+                        crate::channel_labels::channel_label(c),
                         t!("ca.tracks", n = tracks.len())
                     ),
                     CaChannel::Audio(c) => format!(
                         "{}  {}",
-                        crate::mix::audio_label(c),
+                        crate::channel_labels::audio_label(c),
                         t!("ca.tracks", n = tracks.len())
                     ),
                     CaChannel::Track(ti) => {

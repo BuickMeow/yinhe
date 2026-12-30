@@ -12,7 +12,7 @@ mod paint;
 mod slots;
 mod tests;
 use super::PickerTab;
-use crate::mix::plugin_instance::PluginEntry;
+use crate::plugin_instance::PluginEntry;
 
 const BUILTIN_ID: &str = "__builtin__";
 

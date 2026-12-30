@@ -10,8 +10,8 @@ use egui_material_icons::icons::ICON_TRAVEL_EXPLORE;
 use rust_i18n::t;
 
 use super::MixAction;
-use super::plugin_instance::PluginEntry;
 use crate::app::App;
+use crate::plugin_instance::PluginEntry;
 
 /// 在给定矩形内渲染混音台左侧工具栏（由 mix 面板左缘扣出的竖条）。
 pub(crate) fn show(app: &App, ui: &mut egui::Ui, rect: egui::Rect, actions: &mut Vec<MixAction>) {

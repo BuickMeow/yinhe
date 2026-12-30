@@ -63,7 +63,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let title = format!(
         "{} — {}",
         t!("synth_params.title"),
-        crate::mix::channel_label(panel.channel)
+        crate::channel_labels::channel_label(panel.channel)
     );
     let mut close = false;
     ctx.show_viewport_immediate(

@@ -12,6 +12,7 @@ mod arrange;
 mod audio_settings;
 #[cfg(test)]
 mod broken_world_bench;
+mod channel_labels;
 mod chrome;
 mod cli;
 mod context_menu_target;
@@ -32,6 +33,7 @@ mod perf_audit_bench;
 mod perf_present;
 mod piano_view;
 mod platform;
+mod plugin_instance;
 mod plugin_scan;
 mod plugin_supervisor;
 mod render_context;

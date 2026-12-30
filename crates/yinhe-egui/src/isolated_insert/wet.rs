@@ -11,7 +11,7 @@
 //!
 //! 只在受信任的测试工程中开启（设置 `YIN_ISOLATE_WET_FRAMES` 为实际块长）。
 use super::{HANDSHAKE_TIMEOUT, READY_MARKER, block_ipc};
-use crate::mix::plugin_instance::PluginEntry;
+use crate::plugin_instance::PluginEntry;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError, bounded, select};
 use std::io::{BufRead, BufReader, BufWriter};
 use std::path::PathBuf;

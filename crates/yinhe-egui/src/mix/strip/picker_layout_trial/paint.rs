@@ -2,8 +2,8 @@
 
 use super::slots::reference_slots;
 use super::{BUILTIN_ID, Engine, Geometry, Metrics, PickerItem, TrialState, list_tops, scaled};
-use crate::mix::plugin_instance::PluginEntry;
 use crate::mix::strip::PickerTab;
+use crate::plugin_instance::PluginEntry;
 use eframe::egui;
 use egui::Rect;
 use rust_i18n::t;

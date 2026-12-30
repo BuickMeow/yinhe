@@ -78,10 +78,10 @@ pub(crate) fn show_channel_info(
 /// 通道标题：AP = A01；音频 LC = Audio-XX；每轨 LC = 轨道号 + 名称。
 fn channel_title(doc: &Document, ch: ChannelId) -> String {
     match ch {
-        ChannelId::Ap(ap) => crate::mix::channel_label(ap.group.0 as u8),
+        ChannelId::Ap(ap) => crate::channel_labels::channel_label(ap.group.0 as u8),
         ChannelId::Master => t!("mix.master").to_string(),
         ChannelId::Lc(lc) => match doc.mixer.source_of(ch) {
-            Some(ChannelSource::Audio(ach)) => crate::mix::audio_label(ach),
+            Some(ChannelSource::Audio(ach)) => crate::channel_labels::audio_label(ach),
             Some(ChannelSource::Track(t)) => doc
                 .edit
                 .track_cache
@@ -89,7 +89,9 @@ fn channel_title(doc: &Document, ch: ChannelId) -> String {
                 .get(t as usize)
                 .map(|ti| format!("{:03} {}", ti.index, ti.name))
                 .unwrap_or_else(|| format!("{:03}", t)),
-            _ => crate::mix::lc_label(doc.mixer.lc_display_map().get(&lc).copied().unwrap_or(0)),
+            _ => crate::channel_labels::lc_label(
+                doc.mixer.lc_display_map().get(&lc).copied().unwrap_or(0),
+            ),
         },
     }
 }
@@ -273,7 +275,7 @@ fn channel_kind_label(doc: &Document, ch: ChannelId) -> String {
         ChannelId::Ap(_) => t!("track.output_ap").to_string(),
         ChannelId::Master => t!("mix.master").to_string(),
         ChannelId::Lc(_) => match doc.mixer.source_of(ch) {
-            Some(ChannelSource::Audio(ach)) => crate::mix::audio_label(ach),
+            Some(ChannelSource::Audio(ach)) => crate::channel_labels::audio_label(ach),
             Some(ChannelSource::Track(_)) | None => t!("track.output_lc").to_string(),
             _ => t!("track.output_lc").to_string(),
         },
@@ -347,13 +349,13 @@ fn output_selector(ui: &mut egui::Ui, doc: &mut Document, ch: ChannelId) -> bool
             node.source,
             yinhe_types::ChannelSource::Audio(_) | yinhe_types::ChannelSource::Track(_)
         ) {
-            targets.push((id, crate::mix::channel_id_label(id, &map)));
+            targets.push((id, crate::channel_labels::channel_id_label(id, &map)));
         }
     }
     for ap in &doc.mixer.aps {
         let id = yinhe_types::ChannelId::Ap(yinhe_types::ApChannelId::new(ap.id, 0));
         if id != source {
-            targets.push((id, crate::mix::channel_id_label(id, &map)));
+            targets.push((id, crate::channel_labels::channel_id_label(id, &map)));
         }
     }
     let options: Vec<(usize, String)> = std::iter::once((0usize, "Master".to_string()))
@@ -486,7 +488,7 @@ fn show_channel_sends(ui: &mut egui::Ui, doc: &Document, ch: ChannelId) {
         };
         value_row(
             ui,
-            crate::mix::channel_id_label(send.target, &map),
+            crate::channel_labels::channel_id_label(send.target, &map),
             format!("{db} dB · {mode}"),
         );
     }

@@ -3,7 +3,7 @@ use super::{
     HANDSHAKE_TIMEOUT, READY_MARKER,
     block_ipc::{BlockFrame, BlockTransport},
 };
-use crate::mix::plugin_instance::PluginEntry;
+use crate::plugin_instance::PluginEntry;
 use std::{process::Command, sync::mpsc};
 use yinhe_mixer::{InsertProcessor, PluginFormat};
 

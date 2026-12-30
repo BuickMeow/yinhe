@@ -19,8 +19,8 @@ use yinhe_mixer::{InstrumentProcessor, MixerParams, PluginFormat};
 use yinhe_types::LogicalChannelId;
 use yinhe_vst3::Vst3Processor;
 
-use super::plugin_instance::{PluginEntry, PluginInstance};
 use super::rack::{ACTIVATE_MAX_FRAMES, PluginLoadError};
+use crate::plugin_instance::{PluginEntry, PluginInstance};
 
 /// 单个乐器槽位的运行时状态。
 pub(crate) struct InstrumentSlot {

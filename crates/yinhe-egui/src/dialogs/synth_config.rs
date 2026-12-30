@@ -45,7 +45,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
         .audio_mut()
         .dialog_dir(FileDialogKind::SoundFont)
         .map(str::to_owned);
-    let label = crate::mix::channel_label(channel);
+    let label = crate::channel_labels::channel_label(channel);
     let title = format!("{} · {label}", t!("dock.builtin_synth"));
 
     let viewport_id = viewport_id(channel);

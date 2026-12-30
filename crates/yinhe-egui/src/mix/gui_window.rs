@@ -17,7 +17,7 @@ use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject};
 
-use super::plugin_instance::PluginInstance;
+use crate::plugin_instance::PluginInstance;
 
 #[repr(C)]
 struct NSPoint {

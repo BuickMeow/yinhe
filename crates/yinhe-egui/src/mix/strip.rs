@@ -150,7 +150,10 @@ pub(crate) fn channel_strip(
     actions: &mut Vec<MixAction>,
 ) {
     let node = ChannelId::Ap(ApChannelId::new(ApGroupId(u16::from(channel)), 0));
-    let title = crate::mix::channel_title(&app.docs.workspace_mut().documents[idx].mixer, channel);
+    let title = crate::channel_labels::channel_title(
+        &app.docs.workspace_mut().documents[idx].mixer,
+        channel,
+    );
     let selected = selected_channels.contains(&node);
     let rect = node_strip(
         app, ui, idx, node, color, &title, node, level, hold, height, selected, actions,
@@ -181,7 +184,7 @@ pub(crate) fn audio_strip(
     selected: bool,
     actions: &mut Vec<MixAction>,
 ) {
-    let title = crate::mix::lc_label(display);
+    let title = crate::channel_labels::lc_label(display);
     let rect = node_strip(
         app,
         ui,

@@ -19,13 +19,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use yinhe_audio::{AudioCommand, AudioHandle, BuiltinInsert, ClapInsert, InsertTarget};
-use yinhe_clap::{ClapProcessor, HostInfo};
+use yinhe_clap::ClapProcessor;
 use yinhe_mixer::insert_timeout::{INSERT_TIMEOUT_BUDGET, InsertWatchdog};
 use yinhe_mixer::{InsertProcessor, MixerParams, PluginFormat};
 use yinhe_types::ChannelId;
 use yinhe_vst3::Vst3Insert;
 
-use super::plugin_instance::{PluginEntry, PluginInstance};
+use crate::plugin_instance::{PluginEntry, PluginInstance};
 
 /// 插件 activate 时声明的最大块长 = 引擎可能请求的块长上限
 /// （`yinhe_audio::MAX_ENGINE_BLOCK_FRAMES`，GPU 合成模式实时/导出为 4096）。
@@ -196,10 +196,6 @@ impl Default for MixerRack {
 }
 
 /// CLAP 宿主信息；`None` = 编译器版本字符串意外含 NUL（调用方按加载失败处理）。
-pub(crate) fn host_info() -> Option<HostInfo> {
-    HostInfo::new("yinhe", "yinhe", "", crate::version::version()).ok()
-}
-
 /// 插件加载/激活失败（MIX 界面状态行展示）。
 pub(crate) struct PluginLoadError(pub String);
 

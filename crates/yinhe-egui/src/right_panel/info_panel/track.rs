@@ -134,7 +134,7 @@ fn track_subtitle(doc: &Document, track_idx: usize) -> String {
     match track.kind {
         yinhe_core::TrackKind::Midi => {
             // 端口 + 通道（A01 / B05…），只写通道号会丢失端口信息。
-            let ch = crate::mix::midi_label(track.port, track.channel);
+            let ch = crate::channel_labels::midi_label(track.port, track.channel);
             t!("panel.track.subtitle_midi", ch = ch, track = track_idx).to_string()
         }
         yinhe_core::TrackKind::Audio => {
@@ -440,7 +440,7 @@ fn show_audio_output(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) ->
             .max(31);
         let options: Vec<(usize, String)> = (0..=max_ch as usize)
             .filter(|ch| *ch as u16 == current_ch || !used.contains(&(*ch as u16)))
-            .map(|ch| (ch, crate::mix::audio_label(ch as u16)))
+            .map(|ch| (ch, crate::channel_labels::audio_label(ch as u16)))
             .collect();
         field_row(ui, t!("track.mixer_channel").as_ref(), |ui| {
             let mut sel = current_ch as usize;

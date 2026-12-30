@@ -4,7 +4,7 @@
 //! [`block_ipc::Packet`]）。工程状态在激活前通过临时文件传入，
 //! 这样状态恢复到真实插件时仍早于第一次处理。
 use super::{READY_MARKER, block_ipc};
-use crate::mix::plugin_instance::{PluginEntry, PluginInstance};
+use crate::plugin_instance::{PluginEntry, PluginInstance};
 use std::io::{BufReader, BufWriter, Write};
 use yinhe_mixer::PluginFormat;
 

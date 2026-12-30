@@ -122,7 +122,7 @@ pub(crate) enum NewTrackAction {
     /// 确认：按 specs 批量创建，并可选给 MIDI 通道挂载乐器插件。
     Confirm {
         specs: Vec<NewTrackSpec>,
-        instrument: Option<crate::mix::plugin_instance::PluginEntry>,
+        instrument: Option<crate::plugin_instance::PluginEntry>,
     },
     /// 取消（含点窗口关闭按钮）。
     Cancel,
@@ -326,7 +326,7 @@ pub(crate) fn show_modal(
     ctx: &egui::Context,
     state: &mut NewTrackDialogState,
     tracks: &[Arc<yinhe_core::TrackData>],
-    plugins: &[crate::mix::plugin_instance::PluginEntry],
+    plugins: &[crate::plugin_instance::PluginEntry],
     daw: bool,
 ) -> NewTrackAction {
     if !state.open || state.owner != ctx.viewport_id() {

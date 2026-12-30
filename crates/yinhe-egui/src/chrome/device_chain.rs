@@ -299,7 +299,7 @@ enum DockAction {
 /// 语境标签（AP / 音频/每轨 LC / Master）。
 pub(crate) fn context_label(context: DockContext) -> String {
     match context {
-        ChannelId::Ap(ap) => crate::mix::channel_label(ap.group.0 as u8),
+        ChannelId::Ap(ap) => crate::channel_labels::channel_label(ap.group.0 as u8),
         ChannelId::Lc(lc) => format!("LC {}", lc.0),
         ChannelId::Master => t!("mix.master").to_string(),
     }

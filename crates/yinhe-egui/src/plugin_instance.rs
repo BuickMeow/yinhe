@@ -9,11 +9,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use yinhe_clap::ClapPluginInstance;
+use yinhe_clap::{ClapPluginInstance, HostInfo};
 use yinhe_mixer::{ParamQueue, PluginFormat};
 use yinhe_vst3::Vst3PluginInstance;
 
-use super::rack::host_info;
+fn host_info() -> Option<HostInfo> {
+    HostInfo::new("yinhe", "yinhe", "", crate::version::version()).ok()
+}
 
 /// 插件浏览器条目（CLAP/VST3 扫描结果统一；serde 用于子进程扫描结果回传）。
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -200,7 +200,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                         table_slots(&tokens, control_h, control_h).show(ui, &[], |cells| {
                             // ── 通道标签：点击选中该通道全部轨道 ──
                             cells.child_centered(0, |ui| {
-                                let label = crate::mix::channel_label(ch);
+                                let label = crate::channel_labels::channel_label(ch);
                                 let color = if selected {
                                     crate::theme::accent_text()
                                 } else {

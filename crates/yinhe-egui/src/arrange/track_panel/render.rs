@@ -357,15 +357,17 @@ pub(super) fn draw_track_row(
                 // 音频轨显示音频通道。
                 Some(t) if t.kind == yinhe_core::TrackKind::Audio => t
                     .audio_channel
-                    .map(crate::mix::audio_label)
+                    .map(crate::channel_labels::audio_label)
                     .unwrap_or_else(|| "Audio--".to_string()),
                 // 黑乐谱：只有 MIDI 源通道，直接显示 A01。
                 // DAW：OwnLc 无徽标（一轨一通道），AP 显示端口+通道。
-                Some(_) if midi_only => crate::mix::midi_label(ti.port, ti.channel),
-                Some(t) => {
-                    crate::mix::track_target_label(t.effective_audio_target(), ti.port, ti.channel)
-                }
-                None => crate::mix::midi_label(ti.port, ti.channel),
+                Some(_) if midi_only => crate::channel_labels::midi_label(ti.port, ti.channel),
+                Some(t) => crate::channel_labels::track_target_label(
+                    t.effective_audio_target(),
+                    ti.port,
+                    ti.channel,
+                ),
+                None => crate::channel_labels::midi_label(ti.port, ti.channel),
             }
         };
         painter.text(

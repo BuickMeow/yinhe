@@ -21,7 +21,7 @@ use std::sync::mpsc::Receiver;
 
 use yinhe_mixer::PluginFormat;
 
-use crate::mix::plugin_instance::PluginEntry;
+use crate::plugin_instance::PluginEntry;
 
 /// 子进程扫描模式的命令行参数。
 pub(crate) const SCAN_CHILD_ARG: &str = "--scan-plugins";

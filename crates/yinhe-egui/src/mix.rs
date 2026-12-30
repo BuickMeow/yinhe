@@ -13,10 +13,8 @@ mod actions;
 #[cfg(target_os = "macos")]
 pub(crate) mod gui_window;
 pub(crate) mod instrument_rack;
-pub(crate) mod labels;
 mod meter;
 pub(crate) mod param_panel;
-pub(crate) mod plugin_instance;
 mod plugins;
 pub(crate) mod rack;
 mod session;
@@ -32,7 +30,7 @@ use yinhe_audio::channel_layout::ChannelLayout;
 use yinhe_mixer::{MasterParams, StripParams};
 use yinhe_types::ChannelId;
 
-use self::plugin_instance::PluginEntry;
+use crate::plugin_instance::PluginEntry;
 use crate::plugin_scan::ScanProgress;
 
 use crate::app::App;
@@ -41,10 +39,6 @@ use crate::widgets::meter::{db_to_gain, gain_to_db};
 /// 源通道总数（16 port × 16 通道）。
 pub(crate) use actions::{MixAction, apply_auto_relocate_insert};
 pub(crate) use instrument_rack::InstrumentRack;
-pub(crate) use labels::{
-    audio_label, channel_id_label, channel_label, channel_title, lc_label, midi_label,
-    track_target_label,
-};
 pub(crate) use meter::smoothed_peak;
 pub(crate) use meter::{auto_panel_height, update_master_meter, update_track_meters};
 pub(crate) use param_panel::ParamPanel;
@@ -61,6 +55,7 @@ pub(crate) use view::show;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel_labels::channel_title;
     use yinhe_mixer::{InsertRef, MixerParams, PluginFormat};
     use yinhe_types::ApChannelId;
     use yinhe_types::ApGroupId;
@@ -98,9 +93,9 @@ mod tests {
         assert!(mixer.ensure_ap(9));
         // AP 也按端口 + 通道显示，不再用 APxx 序号。
         assert_eq!(channel_title(&mixer, 9), "A10");
-        assert_eq!(crate::mix::labels::ap_label(0), "A01");
-        assert_eq!(crate::mix::labels::ap_label(9), "A10");
-        assert_eq!(crate::mix::labels::ap_label(16), "B01");
+        assert_eq!(crate::channel_labels::ap_label(0), "A01");
+        assert_eq!(crate::channel_labels::ap_label(9), "A10");
+        assert_eq!(crate::channel_labels::ap_label(16), "B01");
     }
 
     /// 迁移只移除内置效果器 insert（channel/master），插件保留；

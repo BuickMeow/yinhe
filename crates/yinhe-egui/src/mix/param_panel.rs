@@ -12,7 +12,7 @@ use eframe::egui;
 use rust_i18n::t;
 use yinhe_mixer::ParamQueue;
 
-use super::plugin_instance::{PluginInstance, PluginParam};
+use crate::plugin_instance::{PluginInstance, PluginParam};
 
 use crate::app::App;
 
