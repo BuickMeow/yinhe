@@ -4,14 +4,19 @@
 //! 任务的具体轮询逻辑仍在各自的 `app/*.rs` 中（`poll.rs`、`autosave.rs`、
 //! `rescale_state.rs`），本结构体只持有状态并提供查询方法。
 
+use std::sync::Arc;
 use std::sync::mpsc;
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
+use eframe::egui;
 use yinhe_editor_core::progress::SharedProgress;
 
+use crate::app::App;
 use crate::app::autosave::AutoSaveState;
 use crate::app::export_state::ExportState;
 use crate::app::rescale_state::RescaleState;
 use crate::dialogs::save_overlay::SharedSaveProgress;
+use crate::file_dialog::{DialogAnswer, DialogFuture};
 
 /// 异步保存结果通道：`(目标文档 doc_id, 发起时撤销状态标记, 混音计数, 路径, 是否磁盘空间不足, 结果)`。
 ///
@@ -71,7 +76,7 @@ pub(crate) struct JobCenter {
     pub rescale: RescaleState,
 
     // ── 异步文件对话框（rfd 非阻塞 sheet）──
-    pub dialogs: crate::file_dialog::DialogQueue,
+    pub dialogs: DialogQueue,
 }
 
 impl JobCenter {
@@ -123,5 +128,132 @@ impl JobCenter {
     /// 是否有 PPQ 重采样进行中。
     pub fn is_rescaling(&self) -> bool {
         self.rescale.is_running()
+    }
+}
+
+/// 对话框完成回调（在主循环里执行）。
+pub(crate) type DialogCallback = Box<dyn FnOnce(&mut App, DialogAnswer)>;
+
+/// 唤醒主循环：对话框完成回调在主线程触发，请求重绘以尽快轮询结果。
+struct RepaintWaker(egui::Context);
+
+impl Wake for RepaintWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.request_repaint();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.request_repaint();
+    }
+}
+
+struct PendingDialog {
+    future: DialogFuture,
+    on_done: DialogCallback,
+}
+
+/// 主循环持有的异步文件对话框队列。
+#[derive(Default)]
+pub(crate) struct DialogQueue {
+    entries: Vec<PendingDialog>,
+}
+
+impl DialogQueue {
+    /// 是否有对话框仍在等待。
+    pub(crate) fn is_busy(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn push(&mut self, future: DialogFuture, on_done: DialogCallback) {
+        self.entries.push(PendingDialog { future, on_done });
+    }
+
+    /// 轮询第 `index` 个对话框；完成时移出队列并返回回调与结果。
+    fn poll_at(
+        &mut self,
+        index: usize,
+        ctx: &egui::Context,
+    ) -> Option<(DialogCallback, DialogAnswer)> {
+        let waker = Waker::from(Arc::new(RepaintWaker(ctx.clone())));
+        let mut cx = TaskContext::from_waker(&waker);
+        match self.entries[index].future.as_mut().poll(&mut cx) {
+            Poll::Ready(answer) => {
+                let entry = self.entries.remove(index);
+                Some((entry.on_done, answer))
+            }
+            Poll::Pending => None,
+        }
+    }
+}
+
+impl App {
+    /// 发起一个非阻塞文件对话框；完成后在主循环里调用 `on_done`。
+    ///
+    /// `open` 在确认可以发起时才执行：rfd 的 future 一旦创建就会立刻把 sheet
+    /// 挂到窗口上，所以必须在这之后才构造。已有对话框等待结果时直接忽略新请求，
+    /// 避免连续点击叠出多个 sheet。
+    pub(crate) fn begin_file_dialog<F, C>(&mut self, open: F, on_done: C)
+    where
+        F: FnOnce() -> DialogFuture,
+        C: FnOnce(&mut App, DialogAnswer) + 'static,
+    {
+        if self.jobs.dialogs.is_busy() {
+            return;
+        }
+        self.jobs.dialogs.push(open(), Box::new(on_done));
+    }
+
+    /// 每帧轮询异步文件对话框（先接收控件请求，再交付结果）。
+    pub(crate) fn poll_file_dialogs(&mut self, ctx: &egui::Context) {
+        for request in crate::file_dialog::take_ui_requests() {
+            let crate::file_dialog::UiDialogRequest { id, future } = request;
+            let ctx = ctx.clone();
+            self.jobs.dialogs.push(
+                future,
+                Box::new(move |_app, answer| {
+                    crate::file_dialog::complete_ui_request(&ctx, id, answer);
+                }),
+            );
+        }
+
+        // 回调可能追加下一个对话框（例如合并导出连开两次），因此每完成一个
+        // 就从头重新扫一遍已排队的项。
+        let mut index = 0;
+        while index < self.jobs.dialogs.len() {
+            if let Some((on_done, answer)) = self.jobs.dialogs.poll_at(index, ctx) {
+                on_done(self, answer);
+                index = 0;
+            } else {
+                index += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn queue_polls_future_to_ready() {
+        let ctx = egui::Context::default();
+        let mut queue = DialogQueue::default();
+        queue.push(
+            Box::pin(async { DialogAnswer::Multiple(Some(vec![PathBuf::from("/a")])) }),
+            Box::new(|_, _| {}),
+        );
+        assert!(queue.is_busy());
+        let (_, answer) = queue
+            .poll_at(0, &ctx)
+            .expect("已完成的 future 应立即可轮询");
+        assert!(
+            matches!(answer, DialogAnswer::Multiple(Some(paths)) if paths == [PathBuf::from("/a")])
+        );
+        assert!(!queue.is_busy());
     }
 }
