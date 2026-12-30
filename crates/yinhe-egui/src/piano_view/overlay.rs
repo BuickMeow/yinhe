@@ -70,7 +70,7 @@ pub(crate) fn draw_overlays(
     note_unfilled_factor: f32,
     note_outline: bool,
     cursor_tick: &mut Option<f64>,
-    effective_tool: crate::widgets::tools_panel::Tool,
+    effective_tool: crate::tool::Tool,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     quantize: yinhe_editor_core::quantize::QuantizePreset,
     ppq: u32,
@@ -384,7 +384,7 @@ pub(crate) fn draw_overlays(
 
     // ── 永久 MIRINAE 区域对象轮廓：选中高亮整圈；非激活区域只画轮廓/首锚点环 ──
     if let Some(model) = model_regions {
-        let is_line = effective_tool == crate::widgets::tools_panel::Tool::Line;
+        let is_line = effective_tool == crate::tool::Tool::Line;
         if effective_tool.is_selection_tool() || is_line {
             super::region_objects::paint_regions(
                 painter,
@@ -404,7 +404,7 @@ pub(crate) fn draw_overlays(
     let mut sel_action = None;
     // marquee::draw_marquee_box
     if effective_tool.is_selection_tool() {
-        let vertical = effective_tool == crate::widgets::tools_panel::Tool::SelectVertical;
+        let vertical = effective_tool == crate::tool::Tool::SelectVertical;
         super::marquee::draw_marquee_box(
             ui,
             content_rect,
@@ -418,7 +418,7 @@ pub(crate) fn draw_overlays(
             crate::theme::contrast_fg(),
             vertical,
         );
-    } else if effective_tool == crate::widgets::tools_panel::Tool::Eraser {
+    } else if effective_tool == crate::tool::Tool::Eraser {
         super::marquee::draw_marquee_box(
             ui,
             content_rect,
@@ -436,7 +436,7 @@ pub(crate) fn draw_overlays(
 
     // ── 锚点线工具（直线/剪刀）：线、锚点与生成/切割位置预览 ──
     match effective_tool {
-        crate::widgets::tools_panel::Tool::Line => {
+        crate::tool::Tool::Line => {
             if let Some(region) = region {
                 super::region_tool::paint(
                     ui,
@@ -449,7 +449,7 @@ pub(crate) fn draw_overlays(
                 );
             }
         }
-        crate::widgets::tools_panel::Tool::Scissors => {
+        crate::tool::Tool::Scissors => {
             if let Some(line) = scissors_line {
                 super::anchor_line::paint_line(
                     painter,
@@ -544,7 +544,7 @@ pub(crate) fn draw_overlays(
                 }
             }
             // 自由变换工具：在选区并集包围盒上绘制 8 个缩放手柄。
-            if effective_tool == crate::widgets::tools_panel::Tool::Transform
+            if effective_tool == crate::tool::Tool::Transform
                 && let Some(bounds) = super::transform_handle::union_bounds(&eff_rects)
             {
                 let pixel = crate::selection::drag::music_sel_to_pixel_rect(
@@ -573,12 +573,12 @@ pub(crate) fn draw_overlays(
     // ── 浮动工具条：剪刀用锚点线 bbox 定位；MIRINAE 手势松手自动提交，不再弹对号 ──
     let scissors_buttons = [(ICON_CHECK, SelectionAction::ScissorsConfirm)];
     let bar_spec: Option<(&[BarButton], Option<egui::Rect>)> = match effective_tool {
-        crate::widgets::tools_panel::Tool::Select
-        | crate::widgets::tools_panel::Tool::SelectVertical
-        | crate::widgets::tools_panel::Tool::Transform
-        | crate::widgets::tools_panel::Tool::Line
-        | crate::widgets::tools_panel::Tool::Riff => None,
-        crate::widgets::tools_panel::Tool::Scissors => scissors_line.map(|l| {
+        crate::tool::Tool::Select
+        | crate::tool::Tool::SelectVertical
+        | crate::tool::Tool::Transform
+        | crate::tool::Tool::Line
+        | crate::tool::Tool::Riff => None,
+        crate::tool::Tool::Scissors => scissors_line.map(|l| {
             (
                 &scissors_buttons[..],
                 Some(super::anchor_line::pixel_bbox(view, l)),

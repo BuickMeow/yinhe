@@ -142,7 +142,7 @@ pub struct App {
     pub(crate) automation_drag_ghost: Option<(u32, f32)>,
 
     // ── Tool palette ──
-    pub(crate) active_tool: crate::widgets::tools_panel::Tool,
+    pub(crate) active_tool: crate::tool::Tool,
 
     /// 混音台编辑的 undo 暂存：首次变更记录 (文档 id, 起点快照, 标签)，
     /// 指针空闲后合并提交为一条 undo（一次拖动/一组连续操作 = 一条撤销）。
@@ -420,7 +420,7 @@ impl App {
 
             automation_drag_ghost: None,
 
-            active_tool: crate::widgets::tools_panel::Tool::Select,
+            active_tool: crate::tool::Tool::Select,
 
             platform: platform_state::PlatformHost::default(),
 

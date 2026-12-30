@@ -685,7 +685,7 @@ pub struct ActionBarResponse {
     /// 请求打开「自定义顶部栏」模态（顶部栏右键 / 视图菜单）。
     pub customize_top_bar: bool,
     /// 顶部操作栏工具切换。
-    pub set_tool: Option<crate::widgets::tools_panel::Tool>,
+    pub set_tool: Option<crate::tool::Tool>,
     /// 顶部操作栏 AR / PR 量化（值与磁吸关闭时保留的上次网格）。
     pub set_quantize_arrange: Option<yinhe_editor_core::quantize::QuantizePreset>,
     pub set_quantize_arrange_last: Option<yinhe_editor_core::quantize::QuantizePreset>,
@@ -827,8 +827,8 @@ pub const OPERATION_GROUPS: [MenuGroup<'static, EditAction>; 4] = [
     MenuGroup::titled("menu.operation.group.dedup", &[EditAction::OverlapRemover]),
 ];
 
-pub fn tool_hint(tool: crate::widgets::tools_panel::Tool) -> String {
-    use crate::widgets::tools_panel::Tool;
+pub fn tool_hint(tool: crate::tool::Tool) -> String {
+    use crate::tool::Tool;
     match tool {
         Tool::Select => t!("hint.tool.select").to_string(),
         Tool::SelectVertical => t!("hint.tool.select_vertical").to_string(),

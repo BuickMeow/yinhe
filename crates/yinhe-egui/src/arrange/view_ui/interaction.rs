@@ -825,8 +825,8 @@ mod tests {
 
     #[test]
     fn ar_tool_mode_mapping_has_no_gate() {
+        use crate::tool::Tool;
         use crate::widgets::selection_actions::SelectionDragMode as M;
-        use crate::widgets::tools_panel::Tool;
         assert_eq!(M::for_tool(Tool::Select, true), Some(M::Scale));
         assert_eq!(M::for_tool(Tool::Transform, true), Some(M::Scale));
         assert_eq!(M::for_tool(Tool::Transform, false), None);

@@ -47,7 +47,7 @@ pub(crate) struct MenuBarInner {
     accelerators_suspended: bool,
     last_recent_files: Vec<String>,
     last_follow_mode: Option<FollowMode>,
-    last_active_tool: Option<crate::widgets::tools_panel::Tool>,
+    last_active_tool: Option<crate::tool::Tool>,
     last_view: Option<super::ViewMenuState>,
 }
 
@@ -79,7 +79,7 @@ impl MenuBarInner {
         suspend: bool,
         recent_files: &[String],
         follow_mode: FollowMode,
-        active_tool: crate::widgets::tools_panel::Tool,
+        active_tool: crate::tool::Tool,
         view: super::ViewMenuState,
     ) -> Vec<MenuAction> {
         if recent_files != self.last_recent_files {

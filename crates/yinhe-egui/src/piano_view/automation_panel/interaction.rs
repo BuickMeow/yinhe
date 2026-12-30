@@ -19,7 +19,7 @@ use super::constants::ANCHOR_HIT_PX;
 use super::types::AutomationEditCtx;
 use super::value::panel_max_val;
 use crate::right_panel::{InfoContent, RightTab};
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 use eframe::egui;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget, ChannelId};
 use yinhe_wgpu::AutomationGhost;

@@ -25,7 +25,7 @@ use rust_i18n::t;
 use yinhe_types::time_format::format_tick_bar_beat_with_time_sig;
 
 use crate::render_context::RenderContext;
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 use yinhe_editor_core::audio_settings::LayoutSettings;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::quantize::QuantizePreset;

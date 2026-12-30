@@ -6,7 +6,7 @@ use eframe::egui;
 use yinhe_types::NoteSource;
 use yinhe_types::PianoRollView;
 
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 
 /// 按住 Alt（Option）时的有效工具（Cubase 风格临时切换）：
 /// - Select/SelectVertical + Alt：悬停在音符或选框上 = 保持选择（Alt 拖拽复制）；

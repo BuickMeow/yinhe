@@ -78,7 +78,7 @@ pub(super) struct NativeMenu {
     pub(super) recent_items: std::cell::RefCell<Vec<MenuItem>>,
     pub(super) follow_checks: Vec<(FollowMode, &'static str, CheckMenuItem)>,
     pub(super) profile_checks: Vec<(Profile, CheckMenuItem)>,
-    pub(super) tool_checks: Vec<(crate::widgets::tools_panel::Tool, CheckMenuItem)>,
+    pub(super) tool_checks: Vec<(crate::tool::Tool, CheckMenuItem)>,
     pub(super) orientation_checks: Vec<(yinhe_types::Orientation, &'static str, CheckMenuItem)>,
     pub(super) panels_check: CheckMenuItem,
     pub(super) loop_check: CheckMenuItem,
@@ -406,8 +406,8 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
     }
 
     // ── 工具子菜单（单选勾选；与 transport bar 工具菜单保持一致）──
-    let mut tool_checks: Vec<(crate::widgets::tools_panel::Tool, CheckMenuItem)> = Vec::new();
-    for tool in crate::widgets::tools_panel::ALL_TOOLS {
+    let mut tool_checks: Vec<(crate::tool::Tool, CheckMenuItem)> = Vec::new();
+    for tool in crate::tool::ALL_TOOLS {
         let accel = default_kb
             .get(tool.action_id())
             .first()

@@ -580,7 +580,7 @@ mod tests {
         let mut views = HashMap::new();
         let mut edits = Vec::new();
         let am_ctx = AutomationEditCtx {
-            active_tool: crate::widgets::tools_panel::Tool::Select,
+            active_tool: crate::tool::Tool::Select,
             active_track: None,
             can_edit_tempo: true,
             quantize: yinhe_editor_core::quantize::QuantizePreset::Off,

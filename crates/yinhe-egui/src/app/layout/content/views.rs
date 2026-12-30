@@ -34,7 +34,7 @@ pub(crate) fn show_pr_blocked_hint(
     ctx: &egui::Context,
     doc_id: u64,
     reason: piano_view::PrEditBlock,
-    tool: crate::widgets::tools_panel::Tool,
+    tool: crate::tool::Tool,
 ) {
     let tool = rust_i18n::t!(tool.label_key()).to_string();
     let msg = match reason {
@@ -154,7 +154,7 @@ impl App {
             } = self;
             let doc = &mut docs.workspace_mut().documents[idx];
             // 走带视图始终使用普通选框工具：工具选择只作用于钢琴卷帘。
-            let arrange_tool = crate::widgets::tools_panel::Tool::Select;
+            let arrange_tool = crate::tool::Tool::Select;
             let cfg = crate::arrange::ArrangeViewCfg {
                 is_playing,
                 follow_mode,

@@ -2,7 +2,7 @@ use eframe::egui;
 
 use yinhe_types::{AutomationLane, TimeSigEvent};
 
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 pub use yinhe_editor_core::ResizeSide;
 use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_editor_core::quantize::QuantizePreset;

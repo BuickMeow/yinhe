@@ -50,14 +50,12 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
             ..
         } => {
             let d_tick = cur_tick as i64 - start_tick as i64;
-            let vertical_now = matches!(
-                ctx.active_tool,
-                crate::widgets::tools_panel::Tool::SelectVertical
-            ) || ctx
-                .panel
-                .anchor_sel_rects
-                .iter()
-                .any(|r| r.value_range.is_none());
+            let vertical_now = matches!(ctx.active_tool, crate::tool::Tool::SelectVertical)
+                || ctx
+                    .panel
+                    .anchor_sel_rects
+                    .iter()
+                    .any(|r| r.value_range.is_none());
             let d_value = if vertical_now {
                 0.0
             } else {

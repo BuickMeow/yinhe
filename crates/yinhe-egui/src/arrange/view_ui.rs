@@ -15,7 +15,7 @@ use yinhe_wgpu::{InstanceRenderer, MAX_TRACKS, Uniforms};
 
 use crate::gpu_view::{ContentSignature, present_paint_plan};
 use crate::render_context::RenderContext;
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 
 #[allow(clippy::too_many_arguments)]
 pub fn show(

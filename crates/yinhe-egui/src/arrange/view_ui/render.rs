@@ -627,10 +627,10 @@ pub(crate) fn prepare_automation(
     tv_hash: u64,
     offsets_hash: u64,
     revision: u64,
-    active_tool: crate::widgets::tools_panel::Tool,
+    active_tool: crate::tool::Tool,
     wake: &UiWake,
 ) -> yinhe_wgpu::AutomationPrepStats {
-    use crate::widgets::tools_panel::Tool;
+    use crate::tool::Tool;
     let show_anchors = matches!(
         active_tool,
         Tool::Pencil | Tool::Select | Tool::SelectVertical

@@ -1,3 +1,5 @@
+//! 当前激活工具类型：PR/AR 共用的工具状态、图标、快捷键与菜单名称映射。
+
 use egui_material_icons::icons::*;
 
 #[derive(PartialEq, Clone, Copy, Debug)]

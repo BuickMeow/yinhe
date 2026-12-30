@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use yinhe_types::{AutomationLane, AutomationPanelView, EdgeLink, RegionId, VelocityEdit};
 
+use crate::tool::Tool;
 use crate::widgets::selection_actions::SelectionAction;
-use crate::widgets::tools_panel::Tool;
 
 /// 选区/单音符拖动提交的音高变换与 tick 位移。
 #[derive(Clone, Debug, PartialEq, Eq)]

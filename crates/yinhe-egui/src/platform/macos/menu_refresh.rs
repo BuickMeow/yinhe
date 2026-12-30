@@ -55,7 +55,7 @@ pub(super) fn refresh_recent_submenu(files: &[String]) {
 /// 视图相关勾选与可用性同步（跟随档 / 工具单选 / 卷帘方向 / 自动化面板）。
 pub(super) fn refresh_view_checks(
     mode: FollowMode,
-    active: crate::widgets::tools_panel::Tool,
+    active: crate::tool::Tool,
     view: crate::platform::ViewMenuState,
 ) {
     use yinhe_types::Orientation;

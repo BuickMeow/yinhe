@@ -3,8 +3,8 @@
 //! 选区决定操作谁，工具决定怎么操作；量化决定下一次编辑如何吸附。
 //! 两者都属于编辑上下文，常驻在顶部操作栏左侧，不再塞进播放栏或 PR 视图内。
 
+use crate::tool::{ALL_TOOLS, Tool};
 use crate::widgets::quantize_selector;
-use crate::widgets::tools_panel::{ALL_TOOLS, Tool};
 use eframe::egui;
 use yinhe_editor_core::quantize::QuantizePreset;
 

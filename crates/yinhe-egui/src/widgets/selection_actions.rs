@@ -2,7 +2,7 @@ use eframe::egui;
 use egui_material_icons::MaterialIcon;
 use rust_i18n::t;
 
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 
 /// 浮动工具条按钮对应的讲解行 key。
 fn action_hint(action: SelectionAction) -> String {

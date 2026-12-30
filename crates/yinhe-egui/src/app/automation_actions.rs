@@ -14,9 +14,9 @@ use yinhe_types::{
 };
 
 use crate::app::App;
+use crate::tool::Tool;
 use crate::widgets::toast::ToastKind;
 use crate::widgets::toast::model::toast_text;
-use crate::widgets::tools_panel::Tool;
 
 /// 选中锚点所属面板：PR 底部面板（`controller_panels` 下标）或
 /// AR lane（`arr_am_views` 键 `(track, target)`）。

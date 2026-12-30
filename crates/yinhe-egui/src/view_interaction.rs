@@ -4,7 +4,7 @@ use yinhe_types::TimeSigEvent;
 
 use yinhe_editor_core::quantize::QuantizePreset;
 
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 
 pub use yinhe_editor_core::follow::{
     FOLLOW_PAGE_DURATION, FollowMode, compute_follow_scroll, follow_page_lerp, total_ticks_padded,

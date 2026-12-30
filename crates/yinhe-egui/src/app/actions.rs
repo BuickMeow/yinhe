@@ -37,7 +37,7 @@ pub(crate) struct KeyboardActions {
     /// 这些动作默认没有快捷键，用户分配后走这里。
     pub context_action: Option<&'static str>,
     /// 工具切换快捷键触发的目标工具（None = 本帧未触发）。
-    pub tool_to_activate: Option<crate::widgets::tools_panel::Tool>,
+    pub tool_to_activate: Option<crate::tool::Tool>,
     /// 文件菜单动作（非 macOS 平台由键盘触发；macOS 走原生菜单栏）。
     pub file_action: Option<FileAction>,
 }
@@ -185,7 +185,7 @@ impl App {
             // ── 工具切换 ──
             // 工具动作不在 macOS 原生菜单中，egui 一定能收到按键，
             // 因此这里不跳过第一个快捷键（与文件/编辑动作的 macOS 处理不同）。
-            for tool in crate::widgets::tools_panel::ALL_TOOLS {
+            for tool in crate::tool::ALL_TOOLS {
                 if kb
                     .get(tool.action_id())
                     .iter()

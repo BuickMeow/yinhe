@@ -80,7 +80,7 @@ pub enum MenuAction {
     /// 播放菜单「播放跟随」四档单选。
     SetFollowMode(yinhe_editor_core::follow::FollowMode),
     /// 工具菜单：切换当前工具。
-    SetTool(crate::widgets::tools_panel::Tool),
+    SetTool(crate::tool::Tool),
     /// 视图菜单「工作区」单选。
     SetProfile(yinhe_editor_core::profile::Profile),
     /// 视图菜单「钢琴卷帘方向」单选。
@@ -144,7 +144,7 @@ impl MenuBar {
         suspend: bool,
         recent_files: &[String],
         follow_mode: yinhe_editor_core::follow::FollowMode,
-        active_tool: crate::widgets::tools_panel::Tool,
+        active_tool: crate::tool::Tool,
         view: ViewMenuState,
     ) -> Vec<MenuAction> {
         self.inner.poll(

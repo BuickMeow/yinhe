@@ -6,7 +6,7 @@ use super::hit_test::hit_line_on_lane;
 use super::hover::CtrlEnd;
 use super::selection::{SelOp, SelRectOp, union_anchor_sel_rect};
 use super::{InteractionCtx, ToolResult};
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 use eframe::egui;
 use yinhe_types::{AnchorSelRect, SegmentShape};
 

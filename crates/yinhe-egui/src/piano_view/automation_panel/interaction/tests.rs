@@ -1,5 +1,5 @@
 use super::*;
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{AutomationEdit, AutomationEvent, AutomationTarget, SegmentShape};
 

@@ -10,7 +10,7 @@ use yinhe_editor_core::audio_settings::QuickDeleteMode;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::{HiddenNotes, HiddenNotesBuilder, PianoRollView, TimeSigEvent};
 
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 
 use super::types::{PianoViewEvent, PianoViewFeedback, PrBlockedEdit, PrEditBlock};
 

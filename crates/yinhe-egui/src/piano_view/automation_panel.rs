@@ -5,7 +5,7 @@ pub use yinhe_types::AutomationEdit;
 use yinhe_types::AutomationTarget;
 use yinhe_types::time_format::format_tick_bar_beat_with_time_sig;
 
-use crate::widgets::tools_panel::Tool;
+use crate::tool::Tool;
 
 #[cfg(test)]
 use crate::right_panel::{InfoContent, RightTab};

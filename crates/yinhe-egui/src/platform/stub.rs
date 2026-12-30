@@ -19,7 +19,7 @@ impl MenuBarInner {
         _suspend: bool,
         _recent_files: &[String],
         _follow_mode: yinhe_editor_core::follow::FollowMode,
-        _active_tool: crate::widgets::tools_panel::Tool,
+        _active_tool: crate::tool::Tool,
         _view: super::ViewMenuState,
     ) -> Vec<MenuAction> {
         Vec::new()

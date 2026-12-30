@@ -816,7 +816,7 @@ fn make_secondary_harness<'a>(doc: Option<&'a Document>) -> Harness<'a, Secondar
                 let q = yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 16);
                 let top = crate::chrome::top_toolbar::TopToolbarState {
                     has_doc: doc.is_some(),
-                    active_tool: crate::widgets::tools_panel::Tool::Select,
+                    active_tool: crate::tool::Tool::Select,
                     quantize_arrange: yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 4),
                     quantize_arrange_last: yinhe_editor_core::quantize::QuantizePreset::Fraction(
                         1, 4,
