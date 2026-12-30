@@ -253,7 +253,7 @@ impl Document {
             )
         {
             // 退回：仅真正移动的音符进 delta
-            Some(UndoAction::Notes(batch_ops::compose_move_delta(
+            Some(UndoAction::Notes(crate::history::compose_move_delta(
                 tally.moved_before,
                 tally.deleted_before,
                 tally.replaced_before,
@@ -262,7 +262,7 @@ impl Document {
         } else {
             // 删除原位 / 替换目标 或目标有重叠（allow=true）：用完整 before/after
             // before 含被替换的目标音符（B），after 仅含新位置的移动音符。
-            Some(UndoAction::Notes(batch_ops::compose_move_delta(
+            Some(UndoAction::Notes(crate::history::compose_move_delta(
                 tally.moved_before,
                 tally.deleted_before,
                 tally.replaced_before,

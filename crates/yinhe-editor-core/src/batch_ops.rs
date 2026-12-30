@@ -21,7 +21,6 @@ use yinhe_core::{Selection, TrackStatsDelta, YinModel};
 use yinhe_types::{MAX_KEY, Note, NoteBucket};
 
 use crate::audio_settings::OverlapBlockedBehavior;
-use crate::history::NoteDelta;
 
 /// Remove all notes matching `selection` from the model.
 ///
@@ -428,23 +427,6 @@ pub(crate) fn move_one_note_blocked(
         }
     }
     true
-}
-
-/// 组合搬运类操作的副本制 undo delta：`before = moved + deleted + replaced`。
-///
-/// `after` 由调用方传入（KeepOriginal 被拦时仅真正移动的音符，否则为
-/// `new_by_key` 展平）。全被 KeepOriginal 拦下时 `before` 为空，调用方
-/// 据此判断无需 undo。
-pub(crate) fn compose_move_delta(
-    moved_before: Vec<(Note, u8)>,
-    deleted_before: Vec<(Note, u8)>,
-    replaced_before: Vec<(Note, u8)>,
-    after: Vec<(Note, u8)>,
-) -> NoteDelta {
-    let mut before = moved_before;
-    before.extend(deleted_before);
-    before.extend(replaced_before);
-    NoteDelta { before, after }
 }
 
 /// 选中音符的统计信息（Info 面板选框信息显示）。
@@ -1031,7 +1013,7 @@ mod tests {
         let replaced = vec![(note(3, 40, 50), 62)];
         let after = vec![(note(9, 100, 110), 60)];
 
-        let delta = compose_move_delta(
+        let delta = crate::history::compose_move_delta(
             moved.clone(),
             deleted.clone(),
             replaced.clone(),
@@ -1042,7 +1024,7 @@ mod tests {
         let after_ids: Vec<(u32, u8)> = delta.after.iter().map(|(n, k)| (n.id, *k)).collect();
         assert_eq!(after_ids, vec![(9, 60)]);
 
-        let empty = compose_move_delta(vec![], vec![], vec![], after);
+        let empty = crate::history::compose_move_delta(vec![], vec![], vec![], after);
         assert!(
             empty.before.is_empty(),
             "全 KeepOriginal 拦下时 before 为空（调用方据此跳过 undo）"

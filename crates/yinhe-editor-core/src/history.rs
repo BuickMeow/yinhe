@@ -41,6 +41,23 @@ pub struct NoteDelta {
     pub after: Vec<(Note, u8)>,
 }
 
+/// 组合搬运类操作的副本制 undo delta：`before = moved + deleted + replaced`。
+///
+/// `after` 由调用方传入（KeepOriginal 被拦时仅真正移动的音符，否则为
+/// `new_by_key` 展平）。全被 KeepOriginal 拦下时 `before` 为空，调用方
+/// 据此判断无需 undo。
+pub(crate) fn compose_move_delta(
+    moved_before: Vec<(Note, u8)>,
+    deleted_before: Vec<(Note, u8)>,
+    replaced_before: Vec<(Note, u8)>,
+    after: Vec<(Note, u8)>,
+) -> NoteDelta {
+    let mut before = moved_before;
+    before.extend(deleted_before);
+    before.extend(replaced_before);
+    NoteDelta { before, after }
+}
+
 /// Automation lane before/after snapshot.
 ///
 /// Stores the full event list of the affected lane before and after the edit.

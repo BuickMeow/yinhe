@@ -192,7 +192,7 @@ impl Document {
                     tally.push_moved(&original, *old_key, new_tick, new_track);
                 }
                 batch_ops::insert_batch(model, tally.new_by_key);
-                let delta = batch_ops::compose_move_delta(
+                let delta = crate::history::compose_move_delta(
                     tally.moved_before,
                     tally.deleted_before,
                     tally.replaced_before,
