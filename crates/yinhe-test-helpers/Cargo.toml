@@ -8,3 +8,7 @@ edition = "2024"
 yinhe-types = { path = "../yinhe-types" }
 yinhe-core = { path = "../yinhe-core" }
 yinhe-editor-core = { path = "../yinhe-editor-core" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+syn = { version = "2", features = ["full", "visit"] }

@@ -62,6 +62,20 @@ pub fn build_plan(root: &Path, ws: &WorkspaceModel, scope: &Scope) -> Plan {
     planner.add_docs_diff("比较范围的差异/空白检查");
 
     let touched = scope.touched_paths();
+    if let Some(path) = touched.keys().find(|p| {
+        p.ends_with("Cargo.toml")
+            || *p == "Cargo.lock"
+            || p.starts_with("crates/yinhe-egui/src/")
+            || p.starts_with("crates/yinhe-test-helpers/tests/")
+            || p.starts_with("xtask/src/guard")
+            || p.starts_with(".github/workflows/")
+    }) {
+        add_group(
+            &mut planner,
+            "architecture",
+            &format!("{path}：检查依赖方向与桌面共享层"),
+        );
+    }
     let mut saw_docs = false;
     let mut saw_production_code = false;
     let mut saw_unknown = false;
@@ -728,6 +742,21 @@ mod tests {
                 .iter()
                 .all(|i| i.command_preview().find("cargo").is_none())
         );
+    }
+
+    #[test]
+    fn architecture_runs_for_boundaries_and_its_own_rules() {
+        let root = crate::cmd::workspace_root();
+        for path in [
+            "crates/yinhe-core/Cargo.toml",
+            "crates/yinhe-egui/src/ui_kit/layout.rs",
+            "crates/yinhe-egui/src/arrange/scheduler.rs",
+            "crates/yinhe-test-helpers/tests/architecture.rs",
+            "xtask/src/guard/rules.rs",
+        ] {
+            let plan = build_plan(&root, &ws(), &scope_for(vec![modified(path)]));
+            assert!(ids(&plan).contains(&"architecture"), "{path}");
+        }
     }
 
     #[test]

@@ -807,6 +807,13 @@ pub fn test_spec(id: &str) -> Option<TestSpec> {
         )
         .cargo_args(["--lib"]),
         // ── guard 自身 / 通用 crate ──
+        "architecture" => TestSpec::new(
+            "architecture",
+            "核心依赖方向、通用 UI 与 GPU 模块边界",
+            "yinhe-test-helpers",
+            Requirement::Required,
+        )
+        .cargo_args(["--test", "architecture"]),
         "guard-self-test" => TestSpec::new(
             "guard-self-test",
             "guard 选测规则/范围/防假通过自测",
