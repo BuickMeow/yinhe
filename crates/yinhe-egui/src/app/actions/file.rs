@@ -121,10 +121,10 @@ impl App {
     /// 映射到现有文件动作与文档/最近文件逻辑，保证与菜单/快捷操作栏入口行为一致。
     pub(crate) fn handle_welcome_action(
         &mut self,
-        action: crate::welcome::WelcomeAction,
+        action: crate::chrome::welcome::WelcomeAction,
         ctx: &egui::Context,
     ) {
-        use crate::welcome::WelcomeAction;
+        use crate::chrome::welcome::WelcomeAction;
         match action {
             // 新建 / 打开 / 最近：目标动作内部会关闭统一面板（进入编辑语义）。
             WelcomeAction::NewProject => {

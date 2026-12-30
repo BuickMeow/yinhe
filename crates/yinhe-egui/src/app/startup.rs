@@ -310,7 +310,7 @@ impl App {
         }
 
         // 独立欢迎窗口（同一帧返回动作）。
-        let (closed, action) = crate::welcome::show_window(
+        let (closed, action) = crate::chrome::welcome::show_window(
             ui.ctx(),
             &self.settings.audio().recent_files,
             &self.settings.audio().recent_file_times,
@@ -320,7 +320,7 @@ impl App {
             self.request_exit();
         }
         if let Some(action) = action {
-            if matches!(action, crate::welcome::WelcomeAction::NewProject) {
+            if matches!(action, crate::chrome::welcome::WelcomeAction::NewProject) {
                 chosen = true;
             }
             self.handle_welcome_action(action, ui.ctx());

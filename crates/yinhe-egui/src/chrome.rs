@@ -33,3 +33,4 @@ pub(crate) fn mod_key() -> &'static str {
 pub(crate) fn search_shortcut_label() -> String {
     format!("{}K", mod_key())
 }
+pub(crate) mod welcome;

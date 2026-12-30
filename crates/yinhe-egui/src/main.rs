@@ -53,7 +53,6 @@ mod tool;
 mod ui_kit;
 mod version;
 mod view_interaction;
-mod welcome;
 mod widgets;
 
 fn main() {

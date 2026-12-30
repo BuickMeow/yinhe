@@ -16,7 +16,7 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
         egui::pos2(center_x - logo_side * 0.5, top),
         egui::vec2(logo_side, logo_side),
     );
-    crate::welcome::logo_image()
+    crate::chrome::welcome::logo_image()
         .tint(tokens.palette.text)
         .fit_to_exact_size(logo_rect.size())
         .paint_at(ui, logo_rect);

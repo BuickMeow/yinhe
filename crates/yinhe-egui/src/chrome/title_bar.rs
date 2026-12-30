@@ -19,7 +19,7 @@ use paint::BarMetrics;
 use yinhe_editor_core::document::Document;
 
 use super::action_bar::{ActionBarContext, ActionBarResponse};
-use crate::welcome::WelcomeAction;
+use crate::chrome::welcome::WelcomeAction;
 use crate::widgets::toast::Notifications;
 use crate::widgets::toast::model::{TitleBarLiveStatus, ToastActionKind};
 
@@ -1232,7 +1232,7 @@ mod tests {
             .memory(|m| m.area_rect(popup::state_id().with("area")))
             .expect("popup 应有 Area 矩形");
         let last_row = h.get_by_label_contains("song9").rect();
-        let body_h = crate::welcome::welcome_body_height(&h.ctx, recent.len(), docs.len());
+        let body_h = crate::chrome::welcome::welcome_body_height(&h.ctx, recent.len(), docs.len());
         assert!(
             area.height() + 1.0 >= body_h,
             "popup 高度应容纳完整内容：area={area:?} body_h={body_h}"

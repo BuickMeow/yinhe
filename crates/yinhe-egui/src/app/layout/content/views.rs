@@ -316,7 +316,7 @@ impl App {
             let recent = &self.settings.audio().recent_files;
             let times = &self.settings.audio().recent_file_times;
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                crate::welcome::welcome_content(ui, recent, times)
+                crate::chrome::welcome::welcome_content(ui, recent, times)
             })
             .inner
         };

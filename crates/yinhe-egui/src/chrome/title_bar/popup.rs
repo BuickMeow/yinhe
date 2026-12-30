@@ -12,7 +12,7 @@ use eframe::egui;
 use yinhe_editor_core::document::Document;
 
 use super::paint::BarMetrics;
-use crate::welcome::{self, WelcomeAction};
+use crate::chrome::welcome::{self, WelcomeAction};
 
 /// popup 开关（跨帧，存 egui temp data）。
 #[derive(Clone, Copy, Default)]
