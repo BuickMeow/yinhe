@@ -18,8 +18,9 @@ use yinhe_types::Interpolation;
 
 use crate::audio_out::{self, BufferSize, OutputFormat, OutputTiming};
 use crate::live_queue::{MidiLiveReceiver, TimedLiveMidiMessage, midi_live_queue};
-use crate::live_synth::{LiveSynth, MidiInputMessage};
+use crate::live_synth::LiveSynth;
 use crate::live_timeline::{LiveClockProducer, LiveOutputClockShared};
+use crate::midi_message::MidiInputMessage;
 use crate::output_guard::{
     OutputSafetyDiagnostics, OutputSafetyShared, OutputSafetyStats, guard_output_block,
 };

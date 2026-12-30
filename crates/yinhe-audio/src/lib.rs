@@ -23,6 +23,7 @@ mod live_queue;
 pub mod live_synth;
 mod live_timeline;
 mod midi_live;
+pub(crate) mod midi_message;
 mod onsets;
 mod output_guard;
 mod playback_cursor;
@@ -51,8 +52,9 @@ pub use engine::MAX_ENGINE_BLOCK_FRAMES;
 pub use live_queue::{
     MidiLiveQueueStats, MidiLiveReceiver, MidiLiveSender, TimedLiveMidiMessage, midi_live_queue,
 };
-pub use live_synth::{LiveSynth, MidiInputMessage};
+pub use live_synth::LiveSynth;
 pub use live_timeline::{LiveBlockClock, LiveScheduleStats, OutputClockAnchor};
+pub use midi_message::MidiInputMessage;
 pub use output_guard::OutputSafetyDiagnostics;
 pub use soft_synth::{
     DEFAULT_SOFT_SYNTH_PORT_NAME, DEFAULT_SOFT_SYNTH_VOLUME, SoftSynthConfig, SoftSynthOutputMode,

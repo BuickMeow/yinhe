@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::live_synth::MidiInputMessage;
+use crate::midi_message::MidiInputMessage;
 
 /// 一条到达记录（CoreMIDI 回调线程写入）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

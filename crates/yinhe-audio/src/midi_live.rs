@@ -17,10 +17,11 @@ use yinhe_types::SynthParams;
 use crate::channel::{ChannelState, ChaseSkip};
 use crate::engine::AudioEngine;
 use crate::live_queue::MidiLiveReceiver;
-use crate::live_synth::{LiveInputPipeline, LiveInputPoll, LiveSynthCore, MidiInputMessage};
+use crate::live_synth::{LiveInputPipeline, LiveInputPoll, LiveSynthCore};
 #[cfg(test)]
 use crate::live_timeline::LiveScheduleStats;
 use crate::live_timeline::{LiveBlockClock, LiveDueMessage};
+use crate::midi_message::MidiInputMessage;
 
 #[derive(Clone, Copy, Debug)]
 struct MidiLiveTarget {
