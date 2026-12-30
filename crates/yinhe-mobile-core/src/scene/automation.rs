@@ -519,11 +519,7 @@ pub fn automation_batch_edit(value_expr: &str, tick_expr: &str) -> i32 {
             let Some((track, raw_idx, target)) = panel_lane_location(doc, &panel) else {
                 return false;
             };
-            let display_max = match target.display_max() {
-                Some(max) => f64::from(max),
-                None if matches!(target, AutomationTarget::Tempo) => 60_000_000.0,
-                None => 1.0,
-            };
+            let display_max = f64::from(target.display_max_or_bound());
             let Some(lane_events) = panel_lane_events(doc, track, raw_idx, &target) else {
                 return false;
             };

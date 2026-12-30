@@ -11,9 +11,9 @@ use yinhe_editor_core::document::note_edit::NoteField;
 use yinhe_editor_core::num_expr::NumOp;
 use yinhe_types::{NOTE_NAMES, Note, NoteSource};
 
+use super::context_menu::{PrMenuCtx, PrMenuKind, build_menu};
 use crate::arrange::context_menu::TimelineMenuAction;
 use crate::context_menu_target::{MenuDocIdentity, NoteTarget};
-use crate::piano_view::context_menu::{PrMenuCtx, PrMenuKind, build_menu};
 
 #[derive(Clone)]
 pub(crate) struct NotePopupRequest {
@@ -511,6 +511,8 @@ mod tests {
         assert_eq!(find_note(&doc, &target).unwrap().velocity, 77);
         assert!(doc.undo());
         assert_eq!(find_note(&doc, &target).unwrap().velocity, note.velocity);
+        assert!(doc.redo());
+        assert_eq!(find_note(&doc, &target).unwrap().velocity, 77);
     }
 
     #[test]
@@ -585,5 +587,70 @@ mod tests {
         let candidates = stacked_note_candidates(&doc, &target);
         assert_eq!(candidates.len(), 4, "同点覆盖的候选都应可切换");
         assert!(candidates.iter().any(|n| n.velocity == 45));
+    }
+
+    #[test]
+    fn note_popup_esc_cancel_closes_menu_without_history() {
+        use egui_kittest::kittest::Queryable as _;
+        struct St {
+            doc: Document,
+            changed: bool,
+        }
+        let doc = yinhe_test_helpers::make_test_document();
+        let mut found = None;
+        for key in 0u8..=yinhe_types::MAX_KEY {
+            if let Some(note) = doc.data.model.key_notes(key).iter().next() {
+                found = Some((*note, key));
+                break;
+            }
+        }
+        let (note, key) = found.expect("测试工程应有音符");
+        let target = NoteTarget::new(&note, key);
+        let ctx = PrMenuCtx {
+            doc: MenuDocIdentity {
+                doc_id: doc.doc_id,
+                revision: doc.data.revision,
+            },
+            tick: f64::from(note.start_tick),
+            key,
+            track: Some(note.track),
+            write_track: Some(note.track),
+            gate: note.end_tick.saturating_sub(note.start_tick),
+            has_selection: false,
+            kind: PrMenuKind::Note(target),
+            grid_step: 120,
+        };
+        let req = NotePopupRequest::new(doc.doc_id, egui::pos2(120.0, 120.0), 0, ctx, None);
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(520.0, 620.0))
+            .build_ui_state(
+                |ui, st: &mut St| {
+                    let out = show(ui.ctx(), &mut st.doc);
+                    st.changed |= out.changed;
+                },
+                St {
+                    doc,
+                    changed: false,
+                },
+            );
+        request(&h.ctx, req);
+        h.run();
+        assert!(
+            h.query_by_label(t!("menu.cut").as_ref()).is_some(),
+            "弹层内应呈现已确定的右键菜单内容"
+        );
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().changed);
+        assert_eq!(h.state().doc.undo_past_len(), 0, "取消不应写历史");
+        assert_eq!(find_note(&h.state().doc, &target), Some(note));
+        assert!(
+            h.ctx
+                .data(|d| d.get_temp::<NotePopupRequest>(request_id()))
+                .is_none(),
+            "Esc 应关闭音符弹层"
+        );
     }
 }

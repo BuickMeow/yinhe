@@ -147,7 +147,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
         return outcome;
     };
     let (tick, value, target) = (evt.tick, evt.value, req.target.clone());
-    let max_val = crate::piano_view::automation_panel::display_max_or_bound(&target);
+    let max_val = target.display_max_or_bound();
 
     // 字段编辑会 bump revision；菜单打开期间始终使用当前文档身份，
     // 避免先改值再点原菜单项时被版本复核拒绝。

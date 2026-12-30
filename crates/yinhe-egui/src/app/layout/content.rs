@@ -664,7 +664,7 @@ impl App {
                 .workspace_mut()
                 .documents
                 .get_mut(idx)
-                .map(|doc| crate::widgets::note_popup::show(ui.ctx(), doc))
+                .map(|doc| crate::piano_view::note_popup::show(ui.ctx(), doc))
                 .unwrap_or_default();
             if outcome.changed {
                 self.notify_audio_model_changed();

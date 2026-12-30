@@ -1,21 +1,5 @@
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 
-/// Tempo 的显示/编辑上限（BPM 理论上限）。
-///
-/// 统一参数模型里 Tempo 是唯一不归一化的量（`display_max() == None`），
-/// 但它仍需要一个可编辑上界（旧 `max_value()` 的语义）。
-pub(crate) const TEMPO_DISPLAY_MAX: f32 = 60_000_000.0;
-
-/// 值的显示上限：有 MIDI 绑定换算的返回原始上限（CC 127 / PB 16383），
-/// 无换算的按原值处理（Tempo 用理论上限，第三方插件参数用归一化 1.0）。
-pub(crate) fn display_max_or_bound(target: &AutomationTarget) -> f32 {
-    match target.display_max() {
-        Some(max) => max,
-        None if matches!(target, AutomationTarget::Tempo) => TEMPO_DISPLAY_MAX,
-        None => 1.0,
-    }
-}
-
 /// 归一化值 → 显示文本（唯一格式化入口）。
 ///
 /// 有 MIDI 绑定换算的目标按原始整数显示（CC/PB/RPN），取整；
@@ -35,7 +19,7 @@ pub(crate) fn value_upper_bound(panel: &AutomationPanelView) -> f32 {
     if panel.show_velocity {
         127.0
     } else if panel.selected_target == AutomationTarget::Tempo {
-        TEMPO_DISPLAY_MAX
+        AutomationTarget::TEMPO_DISPLAY_MAX
     } else {
         1.0
     }

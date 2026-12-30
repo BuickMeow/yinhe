@@ -766,6 +766,22 @@ impl AutomationTarget {
         }
     }
 
+    /// Tempo 的显示/编辑上限（BPM 理论上限）。
+    ///
+    /// 统一参数模型里 Tempo 是唯一不归一化的量（`display_max() == None`），
+    /// 但它仍需要一个可编辑上界（旧 `max_value()` 的语义）。
+    pub const TEMPO_DISPLAY_MAX: f32 = 60_000_000.0;
+
+    /// 值的显示上限：有 MIDI 绑定换算的返回原始上限（CC 127 / PB 16383），
+    /// 无换算的按原值处理（Tempo 用理论上限，第三方插件参数用归一化 1.0）。
+    pub fn display_max_or_bound(&self) -> f32 {
+        match self.display_max() {
+            Some(max) => max,
+            None if matches!(self, AutomationTarget::Tempo) => Self::TEMPO_DISPLAY_MAX,
+            None => 1.0,
+        }
+    }
+
     /// 默认值：归一化 0..1（Tempo 为 BPM 原值）。
     pub fn default_value(&self) -> f32 {
         match self {
@@ -1903,5 +1919,24 @@ mod easing_presets_tests {
         let (l, r, f) = SegmentShape::linear_curve().split_at_x(0.4);
         assert!(l.is_linear() && r.is_linear());
         assert!((f - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn display_max_or_bound_reuses_binding_limits_and_tempo_cap() {
+        assert_eq!(
+            AutomationTarget::CC { controller: 7 }.display_max_or_bound(),
+            127.0
+        );
+        assert_eq!(AutomationTarget::PitchBend.display_max_or_bound(), 16383.0);
+        assert_eq!(
+            AutomationTarget::Tempo.display_max_or_bound(),
+            AutomationTarget::TEMPO_DISPLAY_MAX
+        );
+        let plugin = AutomationTarget::Param {
+            device: ParamDevice::PluginInstrument { channel: 0, uid: 1 },
+            id: 42,
+            name: "cutoff".into(),
+        };
+        assert_eq!(plugin.display_max_or_bound(), 1.0);
     }
 }

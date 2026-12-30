@@ -1083,12 +1083,7 @@ impl Document {
         };
         // lane 存归一化值（Tempo 为 BPM 原值，不归一化）：Info 面板按
         // 显示值输入，这里换算。
-        let display_max = match target.display_max() {
-            Some(max) => max,
-            // Tempo 的显示值就是 BPM（历史上限）；第三方插件参数按归一化值显示。
-            None if matches!(target, AutomationTarget::Tempo) => 60_000_000.0,
-            None => 1.0,
-        };
+        let display_max = target.display_max_or_bound();
         let (moves, uniform_tick, uniform_value) =
             collect_anchor_moves(events, panel, &target, field, ops, display_max);
         if moves.is_empty() {

@@ -28,7 +28,7 @@ pub(crate) use dispatch::dispatch_edit_interaction;
 
 pub use constants::*;
 pub use types::*;
-pub(crate) use value::{display_max_or_bound, format_display_value};
+pub(crate) use value::format_display_value;
 use value::{min_value_zoom, panel_max_val, value_upper_bound};
 
 /// Render all automation panels between the pianoroll content and the scrollbar.

@@ -24,6 +24,7 @@ pub(crate) mod keyboard;
 mod layout;
 mod marquee;
 mod note_labels;
+pub(crate) mod note_popup;
 mod overlay;
 mod panels;
 mod pencil;

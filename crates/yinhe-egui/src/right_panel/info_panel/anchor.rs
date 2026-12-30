@@ -34,7 +34,7 @@ pub(super) fn show_anchor_info(
 ) {
     crate::right_panel::region_hint(ui, t!("hint.panel.anchor"));
     // 值编辑器在显示空间工作：上限按 target 换算（Tempo 用理论边界）。
-    let max_val = crate::piano_view::automation_panel::display_max_or_bound(target);
+    let max_val = target.display_max_or_bound();
 
     ui.add_space(4.0);
 

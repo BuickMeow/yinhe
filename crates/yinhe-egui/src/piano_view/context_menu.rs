@@ -429,9 +429,9 @@ pub(crate) fn show_pr_context_menu(
         };
         if matches!(kind, PrMenuKind::Note(_) | PrMenuKind::Selection) {
             let count = selected.explicit_member_count().map(|n| n as usize);
-            crate::widgets::note_popup::request(
+            super::note_popup::request(
                 ui.ctx(),
-                crate::widgets::note_popup::NotePopupRequest::new(
+                super::note_popup::NotePopupRequest::new(
                     ctx.doc.doc_id,
                     pos,
                     ui.ctx().cumulative_frame_nr(),
