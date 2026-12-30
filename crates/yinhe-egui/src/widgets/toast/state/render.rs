@@ -8,7 +8,7 @@ use egui_material_icons::icons::{
 };
 
 use super::super::kind::ToastKind;
-use super::super::model::{Notification, TitleBarLiveStatus, ToastAction, ToastActionKind};
+use super::super::model::{Notification, TitleBarLiveStatus, ToastAction};
 use super::{Notifications, result_fade};
 use crate::ui_kit::animation::{animate_f32, duration, lerp_color};
 
@@ -111,19 +111,6 @@ impl Row {
             action: None,
             live: true,
         }
-    }
-}
-
-/// 执行通知上的操作按钮。就地能做的（打开文件夹）立刻做并返回 None；
-/// 需要改 App 状态的（重连音频）只返回意图，由调用方存进
-/// `Notifications::pending_action`，App 下一帧消费。
-fn perform_action(action: &ToastAction) -> Option<ToastActionKind> {
-    match &action.kind {
-        ToastActionKind::RevealInFolder(path) => {
-            crate::platform::open_containing_folder(path);
-            None
-        }
-        ToastActionKind::ResetAudio => Some(ToastActionKind::ResetAudio),
     }
 }
 
@@ -659,11 +646,9 @@ impl Notifications {
         if dismiss {
             self.dismiss(row.id);
         }
-        if run_action
-            && let Some(action) = &row.action
-            && let Some(kind) = perform_action(action)
-        {
-            self.pending_action = Some(kind);
+        if run_action && let Some(action) = &row.action {
+            // 通知层只记录意图，由标题栏转交 App 执行（通知控件不直接做平台调用）。
+            self.pending_action = Some(action.kind.clone());
         }
 
         if self.tasks_open && task_count > 0 {

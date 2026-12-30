@@ -268,6 +268,9 @@ impl eframe::App for App {
             Some(title_bar::TitleBarAction::Welcome(action)) => {
                 self.handle_welcome_action(action, ui.ctx());
             }
+            Some(title_bar::TitleBarAction::RevealInFolder(path)) => {
+                crate::platform::open_containing_folder(&path);
+            }
             Some(title_bar::TitleBarAction::ResetAudio) => {
                 // 音频失败通知上的「重置音频」：设备已消失则回退默认设备并重连
                 self.reset_audio_output_and_retry();

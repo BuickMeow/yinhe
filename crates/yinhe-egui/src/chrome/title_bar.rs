@@ -35,6 +35,8 @@ pub(crate) struct TitleBarOutcome {
 /// 标题栏渲染返回的动作；统一动作走 `App::handle_welcome_action`。
 pub(crate) enum TitleBarAction {
     Welcome(WelcomeAction),
+    /// 通知条上的「打开文件夹」：在文件管理器中定位导出文件
+    RevealInFolder(std::path::PathBuf),
     /// 通知条上的「重置音频」：重置输出设备并重连引擎
     ResetAudio,
     /// 切换应用级窗口置顶（会话内有效，子窗口继承）
@@ -469,10 +471,9 @@ pub(crate) fn show(
 }
 
 /// 通知条上需要 App 执行的动作 → 标题栏动作。
-/// 文件夹定位在通知层就地执行（`perform_action` 返回 None），不会走到这里。
 fn deferred_action(kind: ToastActionKind) -> Option<TitleBarAction> {
     match kind {
-        ToastActionKind::RevealInFolder(_) => None,
+        ToastActionKind::RevealInFolder(path) => Some(TitleBarAction::RevealInFolder(path)),
         ToastActionKind::ResetAudio => Some(TitleBarAction::ResetAudio),
     }
 }
@@ -563,6 +564,7 @@ mod tests {
                             TitleBarAction::Welcome(WelcomeAction::OpenRecentInNewWindow(_)) => {
                                 "recent_new_window"
                             }
+                            TitleBarAction::RevealInFolder(_) => "reveal_in_folder",
                             TitleBarAction::ResetAudio => "reset_audio",
                             TitleBarAction::ToggleWindowPin => "toggle_pin",
                             TitleBarAction::OpenSettings => "open_settings",
@@ -1058,6 +1060,29 @@ mod tests {
         h.get_by_label_contains("重置音频").click();
         h.run();
         assert_eq!(h.state().action, Some("reset_audio"));
+    }
+
+    /// 失败/完成通知上的「打开文件夹」按钮：点击后标题栏返回 RevealInFolder，
+    /// 由 App 统一执行平台定位，通知控件自身不直接调用平台模块。
+    #[test]
+    fn sticky_reveal_button_emits_reveal_in_folder() {
+        let docs = vec![yinhe_test_helpers::make_test_document()];
+        let mut h = make_harness(&docs, &[]);
+        let id = h
+            .state_mut()
+            .notifications
+            .push_sticky(ToastKind::Success, "导出完成", "a.mid");
+        let path = std::path::PathBuf::from("/tmp/export/a.mid");
+        h.state_mut().notifications.set_action_with_icon(
+            id,
+            "打开文件夹",
+            ToastActionKind::RevealInFolder(path.clone()),
+            Some(egui_material_icons::icons::ICON_FOLDER_OPEN),
+        );
+        h.run();
+        h.get_by_label_contains("打开文件夹").click();
+        h.run();
+        assert_eq!(h.state().action, Some("reveal_in_folder"));
     }
 
     /// 右侧图钉按钮：点击返回 ToggleWindowPin，且不会误触发窗口拖动。
