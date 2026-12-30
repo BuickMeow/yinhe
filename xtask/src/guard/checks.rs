@@ -658,7 +658,12 @@ pub fn test_spec(id: &str) -> Option<TestSpec> {
             Requirement::Required,
         )
         .cargo_args(["--bin", "yinhe-egui"])
-        .filters(["app::autosave::", "app::midi_import::", "file_loader::"]),
+        .filters([
+            "app::pending_action_tests::",
+            "app::autosave::",
+            "app::midi_import::",
+            "file_loader::",
+        ]),
         "egui-audio" => TestSpec::new(
             "egui-audio",
             "桌面音频设置/软音源状态回归",

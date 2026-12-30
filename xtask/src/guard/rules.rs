@@ -475,6 +475,13 @@ fn add_crate_path(
             }
         }
         "yinhe-egui" => {
+            // 异步完成既改变文档状态，又可能触发关闭与切页，保留桌面通用组。
+            if matches!(
+                rel,
+                "src/app/poll_save.rs" | "src/app/poll_load.rs" | "src/app/poll.rs" | "src/app.rs"
+            ) {
+                add_behavior(planner, Behavior::SaveIo, path, reason);
+            }
             if rel.contains("gpu_view")
                 || rel.contains("render_context")
                 || rel.contains("paint_budget")
@@ -742,6 +749,24 @@ mod tests {
                 .iter()
                 .all(|i| i.command_preview().find("cargo").is_none())
         );
+    }
+
+    #[test]
+    fn save_completion_covers_pending_close_and_reopen() {
+        for rel in ["poll_save.rs", "actions/save.rs", "actions/file.rs"] {
+            let path = format!("crates/yinhe-egui/src/app/{rel}");
+            let plan = build_plan(
+                &crate::cmd::workspace_root(),
+                &ws(),
+                &scope_for(vec![modified(&path)]),
+            );
+            assert!(ids(&plan).contains(&"save-reopen"), "{path}");
+            assert!(
+                plan.items.iter().any(|i| i.id == "egui-save"
+                    && i.command_preview().contains("app::pending_action_tests::")),
+                "{path}"
+            );
+        }
     }
 
     #[test]
