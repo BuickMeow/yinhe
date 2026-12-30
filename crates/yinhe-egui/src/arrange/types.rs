@@ -50,7 +50,7 @@ pub(crate) struct ArrangeEdit<'a> {
     pub arr_riff_steps: &'a mut Option<(i64, i64)>,
     pub track_selected: &'a mut std::collections::HashSet<u16>,
     pub selection_anchor: &'a mut Option<u16>,
-    pub info_content: &'a mut Option<crate::right_panel::InfoContent>,
+    pub info_content: &'a mut Option<crate::panel_state::InfoContent>,
     /// 每条 AM lane 的持久视图状态（锚点选框等），key = (音轨, target)。
     pub arr_am_views: &'a mut std::collections::HashMap<
         (u16, yinhe_types::AutomationTarget),
@@ -59,7 +59,7 @@ pub(crate) struct ArrangeEdit<'a> {
     /// AR 自动化 lane 交互产生的编辑（arrange.rs 在 GPU scope 后统一应用）。
     pub am_edits: &'a mut Vec<yinhe_types::AutomationEdit>,
     /// AM 锚点右键打开信息面板用。
-    pub right_tab: &'a mut Option<crate::right_panel::RightTab>,
+    pub right_tab: &'a mut Option<crate::panel_state::RightTab>,
     /// 已选中的音频片段 (轨道索引, 片段 id)。AR 音频交互读写。
     pub selected_audio_clips: &'a mut std::collections::HashSet<(u16, u32)>,
     /// 音频片段编辑命令（view_ui 产生，本模块统一应用 + undo）。

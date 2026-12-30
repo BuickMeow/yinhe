@@ -36,7 +36,7 @@ impl eframe::App for Preview {
                 ui,
                 rect,
                 &mut rect.width(),
-                &mut Some(crate::right_panel::RightTab::Info),
+                &mut Some(crate::panel_state::RightTab::Info),
                 &mut RightPanelLayout { columns },
                 &mut RightPanelLayout::default(),
                 false,
@@ -45,7 +45,7 @@ impl eframe::App for Preview {
                 Some(app.settings.audio_mut()),
                 None,
                 &mut app.event_browser_state,
-                &mut Some(crate::right_panel::InfoContent::Track),
+                &mut Some(crate::panel_state::InfoContent::Track),
                 None,
             );
             return;

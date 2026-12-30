@@ -696,7 +696,7 @@ fn arrange_context_menu(
             edit.track_selected.clear();
             edit.track_selected.insert(t);
             *edit.selection_anchor = Some(t);
-            *edit.info_content = Some(crate::right_panel::InfoContent::Track);
+            *edit.info_content = Some(crate::panel_state::InfoContent::Track);
         }
         let ctx = TimelineMenuCtx {
             doc: crate::context_menu_target::active_doc_identity(ui.ctx()),

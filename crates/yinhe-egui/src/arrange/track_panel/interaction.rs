@@ -31,7 +31,7 @@ fn prepare_track_menu(
     selection_anchor: &mut Option<u16>,
     am_lane_selected: &mut HashSet<(u16, AutomationTarget)>,
     tracks: &[Arc<yinhe_core::TrackData>],
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
 ) {
     let track_idx = track_info[idx].index;
     if let Some(s) = sub {
@@ -50,7 +50,7 @@ fn prepare_track_menu(
         track_selected.insert(track_idx);
         *selection_anchor = Some(track_idx);
     }
-    *info_content = Some(crate::right_panel::InfoContent::Track);
+    *info_content = Some(crate::panel_state::InfoContent::Track);
 }
 
 /// 右键 Master 的 Tempo 子行：选中该 lane 与 Master 轨。
@@ -60,7 +60,7 @@ fn prepare_tempo_menu(
     track_selected: &mut HashSet<u16>,
     selection_anchor: &mut Option<u16>,
     am_lane_selected: &mut HashSet<(u16, AutomationTarget)>,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
 ) {
     let track_idx = track_info[idx].index;
     am_lane_selected.clear();
@@ -68,7 +68,7 @@ fn prepare_tempo_menu(
     track_selected.clear();
     track_selected.insert(track_idx);
     *selection_anchor = Some(track_idx);
-    *info_content = Some(crate::right_panel::InfoContent::Track);
+    *info_content = Some(crate::panel_state::InfoContent::Track);
 }
 
 /// 音轨面板自动化子行点击：普通单击同样支持再次单击取消，Cmd/Ctrl 切换多选。
@@ -76,7 +76,7 @@ fn apply_lane_click(
     am_lane_selected: &mut HashSet<(u16, AutomationTarget)>,
     track_selected: &mut HashSet<u16>,
     selection_anchor: &mut Option<u16>,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
     track_idx: u16,
     target: AutomationTarget,
     cmd: bool,
@@ -95,7 +95,7 @@ fn apply_lane_click(
     track_selected.clear();
     track_selected.insert(track_idx);
     *selection_anchor = None;
-    *info_content = Some(crate::right_panel::InfoContent::Track);
+    *info_content = Some(crate::panel_state::InfoContent::Track);
 }
 
 /// 处理行点击、右键菜单、拖拽排序与键盘导航
@@ -120,7 +120,7 @@ pub fn handle_interactions(
     item_rects: &[egui::Rect],
     drag: &mut Option<crate::widgets::reorder::DragReorder>,
     drag_id: egui::Id,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
     request_pianoroll: &mut bool,
     tracks: &[Arc<yinhe_core::TrackData>],
     actions: &mut Vec<TrackAction>,
@@ -238,7 +238,7 @@ pub fn handle_interactions(
                 }
                 *selection_anchor = Some(track_idx);
             }
-            *info_content = Some(crate::right_panel::InfoContent::Track);
+            *info_content = Some(crate::panel_state::InfoContent::Track);
         }
     }
 
@@ -442,7 +442,7 @@ pub fn handle_interactions(
             track_selected.insert(last as u16);
             *selection_anchor = Some(last as u16);
         }
-        *info_content = Some(crate::right_panel::InfoContent::Track);
+        *info_content = Some(crate::panel_state::InfoContent::Track);
     }
     if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
         if let Some(&current) = track_selected.iter().next() {
@@ -464,7 +464,7 @@ pub fn handle_interactions(
             track_selected.insert(0);
             *selection_anchor = Some(0);
         }
-        *info_content = Some(crate::right_panel::InfoContent::Track);
+        *info_content = Some(crate::panel_state::InfoContent::Track);
     }
 
     ui.data_mut(|d| d.insert_temp(drag_id, drag.clone()));
@@ -492,7 +492,7 @@ mod tests {
             false,
         );
         assert_eq!(lanes, HashSet::from([(1u16, target.clone())]));
-        assert!(matches!(info, Some(crate::right_panel::InfoContent::Track)));
+        assert!(matches!(info, Some(crate::panel_state::InfoContent::Track)));
 
         // 再次单击同一自动化轨：取消自动化选择（保持该轨为主轨）。
         apply_lane_click(

@@ -2,7 +2,7 @@ use eframe::egui;
 
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 
-use crate::right_panel::{InfoContent, RightTab};
+use crate::panel_state::{InfoContent, RightTab};
 use crate::tool::Tool;
 
 use super::interaction;

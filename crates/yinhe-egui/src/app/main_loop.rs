@@ -534,10 +534,10 @@ impl eframe::App for App {
         }
         if playback_response.toggle_right_panel {
             self.layout.right_tab =
-                if self.layout.right_tab == Some(crate::right_panel::RightTab::Info) {
+                if self.layout.right_tab == Some(crate::panel_state::RightTab::Info) {
                     None
                 } else {
-                    Some(crate::right_panel::RightTab::Info)
+                    Some(crate::panel_state::RightTab::Info)
                 };
             self.layout_needs_save = true;
         }

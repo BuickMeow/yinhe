@@ -14,7 +14,8 @@ use yinhe_editor_core::profile::Profile;
 use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLayout};
 use yinhe_types::{ApGroupId, AutomationEvent, AutomationLane, AutomationTarget, SegmentShape};
 
-use super::{InfoContent, RightTab, event_browser};
+use super::event_browser;
+use crate::panel_state::{InfoContent, RightTab};
 
 struct PanelState {
     doc: Document,

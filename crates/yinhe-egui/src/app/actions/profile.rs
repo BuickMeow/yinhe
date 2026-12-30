@@ -229,7 +229,7 @@ impl App {
         if !self.cap(Cap::MixerView) {
             if matches!(
                 self.layout.info_content,
-                Some(crate::right_panel::InfoContent::Channel(
+                Some(crate::panel_state::InfoContent::Channel(
                     yinhe_types::ChannelId::Master
                 ))
             ) {

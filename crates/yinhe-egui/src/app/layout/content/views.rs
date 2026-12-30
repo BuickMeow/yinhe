@@ -132,7 +132,7 @@ impl App {
         // AR 自动化 lane 增删/编辑 → notify_audio_model_changed（不重建引擎）。
         let mut needs_audio_notify = false;
         // 双击 Master 行 → 打开设备链。
-        let mut dock_req: Option<crate::right_panel::DockContext> = None;
+        let mut dock_req: Option<crate::panel_state::DockContext> = None;
         // 音乐区右键菜单动作。
         let mut menu_actions: Vec<crate::timeline_menu::TimelineMenuAction> = Vec::new();
         let midi_only_automation =

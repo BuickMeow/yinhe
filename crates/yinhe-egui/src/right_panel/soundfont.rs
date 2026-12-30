@@ -45,8 +45,8 @@ mod tests {
     use yinhe_editor_core::profile::Profile;
     use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLayout};
 
+    use crate::panel_state::{InfoContent, RightTab};
     use crate::right_panel::event_browser::EventBrowserState;
-    use crate::right_panel::{InfoContent, RightTab};
 
     struct PanelState {
         settings: AudioSettings,

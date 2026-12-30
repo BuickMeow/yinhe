@@ -60,7 +60,7 @@ pub(crate) fn show(
     row_height: &mut f32,
     scroll_y: &mut f32,
     request_pianoroll: &mut bool,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
     // 行布局（含展开的 AM 子行；与 GPU 区共用同一 ArRowLayout）。
     row_layout: &ArRowLayout,
     // 音轨数据（AM 子行画 lane 名 / 右键菜单判断已有 lane）。

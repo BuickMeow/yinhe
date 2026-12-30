@@ -150,7 +150,7 @@ pub struct App {
     /// dock 参数区当前选中的设备（不持久化）。
     pub(crate) dock_selected: Option<crate::chrome::device_chain::DockDevice>,
     /// dock 当前通道语境（MIDI / 乐器 / 音频三套命名空间；不持久化）。
-    pub(crate) dock_context: Option<crate::right_panel::DockContext>,
+    pub(crate) dock_context: Option<crate::panel_state::DockContext>,
     /// dock 上次跟随的选中轨（切换轨道时 dock 通道跟随）。
     pub(crate) dock_track: Option<u16>,
     /// dock 旋钮拖动会话（一次拖动 = 一条 undo，不持久化）。
@@ -345,7 +345,7 @@ impl App {
                 transport_panel_width: audio_settings.layout.transport_panel_width,
                 arr_split: audio_settings.layout.arr_split,
                 right_panel_width: audio_settings.layout.right_panel_width,
-                right_tab: Some(crate::right_panel::RightTab::Info),
+                right_tab: Some(crate::panel_state::RightTab::Info),
                 right_panel_layout: audio_settings.layout.right_panel_layout.clone(),
                 left_panel_width: audio_settings.layout.left_panel_width,
                 left_panel_open: audio_settings.layout.left_panel_open,

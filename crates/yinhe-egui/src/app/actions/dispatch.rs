@@ -100,8 +100,8 @@ impl App {
                 if doc.edit.track_selected.is_empty() {
                     return false;
                 }
-                self.layout.right_tab = Some(crate::right_panel::RightTab::Info);
-                self.layout.info_content = Some(crate::right_panel::InfoContent::Track);
+                self.layout.right_tab = Some(crate::panel_state::RightTab::Info);
+                self.layout.info_content = Some(crate::panel_state::InfoContent::Track);
                 true
             }
             sc::ACTION_ADD_AUTOMATION => {

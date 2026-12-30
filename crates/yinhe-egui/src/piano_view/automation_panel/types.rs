@@ -12,8 +12,8 @@ use yinhe_types::{
 use yinhe_wgpu::{AutomationGhost, InstanceRenderer};
 
 use crate::app::layout::SelHintInfo;
+use crate::panel_state::{InfoContent, RightTab};
 use crate::render_context::RenderContext;
-use crate::right_panel::{InfoContent, RightTab};
 use crate::tool::Tool;
 
 use super::interaction::SelOp;

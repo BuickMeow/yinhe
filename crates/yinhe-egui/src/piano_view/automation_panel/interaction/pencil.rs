@@ -3,7 +3,7 @@ use super::drag::{AutoDrag, commit_anchor_or_ctrl_release};
 use super::hit_test::hit_line_on_lane;
 use super::hover::CtrlEnd;
 use super::{InteractionCtx, ToolResult};
-use crate::right_panel::{InfoContent, RightTab};
+use crate::panel_state::{InfoContent, RightTab};
 
 pub(crate) fn handle_pencil(
     ctx: &mut InteractionCtx<'_>,

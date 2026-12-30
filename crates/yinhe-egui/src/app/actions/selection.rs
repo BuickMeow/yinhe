@@ -100,7 +100,7 @@ impl App {
             self.prev_sel = prev_sel;
             if matches!(
                 self.layout.info_content,
-                Some(crate::right_panel::InfoContent::Anchor { .. })
+                Some(crate::panel_state::InfoContent::Anchor { .. })
             ) {
                 self.layout.info_content = None;
             }

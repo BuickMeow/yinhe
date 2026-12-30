@@ -17,7 +17,7 @@ use yinhe_types::{AutomationEvent, AutomationTarget};
 
 use crate::app::App;
 
-use crate::right_panel::DockContext;
+use crate::panel_state::DockContext;
 use cards::{add_column, effect_card, instrument_card, instrument_targets};
 use knobs::apply_knob_action;
 
@@ -753,7 +753,7 @@ fn toggle_dock_instrument(app: &mut App, idx: usize, state: &DockState, muted: b
         }
     }
     let audio = app.audio.state.handle.as_ref();
-    crate::right_panel::info_panel::send_skip_tracks(doc, audio);
+    crate::audio_sync::sync_skip_tracks(doc, audio);
 }
 
 /// 切换 insert 旁通（持久化 + 机架实例）。

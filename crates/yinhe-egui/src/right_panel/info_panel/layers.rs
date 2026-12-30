@@ -35,7 +35,7 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     doc: &mut Document,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
     midi_only: bool,
 ) -> LayersOutcome {
     crate::widgets::hint::region_hint(ui, t!("hint.panel.layers"));
@@ -305,7 +305,7 @@ pub(crate) fn show(
                             t!("undo.track_mute_solo").as_ref(),
                             snapshot,
                         );
-                        super::send_skip_tracks(doc, audio);
+                        crate::audio_sync::sync_skip_tracks(doc, audio);
                     }
                     // 右击喇叭 = 独奏（与 AR 听感圆点同一套 track_overrides 逻辑）。
                     if mute_resp.secondary_clicked() {
@@ -409,7 +409,7 @@ pub(crate) fn show(
                             )
                         });
                         apply_layer_row_click(doc, i, shift, cmd, &mut selection_anchor);
-                        *info_content = Some(crate::right_panel::InfoContent::Track);
+                        *info_content = Some(crate::panel_state::InfoContent::Track);
                     }
                 } else if resp.clicked() && drag.is_none() {
                     let (shift, cmd) = ui.input(|inp| {
@@ -419,7 +419,7 @@ pub(crate) fn show(
                         )
                     });
                     apply_layer_row_click(doc, i, shift, cmd, &mut selection_anchor);
-                    *info_content = Some(crate::right_panel::InfoContent::Track);
+                    *info_content = Some(crate::panel_state::InfoContent::Track);
                 }
             }
 
@@ -539,7 +539,7 @@ fn solo_layer_track(
             t!("undo.track_mute_solo").as_ref(),
             snapshot,
         );
-        super::send_skip_tracks(doc, audio);
+        crate::audio_sync::sync_skip_tracks(doc, audio);
     }
 }
 
@@ -578,7 +578,7 @@ fn show_layer_context_menu(
     num_tracks: usize,
     midi_only: bool,
     actions: &mut Vec<TrackAction>,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
 ) {
     if response.secondary_clicked() {
         let key = idx as u16;
@@ -586,7 +586,7 @@ fn show_layer_context_menu(
             doc.edit.track_selected.clear();
             doc.edit.track_selected.insert(key);
         }
-        *info_content = Some(crate::right_panel::InfoContent::Track);
+        *info_content = Some(crate::panel_state::InfoContent::Track);
     }
     let selected = doc.edit.track_selected.clone();
     let choice = show_track_context_menu(
@@ -658,7 +658,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         struct State {
             doc: Document,
-            info: Option<crate::right_panel::InfoContent>,
+            info: Option<crate::panel_state::InfoContent>,
         }
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
@@ -741,7 +741,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         struct State {
             doc: Document,
-            info: Option<crate::right_panel::InfoContent>,
+            info: Option<crate::panel_state::InfoContent>,
         }
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
@@ -795,7 +795,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         struct State {
             doc: Document,
-            info: Option<crate::right_panel::InfoContent>,
+            info: Option<crate::panel_state::InfoContent>,
         }
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()

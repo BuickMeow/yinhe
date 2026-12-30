@@ -13,7 +13,7 @@ use rust_i18n::t;
 use crate::widgets::anchor_edit::lane_guard;
 use yinhe_editor_core::document::automation_edit::move_anchor_edit;
 
-use super::InfoContent;
+use crate::panel_state::InfoContent;
 
 use yinhe_theme::AutomationTargetLabel;
 

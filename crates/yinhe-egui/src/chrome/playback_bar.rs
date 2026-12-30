@@ -18,7 +18,7 @@ use yinhe_editor_core::profile::{Cap, Profile};
 
 use crate::app::view_toggles::ViewSwitch;
 use crate::audio_settings::AudioSettings;
-use crate::right_panel::RightTab;
+use crate::panel_state::RightTab;
 use crate::view_interaction::{FollowMode, FollowModeExt};
 use crate::widgets::timecode::{
     TimecodeData, TimecodeEvent, show_timecode_display, timecode_width,
@@ -1061,14 +1061,14 @@ mod tests {
     struct ViewBarState {
         view: PlaybackViewState,
         left_panel_open: bool,
-        right_tab: Option<crate::right_panel::RightTab>,
+        right_tab: Option<crate::panel_state::RightTab>,
         last: Option<PlaybackBarResponse>,
     }
 
     fn make_view_harness(
         profile: Profile,
         view: PlaybackViewState,
-        right_tab: Option<crate::right_panel::RightTab>,
+        right_tab: Option<crate::panel_state::RightTab>,
     ) -> Harness<'static, ViewBarState> {
         let settings = AudioSettings::default();
         let mut first_frame = true;
@@ -1931,7 +1931,7 @@ mod tests {
                 show_arrange: true,
                 ..Default::default()
             },
-            Some(crate::right_panel::RightTab::Info),
+            Some(crate::panel_state::RightTab::Info),
         );
         h.step();
         h.step();

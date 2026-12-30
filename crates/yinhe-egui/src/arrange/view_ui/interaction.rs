@@ -553,7 +553,7 @@ pub(crate) fn sel_drag_frame_arrange(
                         edit.track_selected.clear();
                         edit.track_selected.insert(track_idx);
                         *edit.selection_anchor = Some(track_idx);
-                        *edit.info_content = Some(crate::right_panel::InfoContent::Track);
+                        *edit.info_content = Some(crate::panel_state::InfoContent::Track);
                     }
                 } else if let Some(b) =
                     arrange_snapped_bounds(start_pixel, end, view, row_layout, data, vertical)

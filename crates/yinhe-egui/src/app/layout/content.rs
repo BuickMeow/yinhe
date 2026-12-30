@@ -545,7 +545,7 @@ impl App {
                 let mut local_tab = self
                     .layout
                     .right_tab
-                    .or(Some(crate::right_panel::RightTab::Info));
+                    .or(Some(crate::panel_state::RightTab::Info));
                 let doc = self
                     .docs
                     .workspace_mut()

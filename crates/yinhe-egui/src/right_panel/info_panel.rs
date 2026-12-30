@@ -27,10 +27,7 @@ use yinhe_editor_core::document::Document;
 use yinhe_editor_core::profile::Profile;
 use yinhe_types::{AutomationEvent, AutomationTarget};
 
-use super::InfoContent;
-
-// re-export：arrange.rs 通过 `crate::right_panel::info_panel::send_skip_tracks` 调用
-pub(crate) use track::send_skip_tracks;
+use crate::panel_state::InfoContent;
 
 /// 「音轨属性」选项卡。返回本帧的改动结果。
 ///
@@ -145,7 +142,7 @@ pub(crate) fn show_channels(
 pub(crate) struct LayersOutcome {
     pub changed: bool,
     pub automation_picker_req: Option<usize>,
-    pub dock_req: Option<crate::right_panel::DockContext>,
+    pub dock_req: Option<crate::panel_state::DockContext>,
 }
 
 /// 「图层」选项卡。`is_mix` 时显示 MIX 通道级图层（MIX 图层面板），

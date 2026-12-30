@@ -17,9 +17,9 @@ use yinhe_types::{ArRow, ArRowLayout, AutomationLane, AutomationPanelView, Autom
 use yinhe_types::{ArrangementView, AutomationEdit};
 use yinhe_wgpu::AutomationGhost;
 
+use crate::panel_state::{InfoContent, RightTab};
 use crate::piano_view::automation_panel::AutomationEditCtx;
 use crate::piano_view::automation_panel::interaction::{self, SelOp};
-use crate::right_panel::{InfoContent, RightTab};
 
 use yinhe_theme::AutomationTargetLabel;
 

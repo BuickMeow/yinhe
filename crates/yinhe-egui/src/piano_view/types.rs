@@ -207,8 +207,8 @@ pub(crate) struct PrBlockedEdit {
 
 pub struct PianoViewFeedback<'a> {
     pub auto_edit_events: &'a mut Vec<super::automation_panel::AutomationEdit>,
-    pub info_content: &'a mut Option<crate::right_panel::InfoContent>,
-    pub right_tab: &'a mut Option<crate::right_panel::RightTab>,
+    pub info_content: &'a mut Option<crate::panel_state::InfoContent>,
+    pub right_tab: &'a mut Option<crate::panel_state::RightTab>,
     pub automation_drag_ghost: &'a mut Option<(u32, f32)>,
     pub note_drag_delta: &'a mut Option<NoteDragDelta>,
     pub pencil_note_drag: &'a mut Option<yinhe_types::PencilNoteDrag>,

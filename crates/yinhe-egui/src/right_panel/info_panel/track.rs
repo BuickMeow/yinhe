@@ -647,14 +647,6 @@ fn reset_track_color(doc: &mut Document, track_idx: usize) -> ([f32; 4], [f32; 4
     (old, yinhe_core::DEFAULT_TRACK_COLOR)
 }
 
-/// 计算每轨 skip mask 并发给音频引擎。
-pub(crate) fn send_skip_tracks(doc: &Document, audio: Option<&yinhe_audio::CpalAudioHandle>) {
-    let skip = doc.compute_skip_mask();
-    if let Some(audio) = audio {
-        audio.handle.set_skip_tracks(skip);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

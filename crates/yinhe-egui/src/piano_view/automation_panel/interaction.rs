@@ -18,7 +18,7 @@ pub(crate) use selection::*;
 use super::constants::ANCHOR_HIT_PX;
 use super::types::AutomationEditCtx;
 use super::value::panel_max_val;
-use crate::right_panel::{InfoContent, RightTab};
+use crate::panel_state::{InfoContent, RightTab};
 use crate::tool::Tool;
 use eframe::egui;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget, ChannelId};

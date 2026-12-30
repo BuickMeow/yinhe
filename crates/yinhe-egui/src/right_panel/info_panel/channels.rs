@@ -492,8 +492,8 @@ mod tests {
     /// 而不再渲染 DAW 的单通道属性。
     #[test]
     fn black_midi_channel_tab_renders_channels_panel() {
+        use crate::panel_state::{InfoContent, RightTab};
         use crate::right_panel::event_browser::EventBrowserState;
-        use crate::right_panel::{InfoContent, RightTab};
         use yinhe_editor_core::profile::Profile;
         use yinhe_editor_core::right_panel_layout::{PanelColumn, PanelKind, RightPanelLayout};
 

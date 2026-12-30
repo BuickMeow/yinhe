@@ -38,9 +38,9 @@ pub(crate) struct ChannelInfoOut {
 /// 从 `info_content` 或选中轨解析当前通道。
 pub(crate) fn resolve_channel(
     doc: &Document,
-    info_content: &Option<crate::right_panel::InfoContent>,
+    info_content: &Option<crate::panel_state::InfoContent>,
 ) -> Option<ChannelId> {
-    if let Some(crate::right_panel::InfoContent::Channel(ch)) = info_content {
+    if let Some(crate::panel_state::InfoContent::Channel(ch)) = info_content {
         return Some(*ch);
     }
     let mut channels = doc
@@ -56,7 +56,7 @@ pub(crate) fn resolve_channel(
 pub(crate) fn show_channel_info(
     ui: &mut egui::Ui,
     doc: &mut Document,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
     per_track_supported: bool,
     profile: Profile,
 ) -> ChannelInfoOut {
@@ -66,7 +66,7 @@ pub(crate) fn show_channel_info(
         return ChannelInfoOut::default();
     };
     // 显式固定下来：后续拖动推子时 `track_selected` 变化不会让面板跳通道。
-    *info_content = Some(crate::right_panel::InfoContent::Channel(ch));
+    *info_content = Some(crate::panel_state::InfoContent::Channel(ch));
 
     if ch == ChannelId::Master {
         show_master(ui, doc, profile)

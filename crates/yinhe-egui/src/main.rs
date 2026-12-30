@@ -11,6 +11,7 @@ mod anchor_popup;
 mod app;
 mod arrange;
 mod audio_settings;
+mod audio_sync;
 #[cfg(test)]
 mod broken_world_bench;
 mod channel_labels;
@@ -32,6 +33,7 @@ mod isolated_insert;
 mod menu_model;
 mod mix;
 mod paint_budget;
+mod panel_state;
 #[cfg(test)]
 mod perf_audit_bench;
 mod perf_present;

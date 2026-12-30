@@ -13,7 +13,7 @@ pub(crate) struct LayoutHost {
 
     // ── 右栏 ──
     pub right_panel_width: f32,
-    pub right_tab: Option<crate::right_panel::RightTab>,
+    pub right_tab: Option<crate::panel_state::RightTab>,
     /// 右栏多栏选项卡布局（跨会话持久化到 LayoutSettings）。
     pub right_panel_layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
     // ── 左栏 ──
@@ -21,7 +21,7 @@ pub(crate) struct LayoutHost {
     pub left_panel_open: bool,
     /// 左栏多栏选项卡布局（默认图层/事件/历史）。
     pub left_panel_layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
-    pub info_content: Option<crate::right_panel::InfoContent>,
+    pub info_content: Option<crate::panel_state::InfoContent>,
 
     // ── 底部设备栏 / 混音台 / 主输出表 ──
     /// 工程走带视图是否显示（至少一个视图必须开着）。

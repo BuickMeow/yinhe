@@ -8,7 +8,7 @@ use yinhe_types::time_format::format_tick_bar_beat_with_time_sig;
 use crate::tool::Tool;
 
 #[cfg(test)]
-use crate::right_panel::{InfoContent, RightTab};
+use crate::panel_state::{InfoContent, RightTab};
 #[cfg(test)]
 use yinhe_types::AutomationPanelView;
 

@@ -11,9 +11,9 @@ use super::track_panel;
 /// 动作落地时需要回传的 UI 状态。
 pub(crate) struct ActionCtx<'a> {
     pub automation_picker_req: &'a mut Option<usize>,
-    pub info_content: &'a mut Option<crate::right_panel::InfoContent>,
-    pub right_tab: &'a mut Option<crate::right_panel::RightTab>,
-    pub dock_req: &'a mut Option<crate::right_panel::DockContext>,
+    pub info_content: &'a mut Option<crate::panel_state::InfoContent>,
+    pub right_tab: &'a mut Option<crate::panel_state::RightTab>,
+    pub dock_req: &'a mut Option<crate::panel_state::DockContext>,
     pub needs_audio_rebuild: &'a mut bool,
     pub needs_audio_notify: &'a mut bool,
 }
@@ -56,8 +56,8 @@ pub(crate) fn apply_track_actions(
                 doc.edit.track_selected.clear();
                 doc.edit.track_selected.insert(track_idx);
                 // 音轨属性迁入右侧栏 Info tab（浮窗已移除）。
-                *info_content = Some(crate::right_panel::InfoContent::Track);
-                *right_tab = Some(crate::right_panel::RightTab::Info);
+                *info_content = Some(crate::panel_state::InfoContent::Track);
+                *right_tab = Some(crate::panel_state::RightTab::Info);
                 (None, String::new())
             }
             track_panel::TrackAction::RenameTrack { idx, name } => {
@@ -152,7 +152,7 @@ pub(crate) fn apply_track_actions(
             }
             track_panel::TrackAction::OpenMasterDock => {
                 structural = false;
-                *dock_req = Some(crate::right_panel::DockContext::Master);
+                *dock_req = Some(crate::panel_state::DockContext::Master);
                 (None, String::new())
             }
             track_panel::TrackAction::CommitMute { before, after } => {

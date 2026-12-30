@@ -25,9 +25,9 @@ pub fn show(
     arr_eraser_rect: &mut Option<ArrSelRect>,
     arr_scale_span: &mut Option<u64>,
     arr_riff_steps: &mut Option<(i64, i64)>,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
     // AM 锚点右键打开信息面板（与 PR 自动化面板一致）。
-    right_tab: &mut Option<crate::right_panel::RightTab>,
+    right_tab: &mut Option<crate::panel_state::RightTab>,
     // 音轨结构变化（add/remove track）需要 teardown + 重建音频引擎。
     // 由调用方 layout.rs 读取后调 `App::teardown_audio()`，下一帧
     // `rebuild_audio_if_needed` 会用新 model 重新 spawn 引擎和 ChannelLayout。
@@ -42,7 +42,7 @@ pub fn show(
     // 主输出电平表（Conductor 行显示）。
     master_meter: &crate::widgets::meter::StereoMeter,
     // 双击 Master 行：请求打开设备链（调用方落地）。
-    dock_req: &mut Option<crate::right_panel::DockContext>,
+    dock_req: &mut Option<crate::panel_state::DockContext>,
     // 音乐区右键菜单动作（调用方 `App` 落地）。
     menu_actions: &mut Vec<crate::timeline_menu::TimelineMenuAction>,
 ) {
@@ -715,12 +715,12 @@ fn draw_track_panel(
     track_meters: &[crate::widgets::meter::StereoMeter],
     master_meter: &crate::widgets::meter::StereoMeter,
     request_pianoroll: &mut bool,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
     selection_anchor: &mut Option<u16>,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
     automation_picker_req: &mut Option<usize>,
-    right_tab: &mut Option<crate::right_panel::RightTab>,
-    dock_req: &mut Option<crate::right_panel::DockContext>,
+    right_tab: &mut Option<crate::panel_state::RightTab>,
+    dock_req: &mut Option<crate::panel_state::DockContext>,
     needs_audio_rebuild: &mut bool,
     needs_audio_notify: &mut bool,
 ) {
@@ -817,7 +817,7 @@ fn draw_track_panel(
     }
 
     if audio_dirty {
-        crate::right_panel::info_panel::send_skip_tracks(doc, audio);
+        crate::audio_sync::sync_skip_tracks(doc, audio);
     }
     // AM lane M/S 试听开关：只换动态掩码 + 异步 chase（不重建模型、不 seek），
     // 与轨道 M/S 的 SkipTracks 同机制——播放中切换不跳跃、不卡顿。
@@ -878,8 +878,8 @@ fn draw_arrangement_view<'a>(
     arr_scale_span: &mut Option<u64>,
     arr_riff_steps: &mut Option<(i64, i64)>,
     selection_anchor: &mut Option<u16>,
-    info_content: &mut Option<crate::right_panel::InfoContent>,
-    right_tab: &mut Option<crate::right_panel::RightTab>,
+    info_content: &mut Option<crate::panel_state::InfoContent>,
+    right_tab: &mut Option<crate::panel_state::RightTab>,
     menu_actions: &mut Vec<crate::timeline_menu::TimelineMenuAction>,
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
     audio_library: &crate::app::audio_library::AudioLibrary,
