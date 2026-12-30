@@ -310,7 +310,7 @@ pub(crate) fn header_double_click_opens_master_dock(
         app,
         &resp,
         idx,
-        crate::chrome::device_chain::DockContext::Master,
+        crate::right_panel::DockContext::Master,
         actions,
     );
     if resp.clicked() {
@@ -338,7 +338,7 @@ pub(crate) fn header_double_click_opens_master_dock(
         doc.edit.track_selected.insert(ci);
     }
     app.dock_track = conductor;
-    app.dock_context = Some(crate::chrome::device_chain::DockContext::Master);
+    app.dock_context = Some(crate::right_panel::DockContext::Master);
     app.dock_selected = None;
 }
 
@@ -386,7 +386,7 @@ pub(crate) fn header_double_click_opens_dock(
     ui: &egui::Ui,
     idx: usize,
     rect: egui::Rect,
-    context: crate::chrome::device_chain::DockContext,
+    context: crate::right_panel::DockContext,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     actions: &mut Vec<MixAction>,
 ) {
@@ -443,7 +443,7 @@ pub(crate) fn focus_channel_info(app: &mut App, ch: ChannelId) {
 pub(crate) fn open_dock_context(
     app: &mut App,
     idx: usize,
-    context: crate::chrome::device_chain::DockContext,
+    context: crate::right_panel::DockContext,
 ) {
     app.layout.show_bottom_dock = true;
     app.layout_needs_save = true;
@@ -469,7 +469,7 @@ pub(crate) fn header_context_menu(
     app: &mut App,
     resp: &egui::Response,
     idx: usize,
-    context: crate::chrome::device_chain::DockContext,
+    context: crate::right_panel::DockContext,
     actions: &mut Vec<MixAction>,
 ) {
     let ch = context;

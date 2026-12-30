@@ -42,7 +42,7 @@ pub fn show(
     // 主输出电平表（Conductor 行显示）。
     master_meter: &crate::widgets::meter::StereoMeter,
     // 双击 Master 行：请求打开设备链（调用方落地）。
-    dock_req: &mut Option<crate::chrome::device_chain::DockContext>,
+    dock_req: &mut Option<crate::right_panel::DockContext>,
     // 音乐区右键菜单动作（调用方 `App` 落地）。
     menu_actions: &mut Vec<context_menu::TimelineMenuAction>,
 ) {
@@ -720,7 +720,7 @@ fn draw_track_panel(
     audio: Option<&yinhe_audio::CpalAudioHandle>,
     automation_picker_req: &mut Option<usize>,
     right_tab: &mut Option<crate::right_panel::RightTab>,
-    dock_req: &mut Option<crate::chrome::device_chain::DockContext>,
+    dock_req: &mut Option<crate::right_panel::DockContext>,
     needs_audio_rebuild: &mut bool,
     needs_audio_notify: &mut bool,
 ) {

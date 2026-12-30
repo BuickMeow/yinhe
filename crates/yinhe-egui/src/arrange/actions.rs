@@ -13,7 +13,7 @@ pub(crate) struct ActionCtx<'a> {
     pub automation_picker_req: &'a mut Option<usize>,
     pub info_content: &'a mut Option<crate::right_panel::InfoContent>,
     pub right_tab: &'a mut Option<crate::right_panel::RightTab>,
-    pub dock_req: &'a mut Option<crate::chrome::device_chain::DockContext>,
+    pub dock_req: &'a mut Option<crate::right_panel::DockContext>,
     pub needs_audio_rebuild: &'a mut bool,
     pub needs_audio_notify: &'a mut bool,
 }
@@ -152,7 +152,7 @@ pub(crate) fn apply_track_actions(
             }
             track_panel::TrackAction::OpenMasterDock => {
                 structural = false;
-                *dock_req = Some(crate::chrome::device_chain::DockContext::Master);
+                *dock_req = Some(crate::right_panel::DockContext::Master);
                 (None, String::new())
             }
             track_panel::TrackAction::CommitMute { before, after } => {

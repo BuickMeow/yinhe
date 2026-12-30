@@ -18,6 +18,12 @@ use yinhe_editor_core::right_panel_layout::{PanelKind, RightPanelLayout};
 
 use self::dock::DockSide;
 use yinhe_types::AutomationTarget;
+/// dock 的通道语境 = 混音通道身份。
+///
+/// MIDI 通道同时是乐器（内置音源或插件）的挂载点；音频通道、每轨 LC、
+/// Master 各自独立。`DockContext` 与 `InsertTarget` 都是 `ChannelId`，
+/// 右栏、设备链与混音条共用同一身份。
+pub(crate) type DockContext = yinhe_types::ChannelId;
 
 /// 兼容旧接口：哪一类内容需要展示（用于右键/快捷键定位到对应选项卡）。
 /// 新的多栏布局里，它映射到 `PanelKind` 并 focus 对应标签。
@@ -71,7 +77,7 @@ type PanelShowOut = (
     Option<u8>,
     bool,
     Option<usize>,
-    Option<crate::chrome::device_chain::DockContext>,
+    Option<DockContext>,
 );
 
 /// Render the right panel (if a tab is active).
@@ -239,7 +245,7 @@ fn show_layout(
     let mut jump_request: Option<event_browser::JumpRequest> = None;
     let mut history_jump: Option<usize> = None;
     let mut automation_picker_req: Option<usize> = None;
-    let mut dock_req: Option<crate::chrome::device_chain::DockContext> = None;
+    let mut dock_req: Option<DockContext> = None;
     let midi_only = !profile.has(Cap::MixerAutomation) && !profile.has(Cap::PluginInstrument);
 
     // 边距由 dock 按「标签卡 / 内容」分别施加：分割线因此能铺满整宽。

@@ -146,7 +146,7 @@ pub(crate) fn show_channels(
 pub(crate) struct LayersOutcome {
     pub changed: bool,
     pub automation_picker_req: Option<usize>,
-    pub dock_req: Option<crate::chrome::device_chain::DockContext>,
+    pub dock_req: Option<crate::right_panel::DockContext>,
 }
 
 /// 「图层」选项卡。`is_mix` 时显示 MIX 通道级图层（MIX 图层面板），
