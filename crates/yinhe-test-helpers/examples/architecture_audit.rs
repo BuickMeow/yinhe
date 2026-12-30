@@ -568,6 +568,29 @@ const FORBIDDEN_EDGES: &[&str] = &[
     "yinhe-egui::render_context::gpu_view",
     // 第二轮：搬运 delta 组装归历史模块
     "yinhe-editor-core::batch_ops::history",
+    // 第三轮：工具类型/模态输入归共享输入层，解除 widgets、chrome 反向边
+    "yinhe-egui::view_interaction::widgets",
+    "yinhe-egui::view_interaction::chrome",
+    // 第三轮：批处理与弹窗外壳归属整理，解除弹窗/混音对右栏与 chrome 的反向边
+    "yinhe-egui::dialogs::right_panel",
+    "yinhe-egui::dialogs::mix",
+    "yinhe-egui::dialogs::chrome",
+    // 第三轮：插件实例/通道标签/混音节点模型归属整理
+    "yinhe-egui::isolated_insert::mix",
+    "yinhe-egui::plugin_scan::mix",
+    "yinhe-egui::right_panel::mix",
+    "yinhe-egui::mix::chrome",
+    // 第三轮：基础控件度量下沉 ui_kit，解除 ui_kit 对 widgets 的反向依赖
+    "yinhe-egui::ui_kit::widgets",
+    // 第三轮：时间线菜单模型与弹层归属整理，解除 arrange/piano_view/widgets 循环
+    "yinhe-egui::piano_view::arrange",
+    "yinhe-egui::widgets::arrange",
+    "yinhe-egui::arrange::right_panel",
+    // 第三轮：视图共享状态脱离 App，解除 arrange/piano_view 对 App 的反向引用
+    "yinhe-egui::arrange::app",
+    "yinhe-egui::piano_view::app",
+    // 第三轮：滤波器类型归 SFZ 数据模型，解除 sfz 对解析器的反向依赖
+    "yinhe-synth::sfz::sf_parser",
 ];
 
 fn main() -> Result<()> {
