@@ -1741,7 +1741,7 @@ mod tests {
         } else {
             "Ctrl+K"
         };
-        assert_eq!(crate::chrome::search_shortcut_label(), expected);
+        assert_eq!(crate::shortcuts::search_shortcut_label(), expected);
     }
 
     #[test]
@@ -1761,7 +1761,7 @@ mod tests {
                             .max_rect(slot)
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                         |ui| {
-                            let label = crate::chrome::search_shortcut_label();
+                            let label = crate::shortcuts::search_shortcut_label();
                             search_field_with_shortcut(
                                 ui,
                                 &tokens,
@@ -1782,7 +1782,7 @@ mod tests {
             );
         h.step();
         h.step();
-        let shortcut_label = crate::chrome::search_shortcut_label();
+        let shortcut_label = crate::shortcuts::search_shortcut_label();
         let shortcut = painted_text_rects(&h)
             .into_iter()
             .find_map(|(text, rect)| (text == shortcut_label).then_some(rect))

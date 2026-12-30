@@ -314,7 +314,7 @@ impl crate::app::App {
             }
             DemoDialog::Batch => {
                 self.dialogs.batch_open = true;
-                crate::chrome::dialog::raise_viewport(ctx, crate::dialogs::batch::viewport_id());
+                crate::dialog::raise_viewport(ctx, crate::dialogs::batch::viewport_id());
             }
         }
     }

@@ -176,12 +176,12 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
 
     // 独立 OS 窗口（viewport）：插件参数面板。
     let id = viewport_id();
-    crate::chrome::dialog::raise_on_open(ctx, id);
+    crate::dialog::raise_on_open(ctx, id);
     let title = format!("{} — {}", t!("mix.params_title"), panel.title);
     let mut close = false;
     ctx.show_viewport_immediate(
         id,
-        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [460.0, 520.0], true),
+        crate::dialog::centered_viewport_builder(ctx, title.as_ref(), [460.0, 520.0], true),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;
@@ -193,8 +193,8 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     ..Default::default()
                 })
                 .show(vctx, |ui| {
-                    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
-                    crate::chrome::dialog::body_frame().show(ui, |ui| {
+                    crate::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
+                    crate::dialog::body_frame().show(ui, |ui| {
                         let instance: Option<&mut PluginInstance> = match panel.target {
                             ParamTarget::Insert { target, slot } => app
                                 .mix_host
@@ -356,7 +356,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         panel.wrote_params = false;
     }
     if close {
-        crate::chrome::dialog::mark_viewport_closed(ctx, id);
+        crate::dialog::mark_viewport_closed(ctx, id);
         // 不放回 panel：窗口关闭。
     } else {
         app.mix_host.ui.param_panel = Some(panel);

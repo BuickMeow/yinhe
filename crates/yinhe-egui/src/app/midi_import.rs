@@ -280,11 +280,11 @@ impl App {
 
     /// 解析中 / 确认框 / 合并中的模态 UI（统一内部模态外壳）。
     pub(crate) fn show_midi_import_ui(&mut self, ctx: &egui::Context) {
-        use crate::chrome::modal::{ModalDismiss, ModalOptions};
+        use crate::modal::{ModalDismiss, ModalOptions};
         if let Some(job) = &self.jobs.midi_import.parse {
             let f = frac(&job.progress);
             let title = t!("midi_import.parsing").to_string();
-            let _ = crate::chrome::modal::show(
+            let _ = crate::modal::show(
                 ctx,
                 ModalOptions {
                     id: egui::Id::unique("midi_import_parsing"),
@@ -317,7 +317,7 @@ impl App {
                 .map(|j| frac(&j.progress))
                 .unwrap_or(0.0);
             let title = t!("midi_import.applying").to_string();
-            let _ = crate::chrome::modal::show(
+            let _ = crate::modal::show(
                 ctx,
                 ModalOptions {
                     id: egui::Id::unique("midi_import_applying"),
@@ -360,7 +360,7 @@ impl App {
         let cancel_text = t!("common.cancel").to_string();
         let import_text = t!("midi_import.import").to_string();
         let any = pending.include.iter().any(|v| *v);
-        let outcome = crate::chrome::modal::show_with_footer(
+        let outcome = crate::modal::show_with_footer(
             ctx,
             ModalOptions {
                 id: egui::Id::unique("midi_import_confirm"),
@@ -426,7 +426,7 @@ impl App {
                     t!("midi_import.free_channels"),
                 );
             },
-            crate::chrome::modal::ModalFooter::cancel_primary(&cancel_text, &import_text, any),
+            crate::modal::ModalFooter::cancel_primary(&cancel_text, &import_text, any),
         );
         let Some(outcome) = outcome else {
             return;
@@ -438,7 +438,7 @@ impl App {
             _ => None,
         };
         if action.is_some() {
-            crate::chrome::modal::release_current(ctx);
+            crate::modal::release_current(ctx);
         }
         match action {
             Some(true) => self.start_midi_import_apply(),

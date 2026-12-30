@@ -17,13 +17,13 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
     let message = err.message.resolve();
     let copy_label = t!("common.copy").to_string();
     let ok_label = t!("common.ok").to_string();
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("yinhe_error_modal"),
             title: &title,
             width: 460.0,
-            dismiss: crate::chrome::modal::ModalDismiss::ESC_ONLY,
+            dismiss: crate::modal::ModalDismiss::ESC_ONLY,
             alert: true,
             scope: crate::view_interaction::modal_input::ModalScope::Application,
             doc_id: None,
@@ -42,9 +42,9 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
         },
         // 弹窗打开后把焦点送到「确定」；如果用户已经 Tab 到「复制」，
         // 任一按钮有焦点就不再抢。没有这一步，Tab 会从背后的主界面开始。
-        crate::chrome::modal::ModalFooter::new(vec![
-            crate::chrome::modal::ModalButton::ghost(copy_label),
-            crate::chrome::modal::ModalButton::primary(ok_label),
+        crate::modal::ModalFooter::new(vec![
+            crate::modal::ModalButton::ghost(copy_label),
+            crate::modal::ModalButton::primary(ok_label),
         ])
         .focus(1),
     );
@@ -60,7 +60,7 @@ pub(crate) fn show(ctx: &egui::Context, err: &ErrorReport) -> bool {
         close = true;
     }
     if close {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
 
     if copy {

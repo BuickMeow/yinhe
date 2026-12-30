@@ -12,6 +12,7 @@ use egui_material_icons::icons::*;
 use rust_i18n::t;
 
 use crate::chrome::recent_files::{format_opened_at, recent_display_name, recent_file_icon};
+use crate::ui_kit::brand::logo_image;
 use crate::ui_kit::layout::{Padding, SlotRow};
 use yinhe_editor_core::document::Document;
 
@@ -57,14 +58,6 @@ pub(crate) fn viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("yinhe_welcome_dialog")
 }
 
-/// 「銀」徽标 SVG（欢迎页水印 / 关于窗口 / 启动页三处共用，避免重复 include）。
-pub(crate) const YINHE_LOGO_SVG: &[u8] = include_bytes!("../../../../assets/YINHE.svg");
-
-/// 「銀」徽标图片（URI 带 `.svg` 以命中 SVG 加载器；颜色/透明度由调用方 `tint`）。
-pub(crate) fn logo_image() -> egui::Image<'static> {
-    egui::Image::from_bytes("bytes://yinhe-logo.svg", YINHE_LOGO_SVG)
-}
-
 /// 独立欢迎窗口（启动时无工程可打开 → 先让用户选择）。
 ///
 /// 返回 `(closed, action)`：`closed` = 用户关闭窗口（无工程则退出应用）；
@@ -77,7 +70,7 @@ pub(crate) fn show_window(
     let mut closed = false;
     let action = ctx.show_viewport_immediate(
         viewport_id(),
-        crate::chrome::dialog::viewport_builder(ctx, "Yinhe", [620.0, 560.0], false),
+        crate::dialog::viewport_builder(ctx, "Yinhe", [620.0, 560.0], false),
         |ui, _class| {
             // 子窗口深浅与主窗口同步（与设置窗口一致）。
             crate::theme::apply_to_ctx(ui.ctx());
@@ -91,7 +84,7 @@ pub(crate) fn show_window(
                     // 先内容（含水印），后标题栏：标题栏的标题/关闭按钮始终在最上层，
                     // 不被水印或背景覆盖。背景由 CentralPanel frame 铺满。
                     action = welcome_content(ui, recent, recent_times);
-                    crate::chrome::dialog::title_bar(ui, "Yinhe", &mut closed, false);
+                    crate::dialog::title_bar(ui, "Yinhe", &mut closed, false);
                 });
             action
         },
@@ -587,7 +580,7 @@ fn icon_button(
 ) -> egui::Response {
     let resp = ui.interact(rect, ui.scope_id().with(id_salt), egui::Sense::click());
     if close_style {
-        crate::chrome::dialog::paint_close_button(
+        crate::dialog::paint_close_button(
             ui.painter(),
             rect,
             resp.hovered(),
@@ -680,7 +673,7 @@ mod tests {
                     // 与 show_window 一致：内容之后绘制标题栏；标题栏只能占顶部
                     // 32 高条带，不能吞掉欢迎页按钮的点击。
                     let mut closed = false;
-                    crate::chrome::dialog::title_bar(ui, "Yinhe", &mut closed, false);
+                    crate::dialog::title_bar(ui, "Yinhe", &mut closed, false);
                 },
                 St::default(),
             )

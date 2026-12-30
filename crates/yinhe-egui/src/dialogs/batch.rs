@@ -20,13 +20,13 @@ pub(crate) fn show_viewport(ctx: &egui::Context, open: &mut bool, doc: Option<&m
         return;
     }
     let id = viewport_id();
-    crate::chrome::dialog::raise_on_open(ctx, id);
+    crate::dialog::raise_on_open(ctx, id);
     let title = t!("panel.tab.batch").to_string();
     let doc = std::rc::Rc::new(std::cell::RefCell::new(doc));
     let doc_cb = doc.clone();
     ctx.show_viewport_immediate(
         id,
-        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [420.0, 520.0], true),
+        crate::dialog::centered_viewport_builder(ctx, title.as_ref(), [420.0, 520.0], true),
         |vctx, _class| {
             let mut close = vctx.input(|i| i.viewport().close_requested())
                 || vctx.input(|i| i.key_pressed(egui::Key::Escape));

@@ -78,10 +78,10 @@ impl App {
                 self.layout.float_arrange = float;
                 if float {
                     self.layout.show_arrange = false;
-                    crate::chrome::dialog::raise_viewport(ctx, arrange_id());
+                    crate::dialog::raise_viewport(ctx, arrange_id());
                 } else {
                     self.cancel_owned_modals(ctx, arrange_id());
-                    crate::chrome::dialog::close_viewport(ctx, arrange_id());
+                    crate::dialog::close_viewport(ctx, arrange_id());
                     self.layout.show_arrange = true;
                 }
             }
@@ -89,10 +89,10 @@ impl App {
                 self.layout.float_pianoroll = float;
                 if float {
                     self.layout.show_pianoroll_in_arrange = false;
-                    crate::chrome::dialog::raise_viewport(ctx, pianoroll_id());
+                    crate::dialog::raise_viewport(ctx, pianoroll_id());
                 } else {
                     self.cancel_owned_modals(ctx, pianoroll_id());
-                    crate::chrome::dialog::close_viewport(ctx, pianoroll_id());
+                    crate::dialog::close_viewport(ctx, pianoroll_id());
                     self.layout.show_pianoroll_in_arrange = true;
                 }
             }
@@ -100,10 +100,10 @@ impl App {
                 self.layout.float_mixer = float;
                 if float {
                     self.layout.show_mixer_panel = false;
-                    crate::chrome::dialog::raise_viewport(ctx, mixer_id());
+                    crate::dialog::raise_viewport(ctx, mixer_id());
                 } else {
                     self.cancel_owned_modals(ctx, mixer_id());
-                    crate::chrome::dialog::close_viewport(ctx, mixer_id());
+                    crate::dialog::close_viewport(ctx, mixer_id());
                     self.layout.show_mixer_panel = true;
                 }
             }
@@ -111,10 +111,10 @@ impl App {
                 self.layout.float_bottom_dock = float;
                 if float {
                     self.layout.show_bottom_dock = false;
-                    crate::chrome::dialog::raise_viewport(ctx, dock_id());
+                    crate::dialog::raise_viewport(ctx, dock_id());
                 } else {
                     self.cancel_owned_modals(ctx, dock_id());
-                    crate::chrome::dialog::close_viewport(ctx, dock_id());
+                    crate::dialog::close_viewport(ctx, dock_id());
                     self.layout.show_bottom_dock = true;
                 }
             }
@@ -122,10 +122,10 @@ impl App {
                 self.layout.float_meter = float;
                 if float {
                     self.layout.show_meter_panel = false;
-                    crate::chrome::dialog::raise_viewport(ctx, meter_id());
+                    crate::dialog::raise_viewport(ctx, meter_id());
                 } else {
                     self.cancel_owned_modals(ctx, meter_id());
-                    crate::chrome::dialog::close_viewport(ctx, meter_id());
+                    crate::dialog::close_viewport(ctx, meter_id());
                     self.layout.show_meter_panel = true;
                 }
             }
@@ -158,7 +158,7 @@ impl App {
             let id = arrange_id();
             self.cancel_owned_modals(ctx, id);
             self.layout.float_arrange = false;
-            crate::chrome::dialog::close_viewport(ctx, id);
+            crate::dialog::close_viewport(ctx, id);
             return;
         }
         let id = arrange_id();
@@ -182,7 +182,7 @@ impl App {
                 .frame(egui::Frame::new().fill(crate::theme::app_bg()))
                 .show(ui, |ui| {
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar(ui, &title, &mut title_close, true);
+                    crate::dialog::title_bar(ui, &title, &mut title_close, true);
                     if title_close {
                         close = true;
                     }
@@ -199,7 +199,7 @@ impl App {
             if close {
                 self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_arrange = false;
-                crate::chrome::dialog::close_viewport(ui.ctx(), id);
+                crate::dialog::close_viewport(ui.ctx(), id);
             }
         });
         sync_window_rect(
@@ -220,7 +220,7 @@ impl App {
             let id = pianoroll_id();
             self.cancel_owned_modals(ctx, id);
             self.layout.float_pianoroll = false;
-            crate::chrome::dialog::close_viewport(ctx, id);
+            crate::dialog::close_viewport(ctx, id);
             return;
         };
         let id = pianoroll_id();
@@ -253,7 +253,7 @@ impl App {
                 .frame(egui::Frame::new().fill(crate::theme::app_bg()))
                 .show(ui, |ui| {
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar(ui, &title, &mut title_close, true);
+                    crate::dialog::title_bar(ui, &title, &mut title_close, true);
                     if title_close {
                         close = true;
                     }
@@ -279,7 +279,7 @@ impl App {
             if close {
                 self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_pianoroll = false;
-                crate::chrome::dialog::close_viewport(ui.ctx(), id);
+                crate::dialog::close_viewport(ui.ctx(), id);
             }
         });
         sync_window_rect(
@@ -300,7 +300,7 @@ impl App {
             let id = dock_id();
             self.cancel_owned_modals(ctx, id);
             self.layout.float_bottom_dock = false;
-            crate::chrome::dialog::close_viewport(ctx, id);
+            crate::dialog::close_viewport(ctx, id);
             return;
         };
         let id = dock_id();
@@ -324,7 +324,7 @@ impl App {
                 .frame(egui::Frame::new().fill(crate::theme::app_bg()))
                 .show(ui, |ui| {
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar(ui, &title, &mut title_close, true);
+                    crate::dialog::title_bar(ui, &title, &mut title_close, true);
                     if title_close {
                         close = true;
                     }
@@ -338,7 +338,7 @@ impl App {
             if close {
                 self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_bottom_dock = false;
-                crate::chrome::dialog::close_viewport(ui.ctx(), id);
+                crate::dialog::close_viewport(ui.ctx(), id);
             }
         });
         sync_window_rect(
@@ -359,7 +359,7 @@ impl App {
             let id = mixer_id();
             self.cancel_owned_modals(ctx, id);
             self.layout.float_mixer = false;
-            crate::chrome::dialog::close_viewport(ctx, id);
+            crate::dialog::close_viewport(ctx, id);
             return;
         }
         let id = mixer_id();
@@ -383,7 +383,7 @@ impl App {
                 .frame(egui::Frame::new().fill(crate::theme::app_bg()))
                 .show(ui, |ui| {
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar(ui, &title, &mut title_close, true);
+                    crate::dialog::title_bar(ui, &title, &mut title_close, true);
                     if title_close {
                         close = true;
                     }
@@ -397,7 +397,7 @@ impl App {
             if close {
                 self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_mixer = false;
-                crate::chrome::dialog::close_viewport(ui.ctx(), id);
+                crate::dialog::close_viewport(ui.ctx(), id);
             }
         });
         sync_window_rect(
@@ -434,7 +434,7 @@ impl App {
                 .frame(egui::Frame::new().fill(crate::theme::app_bg()))
                 .show(ui, |ui| {
                     let mut title_close = false;
-                    crate::chrome::dialog::title_bar(ui, &title, &mut title_close, true);
+                    crate::dialog::title_bar(ui, &title, &mut title_close, true);
                     if title_close {
                         close = true;
                     }
@@ -447,7 +447,7 @@ impl App {
             if close {
                 self.cancel_owned_modals(ui.ctx(), id);
                 self.layout.float_meter = false;
-                crate::chrome::dialog::close_viewport(ui.ctx(), id);
+                crate::dialog::close_viewport(ui.ctx(), id);
             }
         });
         sync_window_rect(
@@ -473,7 +473,7 @@ fn float_window_builder(
         Some(r) => (r.size(), Some(r.min)),
         None => (default_size, None),
     };
-    let mut vb = crate::chrome::dialog::viewport_builder(ctx, title, [size.x, size.y], true)
+    let mut vb = crate::dialog::viewport_builder(ctx, title, [size.x, size.y], true)
         .with_min_inner_size([360.0, 200.0]);
     if let Some(pos) = pos {
         vb = vb.with_position(pos);
@@ -531,7 +531,7 @@ mod tests {
             },
             |ui| {
                 let mut close = false;
-                crate::chrome::dialog::title_bar(ui, "T", &mut close, true);
+                crate::dialog::title_bar(ui, "T", &mut close, true);
                 // 旧写法：多出 item_spacing 缝（这也是"标题栏看起来偏高"的来源）。
                 old_top = ui.available_rect_before_wrap().min.y;
                 content_top = float_content_rect(ui).min.y;

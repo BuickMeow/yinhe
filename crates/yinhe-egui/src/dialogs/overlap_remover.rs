@@ -182,13 +182,13 @@ impl OverlapRemoverDialogState {
         let can_apply = stats_before.is_some_and(|s| s.removed + s.modified + s.added > 0);
         let doc_id = self.doc_id;
 
-        let outcome = crate::chrome::modal::show_with_footer(
+        let outcome = crate::modal::show_with_footer(
             ctx,
-            crate::chrome::modal::ModalOptions {
+            crate::modal::ModalOptions {
                 id: egui::Id::unique("overlap_remover_modal"),
                 title: &title,
                 width: 520.0,
-                dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+                dismiss: crate::modal::ModalDismiss::CANCEL,
                 alert: false,
                 scope: crate::view_interaction::modal_input::ModalScope::Viewport,
                 doc_id: Some(doc_id),
@@ -199,10 +199,10 @@ impl OverlapRemoverDialogState {
                 ui.spacing_mut().item_spacing.y = tokens.px(8.0);
                 self.body(ui, tokens, revision);
             },
-            crate::chrome::modal::ModalFooter::new(vec![
-                crate::chrome::modal::ModalButton::ghost(analyze_label),
-                crate::chrome::modal::ModalButton::ghost(cancel_label),
-                crate::chrome::modal::ModalButton::primary(apply_label).enabled(can_apply),
+            crate::modal::ModalFooter::new(vec![
+                crate::modal::ModalButton::ghost(analyze_label),
+                crate::modal::ModalButton::ghost(cancel_label),
+                crate::modal::ModalButton::primary(apply_label).enabled(can_apply),
             ]),
         );
         self.ensure_analysis(model, revision);
@@ -223,7 +223,7 @@ impl OverlapRemoverDialogState {
             }
             Some(1) => {
                 self.close();
-                crate::chrome::modal::release_current(ctx);
+                crate::modal::release_current(ctx);
                 OverlapRemoverAction::Cancel
             }
             Some(2) => {
@@ -234,7 +234,7 @@ impl OverlapRemoverDialogState {
                     return OverlapRemoverAction::None;
                 }
                 self.close();
-                crate::chrome::modal::release_current(ctx);
+                crate::modal::release_current(ctx);
                 OverlapRemoverAction::Apply {
                     doc_id,
                     options: options_now,
@@ -243,7 +243,7 @@ impl OverlapRemoverDialogState {
             }
             _ if outcome.dismissed => {
                 self.close();
-                crate::chrome::modal::release_current(ctx);
+                crate::modal::release_current(ctx);
                 OverlapRemoverAction::Cancel
             }
             _ => OverlapRemoverAction::None,

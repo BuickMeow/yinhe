@@ -21,7 +21,7 @@ use crate::ui_kit::typography::{self, TypeStyle};
 /// 返回 true 表示用户选择了退出。
 pub(crate) fn show_viewport(ctx: &egui::Context) -> bool {
     let viewport_id = egui::ViewportId::from_hash_of("gpu_device_lost_dialog");
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+    crate::dialog::raise_on_open(ctx, viewport_id);
 
     let exit_cb = std::rc::Rc::new(std::cell::RefCell::new(false));
     let exit_capture = exit_cb.clone();
@@ -29,10 +29,10 @@ pub(crate) fn show_viewport(ctx: &egui::Context) -> bool {
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(
+        crate::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("dialog.gpu_lost.title").as_ref(),
-            crate::chrome::dialog::content_size(
+            crate::dialog::content_size(
                 ctx,
                 460.,
                 &[

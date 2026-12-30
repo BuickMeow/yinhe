@@ -91,7 +91,7 @@ pub(crate) fn show_viewport(
     if !settings.ui_session.show_settings {
         return (false, false);
     }
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+    crate::dialog::raise_on_open(ctx, viewport_id);
 
     let prev_key_voice_limit = settings.key_voice_limit;
     let prev_max_voices = settings.max_voices;
@@ -106,7 +106,7 @@ pub(crate) fn show_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(
+        crate::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("settings.title").as_ref(),
             [840.0, 620.0],
@@ -115,7 +115,7 @@ pub(crate) fn show_viewport(
         move |vctx, _class| {
             // 设置是独立 egui viewport：登记本视口文本焦点，主循环的原生菜单
             // 事件过滤才能看到设置搜索框等输入框正在编辑。
-            crate::chrome::input_focus::publish_viewport_text_focus(vctx);
+            crate::input_focus::publish_viewport_text_focus(vctx);
             // 设置视口的窗口深浅需与主窗口同步，否则 IME 候选窗跟随焦点窗口深浅，主题切换后需退出才生效
             vctx.set_theme(if crate::theme::dark_mode() {
                 egui::ThemePreference::Dark

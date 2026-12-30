@@ -342,13 +342,13 @@ pub(crate) fn show_modal(
     let cancel = t!("common.cancel").to_string();
     let confirm = t!("common.confirm").to_string();
     let can_confirm = !plan(state, tracks).specs.is_empty();
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("new_track_modal"),
             title: &title,
             width: 440.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: Some(doc_id),
@@ -581,7 +581,7 @@ pub(crate) fn show_modal(
                 );
             }
         },
-        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &confirm, can_confirm),
+        crate::modal::ModalFooter::cancel_primary(&cancel, &confirm, can_confirm),
     );
     let Some(outcome) = outcome else {
         return NewTrackAction::None;
@@ -612,7 +612,7 @@ pub(crate) fn show_modal(
         _ => None,
     };
     if action.is_some() {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     action.unwrap_or(NewTrackAction::None)
 }

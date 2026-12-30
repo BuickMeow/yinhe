@@ -38,7 +38,7 @@ pub(crate) fn show_viewport(
     allow_keep_current: bool,
 ) -> AudioDeviceSwitchAction {
     let viewport_id = egui::ViewportId::from_hash_of("audio_device_switch_dialog");
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+    crate::dialog::raise_on_open(ctx, viewport_id);
 
     let action_rc = std::rc::Rc::new(std::cell::RefCell::new(AudioDeviceSwitchAction::None));
     let action_capture = action_rc.clone();
@@ -54,7 +54,7 @@ pub(crate) fn show_viewport(
     } else {
         t!("dialog.audio_switch.select_device")
     };
-    let mut size = crate::chrome::dialog::content_size(
+    let mut size = crate::dialog::content_size(
         ctx,
         480.,
         &[message.as_ref(), prompt.as_ref()],
@@ -65,7 +65,7 @@ pub(crate) fn show_viewport(
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(
+        crate::dialog::centered_viewport_builder(
             &ctx_clone,
             t!("dialog.audio_switch.title").as_ref(),
             size,

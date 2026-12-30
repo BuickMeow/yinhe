@@ -562,11 +562,11 @@ fn paint_footer(ui: &mut egui::Ui, state: &mut TrialState, geo: &mut Geometry, r
             let ok_text = t!("mix.picker_ok");
             let cancel_text = t!("mix.picker_cancel");
             let ok_enabled = state.selected.is_some();
-            let responses = crate::chrome::dialog_buttons::dialog_button_row_responses(
+            let responses = crate::dialog_buttons::dialog_button_row_responses(
                 ui,
                 &[
-                    crate::chrome::dialog_buttons::DialogButton::ghost(cancel_text.as_ref()),
-                    crate::chrome::dialog_buttons::DialogButton::primary(ok_text.as_ref())
+                    crate::dialog_buttons::DialogButton::ghost(cancel_text.as_ref()),
+                    crate::dialog_buttons::DialogButton::primary(ok_text.as_ref())
                         .enabled(ok_enabled),
                 ],
             );
@@ -593,7 +593,7 @@ fn paint_titlebar(ui: &mut egui::Ui, state: &mut TrialState, geo: &mut Geometry,
     let mut closed = false;
     let title = t!("mix.picker_title").to_string();
     frame_child(ui, rect, egui::Layout::top_down(egui::Align::Min), |ui| {
-        crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
+        crate::dialog::title_bar(ui, title.as_ref(), &mut closed, true);
     });
     geo.titlebar = rect;
     if closed {
@@ -607,7 +607,7 @@ fn paint_strip_root(ui: &mut egui::Ui, state: &mut TrialState, m: &Metrics, geo:
     geo.titlebar = Rect::from_min_size(whole.min, egui::vec2(whole.width(), m.titlebar_h));
     let mut title_closed = false;
     let title = t!("mix.picker_title").to_string();
-    crate::chrome::dialog::title_bar(ui, title.as_ref(), &mut title_closed, true);
+    crate::dialog::title_bar(ui, title.as_ref(), &mut title_closed, true);
     if title_closed {
         state.closed = true;
     }

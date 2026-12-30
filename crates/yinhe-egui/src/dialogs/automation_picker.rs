@@ -227,13 +227,13 @@ pub(crate) fn show_modal(
     };
     let cancel_label = t!("common.cancel").to_string();
     let doc_id = state.doc_id;
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("automation_picker_modal"),
             title: &title,
             width: 520.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: Some(doc_id),
@@ -246,7 +246,7 @@ pub(crate) fn show_modal(
             ui.spacing_mut().item_spacing.y = tokens.px(10.0);
             content(ui, tokens, state);
         },
-        crate::chrome::modal::ModalFooter::cancel_primary(&cancel_label, &primary_label, true),
+        crate::modal::ModalFooter::cancel_primary(&cancel_label, &primary_label, true),
     );
     let Some(outcome) = outcome else {
         return AutomationPickerAction::None;
@@ -273,7 +273,7 @@ pub(crate) fn show_modal(
         };
     }
     if closed {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
         state.open = false;
         if matches!(action, AutomationPickerAction::None) {
             return AutomationPickerAction::Close;

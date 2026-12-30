@@ -79,7 +79,7 @@ pub(crate) fn draw_splash(ui: &mut egui::Ui, shared: &StartupShared) {
         let c = crate::theme::text_primary();
         egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 150)
     };
-    crate::chrome::welcome::logo_image()
+    crate::ui_kit::brand::logo_image()
         .tint(logo_tint)
         .fit_to_exact_size(logo_rect.size())
         .paint_at(ui, logo_rect);

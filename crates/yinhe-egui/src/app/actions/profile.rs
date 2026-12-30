@@ -239,18 +239,18 @@ impl App {
             self.layout.show_bottom_dock = false;
             if self.layout.float_mixer {
                 self.layout.float_mixer = false;
-                crate::chrome::dialog::close_viewport(ctx, crate::app::floating::mixer_id());
+                crate::dialog::close_viewport(ctx, crate::app::floating::mixer_id());
             }
             if self.layout.float_bottom_dock {
                 self.layout.float_bottom_dock = false;
-                crate::chrome::dialog::close_viewport(ctx, crate::app::floating::dock_id());
+                crate::dialog::close_viewport(ctx, crate::app::floating::dock_id());
             }
         }
         if !self.cap(Cap::MeterPanel) {
             self.layout.show_meter_panel = false;
             if self.layout.float_meter {
                 self.layout.float_meter = false;
-                crate::chrome::dialog::close_viewport(ctx, crate::app::floating::meter_id());
+                crate::dialog::close_viewport(ctx, crate::app::floating::meter_id());
             }
         }
         if !self.cap(Cap::PluginInstrument) {

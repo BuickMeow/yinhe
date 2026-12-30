@@ -126,13 +126,13 @@ impl HumanizeDialogState {
         let cancel_label = t!("common.cancel").to_string();
         let ok_label = t!("common.ok").to_string();
         let doc_id = self.doc_id;
-        let outcome = crate::chrome::modal::show_with_footer(
+        let outcome = crate::modal::show_with_footer(
             ctx,
-            crate::chrome::modal::ModalOptions {
+            crate::modal::ModalOptions {
                 id: egui::Id::unique("humanize_modal"),
                 title: &title,
                 width: 500.0,
-                dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+                dismiss: crate::modal::ModalDismiss::CANCEL,
                 alert: false,
                 scope: crate::view_interaction::modal_input::ModalScope::Viewport,
                 doc_id: Some(doc_id),
@@ -143,10 +143,10 @@ impl HumanizeDialogState {
                 ui.spacing_mut().item_spacing.y = tokens.px(10.0);
                 self.body(ui, tokens);
             },
-            crate::chrome::modal::ModalFooter::new(vec![
-                crate::chrome::modal::ModalButton::ghost(reroll_label),
-                crate::chrome::modal::ModalButton::ghost(cancel_label),
-                crate::chrome::modal::ModalButton::primary(ok_label),
+            crate::modal::ModalFooter::new(vec![
+                crate::modal::ModalButton::ghost(reroll_label),
+                crate::modal::ModalButton::ghost(cancel_label),
+                crate::modal::ModalButton::primary(ok_label),
             ]),
         );
         let Some(outcome) = outcome else {
@@ -159,12 +159,12 @@ impl HumanizeDialogState {
             }
             Some(1) => {
                 self.open = false;
-                crate::chrome::modal::release_current(ctx);
+                crate::modal::release_current(ctx);
                 HumanizeDialogAction::Cancel
             }
             Some(2) => {
                 self.open = false;
-                crate::chrome::modal::release_current(ctx);
+                crate::modal::release_current(ctx);
                 HumanizeDialogAction::Confirm {
                     doc_id,
                     target: self.target,
@@ -174,7 +174,7 @@ impl HumanizeDialogState {
             }
             _ if outcome.dismissed => {
                 self.open = false;
-                crate::chrome::modal::release_current(ctx);
+                crate::modal::release_current(ctx);
                 HumanizeDialogAction::Cancel
             }
             _ => HumanizeDialogAction::None,

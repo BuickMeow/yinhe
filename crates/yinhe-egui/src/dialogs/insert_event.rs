@@ -36,13 +36,13 @@ fn show_param_window(
 ) -> Option<bool> {
     let cancel = t!("common.cancel").to_string();
     let ok = t!("common.ok").to_string();
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique(id_salt),
             title,
             width: size[0],
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: Some(doc_id),
@@ -52,7 +52,7 @@ fn show_param_window(
             ui.spacing_mut().item_spacing.y = tokens.px(8.0);
             content(ui, tokens);
         },
-        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &ok, true),
+        crate::modal::ModalFooter::cancel_primary(&cancel, &ok, true),
     );
     let outcome = outcome?;
     let mut result = match outcome.footer_clicked {
@@ -64,7 +64,7 @@ fn show_param_window(
         result = Some(false);
     }
     if result.is_some() {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     result
 }

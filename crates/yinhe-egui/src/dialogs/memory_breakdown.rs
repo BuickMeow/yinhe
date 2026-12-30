@@ -12,13 +12,13 @@ pub(crate) fn show_modal(ctx: &egui::Context, open: &mut bool, mem_mb: f64, meta
     let snapshot = yinhe_memtrace::Snapshot::capture();
     let enabled = yinhe_memtrace::enabled();
     let title = t!("dialog.memory.title").to_string();
-    let outcome = crate::chrome::modal::show(
+    let outcome = crate::modal::show(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("memory_breakdown_modal"),
             title: &title,
             width: 330.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,

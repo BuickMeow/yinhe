@@ -18,6 +18,8 @@ mod channel_labels;
 mod chrome;
 mod cli;
 mod context_menu_target;
+mod dialog;
+mod dialog_buttons;
 mod dialogs;
 mod edit_action;
 mod escape;
@@ -28,10 +30,12 @@ mod gpu_view;
 #[cfg(test)]
 mod i18n_tests;
 mod immediate_overlay;
+mod input_focus;
 mod insert_action;
 mod isolated_insert;
 mod menu_model;
 mod mix;
+mod modal;
 mod paint_budget;
 mod panel_state;
 #[cfg(test)]

@@ -277,7 +277,7 @@ impl App {
 
         if self.jobs.midi7z.choose {
             let viewport_id = egui::ViewportId::from_hash_of("midi7z_choose");
-            crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+            crate::dialog::raise_on_open(ctx, viewport_id);
             let title = t!("midi7z.choose_title").to_string();
             let format = Rc::new(Cell::new(self.jobs.midi7z.format));
             let chosen = Rc::new(Cell::new(None::<MidiArchiveFormat>));
@@ -292,7 +292,7 @@ impl App {
             let size = midi7z_choose_size(ctx);
             ctx_clone.show_viewport_immediate(
                 viewport_id,
-                crate::chrome::dialog::centered_viewport_builder(&ctx_clone, &title, size, false),
+                crate::dialog::centered_viewport_builder(&ctx_clone, &title, size, false),
                 move |vctx, _class| {
                     let mut close = vctx.input(|i| i.viewport().close_requested());
                     egui::CentralPanel::default()
@@ -301,11 +301,10 @@ impl App {
                             ..Default::default()
                         })
                         .show(vctx, |ui| {
-                            crate::chrome::dialog::title_bar(ui, &title_cb, &mut close, false);
-                            crate::chrome::dialog::body_frame().show(ui, |ui| {
-                                let btn_zone_h =
-                                    crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                                crate::chrome::dialog::content_with_bottom_buttons(
+                            crate::dialog::title_bar(ui, &title_cb, &mut close, false);
+                            crate::dialog::body_frame().show(ui, |ui| {
+                                let btn_zone_h = crate::dialog_buttons::btn_zone_h(ui.ctx());
+                                crate::dialog::content_with_bottom_buttons(
                                     ui,
                                     btn_zone_h,
                                     |ui| {
@@ -340,7 +339,7 @@ impl App {
                                         format_cb.set(f);
                                     },
                                     |ui| {
-                                        use crate::chrome::dialog_buttons::{
+                                        use crate::dialog_buttons::{
                                             DialogButton, dialog_button_row,
                                         };
                                         let cancel = t!("common.cancel");
@@ -424,7 +423,7 @@ fn format_option_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
 /// 压缩 MIDI 选择窗口按提示段落与两个格式行定高，底部只留确认区。
 fn midi7z_choose_size(ctx: &egui::Context) -> [f32; 2] {
     let hint = t!("midi7z.choose_hint");
-    let mut size = crate::chrome::dialog::content_size(ctx, 420., &[hint.as_ref()], 2);
+    let mut size = crate::dialog::content_size(ctx, 420., &[hint.as_ref()], 2);
     // 两个选项放进卡片（36 行高 + 6 内边距），比普通 32 行略高。
     size[1] += crate::scaling::scaled_font(ctx, 16.0);
     size

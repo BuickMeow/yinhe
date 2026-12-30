@@ -16,7 +16,7 @@ pub(crate) fn content(ui: &mut egui::Ui, tokens: &Tokens) {
         egui::pos2(center_x - logo_side * 0.5, top),
         egui::vec2(logo_side, logo_side),
     );
-    crate::chrome::welcome::logo_image()
+    crate::ui_kit::brand::logo_image()
         .tint(tokens.palette.text)
         .fit_to_exact_size(logo_rect.size())
         .paint_at(ui, logo_rect);
@@ -137,13 +137,13 @@ pub(crate) fn show_modal(ctx: &egui::Context, show: &mut bool) {
         return;
     }
     let title = t!("menu.about").to_string();
-    let outcome = crate::chrome::modal::show(
+    let outcome = crate::modal::show(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("about_modal"),
             title: &title,
             width: 400.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,

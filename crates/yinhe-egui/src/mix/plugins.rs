@@ -74,7 +74,7 @@ pub(crate) fn show_picker_modal(app: &mut App, ctx: &egui::Context) {
         app.mix_host.ui.picker_for = None;
         app.mix_host.ui.instrument_picker_for = None;
         app.mix_host.ui.relocate_picker_for = None;
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
         return;
     }
     let mut actions: Vec<MixAction> = Vec::new();

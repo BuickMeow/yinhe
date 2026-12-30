@@ -21,13 +21,13 @@ pub(crate) fn show_settings_modal(
     let title = t!("dialog.export.settings_title").to_string();
     let cancel = t!("common.cancel").to_string();
     let start = t!("dialog.export.start").to_string();
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("export_settings_modal"),
             title: &title,
             width: 420.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id,
@@ -115,7 +115,7 @@ pub(crate) fn show_settings_modal(
                 },
             );
         },
-        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &start, true),
+        crate::modal::ModalFooter::cancel_primary(&cancel, &start, true),
     );
     let Some(outcome) = outcome else {
         return false;
@@ -124,7 +124,7 @@ pub(crate) fn show_settings_modal(
     let closed = started || outcome.footer_clicked == Some(0) || outcome.dismissed;
     if closed {
         *show = false;
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     started
 }

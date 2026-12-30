@@ -146,7 +146,7 @@ impl App {
             .and_then(|idx| self.docs.workspace().documents.get(idx));
         let (view_focus, automation_valid) = self.effective_view_focus(active_doc);
         resolve_command_target(TargetInputs {
-            text_input: crate::chrome::input_focus::any_text_edit_focused(ctx),
+            text_input: crate::input_focus::any_text_edit_focused(ctx),
             shortcut_recording: self.settings.audio().ui_session.shortcut_recording,
             modal_open: self.modal_surface_open(ctx),
             has_doc: active_doc.is_some(),

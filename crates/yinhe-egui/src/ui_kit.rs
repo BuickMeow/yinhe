@@ -3,6 +3,7 @@
 
 pub(crate) mod a11y;
 pub(crate) mod animation;
+pub(crate) mod brand;
 pub(crate) mod compat;
 pub(crate) mod components;
 pub(crate) mod control;

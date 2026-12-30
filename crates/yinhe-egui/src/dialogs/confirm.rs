@@ -44,13 +44,13 @@ pub(crate) fn show_pending(
         return None;
     }
     let cancel_label = t!("common.cancel").to_string();
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id,
             title,
             width: 420.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: true,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,
@@ -68,9 +68,9 @@ pub(crate) fn show_pending(
             );
         },
         // 危险确认默认把焦点放在「取消」，避免 Enter 直接把破坏性操作执行掉。
-        crate::chrome::modal::ModalFooter::new(vec![
-            crate::chrome::modal::ModalButton::ghost(cancel_label),
-            crate::chrome::modal::ModalButton::danger(confirm_label),
+        crate::modal::ModalFooter::new(vec![
+            crate::modal::ModalButton::ghost(cancel_label),
+            crate::modal::ModalButton::danger(confirm_label),
         ])
         .focus(0),
     );
@@ -84,7 +84,7 @@ pub(crate) fn show_pending(
 
     if result.is_some() {
         ctx.data_mut(|d| d.remove::<u64>(pending_id(id)));
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     result
 }

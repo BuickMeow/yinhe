@@ -256,7 +256,7 @@ mod tests {
                         return;
                     }
                     let zone = btn_zone_h(ui.ctx());
-                    crate::chrome::dialog::content_with_bottom_buttons(
+                    crate::dialog::content_with_bottom_buttons(
                         ui,
                         zone,
                         |_ui| {},
@@ -321,9 +321,9 @@ mod tests {
                     return;
                 }
                 *inner_out.borrow_mut() = ui.available_rect_before_wrap();
-                crate::chrome::dialog::body_frame().show(ui, |ui| {
+                crate::dialog::body_frame().show(ui, |ui| {
                     let zone = btn_zone_h(ui.ctx());
-                    crate::chrome::dialog::content_with_bottom_buttons(
+                    crate::dialog::content_with_bottom_buttons(
                         ui,
                         zone,
                         |_ui| {},

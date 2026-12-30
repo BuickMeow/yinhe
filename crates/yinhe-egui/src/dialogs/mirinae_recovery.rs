@@ -40,13 +40,13 @@ pub(crate) fn show_modal(
     let continue_label = t!("dialog.mirinae_recovery.continue").to_string();
     let save_label = t!("dialog.mirinae_recovery.save_copy").to_string();
 
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("yinhe_mirinae_recovery_modal"),
             title: &title,
             width: 520.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: true,
             scope: crate::view_interaction::modal_input::ModalScope::Application,
             doc_id: Some(notice.doc_id),
@@ -81,10 +81,10 @@ pub(crate) fn show_modal(
                 .wrap(),
             );
         },
-        crate::chrome::modal::ModalFooter::new(vec![
-            crate::chrome::modal::ModalButton::ghost(close_label),
-            crate::chrome::modal::ModalButton::ghost(continue_label),
-            crate::chrome::modal::ModalButton::primary(save_label),
+        crate::modal::ModalFooter::new(vec![
+            crate::modal::ModalButton::ghost(close_label),
+            crate::modal::ModalButton::ghost(continue_label),
+            crate::modal::ModalButton::primary(save_label),
         ])
         .focus(1),
     );
@@ -92,7 +92,7 @@ pub(crate) fn show_modal(
         return MirinaeRecoveryAction::None;
     };
     if outcome.footer_clicked.is_some() || outcome.dismissed {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     if outcome.dismissed {
         return MirinaeRecoveryAction::Continue;

@@ -34,16 +34,16 @@ pub(crate) fn show_viewport(
         return RecoveryAction::None;
     }
     let viewport_id = egui::ViewportId::from_hash_of("autosave_recovery_dialog");
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+    crate::dialog::raise_on_open(ctx, viewport_id);
     let title = t!("dialog.autosave_recovery.title").to_string();
     let mut action = RecoveryAction::None;
 
     ctx.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(
+        crate::dialog::centered_viewport_builder(
             ctx,
             title.as_ref(),
-            crate::chrome::dialog::content_size(
+            crate::dialog::content_size(
                 ctx,
                 480.,
                 &[t!("dialog.autosave_recovery.desc").as_ref()],

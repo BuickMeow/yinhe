@@ -86,18 +86,13 @@ fn register_tap(taps: &mut Vec<f64>, now: f64) {
 /// 显示敲击测速对话框。返回 `true` 表示用户已关闭窗口。
 pub(crate) fn show_viewport(ctx: &egui::Context, state: &mut TapTempoDialogState) -> bool {
     let viewport_id = egui::ViewportId::from_hash_of("tap_tempo_dialog");
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+    crate::dialog::raise_on_open(ctx, viewport_id);
     let title = t!("dialog.tap_tempo.title");
     let mut closed = false;
 
     ctx.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(
-            ctx,
-            title.as_ref(),
-            [340.0, 300.0],
-            false,
-        ),
+        crate::dialog::centered_viewport_builder(ctx, title.as_ref(), [340.0, 300.0], false),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 closed = true;

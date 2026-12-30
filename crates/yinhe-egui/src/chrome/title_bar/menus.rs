@@ -60,7 +60,7 @@ pub(super) fn show(
         let file_btn = menu_button(ui, "title_file_menu", t!("menu.file").as_ref(), btn_size(0));
         crate::ui_kit::a11y::set_command_id(&file_btn, "menu.file");
         if file_btn.hovered() {
-            let m = crate::chrome::mod_key();
+            let m = crate::shortcuts::mod_key();
             hovered_hint = Some(format!("{} ({}N/{}O/{}S)", t!("hint.file_menu"), m, m, m));
         }
 

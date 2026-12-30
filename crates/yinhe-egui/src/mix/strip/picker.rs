@@ -758,19 +758,19 @@ fn picker_window(
         .and_then(|idx| app.docs.workspace().documents.get(idx))
         .map(|doc| doc.doc_id);
     let ok_enabled = app.mix_host.ui.picker_selected.is_some();
-    let footer = crate::chrome::modal::ModalFooter::new(vec![
-        crate::chrome::modal::ModalButton::ghost(t!("mix.picker_cancel").to_string()).width(76.0),
-        crate::chrome::modal::ModalButton::primary(t!("mix.picker_ok").to_string())
+    let footer = crate::modal::ModalFooter::new(vec![
+        crate::modal::ModalButton::ghost(t!("mix.picker_cancel").to_string()).width(76.0),
+        crate::modal::ModalButton::primary(t!("mix.picker_ok").to_string())
             .enabled(ok_enabled)
             .width(76.0),
     ]);
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("mix_plugin_picker_modal"),
             title: &title,
             width: 668.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id,
@@ -833,11 +833,11 @@ fn picker_window(
     }
     if crate::dialogs::confirm::is_pending(ctx, confirm_id) {
         // 本帧刚请求清空确认：释放选择器模态槽，让下一帧确认框成为唯一模态。
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
         return;
     }
     if closed {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
         kind.clear_open(app);
     }
 }

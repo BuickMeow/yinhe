@@ -591,7 +591,7 @@ impl App {
                 );
                 if let Some(ch) = synth_config {
                     self.mix_host.ui.synth_config_for = Some(ch);
-                    crate::chrome::dialog::raise_viewport(
+                    crate::dialog::raise_viewport(
                         ui.ctx(),
                         crate::dialogs::synth_config::viewport_id(ch),
                     );

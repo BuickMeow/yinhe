@@ -82,13 +82,13 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
     let confirm_label = t!("dialog.ppq_paste.confirm").to_string();
     let cancel_label = t!("common.cancel").to_string();
 
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("yinhe_ppq_paste_modal"),
             title: &title,
             width: 480.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: true,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,
@@ -124,9 +124,9 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
             );
         },
         // 默认行为不换算，但不应让 Enter 轻易把片段按错误 tick 粘入。
-        crate::chrome::modal::ModalFooter::new(vec![
-            crate::chrome::modal::ModalButton::ghost(cancel_label),
-            crate::chrome::modal::ModalButton::primary(confirm_label),
+        crate::modal::ModalFooter::new(vec![
+            crate::modal::ModalButton::ghost(cancel_label),
+            crate::modal::ModalButton::primary(confirm_label),
         ])
         .focus(0),
     );
@@ -139,7 +139,7 @@ pub(crate) fn show(ctx: &egui::Context, mismatch: &PpqPasteMismatch) -> Option<b
         _ => None,
     };
     if choice.is_some() {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     choice
 }

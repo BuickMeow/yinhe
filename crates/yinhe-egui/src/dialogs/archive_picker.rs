@@ -95,11 +95,11 @@ pub(crate) fn show_modal(
         return ArchivePickerAction::None;
     }
     let title = t!("dialog.archive.title").to_string();
-    let opts = crate::chrome::modal::ModalOptions {
+    let opts = crate::modal::ModalOptions {
         id: egui::Id::unique("archive_picker_modal"),
         title: &title,
         width: 560.0,
-        dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+        dismiss: crate::modal::ModalDismiss::CANCEL,
         alert: false,
         scope: crate::view_interaction::modal_input::ModalScope::Viewport,
         doc_id: None,
@@ -109,12 +109,12 @@ pub(crate) fn show_modal(
         Some(ArchivePickerState::Opened(picker)) => {
             let cancel = t!("common.cancel").to_string();
             let confirm = t!("common.confirm").to_string();
-            let footer = crate::chrome::modal::ModalFooter::cancel_primary(
+            let footer = crate::modal::ModalFooter::cancel_primary(
                 &cancel,
                 &confirm,
                 picker.selected_idx.is_some(),
             );
-            crate::chrome::modal::show_with_footer(
+            crate::modal::show_with_footer(
                 ctx,
                 opts,
                 |ui, tokens| {
@@ -125,7 +125,7 @@ pub(crate) fn show_modal(
                 footer,
             )
         }
-        _ => crate::chrome::modal::show(ctx, opts, |ui, tokens| {
+        _ => crate::modal::show(ctx, opts, |ui, tokens| {
             state
                 .as_mut()
                 .map_or(ArchivePickerAction::None, |s| show(s, ui, tokens))
@@ -156,7 +156,7 @@ pub(crate) fn show_modal(
         action = ArchivePickerAction::Cancel;
     }
     if !matches!(action, ArchivePickerAction::None) {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     action
 }
@@ -344,13 +344,13 @@ pub(crate) fn show_password_prompt_modal(
     let confirm_enabled = state
         .as_ref()
         .is_some_and(|prompt| !prompt.password.is_empty());
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("archive_password_modal"),
             title: &title,
             width: 460.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: None,
@@ -361,7 +361,7 @@ pub(crate) fn show_password_prompt_modal(
                 show_password_prompt(prompt, ui, tokens);
             }
         },
-        crate::chrome::modal::ModalFooter::cancel_primary(&cancel, &confirm, confirm_enabled),
+        crate::modal::ModalFooter::cancel_primary(&cancel, &confirm, confirm_enabled),
     );
     let Some(outcome) = outcome else {
         return PasswordPromptAction::None;
@@ -390,7 +390,7 @@ pub(crate) fn show_password_prompt_modal(
         action = PasswordPromptAction::Cancel;
     }
     if !matches!(action, PasswordPromptAction::None) {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     action
 }

@@ -94,7 +94,7 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut AudioSettings) -> bool {
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(below.size(), egui::Sense::click());
             ui.painter()
-                .rect_filled(rect, 0.0, crate::chrome::modal::backdrop_color(dark));
+                .rect_filled(rect, 0.0, crate::modal::backdrop_color(dark));
             resp
         })
         .inner;

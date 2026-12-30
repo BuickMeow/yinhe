@@ -64,7 +64,7 @@ impl Metrics {
             row_h: scaled(ctx, 36.0),
             row_gap: scaled(ctx, 2.0),
             vendor_h: 24.0,
-            footer_h: crate::chrome::dialog_buttons::btn_zone_h(ctx),
+            footer_h: crate::dialog_buttons::btn_zone_h(ctx),
             info_title_gap: scaled(ctx, 6.0),
             row_pad: scaled(ctx, 10.0),
             row_fmt_gap: scaled(ctx, 8.0),

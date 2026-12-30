@@ -688,7 +688,7 @@ fn apply_dock_actions(
             DockAction::OpenSynthParams(ch) => {
                 app.mix_host.ui.synth_params_panel =
                     Some(crate::dialogs::instrument_params::InstrumentParamsPanel::new(ch));
-                crate::chrome::dialog::raise_viewport(
+                crate::dialog::raise_viewport(
                     ctx,
                     crate::dialogs::instrument_params::viewport_id(),
                 );
@@ -724,7 +724,7 @@ fn open_dock_params(
     match open_param_panel(app, idx, device, state.insert_target, state.midi_channel) {
         Some(panel) => {
             app.mix_host.ui.param_panel = Some(panel);
-            crate::chrome::dialog::raise_viewport(ctx, crate::mix::param_panel::viewport_id());
+            crate::dialog::raise_viewport(ctx, crate::mix::param_panel::viewport_id());
         }
         None => {
             // 实例不可用（未加载成功）：在 MIX 状态行提示，避免"点了没反应"。
@@ -857,10 +857,7 @@ fn open_dock_gui(
             } else {
                 // 内置 XSynth 的"界面"就是音色库配置窗口。
                 app.mix_host.ui.synth_config_for = Some(ch);
-                crate::chrome::dialog::raise_viewport(
-                    ctx,
-                    crate::dialogs::synth_config::viewport_id(ch),
-                );
+                crate::dialog::raise_viewport(ctx, crate::dialogs::synth_config::viewport_id(ch));
             }
         }
     }

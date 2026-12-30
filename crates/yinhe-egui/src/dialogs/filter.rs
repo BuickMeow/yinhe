@@ -202,7 +202,7 @@ fn filter_window_size(ctx: &egui::Context, state: &FilterDialogState) -> [f32; 2
             rows += state.automation_targets.len().min(6);
         }
     }
-    let mut size = crate::chrome::dialog::content_size(ctx, 480., &paragraphs, rows);
+    let mut size = crate::dialog::content_size(ctx, 480., &paragraphs, rows);
     // 音符区实际行高 32 + 间距 8，并按 8 间距排 checkbox，比 content_size 的紧凑行估算更高；
     // 补足 22（反选行余量）+ 6（区间距）+ 28（自动化分组标题）保证首屏完整显示反选行与分组标题。
     size[1] += crate::scaling::scaled_font(ctx, 56.0);
@@ -216,14 +216,14 @@ pub(crate) fn show_viewport(
     num_tracks: usize,
 ) -> FilterDialogAction {
     let viewport_id = egui::ViewportId::from_hash_of("selection_filter_dialog");
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+    crate::dialog::raise_on_open(ctx, viewport_id);
     let title = t!("dialog.filter.title").to_string();
     let mut action = FilterDialogAction::None;
     let mut close = false;
 
     ctx.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(
+        crate::dialog::centered_viewport_builder(
             ctx,
             title.as_ref(),
             filter_window_size(ctx, state),
@@ -738,7 +738,7 @@ mod tests {
                 let height = filter_window_size(ui.ctx(), &state)[1];
                 let available = height
                     - crate::theme::TITLE_BAR_H
-                    - crate::chrome::dialog_buttons::btn_zone_h(ui.ctx())
+                    - crate::dialog_buttons::btn_zone_h(ui.ctx())
                     - 24.;
                 let start = ui.cursor().top();
                 let tokens = Tokens::active(ui.ctx());

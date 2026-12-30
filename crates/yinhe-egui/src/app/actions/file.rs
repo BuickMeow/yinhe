@@ -284,7 +284,7 @@ impl App {
             }
             action_bar::FileAction::Settings => {
                 self.settings.audio_mut().ui_session.show_settings = true;
-                crate::chrome::dialog::raise_viewport(
+                crate::dialog::raise_viewport(
                     ctx,
                     egui::ViewportId::from_hash_of("settings_dialog"),
                 );

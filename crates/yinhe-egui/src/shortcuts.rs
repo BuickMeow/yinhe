@@ -487,6 +487,20 @@ pub fn action_label_key(action_id: &str) -> &'static str {
     }
 }
 
+/// 平台主修饰键：macOS 用 ⌘，其他平台用 Ctrl+。
+pub(crate) fn mod_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl+"
+    }
+}
+
+/// 搜索输入框的聚焦快捷键显示文本：macOS 为 `⌘K`，其他平台为 `Ctrl+K`。
+pub(crate) fn search_shortcut_label() -> String {
+    format!("{}K", mod_key())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

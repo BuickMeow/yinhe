@@ -23,32 +23,30 @@ fn measure(size: egui::Vec2, margin: f32) -> (egui::Rect, egui::Rect) {
                 .inner_margin(egui::Margin::same(margin as i8))
                 .show(ui, |ui| {
                     *i_out.borrow_mut() = ui.available_rect_before_wrap();
-                    let btn_zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
-                    crate::chrome::dialog::content_with_bottom_buttons(
+                    let btn_zone = crate::dialog_buttons::btn_zone_h(ui.ctx());
+                    crate::dialog::content_with_bottom_buttons(
                         ui,
                         btn_zone,
                         |ui| {
                             ui.label("message");
                         },
                         |ui| {
-                            use crate::chrome::dialog_buttons::{DialogButton, dialog_button_row};
+                            use crate::dialog_buttons::{DialogButton, dialog_button_row};
                             // 行高与生产按钮行一致，取 BTN_H 而不是固定 30。
-                            let h = crate::scaling::scaled_font(
-                                ui.ctx(),
-                                crate::chrome::dialog_buttons::BTN_H,
-                            );
+                            let h =
+                                crate::scaling::scaled_font(ui.ctx(), crate::dialog_buttons::BTN_H);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(ui.available_width(), h),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     // 与 dialog_button_row 相同的顺序：主按钮最靠右。
-                                    let resp = crate::chrome::dialog_buttons::dialog_button(
+                                    let resp = crate::dialog_buttons::dialog_button(
                                         ui,
                                         &DialogButton::primary("Save"),
                                     );
                                     *b_out.borrow_mut() = resp.rect;
                                     ui.add_space(8.0);
-                                    let _ = crate::chrome::dialog_buttons::dialog_button(
+                                    let _ = crate::dialog_buttons::dialog_button(
                                         ui,
                                         &DialogButton::secondary("Cancel"),
                                     );
@@ -100,7 +98,7 @@ fn bottom_button_margins_match_each_other() {
 fn content_size_tracks_wrapping_and_form_rows() {
     egui_kittest::Harness::builder()
         .build_ui(|ui| {
-            use crate::chrome::dialog::content_size;
+            use crate::dialog::content_size;
             let short = content_size(ui.ctx(), 340., &["Short"], 1);
             let wrapped = content_size(ui.ctx(), 340., &[&"Long message ".repeat(20)], 1);
             let extra = content_size(ui.ctx(), 340., &["Short"], 3);
@@ -116,10 +114,9 @@ fn content_size_tracks_wrapping_and_form_rows() {
 fn content_size_without_buttons_drops_footer_zone() {
     egui_kittest::Harness::builder()
         .build_ui(|ui| {
-            let with = crate::chrome::dialog::content_size(ui.ctx(), 280., &["text"], 0);
-            let without =
-                crate::chrome::dialog::content_size_without_buttons(ui.ctx(), 280., &["text"], 0);
-            let zone = crate::chrome::dialog_buttons::btn_zone_h(ui.ctx());
+            let with = crate::dialog::content_size(ui.ctx(), 280., &["text"], 0);
+            let without = crate::dialog::content_size_without_buttons(ui.ctx(), 280., &["text"], 0);
+            let zone = crate::dialog_buttons::btn_zone_h(ui.ctx());
             assert!((with[1] - without[1] - zone).abs() <= 1.0);
         })
         .run();

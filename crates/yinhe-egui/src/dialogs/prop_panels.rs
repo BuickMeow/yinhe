@@ -79,13 +79,13 @@ pub(crate) fn show_project_settings_modal(
     let save_label = t!("common.save").to_string();
     let cancel_label = t!("common.cancel").to_string();
     let doc_id = state.doc_id;
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
-        crate::chrome::modal::ModalOptions {
+        crate::modal::ModalOptions {
             id: egui::Id::unique("project_settings_modal"),
             title: &title,
             width: 520.0,
-            dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+            dismiss: crate::modal::ModalDismiss::CANCEL,
             alert: false,
             scope: crate::view_interaction::modal_input::ModalScope::Viewport,
             doc_id: Some(doc_id),
@@ -94,7 +94,7 @@ pub(crate) fn show_project_settings_modal(
         |ui, _tokens| {
             crate::dialogs::project_info::show(ui, draft, cover_dir);
         },
-        crate::chrome::modal::ModalFooter::cancel_primary(&cancel_label, &save_label, true),
+        crate::modal::ModalFooter::cancel_primary(&cancel_label, &save_label, true),
     );
     let Some(outcome) = outcome else {
         return ProjectSettingsAction::None;
@@ -106,7 +106,7 @@ pub(crate) fn show_project_settings_modal(
         _ => ProjectSettingsAction::None,
     };
     if !matches!(action, ProjectSettingsAction::None) {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     action
 }

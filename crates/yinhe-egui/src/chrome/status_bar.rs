@@ -153,7 +153,7 @@ pub fn show(
                                         crate::theme::STATUS_LABEL_FONT,
                                         || {
                                             *show_mem_breakdown = true;
-                                            crate::chrome::dialog::raise_viewport(
+                                            crate::dialog::raise_viewport(
                                                 &ctx_clone,
                                                 egui::ViewportId::from_hash_of(
                                                     "memory_breakdown_dialog",

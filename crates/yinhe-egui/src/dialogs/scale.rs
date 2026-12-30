@@ -10,7 +10,7 @@ use rust_i18n::t;
 
 use yinhe_types::{NOTE_NAMES, ScaleType};
 
-use crate::chrome::dialog::centered_viewport_builder;
+use crate::dialog::centered_viewport_builder;
 use crate::ui_kit::components;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
@@ -131,13 +131,13 @@ impl ScaleDialogState {
         let ok_label = t!("common.ok").to_string();
         let cancel_label = t!("common.cancel").to_string();
         let doc_id = self.doc_id;
-        let outcome = crate::chrome::modal::show_with_footer(
+        let outcome = crate::modal::show_with_footer(
             ctx,
-            crate::chrome::modal::ModalOptions {
+            crate::modal::ModalOptions {
                 id: egui::Id::unique("insert_keysig_modal"),
                 title: &title,
                 width: 620.0,
-                dismiss: crate::chrome::modal::ModalDismiss::CANCEL,
+                dismiss: crate::modal::ModalDismiss::CANCEL,
                 alert: false,
                 scope: crate::view_interaction::modal_input::ModalScope::Viewport,
                 doc_id: Some(doc_id),
@@ -167,7 +167,7 @@ impl ScaleDialogState {
                 self.body(ui, tokens, window);
                 (self.root, self.scale)
             },
-            crate::chrome::modal::ModalFooter::cancel_primary(&cancel_label, &ok_label, true),
+            crate::modal::ModalFooter::cancel_primary(&cancel_label, &ok_label, true),
         );
         let Some(outcome) = outcome else {
             return ScaleAction::None;
@@ -185,7 +185,7 @@ impl ScaleDialogState {
             _ => ScaleAction::None,
         };
         if !matches!(action, ScaleAction::None) {
-            crate::chrome::modal::release_current(ctx);
+            crate::modal::release_current(ctx);
             self.open = false;
         }
         action
@@ -193,7 +193,7 @@ impl ScaleDialogState {
 
     pub fn show_viewport(&mut self, ctx: &egui::Context) -> ScaleAction {
         let viewport_id = egui::ViewportId::from_hash_of(VIEWPORT_ID);
-        crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+        crate::dialog::raise_on_open(ctx, viewport_id);
         let title = t!("timecode.keysig_dialog_title");
 
         let mut clicked: Option<usize> = None; // 0=取消, 1=确定

@@ -50,7 +50,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
 
     let viewport_id = viewport_id(channel);
     let sf_dialog_id = egui::Id::unique(("yinhe_synth_sf_dialog", channel));
-    crate::chrome::dialog::raise_on_open(ctx, viewport_id);
+    crate::dialog::raise_on_open(ctx, viewport_id);
     let open_rc = Rc::new(RefCell::new(true));
     let open_out = Rc::clone(&open_rc);
     let changed_rc = Rc::new(RefCell::new(false));
@@ -62,7 +62,7 @@ pub(crate) fn show_viewport(app: &mut App, ctx: &egui::Context) -> bool {
 
     ctx_clone.show_viewport_immediate(
         viewport_id,
-        crate::chrome::dialog::centered_viewport_builder(&ctx_clone, &title, [400.0, 420.0], true),
+        crate::dialog::centered_viewport_builder(&ctx_clone, &title, [400.0, 420.0], true),
         move |vctx, _class| {
             let mut overrides = overrides_rc.borrow_mut();
             if let Some(paths) = crate::file_dialog::take_ui_result(vctx.ctx(), sf_dialog_id)

@@ -260,8 +260,8 @@ pub(crate) fn content_with_bottom_buttons(
     if avail.width() <= 0.0 || avail.height() <= 0.0 {
         return;
     }
-    let btn_h = crate::scaling::scaled_font(ui.ctx(), crate::chrome::dialog_buttons::BTN_H)
-        .min(avail.height());
+    let btn_h =
+        crate::scaling::scaled_font(ui.ctx(), crate::dialog_buttons::BTN_H).min(avail.height());
     let zone_h = btn_zone_h.min(avail.height());
 
     // 按钮行贴在预留区的最底部：行底 = 内容区底缘。
@@ -554,7 +554,7 @@ mod raise_tests {
                     if ui.button("Action").clicked() {
                         st.clicks += 1;
                     }
-                    crate::chrome::dialog::title_bar(ui, "Yinhe", &mut st.closed, false);
+                    crate::dialog::title_bar(ui, "Yinhe", &mut st.closed, false);
                 },
                 St::default(),
             );

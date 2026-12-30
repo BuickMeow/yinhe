@@ -818,7 +818,7 @@ impl eframe::App for App {
 
         // 帧末登记主视口文本输入焦点：Esc 在 pass 开始时先清焦点，
         // 下一帧判定分层 Esc ③ 需要上一帧的焦点快照。
-        crate::chrome::input_focus::publish_viewport_text_focus(ui.ctx());
+        crate::input_focus::publish_viewport_text_focus(ui.ctx());
 
         #[cfg(feature = "tracy")]
         drop(ui_post);

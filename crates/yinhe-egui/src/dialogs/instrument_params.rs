@@ -59,7 +59,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     };
 
     let id = viewport_id();
-    crate::chrome::dialog::raise_on_open(ctx, id);
+    crate::dialog::raise_on_open(ctx, id);
     let title = format!(
         "{} — {}",
         t!("synth_params.title"),
@@ -68,7 +68,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     ctx.show_viewport_immediate(
         id,
-        crate::chrome::dialog::centered_viewport_builder(ctx, title.as_ref(), [540.0, 540.0], true),
+        crate::dialog::centered_viewport_builder(ctx, title.as_ref(), [540.0, 540.0], true),
         |vctx, _class| {
             if vctx.input(|i| i.viewport().close_requested()) {
                 close = true;

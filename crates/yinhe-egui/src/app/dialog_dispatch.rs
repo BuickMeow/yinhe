@@ -567,7 +567,7 @@ impl App {
             self.mix_host.ui.relocate_picker_for = None;
             crate::mix::cancel_clear_instruments_confirm(ctx);
         }
-        crate::chrome::modal::release_viewport(ctx, owner);
+        crate::modal::release_viewport(ctx, owner);
     }
 
     /// 活动文档切换/关闭：取消绑定旧文档的编辑弹窗与导出设置。
@@ -593,7 +593,7 @@ impl App {
         if crate::view_interaction::modal_input::active_modal_doc(ctx)
             .is_some_and(|bound| Some(bound) != active_id)
         {
-            crate::chrome::modal::release_current(ctx);
+            crate::modal::release_current(ctx);
         }
     }
 
@@ -826,10 +826,7 @@ impl App {
     /// 打开敲击测速对话框（传输栏播放菜单 / macOS 原生菜单共用）。
     pub(crate) fn open_tap_tempo_dialog(&mut self, ctx: &egui::Context) {
         self.dialogs.tap_tempo.open();
-        crate::chrome::dialog::raise_viewport(
-            ctx,
-            egui::ViewportId::from_hash_of("tap_tempo_dialog"),
-        );
+        crate::dialog::raise_viewport(ctx, egui::ViewportId::from_hash_of("tap_tempo_dialog"));
     }
 
     /// 「添加自动化」窗口：按该轨的乐器设备（内置合成器 / 插件）收集条目并打开。
@@ -1046,7 +1043,7 @@ impl App {
         }
         if self.dialogs.filter.just_opened {
             self.dialogs.filter.just_opened = false;
-            crate::chrome::dialog::raise_viewport(
+            crate::dialog::raise_viewport(
                 ctx,
                 egui::ViewportId::from_hash_of("selection_filter_dialog"),
             );
@@ -1103,7 +1100,7 @@ impl App {
         }
         if self.dialogs.scale.just_opened {
             self.dialogs.scale.just_opened = false;
-            crate::chrome::dialog::raise_viewport(
+            crate::dialog::raise_viewport(
                 ctx,
                 egui::ViewportId::from_hash_of(crate::dialogs::scale::VIEWPORT_ID),
             );

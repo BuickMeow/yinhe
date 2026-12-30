@@ -122,7 +122,7 @@ fn draw_sidebar(
     );
     let mut search = settings.ui_session.settings_search.clone();
     let hint = t!("settings.search_hint").to_string();
-    let shortcut_label = crate::chrome::search_shortcut_label();
+    let shortcut_label = crate::shortcuts::search_shortcut_label();
     let resp = slot_ui(
         ui,
         search_rect,
@@ -515,7 +515,7 @@ mod tests {
         let hint = t!("settings.search_hint").to_string();
         let input = h.get_by_role_and_label(egui::Role::TextInput, hint.as_str());
         let input_rect = input.rect();
-        let shortcut_label = crate::chrome::search_shortcut_label();
+        let shortcut_label = crate::shortcuts::search_shortcut_label();
         let mut shortcut_rect = None;
         fn find_text(shape: &egui::Shape, text: &str, rect: &mut Option<egui::Rect>) {
             match shape {

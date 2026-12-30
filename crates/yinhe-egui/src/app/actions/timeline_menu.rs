@@ -39,10 +39,7 @@ impl App {
                 }
                 TimelineCommand::Batch => {
                     self.dialogs.batch_open = true;
-                    crate::chrome::dialog::raise_viewport(
-                        ctx,
-                        crate::dialogs::batch::viewport_id(),
-                    );
+                    crate::dialog::raise_viewport(ctx, crate::dialogs::batch::viewport_id());
                 }
                 TimelineCommand::NewMidiClip { track, tick } => {
                     self.new_midi_clip_at(track, tick);

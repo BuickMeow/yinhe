@@ -8,7 +8,7 @@ use eframe::egui;
 use rust_i18n::t;
 
 use crate::app::PendingFileAction;
-use crate::chrome::modal::{ModalButton, ModalDismiss, ModalFooter, ModalOptions};
+use crate::modal::{ModalButton, ModalDismiss, ModalFooter, ModalOptions};
 use crate::ui_kit::typography::{self, TypeStyle};
 use crate::view_interaction::modal_input::ModalScope;
 
@@ -40,7 +40,7 @@ pub(crate) fn show_modal(
     ])
     // 危险/未保存决策默认聚焦取消，避免误按 Enter 直接丢弃或保存。
     .focus(1);
-    let outcome = crate::chrome::modal::show_with_footer(
+    let outcome = crate::modal::show_with_footer(
         ctx,
         ModalOptions {
             id: egui::Id::unique("yinhe_unsaved_modal"),
@@ -86,7 +86,7 @@ pub(crate) fn show_modal(
     };
     // `show` 只在 dismissed 时自动释放；底栏按钮关闭需要由调用方释放当前模态。
     if outcome.footer_clicked.is_some() {
-        crate::chrome::modal::release_current(ctx);
+        crate::modal::release_current(ctx);
     }
     action
 }
