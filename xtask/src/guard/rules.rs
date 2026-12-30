@@ -76,6 +76,17 @@ pub fn build_plan(root: &Path, ws: &WorkspaceModel, scope: &Scope) -> Plan {
             &format!("{path}：检查依赖方向与桌面共享层"),
         );
     }
+    if touched.keys().any(|p| {
+        p.starts_with("crates/yinhe-test-helpers/")
+            || p.starts_with("xtask/src/guard")
+            || p == "xtask/src/quality.rs"
+    }) {
+        add_group(
+            &mut planner,
+            "architecture-audit",
+            "架构扫描器或选测规则变化",
+        );
+    }
     let mut saw_docs = false;
     let mut saw_production_code = false;
     let mut saw_unknown = false;

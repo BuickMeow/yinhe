@@ -1,9 +1,14 @@
 //! 仅测试目标使用 syn。守住明确的依赖方向，不对文件或函数长度打分。
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
-use syn::{
-    UseTree,
-    visit::{self, Visit},
-};
+#[path = "support/imports.rs"]
+mod paths;
+fn imports(src: &str, depth: usize) -> BTreeSet<String> {
+    paths::imports(
+        &syn::parse_file(src).expect("Rust 源码解析失败"),
+        depth,
+        false,
+    )
+}
 
 #[test]
 fn production_dependencies_point_inward() {
@@ -51,82 +56,6 @@ fn production_dependencies_point_inward() {
         errors.is_empty(),
         "核心层反向依赖，改由上层组装或传入数据 {errors:?}"
     );
-}
-
-// 顶层模块文件的深度为 1。显式 crate 与回到根的 super 路径共用判断。
-struct Imports {
-    depth: usize,
-    targets: BTreeSet<String>,
-}
-
-impl Imports {
-    fn check(&mut self, path: &[String]) {
-        let up = path.iter().take_while(|s| *s == "super").count();
-        let root = if path.first().is_some_and(|s| s == "crate") {
-            1
-        } else if up == self.depth {
-            up
-        } else {
-            return;
-        };
-        if let Some(target) = path.get(root) {
-            self.targets.insert(target.clone());
-        }
-    }
-
-    fn tree(&mut self, tree: &UseTree, path: &mut Vec<String>) {
-        match tree {
-            UseTree::Group(g) => {
-                for item in &g.items {
-                    self.tree(item, path);
-                }
-            }
-            UseTree::Path(p) => {
-                path.push(p.ident.to_string());
-                self.tree(&p.tree, path);
-                path.pop();
-            }
-            leaf => {
-                path.push(match leaf {
-                    UseTree::Name(n) => n.ident.to_string(),
-                    UseTree::Rename(n) => n.ident.to_string(),
-                    _ => "*".into(),
-                });
-                self.check(path);
-                path.pop();
-            }
-        }
-    }
-}
-
-impl<'a> Visit<'a> for Imports {
-    fn visit_item_use(&mut self, item: &'a syn::ItemUse) {
-        self.tree(&item.tree, &mut Vec::new());
-    }
-    fn visit_path(&mut self, path: &'a syn::Path) {
-        self.check(
-            &path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect::<Vec<_>>(),
-        );
-        visit::visit_path(self, path);
-    }
-    fn visit_item_mod(&mut self, item: &'a syn::ItemMod) {
-        self.depth += 1;
-        visit::visit_item_mod(self, item);
-        self.depth -= 1;
-    }
-}
-
-fn imports(src: &str, depth: usize) -> BTreeSet<String> {
-    let mut scan = Imports {
-        depth,
-        targets: BTreeSet::new(),
-    };
-    scan.visit_file(&syn::parse_file(src).expect("Rust 源码解析失败"));
-    scan.targets
 }
 
 #[test]

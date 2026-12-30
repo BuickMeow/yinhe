@@ -64,6 +64,7 @@ fn print_help() {
          cargo xtask tracy             一条命令启动 Tracy 采集并导出 CSV（--seconds/--out/--keep-app）\n  \
          cargo xtask bundle-macos       打包 macOS .app 并生成 .dmg\n  \
          cargo xtask verify [crate..]   fmt --check + clippy + test + release\n  \
+         cargo xtask quality --audit [--base <提交> [--remove-edge 包::来源::目标]]  检查 Rust 对象职责与模块依赖\n  \
          cargo xtask quality --base <提交>  对照基点和 HEAD 的源码规模与实现分布\n  \
          cargo xtask guard [选项]       自动选择并运行受影响回归检查（--plan/--staged/--base）\n  \
          cargo xtask guard hooks ...    可选安装/卸载 pre-commit 与 pre-push（仓库级）\n  \

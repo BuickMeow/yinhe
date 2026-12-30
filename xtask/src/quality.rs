@@ -109,6 +109,31 @@ fn snapshot(rev: &str) -> Result<BTreeMap<String, usize>, String> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if let [mode, opts @ ..] = args
+        && mode == "--audit"
+    {
+        // 复用测试工具的 syn，保持 xtask 自身仅依赖标准库。
+        return match Command::new("cargo")
+            .current_dir(crate::cmd::workspace_root())
+            .args([
+                "run",
+                "--locked",
+                "-p",
+                "yinhe-test-helpers",
+                "--example",
+                "architecture_audit",
+                "--",
+            ])
+            .args(opts)
+            .status()
+        {
+            Ok(s) if s.success() => ExitCode::SUCCESS,
+            result => {
+                eprintln!("架构审计未通过 {result:?}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let [flag, base] = args else {
         eprintln!("用法 cargo xtask quality --base <提交>");
         return ExitCode::FAILURE;

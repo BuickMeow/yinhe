@@ -812,6 +812,13 @@ pub fn test_spec(id: &str) -> Option<TestSpec> {
         )
         .cargo_args(["--lib"]),
         // ── guard 自身 / 通用 crate ──
+        "architecture-audit" => TestSpec::new(
+            "architecture-audit",
+            "架构扫描与依赖移除验收自测",
+            "yinhe-test-helpers",
+            Requirement::Required,
+        )
+        .cargo_args(["--example", "architecture_audit"]),
         "architecture" => TestSpec::new(
             "architecture",
             "核心依赖方向、通用 UI 与 GPU 模块边界",
