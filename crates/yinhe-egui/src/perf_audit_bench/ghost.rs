@@ -169,7 +169,7 @@ impl GhostBenchDriver {
             false,
             None,
             false,
-            &crate::gpu_view::UiWake::default(),
+            &crate::render_context::UiWake::default(),
             &mut t_prepare_end,
         )
     }

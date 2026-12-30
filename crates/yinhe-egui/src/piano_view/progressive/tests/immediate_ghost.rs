@@ -755,7 +755,7 @@ fn ghost_changes_do_not_touch_base_version_or_work() {
             false,
             None,
             false,
-            &crate::gpu_view::UiWake::default(),
+            &crate::render_context::UiWake::default(),
             &mut prep,
         )
     };
@@ -1114,7 +1114,7 @@ fn ghost_handoff_keeps_preview_until_real_base_then_drops_without_gap_or_double(
             false,
             None,
             false,
-            &crate::gpu_view::UiWake::default(),
+            &crate::render_context::UiWake::default(),
             &mut prep,
         )
     };

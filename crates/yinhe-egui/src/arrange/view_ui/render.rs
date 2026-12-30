@@ -5,7 +5,7 @@ use yinhe_wgpu::{InstanceRenderer, build_ghost_notes, layer_cache_key};
 
 use super::types::GhostNote;
 
-use crate::gpu_view::UiWake;
+use crate::render_context::UiWake;
 
 /// 绘制轨道条纹背景。
 #[allow(clippy::too_many_arguments)]

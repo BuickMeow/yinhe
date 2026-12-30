@@ -325,7 +325,7 @@ pub fn show(
     };
     let folded_ms = folded_start.elapsed().as_secs_f64() * 1000.0;
     let had_am_ghost = am_ghost.is_some();
-    let wake = crate::gpu_view::UiWake::from_ctx(ui.ctx());
+    let wake = crate::render_context::UiWake::from_ctx(ui.ctx());
     let (automation_ms, am_stats) = {
         #[cfg(feature = "tracy")]
         let _span = tracy_client::span!("AR::AutomationPrep");

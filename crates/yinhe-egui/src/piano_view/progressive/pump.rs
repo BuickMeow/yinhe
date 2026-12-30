@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::ProgressiveState;
-use crate::gpu_view::UiWake;
 use crate::piano_view::ghost_handoff::GhostHandoff;
+use crate::render_context::UiWake;
 
 /// PR 渲染器与渐进状态放在同一个锁内：UI 帧与后台推进器互斥访问。
 pub(crate) struct PrRender {

@@ -88,7 +88,7 @@ pub(crate) fn render_panel_content(
     };
     let mut am_stats = yinhe_wgpu::AutomationPrepStats::default();
     let am_prep_started = std::time::Instant::now();
-    let wake = crate::gpu_view::UiWake::from_ctx(ui.ctx()).automation_wake();
+    let wake = crate::render_context::UiWake::from_ctx(ui.ctx()).automation_wake();
     let gpu_dirty = prepare_automation_with_stats_and_wake(
         renderer,
         0,

@@ -1,11 +1,11 @@
 //! CPU `render_thread`（`use_gpu_cull=false`）PR 路径的逐帧像素回归。
 
 use super::*;
-use crate::gpu_view::UiWake;
 use crate::piano_view::ghost_handoff::GhostHandoff;
 use crate::piano_view::gpu::upload_and_prepare;
 use crate::piano_view::gpu_upload::UploadSyncState;
 use crate::render_context::RenderContext;
+use crate::render_context::UiWake;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -20,9 +20,10 @@ use super::note_build::{
 };
 use super::note_worker::NoteWorker;
 
-use crate::gpu_view::{FrameOutput, PaintPlan, Presentation, TexturePlacement, UiWake, ViewParams};
+use crate::gpu_view::{FrameOutput, PaintPlan, TexturePlacement, ViewParams};
 use crate::paint_budget::{CanvasKind, SharedFrameBudget};
 use crate::render_context::{GpuCompletion, RenderContext};
+use crate::render_context::{Presentation, UiWake};
 
 /// AR 每帧 CPU 准备耗时样本（窗口重建/摘要聚合/自动化准备）。
 #[derive(Clone, Copy, Debug, Default)]

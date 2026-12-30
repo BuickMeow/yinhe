@@ -6,18 +6,17 @@
 mod display;
 mod placement;
 mod plan;
-mod wake;
 
 pub(crate) use display::HorizontalDisplay;
 #[cfg(test)]
 pub(crate) use placement::texture_placement;
 pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, content_insets_parts};
-pub(crate) use plan::{FrameOutput, PaintPlan, Presentation, present_paint_plan};
-pub(crate) use wake::UiWake;
+pub(crate) use plan::{FrameOutput, PaintPlan, present_paint_plan};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render_context::UiWake;
     use yinhe_wgpu::Uniforms;
 
     fn uniforms(orientation: u32) -> Uniforms {

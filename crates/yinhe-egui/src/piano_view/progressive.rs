@@ -33,9 +33,8 @@ use metrics::{DiagState, PrMetrics};
 #[cfg(test)]
 mod tests;
 
-use crate::gpu_view::{
-    FrameOutput, HorizontalDisplay, PaintPlan, Presentation, TexturePlacement, ViewParams,
-};
+use crate::gpu_view::{FrameOutput, HorizontalDisplay, PaintPlan, TexturePlacement, ViewParams};
+use crate::render_context::Presentation;
 use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
 pub(crate) use pump::{PrPumpHandle, PrRender};
 

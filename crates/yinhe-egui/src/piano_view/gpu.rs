@@ -173,7 +173,7 @@ pub(crate) fn upload_and_prepare(
     need_velocity_summary: bool,
     note_label_atlas: Option<Arc<yinhe_wgpu::NoteLabelAtlas>>,
     perf_on: bool,
-    wake: &crate::gpu_view::UiWake,
+    wake: &crate::render_context::UiWake,
     t_prepare_end: &mut Option<Instant>,
 ) -> GpuPrepared {
     // 当前编辑轨必须置顶：track_selected 可能为空（例如只切了主音轨），
@@ -438,7 +438,7 @@ pub(crate) fn upload_and_prepare(
         progressive.invalidate_texture();
         // 异步 render_thread 路径：新帧完成前保留旧目标/尺寸交接预览；
         // 文档身份变化时 sync_document 已先阻断旧内容。
-        render_ctx.apply_presentation(crate::gpu_view::Presentation::Pending);
+        render_ctx.apply_presentation(crate::render_context::Presentation::Pending);
         if let Some(rt) = render_thread {
             let (aw, ah) = render_ctx.actual_size();
             let target_generation = render_ctx.target_generation();
@@ -497,9 +497,9 @@ pub(crate) fn upload_and_prepare(
             render_ctx.poll_device();
             let rendered = rt.is_content_rendered(target_generation, content_key);
             render_ctx.apply_presentation(if rendered {
-                crate::gpu_view::Presentation::Ready
+                crate::render_context::Presentation::Ready
             } else {
-                crate::gpu_view::Presentation::Pending
+                crate::render_context::Presentation::Pending
             });
             cpu_render_facts = Some((render_ctx.has_displayable_frame(), rendered));
             rt.send_job(render_job);

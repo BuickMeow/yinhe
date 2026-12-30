@@ -3,7 +3,51 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::gpu_view::{Presentation, UiWake};
+/// 内容层每帧向公共纹理层报告的呈现结论（不含视图专属几何/调度规则）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Presentation {
+    /// 当前目标已有一帧可安全展示的画面（最新内容或明确预览），可结束尺寸交接。
+    Ready,
+    /// 新内容尚未准备好：保留当前目标/尺寸交接预览，继续后台推进并等待唤醒。
+    Pending,
+    /// 合法空内容或显式失效：不得继续展示旧画面。
+    Cleared,
+}
+
+/// 可选 UI 上下文：有上下文时在后台结果/提交完成后请求重绘，
+/// 无上下文（基准、无头测试）时保持无操作。
+#[derive(Clone, Default)]
+pub(crate) struct UiWake(Option<egui::Context>);
+
+impl UiWake {
+    pub(crate) fn from_ctx(ctx: &egui::Context) -> Self {
+        Self(Some(ctx.clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(ctx: Option<egui::Context>) -> Self {
+        Self(ctx)
+    }
+
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn notify(&self) {
+        if let Some(ctx) = &self.0 {
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn automation_wake(&self) -> Option<yinhe_wgpu::AutomationCurveWake> {
+        let ctx = self.0.clone()?;
+        Some(Box::new(move || ctx.request_repaint()))
+    }
+
+    pub(crate) fn context(&self) -> Option<&egui::Context> {
+        self.0.as_ref()
+    }
+}
 
 /// 全局 device-lost 标志：同一 device 只注册一次回调，所有 `RenderContext`
 /// 共享同一个 `Arc<AtomicBool>`。
