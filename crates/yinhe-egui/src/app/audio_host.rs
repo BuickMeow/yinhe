@@ -50,7 +50,7 @@ impl PreviewSessions {
 pub(crate) struct AudioHost {
     pub state: crate::app::audio_state::AudioState,
     /// 音频素材库（后台解码 + 峰值；引擎重建后重推素材）。
-    pub library: crate::app::audio_library::AudioLibrary,
+    pub library: crate::audio_library::AudioLibrary,
     /// 进行中的音频录音（None = 未录音）。
     pub recorder: Option<crate::app::audio_recording::AudioRecording>,
     /// 进行中的插件参数 GUI 录制拖动（一次拖动 = 一条 undo）。
@@ -79,7 +79,7 @@ impl Default for AudioHost {
     fn default() -> Self {
         Self {
             state: crate::app::audio_state::AudioState::new(),
-            library: crate::app::audio_library::AudioLibrary::new(),
+            library: crate::audio_library::AudioLibrary::new(),
             recorder: None,
             plugin_param_drag: None,
             midi_input: None,

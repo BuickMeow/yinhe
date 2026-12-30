@@ -187,10 +187,10 @@ pub fn show_panels(
                 .is_some_and(|pos| panel_rect.contains(pos))
             && !crate::view_interaction::pointer_over_popup(ui.ctx())
         {
-            crate::app::input_target::request_editor_focus(
+            crate::input_focus::request_editor_focus(
                 ui.ctx(),
-                crate::app::ViewFocus::Automation,
-                Some(crate::app::AutomationFocus::Pr {
+                crate::input_focus::ViewFocus::Automation,
+                Some(crate::input_focus::AutomationFocus::Pr {
                     index: i,
                     target: panel.selected_target.clone(),
                 }),

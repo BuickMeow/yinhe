@@ -465,7 +465,7 @@ pub(crate) fn draw_clip_waveform(
     x0: f32,
     x1: f32,
     clip: &yinhe_core::AudioClip,
-    library: &crate::app::audio_library::AudioLibrary,
+    library: &crate::audio_library::AudioLibrary,
     color: egui::Color32,
     fade_in: f64,
     fade_out: f64,
@@ -724,7 +724,7 @@ mod tests {
         let model = &doc.data.model;
         let num_tracks = model.tracks.len();
         let quantize = yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 4);
-        let library = crate::app::audio_library::AudioLibrary::default();
+        let library = crate::audio_library::AudioLibrary::default();
         let (def_num, def_den) = model.tempo_map.time_sig_default;
         let data = crate::arrange::ArrangeData {
             midi: Some(&**model as &dyn NoteSource),

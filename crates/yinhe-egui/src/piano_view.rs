@@ -124,7 +124,7 @@ pub fn show(
     note_revisions: &[u64; yinhe_types::KEY_COUNT],
     pending_note_deltas: &mut Vec<yinhe_editor_core::history::NoteDelta>,
     feedback: &mut PianoViewFeedback<'_>,
-    sel_hint: Option<&crate::app::layout::SelHintInfo>,
+    sel_hint: Option<&yinhe_editor_core::sel_hint::SelHintInfo>,
     quick_delete_mode: QuickDeleteMode,
     default_gate: Option<u32>,
     // 方形比例锁定的基准时值（tick）；None = 关闭。

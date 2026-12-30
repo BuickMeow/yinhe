@@ -52,3 +52,62 @@ pub(crate) fn any_text_edit_focused(ctx: &egui::Context) -> bool {
         map.values().any(|entry| entry.focused)
     })
 }
+
+/// 当前聚焦的编辑视图：最近一次点击落在哪个视图，编辑命令就作用于哪个。
+/// `None` 表示尚未点击任何编辑器，命令不会默认落到 AR 或 PR。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewFocus {
+    None,
+    Arrange,
+    Pianoroll,
+    Automation,
+}
+
+/// 自动化焦点：PR 底部控制器面板或 AR 展开的自动化 lane。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AutomationFocus {
+    Pr {
+        index: usize,
+        target: yinhe_types::AutomationTarget,
+    },
+    Ar {
+        track: u16,
+        target: yinhe_types::AutomationTarget,
+    },
+}
+
+fn pending_focus_id() -> egui::Id {
+    egui::Id::unique("yinhe_pending_editor_focus")
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingEditorFocus {
+    pub focus: ViewFocus,
+    pub automation: Option<AutomationFocus>,
+}
+
+/// 交互层在按下自动化面板/lane 时登记编辑器焦点；主循环在本帧内容渲染后应用。
+///
+/// 只接受主窗口（ROOT）的请求：浮动窗口的键盘由它自己的视口处理，
+/// 不应改写主窗口的命令目标。
+pub(crate) fn request_editor_focus(
+    ctx: &egui::Context,
+    focus: ViewFocus,
+    automation: Option<AutomationFocus>,
+) {
+    if ctx.viewport_id() != egui::ViewportId::ROOT {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(pending_focus_id(), PendingEditorFocus { focus, automation }));
+}
+
+/// 取出并清除本帧登记的编辑器焦点请求（主循环内容渲染后应用）。
+pub(crate) fn take_pending_editor_focus(ctx: &egui::Context) -> Option<PendingEditorFocus> {
+    ctx.data_mut(|d| {
+        let value = d.get_temp::<PendingEditorFocus>(pending_focus_id());
+        if value.is_some() {
+            d.remove::<PendingEditorFocus>(pending_focus_id());
+        }
+        value
+    })
+}

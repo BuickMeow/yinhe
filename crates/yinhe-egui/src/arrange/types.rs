@@ -32,7 +32,7 @@ pub(crate) struct ArrangeData<'a> {
     /// Tempo 映射（音频片段秒 ↔ tick 换算）。
     pub tempo_map: &'a yinhe_core::TempoMap,
     /// 音频素材库（波形峰值读取；未解码完成的片段显示占位）。
-    pub audio_library: &'a crate::app::audio_library::AudioLibrary,
+    pub audio_library: &'a crate::audio_library::AudioLibrary,
     /// 工程内嵌音频素材表（片段显示名查询）。
     pub audio_sources: &'a [std::sync::Arc<yinhe_core::AudioSource>],
     /// Clip 功能总开关（设置里可全局关闭）。

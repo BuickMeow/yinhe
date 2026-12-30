@@ -769,7 +769,7 @@ mod tests {
                         events: Vec::new(),
                     };
                     let tempo_map = yinhe_core::TempoMap::default();
-                    let audio_library = crate::app::audio_library::AudioLibrary::new();
+                    let audio_library = crate::audio_library::AudioLibrary::new();
                     let track_colors = [[0.8, 0.8, 0.8, 1.0]];
                     let track_visible = [true];
                     let track_info = [yinhe_core::TrackInfo {

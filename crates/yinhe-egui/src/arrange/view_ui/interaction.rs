@@ -862,7 +862,7 @@ mod tests {
         tracks_info: Vec<yinhe_core::TrackInfo>,
         tempo_lane: yinhe_types::AutomationLane,
         tempo_map: yinhe_core::TempoMap,
-        library: crate::app::audio_library::AudioLibrary,
+        library: crate::audio_library::AudioLibrary,
     }
 
     impl YinheArrangeTestData {
@@ -895,7 +895,7 @@ mod tests {
                     events: Vec::new(),
                 },
                 tempo_map: yinhe_core::TempoMap::default(),
-                library: crate::app::audio_library::AudioLibrary::new(),
+                library: crate::audio_library::AudioLibrary::new(),
             }
         }
     }

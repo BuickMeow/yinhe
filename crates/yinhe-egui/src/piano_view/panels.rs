@@ -10,8 +10,8 @@ use yinhe_types::{AutomationLane, PianoRollView, TimeSigEvent};
 use yinhe_editor_core::edit_state::SelRectState;
 use yinhe_editor_core::quantize::QuantizePreset;
 
-use crate::app::layout::SelHintInfo;
 use crate::tool::Tool;
+use yinhe_editor_core::sel_hint::SelHintInfo;
 
 use super::automation_panel;
 use super::types::{AutomationPanelsCtx, PianoViewFeedback};

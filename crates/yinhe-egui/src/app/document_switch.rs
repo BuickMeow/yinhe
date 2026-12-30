@@ -33,7 +33,7 @@ impl App {
             self.invalidate_cull_state();
             self.docs.workspace_mut().prev_active_doc = self.docs.workspace_mut().active_doc;
             // 编辑器焦点绑定上一份文档：切文档后不能沿用旧目标把命令落到新文档。
-            self.view_focus = crate::app::ViewFocus::None;
+            self.view_focus = crate::input_focus::ViewFocus::None;
             self.automation_focus = None;
             // 三视图选框互斥：切换文档后把 prev 计数对齐到新文档当前状态，
             // 避免把"已有选框"误判为"新创建的选框"而清除其他视图。

@@ -10,6 +10,7 @@ static GLOBAL_ALLOC: TaggedAlloc = TaggedAlloc;
 mod anchor_popup;
 mod app;
 mod arrange;
+mod audio_library;
 mod audio_settings;
 mod audio_sync;
 #[cfg(test)]

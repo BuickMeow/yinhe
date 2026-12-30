@@ -1,10 +1,10 @@
 use crate::widgets::toast::model::toast_text;
 
+use crate::input_focus::{AutomationFocus, ViewFocus};
 pub(crate) mod actions;
 pub(crate) mod audio;
 pub(crate) mod audio_host;
 pub(crate) mod audio_import;
-pub(crate) mod audio_library;
 pub(crate) mod audio_recording;
 pub(crate) mod audio_state;
 mod audio_status;
@@ -86,29 +86,6 @@ impl PendingFileAction {
     ) -> bool {
         save_succeeded && self.follows_saved_doc(doc_id, saved_clean)
     }
-}
-
-/// 当前聚焦的编辑视图：最近一次点击落在哪个视图，编辑命令就作用于哪个。
-/// `None` 表示尚未点击任何编辑器，命令不会默认落到 AR 或 PR。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ViewFocus {
-    None,
-    Arrange,
-    Pianoroll,
-    Automation,
-}
-
-/// 自动化焦点：PR 底部控制器面板或 AR 展开的自动化 lane。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AutomationFocus {
-    Pr {
-        index: usize,
-        target: yinhe_types::AutomationTarget,
-    },
-    Ar {
-        track: u16,
-        target: yinhe_types::AutomationTarget,
-    },
 }
 
 pub struct App {

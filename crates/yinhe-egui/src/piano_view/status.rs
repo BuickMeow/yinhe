@@ -11,8 +11,8 @@ use yinhe_types::time_format::format_tick_bar_beat_with_time_sig;
 
 use yinhe_editor_core::edit_state::SelRectState;
 
-use crate::app::layout::SelHintInfo;
 use crate::view_interaction::FollowMode;
+use yinhe_editor_core::sel_hint::SelHintInfo;
 
 use super::perf;
 

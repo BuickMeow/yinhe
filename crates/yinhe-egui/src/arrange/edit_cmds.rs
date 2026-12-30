@@ -33,7 +33,7 @@ pub(crate) fn apply_clip_edit_commands(doc: &mut Document, commands: Vec<view_ui
 /// 每条命令一条 undo（一次拖动 = 一次撤销）。
 pub(crate) fn apply_audio_edit_commands(
     doc: &mut Document,
-    library: &crate::app::audio_library::AudioLibrary,
+    library: &crate::audio_library::AudioLibrary,
     commands: Vec<view_ui::AudioEditCmd>,
 ) {
     for cmd in commands {

@@ -1,8 +1,8 @@
-//! 薄壳：选框提示已下沉至 yinhe-editor-core::sel_hint，此处仅 re-export 保持调用方不变。
-pub use yinhe_editor_core::sel_hint::SelHintInfo;
+//! 选框提示薄壳：计算已下沉至 yinhe-editor-core::sel_hint。
 
 use crate::app::App;
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::sel_hint::SelHintInfo;
 
 impl App {
     pub(crate) fn compute_sel_hint(doc: &Document) -> Option<SelHintInfo> {

@@ -10,7 +10,8 @@
 
 use eframe::egui;
 
-use crate::app::{App, AutomationFocus, ViewFocus};
+use crate::app::App;
+use crate::input_focus::{AutomationFocus, ViewFocus};
 
 /// 当前一帧命令应落到的目标。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,42 +97,10 @@ pub(crate) fn resolve_command_target(inputs: TargetInputs) -> CommandTarget {
     }
 }
 
-fn pending_focus_id() -> egui::Id {
-    egui::Id::unique("yinhe_pending_editor_focus")
-}
-
-#[derive(Clone, Debug)]
-struct PendingEditorFocus {
-    focus: ViewFocus,
-    automation: Option<AutomationFocus>,
-}
-
-/// 交互层在按下自动化面板/lane 时登记编辑器焦点；主循环在本帧内容渲染后应用。
-///
-/// 只接受主窗口（ROOT）的请求：浮动窗口的键盘由它自己的视口处理，
-/// 不应改写主窗口的命令目标。
-pub(crate) fn request_editor_focus(
-    ctx: &egui::Context,
-    focus: ViewFocus,
-    automation: Option<AutomationFocus>,
-) {
-    if ctx.viewport_id() != egui::ViewportId::ROOT {
-        return;
-    }
-    ctx.data_mut(|d| d.insert_temp(pending_focus_id(), PendingEditorFocus { focus, automation }));
-}
-
 impl App {
     /// 应用本帧交互层登记的编辑器焦点（内容渲染后调用，供下一帧命令路由使用）。
     pub(crate) fn apply_pending_editor_focus(&mut self, ctx: &egui::Context) {
-        let pending = ctx.data_mut(|d| {
-            let value = d.get_temp::<PendingEditorFocus>(pending_focus_id());
-            if value.is_some() {
-                d.remove::<PendingEditorFocus>(pending_focus_id());
-            }
-            value
-        });
-        if let Some(pending) = pending {
+        if let Some(pending) = crate::input_focus::take_pending_editor_focus(ctx) {
             self.view_focus = pending.focus;
             self.automation_focus = pending.automation;
         }

@@ -13,7 +13,8 @@ use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::time_format::{format_tick_bar_beat_with_time_sig, measure_ticks};
 use yinhe_types::{AnchorSelRect, NoteSource, VelocityEdit};
 
-use super::{LayoutInfo, sel_hint::SelHintInfo};
+use super::LayoutInfo;
+use yinhe_editor_core::sel_hint::SelHintInfo;
 
 mod interaction;
 mod views;

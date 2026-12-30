@@ -11,10 +11,10 @@ use yinhe_types::{
 };
 use yinhe_wgpu::{AutomationGhost, InstanceRenderer};
 
-use crate::app::layout::SelHintInfo;
 use crate::panel_state::{InfoContent, RightTab};
 use crate::render_context::RenderContext;
 use crate::tool::Tool;
+use yinhe_editor_core::sel_hint::SelHintInfo;
 
 use super::interaction::SelOp;
 

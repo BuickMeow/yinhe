@@ -18,7 +18,7 @@ pub fn show(
     mut cfg: ArrangeViewCfg<'_>,
     last_cursor_tick: &mut Option<f64>,
     audio: Option<&yinhe_audio::CpalAudioHandle>,
-    audio_library: &crate::app::audio_library::AudioLibrary,
+    audio_library: &crate::audio_library::AudioLibrary,
     request_pianoroll: &mut bool,
     selection_anchor: &mut Option<u16>,
     arr_drag_delta: &mut Option<ArrDragDelta>,
@@ -34,7 +34,7 @@ pub fn show(
     needs_audio_rebuild: &mut bool,
     // 自动化内容变化（AM lane 增删 / 事件编辑）需要 notify_audio_model_changed。
     needs_audio_notify: &mut bool,
-    sel_hint: Option<&crate::app::layout::SelHintInfo>,
+    sel_hint: Option<&yinhe_editor_core::sel_hint::SelHintInfo>,
     // 「添加自动化」：请求打开设备参数选择窗口（由调用方落地）。
     automation_picker_req: &mut Option<usize>,
     // 每轨电平表显示值 `((L,R), (holdL,holdR))`（仅播放时非零；索引 = 音轨）。
@@ -882,7 +882,7 @@ fn draw_arrangement_view<'a>(
     right_tab: &mut Option<crate::panel_state::RightTab>,
     menu_actions: &mut Vec<crate::timeline_menu::TimelineMenuAction>,
     track_mixer_lanes: &[Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
-    audio_library: &crate::app::audio_library::AudioLibrary,
+    audio_library: &crate::audio_library::AudioLibrary,
     total_ticks: f64,
     num_tracks: usize,
 ) -> (
@@ -1065,7 +1065,7 @@ fn draw_hover_hint(
     midi_only: bool,
     num_tracks: usize,
     tp_w: f32,
-    sel_hint: Option<&crate::app::layout::SelHintInfo>,
+    sel_hint: Option<&yinhe_editor_core::sel_hint::SelHintInfo>,
 ) {
     // ── 状态栏讲解行：走带悬停提示（位置 + 音轨号；有选框时优先显示选框统计）──
     if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {

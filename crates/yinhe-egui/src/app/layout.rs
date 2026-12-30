@@ -1,13 +1,12 @@
 use eframe::egui;
 
-use crate::app::{App, ViewFocus};
+use crate::app::App;
+use crate::input_focus::ViewFocus;
 use yinhe_editor_core::profile::Cap;
 
 pub mod chord;
 pub mod content;
 pub mod sel_hint;
-
-pub(crate) use sel_hint::SelHintInfo;
 
 /// `Panel::right` 占位：扣出右栏区域并返回其矩形（含岛间 gap 与右缘 8px 留白）。
 /// 必须在 dock 之前调用，保证右栏占整条、dock 只在左区（见回归测试）。
@@ -484,8 +483,8 @@ impl App {
         match self.view_focus {
             ViewFocus::Automation => {
                 let host_visible = match &self.automation_focus {
-                    Some(crate::app::AutomationFocus::Pr { .. }) => has_piano,
-                    Some(crate::app::AutomationFocus::Ar { .. }) => has_arr,
+                    Some(crate::input_focus::AutomationFocus::Pr { .. }) => has_piano,
+                    Some(crate::input_focus::AutomationFocus::Ar { .. }) => has_arr,
                     None => false,
                 };
                 if !host_visible {
