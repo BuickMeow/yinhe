@@ -1,20 +1,17 @@
 //! 自动化锚点信息面板。
 //!
 //! 显示选中锚点的 Tick / Value / Shape / X1 / Y1 / X2 / Y2 编辑器，
-//! 并通过 [`LaneUndoGuard`] 统一管理 DragValue 的 focus/before/after undo 模式。
+//! 并通过 `widgets::anchor_edit::LaneUndoGuard` 统一管理 DragValue 的 focus/before/after undo 模式。
 
 use eframe::egui;
 
 use yinhe_editor_core::document::Document;
-use yinhe_editor_core::history::EditSnapshot;
-use yinhe_types::{AutomationEvent, AutomationTarget, ChannelId, SegmentShape};
+use yinhe_types::{AutomationTarget, ChannelId, SegmentShape};
 
 use rust_i18n::t;
 
-use crate::right_panel::automation_undo::{
-    push_automation_actions, push_automation_undo, push_node_automation_undo, snapshot_lane_events,
-    snapshot_node_lane_events,
-};
+use crate::widgets::anchor_edit::lane_guard;
+use yinhe_editor_core::document::automation_edit::move_anchor_edit;
 
 use super::InfoContent;
 
@@ -113,8 +110,7 @@ pub(super) fn show_anchor_info(
                 let actions = doc.apply_automation_edits(vec![cycle_anchor_edit(
                     node, track_idx, lane_idx, target, tick,
                 )]);
-                push_automation_actions(
-                    doc,
+                doc.push_automation_actions(
                     actions,
                     t!("undo.toggle_anchor_shape").as_ref(),
                     before,
@@ -310,46 +306,6 @@ pub(super) fn show_anchor_info(
 // 工具函数
 // ────────────────────────────────────────────────────────────────
 
-pub(crate) fn lane_guard(
-    ui: &egui::Ui,
-    key: &str,
-    node: Option<ChannelId>,
-    track_idx: u16,
-    lane_idx: usize,
-    target: &AutomationTarget,
-) -> LaneUndoGuard {
-    LaneUndoGuard::new(ui, key, node, track_idx, lane_idx, target)
-}
-
-pub(crate) fn move_anchor_edit(
-    node: Option<ChannelId>,
-    track_idx: u16,
-    lane_idx: usize,
-    target: &AutomationTarget,
-    old_tick: u32,
-    new_tick: u32,
-    new_value: f32,
-) -> yinhe_types::AutomationEdit {
-    match node {
-        Some(node) => yinhe_types::AutomationEdit::NodeMove {
-            node,
-            lane_idx,
-            target: target.clone(),
-            old_tick,
-            new_tick,
-            new_value,
-        },
-        None => yinhe_types::AutomationEdit::Move {
-            track_idx,
-            lane_idx,
-            target: target.clone(),
-            old_tick,
-            new_tick,
-            new_value,
-        },
-    }
-}
-
 fn cycle_anchor_edit(
     node: Option<ChannelId>,
     track_idx: u16,
@@ -389,101 +345,5 @@ fn set_anchor_shape(
         None => {
             doc.set_automation_shape(track_idx as usize, lane_idx, target, tick, shape);
         }
-    }
-}
-
-/// DragValue 的 lane undo guard。
-///
-/// 统一管理自动化锚点编辑器的 focus/before/after undo 模式：
-/// - [`LaneUndoGuard::gained`] 在 `resp.gained_focus()` 时调用，记录 lane events 快照
-///   + 界面状态快照（`EditSnapshot`）
-/// - [`LaneUndoGuard::lost`] 在 `resp.lost_focus()` 时调用，比较 after 与 before，
-///   差异时 push undo entry
-///
-/// 消除了 Tick / Value / X1 / Y1 / X2 / Y2 六处重复的 undo 样板代码。
-#[derive(Clone)]
-pub(crate) struct LaneUndoGuard {
-    focus_id: egui::Id,
-    before_id: egui::Id,
-    snapshot_id: egui::Id,
-    track_idx: u16,
-    lane_idx: usize,
-    target: AutomationTarget,
-    node: Option<ChannelId>,
-}
-
-impl LaneUndoGuard {
-    fn new(
-        ui: &egui::Ui,
-        key: &str,
-        node: Option<ChannelId>,
-        track_idx: u16,
-        lane_idx: usize,
-        target: &AutomationTarget,
-    ) -> Self {
-        Self {
-            focus_id: ui.scope_id().with(key).with("focus"),
-            before_id: ui.scope_id().with(key).with("before"),
-            snapshot_id: ui.scope_id().with(key).with("snap"),
-            track_idx,
-            lane_idx,
-            target: target.clone(),
-            node,
-        }
-    }
-
-    /// 在 DragValue gained_focus 时调用：记录当前 lane events 快照 + 界面状态快照。
-    pub(crate) fn gained(&self, ctx: &egui::Context, doc: &Document) {
-        let before = match self.node {
-            Some(node) => snapshot_node_lane_events(doc, node, self.lane_idx, &self.target),
-            None => snapshot_lane_events(doc, self.track_idx, self.lane_idx, &self.target),
-        };
-        let snapshot = doc.capture_snapshot();
-        ctx.data_mut(|d| {
-            d.insert_temp(self.before_id, before);
-            d.insert_temp(self.snapshot_id, snapshot);
-            d.insert_temp(self.focus_id, true);
-        });
-    }
-
-    /// 在 DragValue lost_focus 时调用：比较 after 与 before，差异时 push undo。
-    pub(crate) fn lost(&self, ctx: &egui::Context, doc: &mut Document, label: &str) {
-        let before = ctx.data(|d| d.get_temp::<Vec<AutomationEvent>>(self.before_id));
-        if let Some(before) = before {
-            let snapshot = ctx.data(|d| d.get_temp::<EditSnapshot>(self.snapshot_id));
-            if let Some(snapshot) = snapshot {
-                if let Some(node) = self.node {
-                    let after = snapshot_node_lane_events(doc, node, self.lane_idx, &self.target);
-                    push_node_automation_undo(
-                        doc,
-                        node,
-                        self.lane_idx,
-                        &self.target,
-                        before,
-                        after,
-                        label,
-                        snapshot,
-                    );
-                } else {
-                    let after =
-                        snapshot_lane_events(doc, self.track_idx, self.lane_idx, &self.target);
-                    push_automation_undo(
-                        doc,
-                        self.track_idx,
-                        self.lane_idx,
-                        &self.target,
-                        before,
-                        after,
-                        label,
-                        snapshot,
-                    );
-                }
-            }
-        }
-        ctx.data_mut(|d| {
-            d.remove::<Vec<AutomationEvent>>(self.before_id);
-            d.remove::<EditSnapshot>(self.snapshot_id);
-            d.remove::<bool>(self.focus_id);
-        });
     }
 }

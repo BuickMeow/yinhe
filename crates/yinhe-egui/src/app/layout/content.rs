@@ -3,7 +3,6 @@ use crate::app::App;
 use crate::app::floating;
 use crate::arrange;
 use crate::piano_view;
-use crate::right_panel::automation_undo::push_automation_actions;
 use crate::right_panel::info_panel::selection::selected_am_events;
 use eframe::egui;
 use rust_i18n::t;

@@ -276,12 +276,7 @@ impl App {
         if actions.is_empty() {
             return;
         }
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            actions,
-            t!("undo.insert_automation_event").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(actions, t!("undo.insert_automation_event").as_ref(), before);
         doc.edit.pianoroll_view.base.dirty = true;
         self.notify_audio_model_changed();
     }

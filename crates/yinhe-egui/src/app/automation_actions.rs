@@ -310,12 +310,7 @@ impl App {
         }
         let added = added_ids_by_target(&actions);
         doc.edit.pianoroll_view.base.dirty = true;
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            actions,
-            t!("undo.paste_automation").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(actions, t!("undo.paste_automation").as_ref(), before);
         self.platform.notifications.push(
             ToastKind::Info,
             toast_text!("toast.automation_paste_done", n = pasted_count),
@@ -405,12 +400,7 @@ impl App {
         let added = added_ids_by_target(&actions);
         let vertical = self.active_tool == Tool::SelectVertical;
         doc.edit.pianoroll_view.base.dirty = true;
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            actions,
-            t!("undo.duplicate_automation").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(actions, t!("undo.duplicate_automation").as_ref(), before);
         // 重复后选中改为根据新锚点范围设置 sel_rect + 新 id 成员。
         for (panel_ref, target, anchors) in &new_by_panel {
             if let Some(view) = Self::panel_ref_view_mut(doc, panel_ref) {
@@ -457,12 +447,7 @@ impl App {
             return;
         }
         doc.edit.pianoroll_view.base.dirty = true;
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            actions,
-            t!("undo.delete_automation").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(actions, t!("undo.delete_automation").as_ref(), before);
         self.platform.notifications.push(
             ToastKind::Info,
             toast_text!("toast.automation_delete_done", n = deleted_count),
@@ -547,12 +532,7 @@ impl App {
             return;
         }
         doc.edit.pianoroll_view.base.dirty = true;
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            actions,
-            t!("undo.rescale_span").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(actions, t!("undo.rescale_span").as_ref(), before);
         for (panel_ref, _, _, _, t0, factor, _) in &plan {
             if let Some(view) = Self::panel_ref_view_mut(doc, panel_ref) {
                 scale_anchor_rects(view, *t0, *factor);
@@ -621,12 +601,7 @@ impl App {
             return;
         }
         doc.edit.pianoroll_view.base.dirty = true;
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            actions,
-            t!("undo.flip_horizontal").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(actions, t!("undo.flip_horizontal").as_ref(), before);
         for (panel_ref, _, _, _, t0, t1, _) in &plan {
             if let Some(view) = Self::panel_ref_view_mut(doc, panel_ref) {
                 mirror_anchor_rects(view, *t0, *t1);
@@ -669,12 +644,7 @@ impl App {
             return;
         };
         doc.edit.pianoroll_view.base.dirty = true;
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            vec![action],
-            t!("undo.delete_automation").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(vec![action], t!("undo.delete_automation").as_ref(), before);
         self.notify_audio_model_changed();
     }
 
@@ -687,8 +657,7 @@ impl App {
         let before = doc.capture_snapshot();
         if let Some(action) = doc.duplicate_selected_with_automation() {
             doc.edit.pianoroll_view.base.dirty = true;
-            crate::right_panel::automation_undo::push_automation_actions(
-                doc,
+            doc.push_automation_actions(
                 vec![action],
                 t!("undo.duplicate_automation").as_ref(),
                 before,
@@ -710,12 +679,7 @@ impl App {
         let before = doc.capture_snapshot();
         if let Some(action) = doc.scale_selected_span_with_automation(num, den) {
             doc.edit.pianoroll_view.base.dirty = true;
-            crate::right_panel::automation_undo::push_automation_actions(
-                doc,
-                vec![action],
-                t!("undo.rescale_span").as_ref(),
-                before,
-            );
+            doc.push_automation_actions(vec![action], t!("undo.rescale_span").as_ref(), before);
             self.notify_audio_model_changed();
         }
     }
@@ -731,12 +695,7 @@ impl App {
             doc.flip_selected_with_automation(yinhe_editor_core::FlipAxis::Horizontal)
         {
             doc.edit.pianoroll_view.base.dirty = true;
-            crate::right_panel::automation_undo::push_automation_actions(
-                doc,
-                vec![action],
-                t!("undo.flip_horizontal").as_ref(),
-                before,
-            );
+            doc.push_automation_actions(vec![action], t!("undo.flip_horizontal").as_ref(), before);
             self.notify_audio_model_changed();
         }
     }

@@ -274,7 +274,7 @@ fn apply_tempo_edit(doc: &mut Document, edit: &EventRowEdit) -> bool {
         return false;
     }
     let label = rust_i18n::t!(label).to_string();
-    crate::right_panel::automation_undo::push_automation_actions(doc, actions, &label, before);
+    doc.push_automation_actions(actions, &label, before);
     true
 }
 

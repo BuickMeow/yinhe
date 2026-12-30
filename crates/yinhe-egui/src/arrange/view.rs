@@ -259,12 +259,7 @@ pub fn show(
     if !am_edits.is_empty() {
         let before = doc.capture_snapshot();
         let actions = doc.apply_automation_edits(std::mem::take(&mut am_edits));
-        crate::right_panel::automation_undo::push_automation_actions(
-            doc,
-            actions,
-            t!("undo.edit_automation").as_ref(),
-            before,
-        );
+        doc.push_automation_actions(actions, t!("undo.edit_automation").as_ref(), before);
         *needs_audio_notify = true;
     }
 

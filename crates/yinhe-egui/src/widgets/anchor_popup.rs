@@ -15,7 +15,8 @@ use crate::arrange::context_menu::{
     AnchorMenuKind, TimelineMenuAction, TimelineMenuCtx, build_anchor_menu,
 };
 use crate::context_menu_target::{MenuDocIdentity, active_doc_identity};
-use crate::right_panel::info_panel::{LaneUndoGuard, lane_guard, move_anchor_edit};
+use crate::widgets::anchor_edit::{LaneUndoGuard, lane_guard};
+use yinhe_editor_core::document::automation_edit::move_anchor_edit;
 
 /// 锚点右键 popup 内保留的原右键菜单上下文。
 #[derive(Clone)]
@@ -457,6 +458,149 @@ mod tests {
                 .data(|d| d.get_temp::<AnchorPopupRequest>(request_id()))
                 .is_none(),
             "Esc 应关闭锚点 popup"
+        );
+        assert_eq!(h.state().doc.undo_past_len(), 0, "未编辑取消不应写历史");
+    }
+
+    fn doc_with_two_anchors() -> Document {
+        let mut doc = doc_with_anchor();
+        let track = Arc::make_mut(&mut Arc::make_mut(&mut doc.data.model).tracks[1]);
+        track.automation_lanes[0].events.push(AutomationEvent {
+            id: 2,
+            tick: 200,
+            value: 0.25,
+            shape: yinhe_types::SegmentShape::Step,
+        });
+        doc
+    }
+
+    fn anchor_request(doc: &Document, tick: u32) -> AnchorPopupRequest {
+        AnchorPopupRequest {
+            doc_id: doc.doc_id,
+            track_idx: 1,
+            lane_idx: 0,
+            node: None,
+            target: AutomationTarget::CC { controller: 7 },
+            tick,
+            pos: egui::pos2(120.0, 120.0),
+            opened_frame: 0,
+            menu: None,
+        }
+    }
+
+    struct TestState {
+        doc: Document,
+        changed: bool,
+    }
+
+    fn anchor_harness(doc: Document) -> egui_kittest::Harness<'static, TestState> {
+        egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(500.0, 400.0))
+            .build_ui_state(
+                |ui, st: &mut TestState| {
+                    let out = show(ui.ctx(), &mut st.doc);
+                    st.changed |= out.changed;
+                },
+                TestState {
+                    doc,
+                    changed: false,
+                },
+            )
+    }
+
+    #[test]
+    fn anchor_popup_edit_commits_once_preserves_bystander_and_redoes() {
+        use egui_kittest::kittest::Queryable as _;
+        let doc = doc_with_two_anchors();
+        let req = anchor_request(&doc, 100);
+        let mut h = anchor_harness(doc);
+        request(&h.ctx, req);
+        h.run();
+        let spins: Vec<_> = h.query_all_by_role(egui::Role::SpinButton).collect();
+        assert!(spins.len() >= 2, "应提供 Tick 与 Value 两个数值框");
+        spins[0].click();
+        h.step();
+        h.event(egui::Event::Text("150".into()));
+        h.key_press(egui::Key::Enter);
+        h.step();
+        h.step();
+        // 编辑在弹层关闭前即作用于文档（实时预览）。
+        assert!(
+            h.state().doc.data.model.tracks[1].automation_lanes[0]
+                .events
+                .iter()
+                .any(|e| e.tick == 150),
+            "编辑应先反映到文档"
+        );
+        // 关闭弹层确保失焦收尾执行，编辑仍只产生一条历史。
+        h.key_press(egui::Key::Escape);
+        h.run();
+        let doc = &h.state().doc;
+        assert!(
+            doc.data.model.tracks[1].automation_lanes[0]
+                .events
+                .iter()
+                .any(|e| e.tick == 150 && (e.value - 0.5).abs() < 1e-6),
+            "锚点应移动到 150，实际 {:?}",
+            doc.data.model.tracks[1].automation_lanes[0].events
+        );
+        let bystander = doc.data.model.tracks[1].automation_lanes[0]
+            .events
+            .iter()
+            .find(|e| e.tick == 200)
+            .expect("旁观锚点必须保留");
+        assert!((bystander.value - 0.25).abs() < 1e-6);
+        assert_eq!(doc.undo_past_len(), 1, "一次编辑只写一条撤销");
+        assert!(h.state_mut().doc.undo());
+        assert!(
+            h.state().doc.data.model.tracks[1].automation_lanes[0]
+                .events
+                .iter()
+                .any(|e| e.tick == 100)
+        );
+        assert!(h.state_mut().doc.redo());
+        assert!(
+            h.state().doc.data.model.tracks[1].automation_lanes[0]
+                .events
+                .iter()
+                .any(|e| e.tick == 150)
+        );
+    }
+
+    #[test]
+    fn anchor_popup_empty_target_and_doc_switch_write_no_history() {
+        // 空目标：不存在该 tick 的锚点。
+        let doc = doc_with_two_anchors();
+        let req = anchor_request(&doc, 999);
+        let mut h = anchor_harness(doc);
+        request(&h.ctx, req);
+        h.run();
+        assert!(!h.state().changed);
+        assert_eq!(h.state().doc.undo_past_len(), 0);
+        assert!(
+            h.ctx
+                .data(|d| d.get_temp::<AnchorPopupRequest>(request_id()))
+                .is_none(),
+            "空目标应关闭弹层"
+        );
+
+        // 切文档：请求绑定旧 doc_id，新文档只清理请求，不写历史。
+        let doc_a = doc_with_two_anchors();
+        let req_a = anchor_request(&doc_a, 100);
+        let mut h = anchor_harness(doc_a);
+        request(&h.ctx, req_a);
+        h.run();
+        let mut other = Document::empty();
+        let out = show(&h.ctx, &mut other);
+        assert!(!out.changed);
+        assert_eq!(other.undo_past_len(), 0);
+        assert_eq!(h.state().doc.undo_past_len(), 0);
+        assert!(
+            h.ctx
+                .data(|d| d.get_temp::<AnchorPopupRequest>(request_id()))
+                .is_none(),
+            "切文档后过期请求应被清理"
         );
     }
 }

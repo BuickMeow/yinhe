@@ -144,7 +144,7 @@ impl App {
         let actions = doc.apply_automation_edits(edits);
         if !actions.is_empty() {
             doc.edit.pianoroll_view.base.dirty = true;
-            push_automation_actions(doc, actions, t!("undo.edit_automation").as_ref(), before);
+            doc.push_automation_actions(actions, t!("undo.edit_automation").as_ref(), before);
             self.notify_audio_model_changed();
         }
     }

@@ -70,8 +70,7 @@ impl App {
                     false
                 } else {
                     let after = doc.data.model.conductor.tempo.events.clone();
-                    crate::right_panel::automation_undo::push_automation_undo(
-                        doc,
+                    doc.push_automation_undo(
                         0,
                         0,
                         &yinhe_types::AutomationTarget::Tempo,

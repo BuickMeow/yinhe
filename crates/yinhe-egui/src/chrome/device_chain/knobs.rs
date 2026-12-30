@@ -190,14 +190,8 @@ pub(super) fn finish_knob_drag(doc: &mut Document, mut drag: KnobDrag) {
     let Some(lane_idx) = drag.lane_idx else {
         return;
     };
-    let after = crate::right_panel::automation_undo::snapshot_lane_events(
-        doc,
-        drag.track_idx as u16,
-        lane_idx,
-        &drag.target,
-    );
-    crate::right_panel::automation_undo::push_automation_undo(
-        doc,
+    let after = doc.snapshot_lane_events(drag.track_idx as u16, lane_idx, &drag.target);
+    doc.push_automation_undo(
         drag.track_idx as u16,
         lane_idx,
         &drag.target,

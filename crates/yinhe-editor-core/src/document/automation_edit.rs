@@ -21,6 +21,38 @@ pub enum AnchorField {
     Tick,
 }
 
+/// 构造锚点 Tick/Value 移动编辑：有 MixerNode 时走 `NodeMove`，否则走轨道 `Move`。
+///
+/// 侧栏锚点编辑器与弹层共用，避免各自按 `node` 分支拼装同一条编辑规则。
+pub fn move_anchor_edit(
+    node: Option<yinhe_types::ChannelId>,
+    track_idx: u16,
+    lane_idx: usize,
+    target: &AutomationTarget,
+    old_tick: u32,
+    new_tick: u32,
+    new_value: f32,
+) -> AutomationEdit {
+    match node {
+        Some(node) => AutomationEdit::NodeMove {
+            node,
+            lane_idx,
+            target: target.clone(),
+            old_tick,
+            new_tick,
+            new_value,
+        },
+        None => AutomationEdit::Move {
+            track_idx,
+            lane_idx,
+            target: target.clone(),
+            old_tick,
+            new_tick,
+            new_value,
+        },
+    }
+}
+
 impl Document {
     /// 在指定 track 的指定 lane 上添加一个 automation 事件。
     ///

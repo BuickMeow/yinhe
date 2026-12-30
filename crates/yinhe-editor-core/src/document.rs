@@ -48,6 +48,7 @@ pub struct TrackOverride {
     pub muted: bool,
 }
 
+mod automation_undo;
 mod io;
 mod sync;
 mod undo;

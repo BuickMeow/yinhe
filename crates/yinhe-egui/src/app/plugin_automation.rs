@@ -72,9 +72,7 @@ impl App {
             });
             if !already {
                 let doc = &self.docs.workspace_mut().documents[idx];
-                let before = crate::right_panel::automation_undo::snapshot_lane_events(
-                    doc, track_idx, lane_idx, &target,
-                );
+                let before = doc.snapshot_lane_events(track_idx, lane_idx, &target);
                 if let Some(drag) = self.audio.plugin_param_drag.as_mut() {
                     drag.writes.push(PluginParamWrite {
                         track_idx,
@@ -129,14 +127,8 @@ impl App {
         {
             let doc = &mut self.docs.workspace_mut().documents[doc_idx];
             for w in drag.writes {
-                let after = crate::right_panel::automation_undo::snapshot_lane_events(
-                    doc,
-                    w.track_idx,
-                    w.lane_idx,
-                    &w.target,
-                );
-                crate::right_panel::automation_undo::push_automation_undo(
-                    doc,
+                let after = doc.snapshot_lane_events(w.track_idx, w.lane_idx, &w.target);
+                doc.push_automation_undo(
                     w.track_idx,
                     w.lane_idx,
                     &w.target,
