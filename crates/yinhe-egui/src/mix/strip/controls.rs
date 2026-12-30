@@ -299,7 +299,7 @@ pub(super) fn send_block(
     let on = amount > 0.0;
     let resp = send_toggle(ui, width, on);
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.send_toggle"));
-    crate::widgets::a11y::name_checkbox(&resp, format!("{title} · {}", t!("mix.send")), on);
+    crate::ui_kit::a11y::name_checkbox(&resp, format!("{title} · {}", t!("mix.send")), on);
     if resp.clicked() {
         actions.push(MixAction::SetChannelSend {
             source,
@@ -312,7 +312,7 @@ pub(super) fn send_block(
     let mut norm = send_norm(amount);
     let resp = knob(ui, &mut norm, KNOB_D);
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.send_amount"));
-    crate::widgets::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.send")));
+    crate::ui_kit::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.send")));
     if resp.changed() {
         actions.push(MixAction::SetChannelSend {
             source,
@@ -418,7 +418,7 @@ fn pan_knob(
         )
         .inner;
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.pan"));
-    crate::widgets::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.pan")));
+    crate::ui_kit::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.pan")));
     let reset = show_pan_context_menu(&resp, target, actions);
     if reset {
         return Some(0.0);
@@ -465,7 +465,7 @@ fn db_row(
             }),
     );
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.fader"));
-    crate::widgets::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.gain")));
+    crate::ui_kit::a11y::name_slider(&resp, format!("{title} · {}", t!("mix.gain")));
     let reset = show_volume_context_menu(&resp, target, actions);
     if reset {
         return Some(1.0);
@@ -617,7 +617,7 @@ pub(super) fn strip_controls(
                                 ui.scope_id().with("mix_audible"),
                             );
                             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.mix.mute"));
-                            crate::widgets::a11y::name_checkbox(
+                            crate::ui_kit::a11y::name_checkbox(
                                 &resp,
                                 format!("{title} · {}", t!("mix.audible")),
                                 audible,

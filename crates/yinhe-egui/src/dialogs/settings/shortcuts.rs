@@ -442,7 +442,7 @@ fn kbd_chip_button(
             color,
         );
         if resp.has_focus() {
-            crate::widgets::a11y::paint_focus_ring(ui, rect, radius);
+            crate::ui_kit::a11y::paint_focus_ring(ui, rect, radius);
         }
     }
     resp

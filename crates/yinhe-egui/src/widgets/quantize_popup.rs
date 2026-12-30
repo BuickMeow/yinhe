@@ -17,7 +17,7 @@ pub fn show(
     auto_resolved: QuantizePreset,
     pending: &mut Option<QuantizePreset>,
 ) {
-    crate::widgets::popup::fit_width(ui, POPUP_W);
+    crate::ui_kit::popup::fit_width(ui, POPUP_W);
 
     crate::widgets::menu::popup_scroll(ui, "quantize_popup_scroll", |ui| {
         // ── 特殊档位：关闭吸附 / 自适应 ──
@@ -138,7 +138,7 @@ fn stepper_w(ui: &egui::Ui) -> f32 {
 /// 标签 + 控件行：先固定行高、标签列等宽再落控件，保证垂直居中对齐
 /// （标签用正常字号——自定义时值不写小字）。
 fn labeled_stepper(ui: &mut egui::Ui, label: &str, add_control: impl FnOnce(&mut egui::Ui)) {
-    let h = super::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let w = crate::scaling::scaled_font(ui.ctx(), 56.0);
     crate::ui_kit::layout::SlotRow::new()
         .fixed(w)

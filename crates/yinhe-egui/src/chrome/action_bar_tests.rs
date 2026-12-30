@@ -110,7 +110,7 @@ fn play_menu_rows_have_consistent_spacing() {
         "播放菜单行间距不一致: {gaps:?}，ys={ys:?}"
     );
     // 行间距 = 共享控件高 + item_spacing 4（与菜单统一）
-    let expected = crate::widgets::control::h(&ctx) + spacing_y;
+    let expected = crate::ui_kit::control::h(&ctx) + spacing_y;
     assert!(
         gaps.iter().all(|g| (g - expected).abs() < 1.5),
         "行间距异常: {gaps:?}（期望约 {expected}）"

@@ -277,13 +277,13 @@ pub(crate) fn content_with_bottom_buttons(
         egui::UiBuilder::new()
             .max_rect(content_rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
-        move |ui| crate::widgets::control::roomy_scope(ui, content),
+        move |ui| crate::ui_kit::control::roomy_scope(ui, content),
     );
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(row_rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        move |ui| crate::widgets::control::roomy_scope(ui, buttons),
+        move |ui| crate::ui_kit::control::roomy_scope(ui, buttons),
     );
     // 让父容器知道这段高度已被消费。
     ui.advance_cursor_after_rect(avail);
@@ -389,7 +389,7 @@ fn title_bar_for_side(
     let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
     let layout =
         crate::ui_kit::layout::DialogTitleBarLayout::legacy_dialog(bar_rect, side, fullscreen);
-    crate::widgets::a11y::node(
+    crate::ui_kit::a11y::node(
         ui,
         ui.scope_id().with("a11y_title_bar"),
         egui::Role::TitleBar,
@@ -406,7 +406,7 @@ fn title_bar_for_side(
             ui.scope_id().with("dialog_close"),
             egui::Sense::click(),
         );
-        crate::widgets::a11y::name_button(&close_resp, rust_i18n::t!("hint.title_bar.close"));
+        crate::ui_kit::a11y::name_button(&close_resp, rust_i18n::t!("hint.title_bar.close"));
         paint_close_button(
             ui.painter(),
             close_rect,

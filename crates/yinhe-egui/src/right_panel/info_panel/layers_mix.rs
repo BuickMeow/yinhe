@@ -47,7 +47,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
     let icon_slot = scaled_font(ui.ctx(), 22.0);
 
     crate::right_panel::panel_ui::row_card(ui, |ui| {
-        crate::widgets::scroll::rows_scroll_full(ui, "layers_mix_scroll", row_h, None, |ui| {
+        crate::ui_kit::scroll::rows_scroll_full(ui, "layers_mix_scroll", row_h, None, |ui| {
             for group in groups.iter_all() {
                 let tracks = &group.tracks;
                 if tracks.is_empty() {
@@ -169,7 +169,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     lock_color,
                 );
                 crate::widgets::hint::hover(ui.ctx(), &lock_resp, t!("hint.info.layer_lock"));
-                crate::widgets::a11y::name_checkbox(
+                crate::ui_kit::a11y::name_checkbox(
                     &lock_resp,
                     t!("hint.info.layer_lock"),
                     any_locked,
@@ -214,7 +214,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                     vis_color,
                 );
                 crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
-                crate::widgets::a11y::name_checkbox(
+                crate::ui_kit::a11y::name_checkbox(
                     &vis_resp,
                     t!("hint.info.layer_visible"),
                     all_visible,

@@ -461,6 +461,16 @@ impl SlotCells<'_> {
     }
 }
 
+/// 菜单/弹窗行内文字的统一内边距：左=右=上=下≈(行高-正文字高)/2。
+///
+/// 行高固定、文字在行内垂直居中，因此左右取同一个值即可让文字到行边的
+/// 上下左右间距一致（对称）。这是单行内部的纯几何计算，不依赖父容器
+/// 先量再摆的两趟布局；所有菜单/弹窗行共用此公式即可保持风格一致。
+pub(crate) fn item_pad(ctx: &egui::Context, row_h: f32) -> f32 {
+    let scale = |v: f32| crate::scaling::scaled_font(ctx, v);
+    ((row_h - scale(13.0)) * 0.5).clamp(scale(2.0), scale(8.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

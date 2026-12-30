@@ -152,7 +152,7 @@ fn tool_button(
         })
         .inner;
     let name = rust_i18n::t!(tool.label_key()).to_string();
-    crate::widgets::a11y::name_button(&resp, name);
+    crate::ui_kit::a11y::name_button(&resp, name);
     let hint = crate::chrome::menu_actions::tool_hint(tool);
     crate::widgets::hint::hover(ui.ctx(), &resp, hint);
     if resp.hovered() && enabled {

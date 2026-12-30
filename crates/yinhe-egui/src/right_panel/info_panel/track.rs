@@ -336,7 +336,7 @@ fn show_port_channel(
         let port_options: Vec<(usize, String)> = (0..16)
             .map(|p| (p, format!("Port {}", (b'A' + p as u8) as char)))
             .collect();
-        let row_h = crate::widgets::control::h(ui.ctx());
+        let row_h = crate::ui_kit::control::h(ui.ctx());
         crate::ui_kit::layout::SlotRow::new()
             .fraction(1.0)
             .fixed(60.0)
@@ -489,7 +489,7 @@ fn show_color_row(ui: &mut egui::Ui, doc: &mut Document, track_idx: usize) {
             crate::theme::text_secondary(),
         );
         let reset_w = ui.painter().layout_job(reset_job).size().x + tokens.px(20.0);
-        let chip = crate::widgets::control::h(ui.ctx());
+        let chip = crate::ui_kit::control::h(ui.ctx());
         let mut srgba = color32;
         let mut reset_clicked = false;
         let mut changed = false;
@@ -696,7 +696,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_size(egui::vec2(340.0, 700.0))
             .build_ui(|ui| {
-                crate::widgets::control::compact_scope(ui, |ui| {
+                crate::ui_kit::control::compact_scope(ui, |ui| {
                     let out = show_track_info(ui, &mut doc.borrow_mut(), profile);
                     let _ = out;
                 });
@@ -752,7 +752,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_size(egui::vec2(340.0, 500.0))
             .build_ui(|ui| {
-                crate::widgets::control::compact_scope(ui, |ui| {
+                crate::ui_kit::control::compact_scope(ui, |ui| {
                     let _ = show_track_info(ui, &mut doc.borrow_mut(), Profile::Daw);
                 });
             });

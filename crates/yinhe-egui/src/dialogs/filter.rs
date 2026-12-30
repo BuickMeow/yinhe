@@ -435,7 +435,7 @@ fn range_number(
 fn drag_u32(ui: &mut egui::Ui, v: &mut u32, max: u32) {
     let w = crate::scaling::scaled_font(ui.ctx(), 76.0);
     ui.add(
-        crate::widgets::numeric_input::decimal_drag_value(v)
+        crate::ui_kit::numeric_input::decimal_drag_value(v)
             .range(0..=max)
             .speed(1.0)
             .width(w),

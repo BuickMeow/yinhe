@@ -83,14 +83,14 @@ fn combo_menu<T>(
         tooltip,
     );
     crate::widgets::hint::hover(ui.ctx(), &resp, tooltip);
-    let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
+    let width = crate::ui_kit::popup::clamp_width(ui.ctx(), width);
     let mut chosen = None;
     let _ = egui::Popup::from_toggle_button_response(&resp)
         .align(egui::RectAlign::BOTTOM_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(width)
         .show(|ui| {
-            crate::widgets::popup::fit_width(ui, width);
+            crate::ui_kit::popup::fit_width(ui, width);
             chosen = crate::widgets::menu::popup_scroll(ui, ("auto_combo_scroll", resp.id), |ui| {
                 content(ui)
             });
@@ -193,7 +193,7 @@ pub(crate) fn show_target_combo(
                             _ => 0,
                         };
                         let old = v;
-                        let row_h = crate::widgets::control::h(ui.ctx());
+                        let row_h = crate::ui_kit::control::h(ui.ctx());
                         let row = SlotRow::new()
                             .fraction(1.0)
                             .fixed(stepper_w)
@@ -225,7 +225,7 @@ pub(crate) fn show_target_combo(
                             _ => 0,
                         };
                         let old = v;
-                        let row_h = crate::widgets::control::h(ui.ctx());
+                        let row_h = crate::ui_kit::control::h(ui.ctx());
                         let row = SlotRow::new()
                             .fraction(1.0)
                             .fixed(stepper_w)

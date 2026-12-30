@@ -176,7 +176,7 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut AudioSettings) -> bool {
                             ui.add_space(tokens.px(12.0));
 
                             // ── 搜索框 ──
-                            let search_h = crate::widgets::control::h(ui.ctx());
+                            let search_h = crate::ui_kit::control::h(ui.ctx());
                             let mut search = settings.ui_session.top_bar_customize_search.clone();
                             controls::search_field(
                                 ui,
@@ -193,7 +193,7 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut AudioSettings) -> bool {
                             }
                             ui.add_space(tokens.px(8.0));
 
-                            let footer_h = crate::widgets::control::h(ui.ctx());
+                            let footer_h = crate::ui_kit::control::h(ui.ctx());
                             let body_h = (inner_h
                                 - header_h
                                 - tokens.px(12.0)
@@ -221,7 +221,7 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut AudioSettings) -> bool {
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.set_width(inner_w);
-                                    let row_h = crate::widgets::control::h(ui.ctx());
+                                    let row_h = crate::ui_kit::control::h(ui.ctx());
                                     ui.spacing_mut().item_spacing.y = tokens.px(2.0);
                                     for island in TopBarIsland::ALL {
                                         let items: Vec<TopBarAction> = all_registry_items()

@@ -55,7 +55,7 @@ pub(super) fn icon_button(
     }
     // Button 的默认 label 是 Material 私有码位，读屏会读成无意义字符；
     // 用 hover 提示覆盖为可读名称。
-    crate::widgets::a11y::name_button(&resp, hover_text);
+    crate::ui_kit::a11y::name_button(&resp, hover_text);
     resp
 }
 
@@ -93,7 +93,7 @@ pub(super) fn collapsed_power(
                 egui::FontId::new(14.0, icon.font_family()),
                 color,
             );
-            crate::widgets::a11y::name_checkbox(&resp, hint.clone(), powered);
+            crate::ui_kit::a11y::name_checkbox(&resp, hint.clone(), powered);
             crate::widgets::hint::hover(ui.ctx(), &resp, hint);
             clicked = resp.clicked();
         },

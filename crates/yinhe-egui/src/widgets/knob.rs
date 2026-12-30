@@ -1,6 +1,6 @@
 //! 自绘旋钮（Knob）：垂直拖动改变归一化值 0..1。
 //!
-//! 风格与 [`crate::widgets::switch`] 对齐：主题化、hover/pressed 反馈、
+//! 风格与 [`crate::ui_kit::control`] 对齐：主题化、hover/pressed 反馈、
 //! 无缓存无阈值；内圈大扇形表示当前值，外圈刻度环压在扇形之上。
 //!
 //! 两种归零点：

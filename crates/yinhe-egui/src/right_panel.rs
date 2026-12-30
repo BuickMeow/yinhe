@@ -254,7 +254,7 @@ fn show_layout(
         profile,
         |ui, kind, _content| {
             // 右栏所有面板统一紧凑高度（20）：输入框/下拉/按钮/列表行。
-            crate::widgets::control::compact_scope(ui, |ui| match kind {
+            crate::ui_kit::control::compact_scope(ui, |ui| match kind {
                 PanelKind::Track => {
                     egui::ScrollArea::vertical()
                         .id_salt("rpanel_track_scroll")

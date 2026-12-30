@@ -83,7 +83,7 @@ pub(crate) fn show(
         .flatten();
 
     crate::right_panel::panel_ui::row_card(ui, |ui| {
-        crate::widgets::scroll::rows_scroll_full(ui, "layers_scroll", row_h, None, |ui| {
+        crate::ui_kit::scroll::rows_scroll_full(ui, "layers_scroll", row_h, None, |ui| {
             for i in 0..num_tracks {
                 let selected = doc.edit.track_selected.contains(&(i as u16));
                 let visible = doc
@@ -234,7 +234,7 @@ pub(crate) fn show(
                         &lock_resp,
                         rust_i18n::t!("hint.info.layer_lock"),
                     );
-                    crate::widgets::a11y::name_checkbox(
+                    crate::ui_kit::a11y::name_checkbox(
                         &lock_resp,
                         rust_i18n::t!("hint.info.layer_lock"),
                         locked,
@@ -287,7 +287,7 @@ pub(crate) fn show(
                         mute_color,
                     );
                     crate::widgets::hint::hover(ui.ctx(), &mute_resp, t!("hint.info.layer_mute"));
-                    crate::widgets::a11y::name_checkbox(
+                    crate::ui_kit::a11y::name_checkbox(
                         &mute_resp,
                         t!("hint.info.layer_mute"),
                         !muted,
@@ -343,7 +343,7 @@ pub(crate) fn show(
                         vis_color,
                     );
                     crate::widgets::hint::hover(ui.ctx(), &vis_resp, t!("hint.info.layer_visible"));
-                    crate::widgets::a11y::name_checkbox(
+                    crate::ui_kit::a11y::name_checkbox(
                         &vis_resp,
                         t!("hint.info.layer_visible"),
                         visible,

@@ -547,7 +547,7 @@ mod geom_tests {
     #[test]
     fn rows_share_pitch_and_left_edge() {
         let ctx = init_ctx();
-        let row_h = crate::widgets::control::h(&ctx);
+        let row_h = crate::ui_kit::control::h(&ctx);
         let pad = crate::scaling::scaled_font(&ctx, 8.0);
         let mut tops: Vec<f32> = Vec::new();
         let mut minx: Vec<f32> = Vec::new();

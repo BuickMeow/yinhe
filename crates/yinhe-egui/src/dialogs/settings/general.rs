@@ -19,7 +19,7 @@ pub fn show_general_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool
     let accent = crate::theme::danger_text_bright();
     super::set_card_padded(ui, 16.0, 16.0, |ui| {
         let width = ui.available_width();
-        let row_h = scale(40.0).max(crate::widgets::control::h(&ctx));
+        let row_h = scale(40.0).max(crate::ui_kit::control::h(&ctx));
         ui.allocate_ui_with_layout(
             egui::vec2(width, row_h),
             egui::Layout::right_to_left(egui::Align::Center),

@@ -430,7 +430,7 @@ impl FooterLayout {
     fn compute(ui: &egui::Ui, tokens: &Tokens, content_width: f32, footer: &ModalFooter) -> Self {
         let button_gap = tokens.px(8.0);
         let row_gap = tokens.px(8.0);
-        let row_h = crate::widgets::control::h(ui.ctx());
+        let row_h = crate::ui_kit::control::h(ui.ctx());
         let widths: Vec<f32> = footer
             .buttons
             .iter()
@@ -683,7 +683,7 @@ fn show_inner<R>(
         .backdrop_color(backdrop)
         .frame(frame)
         .show(ctx, |ui| {
-            crate::widgets::control::roomy_scope(ui, |ui| {
+            crate::ui_kit::control::roomy_scope(ui, |ui| {
                 ui.set_width(content_width);
                 let body_spacing = ui.spacing().item_spacing;
                 // 外壳三段用显式间距，避免继承正文的行距导致标题/底栏偏移。

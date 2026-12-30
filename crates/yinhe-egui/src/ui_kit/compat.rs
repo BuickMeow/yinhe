@@ -298,7 +298,7 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
     }
     pub(crate) fn show(self, ui: &mut egui::Ui) -> Response {
         let tokens = Tokens::active(ui.ctx());
-        let h = crate::widgets::control::h(ui.ctx());
+        let h = crate::ui_kit::control::h(ui.ctx());
         let radius = tokens.px(8.0);
         let w = self.width * tokens.factor;
         let (lo, hi) = self.range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
@@ -319,8 +319,8 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
         );
         let minus = ui.interact(minus_rect, id.with("minus"), Sense::click());
         let plus = ui.interact(plus_rect, id.with("plus"), Sense::click());
-        crate::widgets::a11y::name_button(&minus, "-");
-        crate::widgets::a11y::name_button(&plus, "+");
+        crate::ui_kit::a11y::name_button(&minus, "-");
+        crate::ui_kit::a11y::name_button(&plus, "+");
         let enabled = ui.is_enabled();
         if enabled && minus.clicked() {
             *self.value = Num::from_f64(round(self.value.to_f64() - self.step).max(lo));
@@ -369,7 +369,7 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
             let mut mid_ui = ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(
                 egui::Layout::centered_and_justified(egui::Direction::TopDown),
             ));
-            crate::widgets::numeric_input::apply_frameless_drag_visuals(&mut mid_ui);
+            crate::ui_kit::numeric_input::apply_frameless_drag_visuals(&mut mid_ui);
             mid_ui.visuals_mut().override_text_color = Some(if enabled {
                 tokens.palette.text
             } else {
@@ -379,7 +379,7 @@ impl<Num: egui::emath::Numeric> Stepper<'_, Num> {
             let base = self.value.to_f64();
             let mut dv = egui::DragValue::new(self.value)
                 .custom_parser(move |s| {
-                    crate::widgets::numeric_input::decimal_parser_with_base(s, base)
+                    crate::ui_kit::numeric_input::decimal_parser_with_base(s, base)
                 })
                 .update_while_editing(false)
                 .speed(self.step);
@@ -459,7 +459,7 @@ impl<Num: egui::emath::Numeric> NumericDrag<'_, Num> {
 impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
     fn ui(self, ui: &mut egui::Ui) -> Response {
         let tokens = Tokens::active(ui.ctx());
-        let height = crate::widgets::control::h(ui.ctx());
+        let height = crate::ui_kit::control::h(ui.ctx());
         let base = self.value.to_f64();
         let mut dv = egui::DragValue::new(self.value);
         if let Some((lo, hi)) = self.range {
@@ -481,9 +481,7 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
             dv = dv.min_size(egui::vec2(inner_w, height));
         }
         dv = dv
-            .custom_parser(move |s| {
-                crate::widgets::numeric_input::decimal_parser_with_base(s, base)
-            })
+            .custom_parser(move |s| crate::ui_kit::numeric_input::decimal_parser_with_base(s, base))
             .update_while_editing(false);
         let frame = egui::Frame::new()
             .fill(tokens.palette.surface_2)
@@ -492,7 +490,7 @@ impl<Num: egui::emath::Numeric> egui::Widget for NumericDrag<'_, Num> {
         let inner = frame.show(ui, |ui| {
             ui.set_max_height(height);
             ui.spacing_mut().interact_size.y = height;
-            crate::widgets::numeric_input::apply_frameless_drag_visuals(ui);
+            crate::ui_kit::numeric_input::apply_frameless_drag_visuals(ui);
             ui.visuals_mut().override_text_color = Some(tokens.palette.text);
             ui.add(dv)
         });
@@ -620,7 +618,7 @@ mod tests {
             .query_by_role_and_label(egui::Role::Button, "选项 B")
             .expect("下拉弹窗应展开选项")
             .rect();
-        let expected_pad = crate::widgets::menu::item_pad(&h.ctx, item_rect.height());
+        let expected_pad = crate::ui_kit::layout::item_pad(&h.ctx, item_rect.height());
         assert!(expected_pad >= 6.0, "弹窗行文字内边距应至少 6px");
         let text_pos = h
             .output()
@@ -884,7 +882,7 @@ mod tests {
         let all_runs = runs.borrow();
         assert!(!all_runs.is_empty(), "popup 内容闭包未运行，回归测试失败");
         let tokens = Tokens::active(&ctx);
-        let expected_h = crate::widgets::control::h(&ctx) + tokens.px(4.0);
+        let expected_h = crate::ui_kit::control::h(&ctx) + tokens.px(4.0);
         for (frame_now, rows) in all_runs.iter() {
             assert_eq!(rows.len(), 10, "第 {frame_now} 帧 popup 行数异常");
             // a. 所有行宽度两两相等（容差 1px）。

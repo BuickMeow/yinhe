@@ -106,7 +106,7 @@ fn content_size_tracks_wrapping_and_form_rows() {
             let extra = content_size(ui.ctx(), 340., &["Short"], 3);
             assert_eq!(short[0], wrapped[0]);
             assert!(wrapped[1] > short[1]);
-            assert!(extra[1] >= short[1] + 2. * crate::widgets::control::h(ui.ctx()));
+            assert!(extra[1] >= short[1] + 2. * crate::ui_kit::control::h(ui.ctx()));
         })
         .run();
 }

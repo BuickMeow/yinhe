@@ -188,7 +188,7 @@ pub(crate) fn form_row<R>(
     add_control: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     // 行步长 = 当前作用域控件高 + 4（紧凑 24、弹窗 28）。
-    let height = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
+    let height = crate::ui_kit::control::h(ui.ctx()) + tokens.px(4.0);
     let row = SlotRow::new()
         .fixed(tokens.px(92.0))
         .fraction(1.0)
@@ -612,7 +612,7 @@ fn dialog_titlebar_for_side(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
     let layout = dialog_titlebar_layout(rect, tokens, side, fullscreen);
-    crate::widgets::a11y::node(
+    crate::ui_kit::a11y::node(
         ui,
         ui.scope_id().with((id_salt, "a11y_title_bar")),
         egui::Role::TitleBar,

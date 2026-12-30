@@ -39,7 +39,7 @@ fn render(width: f32, labels: &[&str]) -> Probe {
         .allow_missing_glyphs()
         .with_size(egui::vec2(width, 600.0))
         .build_ui(move |ui| {
-            crate::widgets::control::compact_scope(ui, |ui| {
+            crate::ui_kit::control::compact_scope(ui, |ui| {
                 let (prev, _) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), 4.0),
                     egui::Sense::hover(),
@@ -52,7 +52,7 @@ fn render(width: f32, labels: &[&str]) -> Probe {
                     let c = c.clone();
                     panel_ui::field_row(ui, label, |ui| {
                         let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(60.0, crate::widgets::control::h(ui.ctx())),
+                            egui::vec2(60.0, crate::ui_kit::control::h(ui.ctx())),
                             egui::Sense::hover(),
                         );
                         c.borrow_mut().push(rect);
@@ -153,7 +153,7 @@ fn value_rows_share_pitch_and_value_column() {
         .allow_missing_glyphs()
         .with_size(egui::vec2(360.0, 300.0))
         .build_ui(move |ui| {
-            crate::widgets::control::compact_scope(ui, |ui| {
+            crate::ui_kit::control::compact_scope(ui, |ui| {
                 r.borrow_mut().clear();
                 for (label, value) in [("短", "1"), ("一个比较长的标签", "123456")] {
                     let before = ui.cursor().min.y;
@@ -190,7 +190,7 @@ fn empty_label_field_spans_full_width() {
             panel_ui::field_row(ui, "", |ui| {
                 *a.borrow_mut() = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), crate::widgets::control::h(ui.ctx())),
+                    egui::vec2(ui.available_width(), crate::ui_kit::control::h(ui.ctx())),
                     egui::Sense::hover(),
                 );
                 *c.borrow_mut() = rect;

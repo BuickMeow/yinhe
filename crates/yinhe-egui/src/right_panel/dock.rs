@@ -528,8 +528,8 @@ fn paint_header(
             ui.scope_id().with(("rpanel_tab", side, ci, ti)),
             egui::Sense::click_and_drag(),
         );
-        crate::widgets::a11y::name_tab(&resp, plan.label.clone(), plan.selected);
-        crate::widgets::a11y::set_command_id(&resp, &format!("panel.{}", plan.kind.label_key()));
+        crate::ui_kit::a11y::name_tab(&resp, plan.label.clone(), plan.selected);
+        crate::ui_kit::a11y::set_command_id(&resp, &format!("panel.{}", plan.kind.label_key()));
         let hovered = resp.hovered();
         let select_t = plan.progress;
         let hover_t = crate::ui_kit::animation::animate_f32(

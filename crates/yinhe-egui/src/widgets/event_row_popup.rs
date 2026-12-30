@@ -52,7 +52,7 @@ fn field_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
         ui.add_sized(
             [
                 crate::scaling::scaled_font(ui.ctx(), 78.0),
-                crate::widgets::control::h(ui.ctx()),
+                crate::ui_kit::control::h(ui.ctx()),
             ],
             egui::Label::new(label),
         );
@@ -142,7 +142,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> EventRowPopupOutc
                     .add_sized(
                         [
                             ui.available_width().max(1.0),
-                            crate::widgets::control::h(ui.ctx()),
+                            crate::ui_kit::control::h(ui.ctx()),
                         ],
                         crate::widgets::menu::menu_item_button(ui, false, button_label),
                     )

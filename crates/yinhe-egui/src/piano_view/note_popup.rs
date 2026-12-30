@@ -161,7 +161,7 @@ fn apply_group_op(doc: &mut Document, field: NoteField, ops: &[NumOp], label: &s
 }
 
 fn parse_value(text: &str, base: f64) -> Option<f64> {
-    crate::widgets::numeric_input::decimal_parser_with_base(text, base)
+    crate::ui_kit::numeric_input::decimal_parser_with_base(text, base)
 }
 
 fn field_row(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) {
@@ -169,7 +169,7 @@ fn field_row(ui: &mut egui::Ui, label: &str, width: f32, add: impl FnOnce(&mut e
         ui.add_sized(
             [
                 crate::scaling::scaled_font(ui.ctx(), 78.0),
-                crate::widgets::control::h(ui.ctx()),
+                crate::ui_kit::control::h(ui.ctx()),
             ],
             egui::Label::new(label),
         );
@@ -206,7 +206,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> NotePopupOutcome 
     let label_w = crate::scaling::scaled_font(ctx, 78.0);
     let base_width = label_w + field_w + crate::scaling::scaled_font(ctx, 36.0);
     let menu_width = build_menu(&req.ctx).content_width(ctx);
-    let width = crate::widgets::popup::clamp_width(ctx, base_width.max(menu_width));
+    let width = crate::ui_kit::popup::clamp_width(ctx, base_width.max(menu_width));
 
     let note = if let PrMenuKind::Note(target) = &req.ctx.kind {
         let Some(note) = find_note(doc, target) else {
@@ -264,7 +264,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> NotePopupOutcome 
                         ))
                         .color(crate::theme::text_secondary()),
                     );
-                    let row_h = crate::widgets::control::h(ui.ctx());
+                    let row_h = crate::ui_kit::control::h(ui.ctx());
                     ui.horizontal_wrapped(|ui| {
                         for (i, cand) in candidates.iter().enumerate() {
                             let label = format!(

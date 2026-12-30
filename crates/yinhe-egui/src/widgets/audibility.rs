@@ -37,7 +37,7 @@ fn icon(
         color,
     );
     if resp.has_focus() {
-        super::a11y::paint_focus_ring(ui, rect, crate::scaling::scaled_font(ui.ctx(), 4.0));
+        crate::ui_kit::a11y::paint_focus_ring(ui, rect, crate::scaling::scaled_font(ui.ctx(), 4.0));
     }
     resp
 }

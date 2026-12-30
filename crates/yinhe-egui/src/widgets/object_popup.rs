@@ -14,7 +14,7 @@ pub(crate) fn show_shell(
     body: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let frame = ctx.cumulative_frame_nr();
-    let width = crate::widgets::popup::clamp_width(ctx, width);
+    let width = crate::ui_kit::popup::clamp_width(ctx, width);
     egui::Area::new(area_id)
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -22,10 +22,10 @@ pub(crate) fn show_shell(
         .constrain(true)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                crate::widgets::popup::fit_width(ui, width);
+                crate::ui_kit::popup::fit_width(ui, width);
                 // 弹层整体不得超过窗口可用高度：属性区保持可见，
                 // 只有菜单/候选列表在剩余高度内滚动。
-                ui.set_max_height(crate::widgets::popup::max_content_size(ctx).y);
+                ui.set_max_height(crate::ui_kit::popup::max_content_size(ctx).y);
                 body(ui);
             });
         });

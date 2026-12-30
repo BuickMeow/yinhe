@@ -101,7 +101,7 @@ pub(crate) fn show(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool {
         let clear_text = t!("settings.shortcuts.keyboard.clear_filter");
         // 高度契约：按钮实际高为 control::h，父级据此裁决整行高度，
         // 不用固定 18（未缩放）让按钮反过来撑破槽位。
-        let filter_h = crate::widgets::control::h(ui.ctx());
+        let filter_h = crate::ui_kit::control::h(ui.ctx());
         let tokens = Tokens::active(ui.ctx());
         // 宽度同样由父级裁决：内容列测量值与按钮实际宽度共用同一 CSS 基准，
         // 避免 measure 与按钮各算一套导致溢出或窄到看不见。
@@ -479,7 +479,7 @@ fn draw_binding_list(
     // （与键帽高亮同一规则，避免「键是亮的但列表里没有」的矛盾）。
     let raw = bindings_for_cap(key, all);
     let here = filtered_bindings(raw, state.sticky_mod);
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let gap = ui.spacing().item_spacing.x;
     let row = SlotRow::new()
         .fraction(1.0)
@@ -540,7 +540,7 @@ fn draw_binding_list(
     }
 
     let conflicts = conflicting_combos(&here);
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let gap = ui.spacing().item_spacing.x;
     for b in &here {
         let name = t!(crate::shortcuts::action_label_key(&b.action_id)).to_string();
@@ -597,7 +597,7 @@ fn pick_action_list(ui: &mut egui::Ui, key: egui::Key, here: &[&Binding]) -> Opt
     let key_label = crate::shortcuts::key_display(key);
 
     let cancel_text = t!("common.cancel");
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let label_w = ui
         .painter()
         .layout_no_wrap(

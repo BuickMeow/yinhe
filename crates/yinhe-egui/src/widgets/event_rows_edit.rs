@@ -164,7 +164,7 @@ pub(crate) fn parse_event_row_value(
                 EventRowValue::Tempo(b) => f64::from(*b),
                 _ => 120.0,
             };
-            let bpm = crate::widgets::numeric_input::decimal_parser_with_base(text, base)?;
+            let bpm = crate::ui_kit::numeric_input::decimal_parser_with_base(text, base)?;
             if !bpm.is_finite() || bpm <= 0.0 || bpm > 60_000_000.0 {
                 return None;
             }

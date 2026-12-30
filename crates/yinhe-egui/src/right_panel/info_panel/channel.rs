@@ -523,7 +523,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_size(egui::vec2(340.0, 800.0))
             .build_ui(|ui| {
-                crate::widgets::control::compact_scope(ui, |ui| {
+                crate::ui_kit::control::compact_scope(ui, |ui| {
                     show_channel_info(ui, &mut doc.borrow_mut(), &mut info, true, Profile::Daw);
                 });
             });
@@ -574,7 +574,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_size(egui::vec2(340.0, 800.0))
             .build_ui(|ui| {
-                crate::widgets::control::compact_scope(ui, |ui| {
+                crate::ui_kit::control::compact_scope(ui, |ui| {
                     show_channel_info(ui, &mut doc.borrow_mut(), &mut info, true, Profile::Daw);
                 });
             });

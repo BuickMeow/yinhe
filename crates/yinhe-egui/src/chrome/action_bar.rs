@@ -314,14 +314,14 @@ pub fn show_with_top(
                         if more_resp.contains_pointer() {
                             bar_control_hovered = true;
                         }
-                        crate::widgets::a11y::name_button(&more_resp, t!("hint.top_bar.more"));
+                        crate::ui_kit::a11y::name_button(&more_resp, t!("hint.top_bar.more"));
                         crate::widgets::hint::hover(ui.ctx(), &more_resp, t!("hint.top_bar.more"));
                         crate::widgets::corner_triangle::paint(
                             ui.painter(),
                             more_resp.rect,
                             crate::theme::status_bar_text(),
                         );
-                        let popup_w = crate::widgets::popup::clamp_width(
+                        let popup_w = crate::ui_kit::popup::clamp_width(
                             ui.ctx(),
                             crate::scaling::scaled_font(ui.ctx(), 220.0),
                         );
@@ -329,7 +329,7 @@ pub fn show_with_top(
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .width(popup_w)
                             .show(|ui| {
-                                crate::widgets::popup::fit_width(ui, popup_w);
+                                crate::ui_kit::popup::fit_width(ui, popup_w);
                                 ui.horizontal_wrapped(|ui| {
                                     for &action in &overflow_actions {
                                         let loading = matches!(

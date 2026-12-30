@@ -38,7 +38,7 @@ pub(super) fn setting_combo_row(
     label: impl Into<egui::WidgetText>,
     add_combo: impl FnOnce(&mut egui::Ui),
 ) {
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let gap = ui.spacing().item_spacing.x;
     let row = crate::ui_kit::layout::SlotRow::new()
         .fraction(1.0)
@@ -558,14 +558,14 @@ impl MeterPanelState {
             &resp.ctx,
             labels.iter().map(String::as_str),
         );
-        let width = crate::widgets::popup::clamp_width(&resp.ctx, width);
+        let width = crate::ui_kit::popup::clamp_width(&resp.ctx, width);
         egui::Popup::from_toggle_button_response(resp)
             .align(egui::RectAlign::TOP_END)
             .gap(4.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(width)
             .show(|ui| {
-                crate::widgets::popup::fit_width(ui, width);
+                crate::ui_kit::popup::fit_width(ui, width);
                 crate::widgets::menu::popup_scroll(ui, ("meter_add_scroll", resp.id), |ui| {
                     for kind in MeterModuleKind::ALL {
                         if self.layout.iter().any(|s| s.kind == kind) {
@@ -611,14 +611,14 @@ impl MeterPanelState {
             &resp.ctx,
             [reset_layout.as_ref(), reset_all.as_ref()],
         );
-        let width = crate::widgets::popup::clamp_width(&resp.ctx, width);
+        let width = crate::ui_kit::popup::clamp_width(&resp.ctx, width);
         egui::Popup::from_toggle_button_response(&resp)
             .align(egui::RectAlign::TOP_END)
             .gap(4.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .width(width)
             .show(|ui| {
-                crate::widgets::popup::fit_width(ui, width);
+                crate::ui_kit::popup::fit_width(ui, width);
                 crate::widgets::menu::popup_scroll(ui, ("meter_reset_scroll", resp.id), |ui| {
                     if ui
                         .add(crate::widgets::menu::menu_item_button(

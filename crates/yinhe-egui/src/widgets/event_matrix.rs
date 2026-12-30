@@ -26,8 +26,8 @@ pub(crate) fn show_menu(
     pr: &EventRowsState,
 ) -> EventMatrixOutcome {
     let tokens = crate::ui_kit::tokens::Tokens::active(ui.ctx());
-    let width = crate::widgets::popup::clamp_width(ui.ctx(), 236.0 * tokens.factor);
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let width = crate::ui_kit::popup::clamp_width(ui.ctx(), 236.0 * tokens.factor);
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let col_w = tokens.px(58.0);
     let gap = tokens.px(8.0);
     let pad_x = tokens.px(10.0);
@@ -56,7 +56,7 @@ pub(crate) fn show_menu(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(width)
         .show(|ui| {
-            crate::widgets::popup::fit_width(ui, width);
+            crate::ui_kit::popup::fit_width(ui, width);
             crate::widgets::menu::popup_scroll(ui, ("event_matrix_scroll", button.id), |ui| {
                 let inner_w = (width - tokens.px(16.0)).max(1.0);
                 ui.set_width(inner_w);
@@ -96,7 +96,7 @@ pub(crate) fn show_menu(
                                     "",
                                     true,
                                 );
-                                crate::widgets::a11y::name_checkbox(
+                                crate::ui_kit::a11y::name_checkbox(
                                     &resp,
                                     format!(
                                         "{} {}",

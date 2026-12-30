@@ -111,7 +111,7 @@ pub(crate) fn show(
             resp
         })
         .inner;
-    crate::widgets::a11y::name_button(&resp, t!("hint.playback.scale_selector"));
+    crate::ui_kit::a11y::name_button(&resp, t!("hint.playback.scale_selector"));
     crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.playback.scale_selector"));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

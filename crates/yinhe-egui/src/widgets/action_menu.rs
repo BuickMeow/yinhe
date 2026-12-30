@@ -72,7 +72,7 @@ pub fn popup_menu_row(
     ui: &mut egui::Ui,
     spec: PopupRowSpec<'_>,
 ) -> (egui::Response, Option<egui::Response>) {
-    let row_h = super::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let row_w = ui.available_width();
     let (row_rect, row_hover) =
         ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::hover());
@@ -139,7 +139,7 @@ pub fn popup_menu_row(
                 ui_ref.scope_id().with("pin")
             };
             let resp = ui_ref.interact(pin_rect, pin_id, egui::Sense::click());
-            crate::widgets::a11y::name_button(&resp, t!("hint.menu.pin"));
+            crate::ui_kit::a11y::name_button(&resp, t!("hint.menu.pin"));
             crate::widgets::hint::hover_popup(ui_ref.ctx(), &resp, t!("hint.menu.pin"));
             let pin_color = if is_pinned {
                 crate::theme::accent()
@@ -177,9 +177,9 @@ pub fn measure_menu_width<T: PopupRow>(
     groups: &[MenuGroup<'_, T>],
     keybindings: &yinhe_editor_core::shortcuts::Keybindings,
 ) -> f32 {
-    use crate::widgets::menu::item_pad;
+    use crate::ui_kit::layout::item_pad;
 
-    let row_h = crate::widgets::control::h(ctx);
+    let row_h = crate::ui_kit::control::h(ctx);
     let pad_x = item_pad(ctx, row_h) * 2.0;
     let shortcut_gap = crate::scaling::scaled_font(ctx, 4.0);
     let shortcut_font = egui::TextStyle::Button.resolve(&ctx.global_style());
@@ -262,7 +262,7 @@ pub fn show_action_menu<T: PopupRow>(
     extra: Option<ActionMenuExtra<'_>>,
 ) -> ActionMenuOutcome {
     let extra_min_width = extra.as_ref().map(|e| e.min_width).unwrap_or(0.0);
-    let menu_w = crate::widgets::popup::clamp_width(
+    let menu_w = crate::ui_kit::popup::clamp_width(
         &button.ctx,
         measure_menu_width(&button.ctx, groups, keybindings).max(extra_min_width),
     );
@@ -272,7 +272,7 @@ pub fn show_action_menu<T: PopupRow>(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(menu_w)
         .show(|ui| {
-            crate::widgets::popup::fit_width(ui, menu_w);
+            crate::ui_kit::popup::fit_width(ui, menu_w);
             crate::widgets::menu::popup_scroll(ui, ("action_menu_scroll", button.id), |ui| {
                 let hover_id = button.id.with("menu_extra_hover");
                 let prev_row_hovered: bool =
@@ -320,7 +320,7 @@ pub fn show_action_menu<T: PopupRow>(
                         if main_resp.hovered() || pin_resp.as_ref().is_some_and(|r| r.hovered()) {
                             any_row_hovered = true;
                         }
-                        crate::widgets::a11y::set_command_id(&main_resp, action.action_id());
+                        crate::ui_kit::a11y::set_command_id(&main_resp, action.action_id());
                         if enabled && main_resp.clicked() {
                             *pending_action = Some(action);
                             ui.close();
@@ -353,12 +353,12 @@ pub fn show_action_menu<T: PopupRow>(
 
 /// 分组副标题行：小号灰字、左缩进对齐条目文字（插入菜单等按类别分组的菜单用）。
 fn show_group_title(ui: &mut egui::Ui, title: &str) {
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), row_h),
         egui::Sense::hover(),
     );
-    let pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
+    let pad = crate::ui_kit::layout::item_pad(ui.ctx(), row_h);
     let row = SlotRow::new().fraction(1.0).height(row_h).padding(Padding {
         left: pad,
         right: pad,
@@ -444,8 +444,8 @@ pub fn pinned_action_button<T: PopupRow>(
             .inner
         })
         .inner;
-    crate::widgets::a11y::name_button(&resp, t!(action.label_key()));
-    crate::widgets::a11y::set_command_id(&resp, action.action_id());
+    crate::ui_kit::a11y::name_button(&resp, t!(action.label_key()));
+    crate::ui_kit::a11y::set_command_id(&resp, action.action_id());
     if interactive && resp.clicked() {
         *pending = Some(action);
     }

@@ -1,11 +1,17 @@
 //! Yinhe UI Kit：统一设计令牌、排版、控件、布局与组件。
 //! 所有尺寸以 CSS 逻辑像素为唯一来源，再经现有字体缩放比例统一缩放。
 
+pub(crate) mod a11y;
 pub(crate) mod animation;
 pub(crate) mod compat;
 pub(crate) mod components;
+pub(crate) mod control;
 pub(crate) mod controls;
 pub(crate) mod layout;
+pub mod numeric_input;
+pub(crate) mod popup;
+pub(crate) mod scroll;
+pub(crate) mod switch_anim;
 pub(crate) mod tokens;
 pub(crate) mod typography;
 

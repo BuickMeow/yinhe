@@ -160,12 +160,12 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
     let mut menu = req.menu.as_ref().map(|m| build_anchor_menu(m.kind, &m.ctx));
 
     let mut changed = false;
-    let row_h = crate::widgets::control::h(ctx);
+    let row_h = crate::ui_kit::control::h(ctx);
     let label_w = crate::scaling::scaled_font(ctx, 52.0);
     let field_w = crate::scaling::scaled_font(ctx, 112.0);
     let field_width = label_w + field_w + crate::scaling::scaled_font(ctx, 24.0);
     let menu_width = menu.as_ref().map(|m| m.content_width(ctx)).unwrap_or(0.0);
-    let width = crate::widgets::popup::clamp_width(ctx, field_width.max(menu_width));
+    let width = crate::ui_kit::popup::clamp_width(ctx, field_width.max(menu_width));
     let mut tick_edit = tick as f64;
     let mut value_edit = target.to_display_value(value) as f64;
     let mut tick_guard: Option<LaneUndoGuard> = None;

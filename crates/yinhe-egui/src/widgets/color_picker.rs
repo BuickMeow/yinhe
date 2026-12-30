@@ -24,7 +24,7 @@ fn labeled_values_row(
         })
         .fold(0.0_f32, f32::max);
     let gap = 4.0;
-    let h = super::control::h(&ctx);
+    let h = crate::ui_kit::control::h(&ctx);
 
     let mut row = SlotRow::new().gap(gap).height(h);
     let mut measures = Vec::with_capacity(labels.len() * 2);
@@ -71,7 +71,7 @@ pub(crate) fn color_edit_button(
 ) -> egui::Response {
     let popup_id = ui.auto_id_with("color_picker_popup");
 
-    let borderless = crate::widgets::control::is_borderless(ui.ctx());
+    let borderless = crate::ui_kit::control::is_borderless(ui.ctx());
     // 纯色块自绘：尺寸严格等于 `size`（在窄槽里取可用宽度的最小值），
     // 不走 egui Button 的 atom frame padding，避免色块在窄窗/缩放下撑破父级槽位。
     let w = size.x.min(ui.available_width()).max(1.0);
@@ -93,33 +93,33 @@ pub(crate) fn color_edit_button(
             );
         }
         if btn.has_focus() {
-            crate::widgets::a11y::paint_focus_ring(ui, rect, radius);
+            crate::ui_kit::a11y::paint_focus_ring(ui, rect, radius);
         }
     }
 
     let picker_w = PANEL_W
         .max(labeled_values_min_width(&btn.ctx, &["R", "G", "B", "A"]))
         .max(labeled_values_min_width(&btn.ctx, &["H", "S", "V"]));
-    let picker_w = crate::widgets::popup::clamp_width(&btn.ctx, picker_w);
+    let picker_w = crate::ui_kit::popup::clamp_width(&btn.ctx, picker_w);
     egui::Popup::from_toggle_button_response(&btn)
         .id(popup_id)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(picker_w)
         .show(|ui| {
-            crate::widgets::popup::fit_width(ui, picker_w);
+            crate::ui_kit::popup::fit_width(ui, picker_w);
             let mut hsva = Hsva::from(*color);
             let mut changed = false;
 
             egui::ScrollArea::vertical()
                 .id_salt(popup_id.with("scroll"))
-                .max_height(crate::widgets::popup::max_scroll_height(ui.ctx()))
+                .max_height(crate::ui_kit::popup::max_scroll_height(ui.ctx()))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     // ── RGBA 数值行（0-255，含 alpha）──
                     let mut rgba = hsva.to_srgba_unmultiplied();
                     let rgba_changed = labeled_values_row(ui, &["R", "G", "B", "A"], |ui, i, w| {
                         ui.add(
-                            crate::widgets::numeric_input::decimal_drag_value(&mut rgba[i])
+                            crate::ui_kit::numeric_input::decimal_drag_value(&mut rgba[i])
                                 .range(0..=255)
                                 .width(w),
                         )
@@ -136,7 +136,7 @@ pub(crate) fn color_edit_button(
                             let mut h = hsva.h * 360.0;
                             let c = ui
                                 .add(
-                                    crate::widgets::numeric_input::decimal_drag_value(&mut h)
+                                    crate::ui_kit::numeric_input::decimal_drag_value(&mut h)
                                         .range(0.0..=360.0)
                                         .suffix("°")
                                         .width(w),
@@ -149,7 +149,7 @@ pub(crate) fn color_edit_button(
                             let mut s = hsva.s * 100.0;
                             let c = ui
                                 .add(
-                                    crate::widgets::numeric_input::decimal_drag_value(&mut s)
+                                    crate::ui_kit::numeric_input::decimal_drag_value(&mut s)
                                         .range(0.0..=100.0)
                                         .suffix("%")
                                         .width(w),
@@ -162,7 +162,7 @@ pub(crate) fn color_edit_button(
                             let mut v = hsva.v * 100.0;
                             let c = ui
                                 .add(
-                                    crate::widgets::numeric_input::decimal_drag_value(&mut v)
+                                    crate::ui_kit::numeric_input::decimal_drag_value(&mut v)
                                         .range(0.0..=100.0)
                                         .suffix("%")
                                         .width(w),

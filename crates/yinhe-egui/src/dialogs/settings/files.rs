@@ -46,7 +46,7 @@ fn kind_copy(kind: FileDialogKind) -> (String, String) {
 
 fn path_text(ui: &mut egui::Ui, text: &str, width: f32, hover: Option<&str>) -> egui::Response {
     let ctx = ui.ctx().clone();
-    let h = crate::widgets::control::h(&ctx);
+    let h = crate::ui_kit::control::h(&ctx);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = rect.width();

@@ -240,7 +240,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                             .layout_no_wrap(count.clone(), count_font, count_color)
                             .size()
                             .x;
-                        let row_h = crate::widgets::control::h(ui.ctx());
+                        let row_h = crate::ui_kit::control::h(ui.ctx());
                         let row = crate::ui_kit::layout::SlotRow::new()
                             .fraction(1.0)
                             .fixed(count_w)
@@ -292,7 +292,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                             return;
                         }
 
-                        let row_h = crate::widgets::control::h(ui.ctx());
+                        let row_h = crate::ui_kit::control::h(ui.ctx());
                         let list_h = ui.available_height();
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])

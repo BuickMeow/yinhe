@@ -139,7 +139,7 @@ pub(crate) fn section_kicker(ui: &mut egui::Ui, text: &str) {
 /// 右侧小号弱化文字（百分比、路径等），固定宽度右对齐。
 pub(crate) fn value_text(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let tokens = Tokens::active(ui.ctx());
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
     let galley = typography::layout_no_wrap(
         ui.painter(),
@@ -352,7 +352,7 @@ pub(crate) fn icon_text_button(
         ui.painter()
             .galley(rect.center() - galley.size() * 0.5, galley, fg);
         if resp.has_focus() {
-            crate::widgets::a11y::paint_focus_ring(ui, rect, radius);
+            crate::ui_kit::a11y::paint_focus_ring(ui, rect, radius);
         }
     }
     resp
@@ -511,7 +511,7 @@ pub(crate) fn icon_segmented(
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         painter.galley(seg_rect.center() - galley.size() * 0.5, galley, color);
         if seg_responses[i].has_focus() {
-            crate::widgets::a11y::paint_focus_ring(ui, *seg_rect, scale(6.0));
+            crate::ui_kit::a11y::paint_focus_ring(ui, *seg_rect, scale(6.0));
         }
     }
     clicked

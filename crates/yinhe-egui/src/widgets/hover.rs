@@ -219,7 +219,7 @@ fn hover_button_impl(
         egui::Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(fixed_size.unwrap_or(galley.size()), sense);
-    super::a11y::name_button(&resp, accessible_name);
+    crate::ui_kit::a11y::name_button(&resp, accessible_name);
     let color = if enabled {
         hover_button_color(&resp, inactive_color, is_active)
     } else {
@@ -270,7 +270,7 @@ fn hover_button_impl(
     }
     if resp.has_focus() {
         let radius = crate::scaling::scaled_font(ui.ctx(), 4.0);
-        super::a11y::paint_focus_ring(ui, rect, radius);
+        crate::ui_kit::a11y::paint_focus_ring(ui, rect, radius);
     }
     resp
 }

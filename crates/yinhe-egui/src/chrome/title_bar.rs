@@ -137,7 +137,7 @@ pub(crate) fn show(
                     }
                 })
                 .unwrap_or_else(|| "Yinhe".to_string());
-            crate::widgets::a11y::node(
+            crate::ui_kit::a11y::node(
                 ui,
                 ui.make_persistent_id("a11y_title_button"),
                 egui::Role::Button,
@@ -304,14 +304,14 @@ pub(crate) fn show(
             } else {
                 t!("hint.title_bar.pin")
             };
-            crate::widgets::a11y::node_button(
+            crate::ui_kit::a11y::node_button(
                 ui,
                 ui.make_persistent_id("a11y_title_pin"),
                 pin_label,
                 right_controls.pin,
                 "titlebar.pin",
             );
-            crate::widgets::a11y::node_button(
+            crate::ui_kit::a11y::node_button(
                 ui,
                 ui.make_persistent_id("a11y_title_settings"),
                 t!("hint.title_bar.settings"),
@@ -326,21 +326,21 @@ pub(crate) fn show(
                 let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
                 buttons::paint_window_buttons(ui, &win_btn_rects, maximized);
                 // 手绘窗口按钮也要能被读屏找到；macOS 用系统红绿灯，不需要。
-                crate::widgets::a11y::node_button(
+                crate::ui_kit::a11y::node_button(
                     ui,
                     ui.make_persistent_id("a11y_win_close"),
                     t!("hint.title_bar.win_close"),
                     win_btn_rects.0,
                     "window.close",
                 );
-                crate::widgets::a11y::node_button(
+                crate::ui_kit::a11y::node_button(
                     ui,
                     ui.make_persistent_id("a11y_win_max"),
                     t!("hint.title_bar.win_max"),
                     win_btn_rects.1,
                     "window.maximize",
                 );
-                crate::widgets::a11y::node_button(
+                crate::ui_kit::a11y::node_button(
                     ui,
                     ui.make_persistent_id("a11y_win_min"),
                     t!("hint.title_bar.win_min"),

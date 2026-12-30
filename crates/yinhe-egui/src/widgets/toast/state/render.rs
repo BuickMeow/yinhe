@@ -192,7 +192,7 @@ fn draw_button(
     ui.painter()
         .text(rect.center(), egui::Align2::CENTER_CENTER, icon, font, c);
     crate::widgets::hint::hover(ui.ctx(), &resp, hint);
-    crate::widgets::a11y::name_button(&resp, hint);
+    crate::ui_kit::a11y::name_button(&resp, hint);
     resp
 }
 
@@ -628,7 +628,7 @@ impl Notifications {
                 &resp,
                 rust_i18n::t!("hint.title_bar.notification_tasks"),
             );
-            crate::widgets::a11y::name_button(
+            crate::ui_kit::a11y::name_button(
                 &resp,
                 format!(
                     "{} (+{extra})",

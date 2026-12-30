@@ -57,7 +57,7 @@ impl Metrics {
             col_gap: scaled(ctx, 12.0),
             star_w: scaled(ctx, 26.0),
             search_gap: scaled(ctx, 6.0),
-            search_h: crate::widgets::control::h(ctx),
+            search_h: crate::ui_kit::control::h(ctx),
             list_gap: scaled(ctx, 8.0),
             info_w: scaled(ctx, 196.0),
             card_pad: scaled(ctx, 6.0).round(),

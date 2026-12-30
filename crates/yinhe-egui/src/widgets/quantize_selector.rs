@@ -77,7 +77,7 @@ pub(crate) fn show(
         magnet_color,
     );
     let magnet_name = format!("{prefix} {}", t!("hint.quantize.magnet"));
-    crate::widgets::a11y::name_button(&magnet, magnet_name.clone());
+    crate::ui_kit::a11y::name_button(&magnet, magnet_name.clone());
     crate::widgets::hint::hover(ui.ctx(), &magnet, magnet_name);
     if magnet.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -116,14 +116,14 @@ pub(crate) fn show(
     } else {
         t!("hint.quantize.pr").to_string()
     };
-    crate::widgets::a11y::name_button(&value, value_hint.clone());
+    crate::ui_kit::a11y::name_button(&value, value_hint.clone());
     crate::widgets::hint::hover(ui.ctx(), &value, value_hint);
     if value.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
     let mut pending = None;
-    let popup_w = crate::widgets::popup::clamp_width(&ctx, crate::widgets::quantize_popup::POPUP_W);
+    let popup_w = crate::ui_kit::popup::clamp_width(&ctx, crate::widgets::quantize_popup::POPUP_W);
     egui::Popup::from_toggle_button_response(&value)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(popup_w)

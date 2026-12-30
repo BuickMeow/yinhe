@@ -1173,12 +1173,12 @@ pub(crate) fn controls(ui: &mut egui::Ui, rect: egui::Rect, state: &mut EventRow
                 + crate::scaling::scaled_font(ui.ctx(), 20.0)
         })
         .fold(0.0, f32::max);
-    let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
+    let width = crate::ui_kit::popup::clamp_width(ui.ctx(), width);
     egui::Popup::from_toggle_button_response(&resp)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(width)
         .show(|ui| {
-            crate::widgets::popup::fit_width(ui, width);
+            crate::ui_kit::popup::fit_width(ui, width);
             crate::widgets::menu::popup_scroll(ui, ("event_rows_select_scroll", resp.id), |ui| {
                 for kind in EventRowKind::ALL {
                     let mut visible = state.is_visible(kind);

@@ -105,7 +105,7 @@ pub(crate) fn button_ex(
         ButtonKind::Ghost => tokens.palette.text_2,
     };
     let galley = typography::layout_no_wrap(ui.painter(), tokens, style, color, label);
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let w = width
         .map(|w| w * tokens.factor)
         .unwrap_or_else(|| (galley.size().x + tokens.px(pad_x) * 2.0).max(tokens.px(min_width)));
@@ -483,7 +483,7 @@ fn text_field_impl(
     trailing_shortcut: Option<InputShortcut<'_>>,
     enabled: bool,
 ) -> Response {
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let radius = tokens.px(8.0);
     let pad_x = tokens.px(if compact_text { 10.0 } else { 11.0 });
     let text_h = tokens.px(18.0);
@@ -671,7 +671,7 @@ pub(crate) fn checkbox_mixed(
     );
     let side = tokens.px(16.0);
     let gap = tokens.px(8.0);
-    let height = crate::widgets::control::h(ui.ctx());
+    let height = crate::ui_kit::control::h(ui.ctx());
     let width = side + gap + galley.size().x;
     let sense = if enabled {
         Sense::click()
@@ -771,7 +771,7 @@ pub(crate) fn switch(
     name: &str,
     enabled: bool,
 ) -> Response {
-    let control_h = crate::widgets::control::h(ui.ctx());
+    let control_h = crate::ui_kit::control::h(ui.ctx());
     let size = egui::vec2(control_h + tokens.px(16.0), control_h);
     let sense = if enabled {
         Sense::click()
@@ -793,7 +793,8 @@ pub(crate) fn switch(
     }
     if ui.is_rect_visible(rect) {
         // 复用旧开关的可打断动画：用户点击才播放，页面切值/列表复用 Id 时直接到位。
-        let how_on = crate::widgets::switch::animate_switch(ui.ctx(), resp.id, *checked, toggled);
+        let how_on =
+            crate::ui_kit::switch_anim::animate_switch(ui.ctx(), resp.id, *checked, toggled);
         let radius = rect.height() * 0.5;
         let track = rect.shrink2(egui::vec2(tokens.px(1.0), tokens.px(1.0)));
         let track_radius = track.height() * 0.5;
@@ -864,7 +865,7 @@ pub(crate) fn segmented_control(
     if options.is_empty() {
         return false;
     }
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let pad = tokens.px(2.0);
     let gap = tokens.px(2.0);
     let seg_h = (h - pad * 2.0).max(1.0);
@@ -1163,7 +1164,7 @@ pub(crate) fn combo_button(
     id: impl std::hash::Hash + std::fmt::Debug,
     enabled: bool,
 ) -> Response {
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let radius = tokens.px(8.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), Sense::hover());
     let mut resp = ui.interact(
@@ -1244,7 +1245,7 @@ pub(crate) fn combo_popup(
     width: f32,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> Option<()> {
-    let width = crate::widgets::popup::clamp_width(&resp.ctx, width);
+    let width = crate::ui_kit::popup::clamp_width(&resp.ctx, width);
     let popup_margin = resp.ctx.global_style().spacing.menu_margin;
     let inner_w = (width - (popup_margin.left + popup_margin.right) as f32).max(1.0);
     let clip = crate::ui_kit::layout::ambient_clip_rect(ui);
@@ -1252,7 +1253,7 @@ pub(crate) fn combo_popup(
     let space_above = (resp.rect.min.y - clip.min.y).max(0.0);
     let open_up = space_above > space_below;
     let max_h = (if open_up { space_above } else { space_below })
-        .min(crate::widgets::popup::max_scroll_height(&resp.ctx));
+        .min(crate::ui_kit::popup::max_scroll_height(&resp.ctx));
     let popup = egui::Popup::from_toggle_button_response(resp)
         .align(if open_up {
             egui::RectAlign::TOP_START
@@ -1266,8 +1267,8 @@ pub(crate) fn combo_popup(
             ui.set_max_width(inner_w);
             ui.set_max_height(max_h);
             ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-            let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
-            crate::widgets::scroll::rows_scroll(ui, "combo_popup_scroll", row_h, Some(7), |ui| {
+            let row_h = crate::ui_kit::control::h(ui.ctx()) + tokens.px(4.0);
+            crate::ui_kit::scroll::rows_scroll(ui, "combo_popup_scroll", row_h, Some(7), |ui| {
                 ui.set_min_width(inner_w);
                 add_contents(ui);
             });
@@ -1282,7 +1283,7 @@ pub(crate) fn combo_item_row(
     selected: bool,
     label: &str,
 ) -> Response {
-    let row_h = crate::widgets::control::h(ui.ctx()) + tokens.px(4.0);
+    let row_h = crate::ui_kit::control::h(ui.ctx()) + tokens.px(4.0);
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(ui.available_width().max(1.0), row_h),
         Sense::click(),
@@ -1300,7 +1301,7 @@ pub(crate) fn combo_item_row(
         if bg != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, tokens.px(6.0), bg);
         }
-        let text_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
+        let text_pad = crate::ui_kit::layout::item_pad(ui.ctx(), row_h);
         let color = if selected {
             tokens.palette.accent_text
         } else {
@@ -1452,7 +1453,7 @@ fn numeric_field_impl<Num: egui::emath::Numeric>(
     enabled: bool,
 ) -> Response {
     let w = width * tokens.factor;
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let radius = tokens.px(8.0);
     let lo = *range.start();
     let hi = *range.end();
@@ -1516,7 +1517,7 @@ fn numeric_field_impl<Num: egui::emath::Numeric>(
     let mut mid_ui = ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
     ));
-    crate::widgets::numeric_input::apply_frameless_drag_visuals(&mut mid_ui);
+    crate::ui_kit::numeric_input::apply_frameless_drag_visuals(&mut mid_ui);
     mid_ui.visuals_mut().override_text_color = Some(if enabled {
         tokens.palette.text
     } else {
@@ -1525,7 +1526,7 @@ fn numeric_field_impl<Num: egui::emath::Numeric>(
     mid_ui.spacing_mut().interact_size.y = h;
     let base = value.to_f64();
     let mut dv = egui::DragValue::new(value)
-        .custom_parser(move |s| crate::widgets::numeric_input::decimal_parser_with_base(s, base))
+        .custom_parser(move |s| crate::ui_kit::numeric_input::decimal_parser_with_base(s, base))
         .speed(step)
         .range(lo..=hi);
     if let Some(decimals) = decimals {

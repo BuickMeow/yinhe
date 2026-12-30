@@ -24,7 +24,7 @@ use crate::ui_kit::layout::SlotRow;
 /// 轨道确认行：勾选框固定列 + 名称弹性列 + 元信息内容列。
 fn draw_track_row(ui: &mut egui::Ui, checked: &mut bool, name: &str, meta: &str) {
     let gap = crate::scaling::scaled_font(ui.ctx(), 6.0);
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     // 自绘复选框宽度 = 方框 + 间距（标签为空），槽位与绘制共用，避免越界。
     let check_w = crate::scaling::scaled_font(ui.ctx(), 24.0);
     let meta_font = egui::FontId::proportional(crate::scaling::scaled_font(

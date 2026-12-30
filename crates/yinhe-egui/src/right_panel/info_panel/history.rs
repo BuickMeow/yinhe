@@ -29,7 +29,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &Document) -> Option<usize> {
     let mut target = None;
     let row_h = crate::right_panel::panel_ui::list_row_h(ui.ctx());
     crate::right_panel::panel_ui::row_card(ui, |ui| {
-        crate::widgets::scroll::rows_scroll(ui, "history_scroll", row_h, None, |ui| {
+        crate::ui_kit::scroll::rows_scroll(ui, "history_scroll", row_h, None, |ui| {
             // future 栈索引 0 = 最远未来；越靠上越远。
             for (i, label) in future.iter().enumerate() {
                 let row_target = past_len + (future.len() - i);

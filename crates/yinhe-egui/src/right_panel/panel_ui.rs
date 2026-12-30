@@ -60,7 +60,7 @@ pub(crate) fn field_row_sized(
     let title = title.trim_end_matches([':', '：', ' ']);
     let tokens = Tokens::active(ui.ctx());
     let width = ui.available_width();
-    let h = crate::widgets::control::h(ui.ctx()).max(min_h);
+    let h = crate::ui_kit::control::h(ui.ctx()).max(min_h);
     let gap = tokens.px(12.0);
     let label_w = tokens.px(74.0).min(width * 0.4);
     let label_font = typography::font_id(&tokens, TypeStyle::Label);
@@ -157,7 +157,7 @@ pub(crate) fn value_row_styled(
 
 /// 内联行：把「文本 + 更高控件」放在同一条水平线上时使用。
 fn inline_row(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let h = crate::widgets::control::h(ui.ctx());
+    let h = crate::ui_kit::control::h(ui.ctx());
     let row = SlotRow::new().fraction(1.0).height(h);
     row.show(ui, &[], |cells| {
         cells.child_centered(0, add_contents);

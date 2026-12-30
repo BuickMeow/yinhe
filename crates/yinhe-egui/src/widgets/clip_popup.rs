@@ -108,7 +108,7 @@ fn field_row(ui: &mut egui::Ui, label: &str, field_w: f32, add: impl FnOnce(&mut
         ui.add_sized(
             [
                 crate::scaling::scaled_font(ui.ctx(), 78.0),
-                crate::widgets::control::h(ui.ctx()),
+                crate::ui_kit::control::h(ui.ctx()),
             ],
             egui::Label::new(label),
         );

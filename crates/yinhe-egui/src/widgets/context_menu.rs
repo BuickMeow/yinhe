@@ -7,8 +7,9 @@
 use eframe::egui;
 use egui_material_icons::icons::{ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT};
 
-use super::menu::{item_pad, menu_item_button, popup_scroll, separator};
-use super::popup;
+use super::menu::{menu_item_button, popup_scroll, separator};
+use crate::ui_kit::layout::item_pad;
+use crate::ui_kit::popup;
 
 /// 一个菜单项：点击后返回 `T` 并关闭菜单。
 pub(crate) struct MenuItem<T> {
@@ -274,7 +275,7 @@ fn item_row_width(
     action_id: &str,
     submenu: bool,
 ) -> f32 {
-    let row_h = super::control::h(ctx);
+    let row_h = crate::ui_kit::control::h(ctx);
     let mut width = item_pad(ctx, row_h) * 2.0 + label_width(ctx, label, icon);
     let gap = crate::scaling::scaled_font(ctx, 4.0);
     if let Some(shortcut) = shortcut_text(ctx, action_id) {
@@ -311,7 +312,7 @@ fn render_entries<T>(ui: &mut egui::Ui, entries: &mut [MenuEntry<T>], clicked: &
                     )
                 });
                 if !item.action_id.is_empty() {
-                    super::a11y::set_command_id(&resp, item.action_id);
+                    crate::ui_kit::a11y::set_command_id(&resp, item.action_id);
                 }
                 if item.enabled
                     && resp.clicked()

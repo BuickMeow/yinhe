@@ -222,7 +222,7 @@ fn color_row(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = tokens.px(6.0);
-                let h = crate::widgets::control::h(ui.ctx());
+                let h = crate::ui_kit::control::h(ui.ctx());
                 let mut c32 = color.to_color32();
                 let picker = crate::widgets::color_picker::color_edit_button(
                     ui,
@@ -258,7 +258,7 @@ fn accent_row(ui: &mut egui::Ui, tokens: &Tokens, title: &str, color: &mut Rgba)
                     }
                 }
                 ui.add_space(tokens.px(2.0));
-                let h = crate::widgets::control::h(ui.ctx());
+                let h = crate::ui_kit::control::h(ui.ctx());
                 let mut c32 = color.to_color32();
                 let picker = crate::widgets::color_picker::color_edit_button(
                     ui,
@@ -338,7 +338,7 @@ pub fn show_theme_tab(
     // ── 外观基础卡（默认折叠之外）──
     let mut edited = false;
     set_card(ui, |ui| {
-        let seg_h = crate::widgets::control::h(&ctx);
+        let seg_h = crate::ui_kit::control::h(&ctx);
         let light = t!("settings.theme.light").to_string();
         let dark = t!("settings.theme.dark").to_string();
         let items = [

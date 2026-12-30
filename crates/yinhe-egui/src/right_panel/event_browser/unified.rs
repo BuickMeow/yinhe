@@ -309,7 +309,7 @@ pub fn show_events(
     );
 
     // ── 顶部：轨道选择 + 漏斗筛选 ──
-    let row_h = crate::widgets::control::h(ui.ctx());
+    let row_h = crate::ui_kit::control::h(ui.ctx());
     let gap = crate::scaling::scaled_font(ui.ctx(), crate::theme::GAP);
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), row_h),
@@ -400,12 +400,12 @@ pub fn show_events(
                         + crate::scaling::scaled_font(ui.ctx(), 20.0)
                 })
                 .fold(0.0, f32::max);
-            let width = crate::widgets::popup::clamp_width(ui.ctx(), width);
+            let width = crate::ui_kit::popup::clamp_width(ui.ctx(), width);
             egui::Popup::from_toggle_button_response(&resp)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(width)
                 .show(|ui| {
-                    crate::widgets::popup::fit_width(ui, width);
+                    crate::ui_kit::popup::fit_width(ui, width);
                     crate::widgets::menu::popup_scroll(
                         ui,
                         ("event_filter_scroll", resp.id),
@@ -475,7 +475,7 @@ pub fn show_events(
                 return;
             }
             let event_count = events.len();
-            let header_h = crate::widgets::control::h(ui.ctx());
+            let header_h = crate::ui_kit::control::h(ui.ctx());
             let body_h = crate::scaling::scaled_font(ui.ctx(), EVENT_ROW_H);
             let font = egui::FontId::proportional(crate::scaling::scaled_font(
                 ui.ctx(),
@@ -738,7 +738,7 @@ mod tests {
             .with_size(egui::vec2(340.0, 400.0))
             .build_ui_state(
                 |ui, st: &mut St| {
-                    crate::widgets::control::compact_scope(ui, |ui| {
+                    crate::ui_kit::control::compact_scope(ui, |ui| {
                         let _ = show_events(ui, Some(&mut st.doc), &mut st.state);
                     });
                 },

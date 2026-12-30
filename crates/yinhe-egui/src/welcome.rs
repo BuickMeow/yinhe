@@ -227,7 +227,7 @@ fn welcome_body_impl(
                     if let Some((docs, active_doc)) = documents
                         && !docs.is_empty()
                     {
-                        let row_h = crate::widgets::control::h(&ctx);
+                        let row_h = crate::ui_kit::control::h(&ctx);
                         section_header(ui, row_h, &t!("title_bar.this_window"));
                         for (idx, doc) in docs.iter().enumerate() {
                             let hint = doc
@@ -270,7 +270,7 @@ fn welcome_body_impl(
                                 .color(crate::theme::text_disabled()),
                         );
                     } else {
-                        let row_h = crate::widgets::control::h(&ctx);
+                        let row_h = crate::ui_kit::control::h(&ctx);
                         let scroll_h = recent_list_height(&ctx, recent.len());
                         egui::ScrollArea::vertical()
                             .id_salt("welcome_recent_scroll")
@@ -341,7 +341,7 @@ fn documents_block_height(ctx: &egui::Context, doc_count: usize) -> f32 {
     if doc_count == 0 {
         return 0.0;
     }
-    let row_h = crate::widgets::control::h(ctx);
+    let row_h = crate::ui_kit::control::h(ctx);
     (doc_count as f32 + 1.0) * row_h + crate::scaling::scaled_font(ctx, 8.0)
 }
 
@@ -351,7 +351,7 @@ fn section_header(ui: &mut egui::Ui, row_h: f32, text: &str) {
         egui::vec2(ui.available_width(), row_h),
         egui::Sense::hover(),
     );
-    let h_pad = crate::widgets::menu::item_pad(ui.ctx(), row_h);
+    let h_pad = crate::ui_kit::layout::item_pad(ui.ctx(), row_h);
     let row = SlotRow::new().fraction(1.0).height(row_h).padding(Padding {
         left: h_pad,
         right: h_pad,
@@ -499,7 +499,7 @@ pub(crate) fn list_row(
 
     let icon_btn_w = scale(ICON_BTN_W);
     // 左边距取与上下边距一致（与 MenuItemButton 共用同一公式）；右侧两列各占一个图标按钮宽。
-    let h_pad = crate::widgets::menu::item_pad(&ctx, row_h);
+    let h_pad = crate::ui_kit::layout::item_pad(&ctx, row_h);
     let row = SlotRow::new()
         .fraction(1.0)
         .fixed(icon_btn_w)

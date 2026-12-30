@@ -58,14 +58,14 @@ pub(super) fn show(
             |idx: usize| egui::vec2(widths[idx], crate::chrome::titlebar_layout::MENU_BUTTON_H);
 
         let file_btn = menu_button(ui, "title_file_menu", t!("menu.file").as_ref(), btn_size(0));
-        crate::widgets::a11y::set_command_id(&file_btn, "menu.file");
+        crate::ui_kit::a11y::set_command_id(&file_btn, "menu.file");
         if file_btn.hovered() {
             let m = crate::chrome::mod_key();
             hovered_hint = Some(format!("{} ({}N/{}O/{}S)", t!("hint.file_menu"), m, m, m));
         }
 
         let edit_btn = menu_button(ui, "title_edit_menu", t!("menu.edit").as_ref(), btn_size(1));
-        crate::widgets::a11y::set_command_id(&edit_btn, "menu.edit");
+        crate::ui_kit::a11y::set_command_id(&edit_btn, "menu.edit");
         if edit_btn.hovered() {
             hovered_hint = Some(t!("hint.edit_menu").to_string());
         }
@@ -76,13 +76,13 @@ pub(super) fn show(
             t!("menu.operation").as_ref(),
             btn_size(2),
         );
-        crate::widgets::a11y::set_command_id(&operation_btn, "menu.operation");
+        crate::ui_kit::a11y::set_command_id(&operation_btn, "menu.operation");
         if operation_btn.hovered() {
             hovered_hint = Some(t!("hint.operation_menu").to_string());
         }
 
         let view_btn = menu_button(ui, "title_view_menu", t!("menu.view").as_ref(), btn_size(3));
-        crate::widgets::a11y::set_command_id(&view_btn, "menu.view");
+        crate::ui_kit::a11y::set_command_id(&view_btn, "menu.view");
         if view_btn.hovered() {
             hovered_hint = Some(t!("hint.view_menu").to_string());
         }
@@ -93,7 +93,7 @@ pub(super) fn show(
             t!("menu.insert").as_ref(),
             btn_size(4),
         );
-        crate::widgets::a11y::set_command_id(&insert_btn, "menu.insert");
+        crate::ui_kit::a11y::set_command_id(&insert_btn, "menu.insert");
         if insert_btn.hovered() {
             hovered_hint = Some(t!("hint.insert_menu").to_string());
         }
@@ -108,7 +108,7 @@ pub(super) fn show(
             t!("menu.playback").as_ref(),
             btn_size(5),
         );
-        crate::widgets::a11y::set_command_id(&play_menu_btn, "menu.play");
+        crate::ui_kit::a11y::set_command_id(&play_menu_btn, "menu.play");
         if play_menu_btn.hovered() {
             hovered_hint = Some(t!("hint.play_menu").to_string());
         }

@@ -152,7 +152,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
     }
 
     let tokens = Tokens::active(ui.ctx());
-    let control_h = crate::widgets::control::h(ui.ctx());
+    let control_h = crate::ui_kit::control::h(ui.ctx());
     let pending_id = ui.scope_id().with("channels_panel_pending");
     let mut pending: Option<PendingInstrument> = ui
         .data(|d| d.get_temp::<Option<PendingInstrument>>(pending_id))
@@ -420,7 +420,7 @@ mod tests {
             .with_size(egui::vec2(360.0, 300.0))
             .build_ui_state(
                 |ui, doc: &mut Document| {
-                    crate::widgets::control::compact_scope(ui, |ui| {
+                    crate::ui_kit::control::compact_scope(ui, |ui| {
                         let _ = show(ui, doc);
                     });
                 },

@@ -7,7 +7,7 @@
 
 use eframe::egui;
 
-use super::control;
+use crate::ui_kit::control;
 
 /// 有底按钮的圆角：与 `dialog_buttons::BTN_RADIUS` 保持一致（样式统一）。
 const FILLED_RADIUS: f32 = 6.0;
@@ -163,7 +163,7 @@ fn flat_button_ex(
         ui.painter()
             .galley(rect.center() - galley.size() / 2.0, galley, color);
         if resp.has_focus() {
-            super::a11y::paint_focus_ring(ui, rect, scale(radius));
+            crate::ui_kit::a11y::paint_focus_ring(ui, rect, scale(radius));
         }
     }
     resp

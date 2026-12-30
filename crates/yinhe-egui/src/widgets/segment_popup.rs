@@ -76,7 +76,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> bool {
         return false;
     };
     let insertion = current_lane(doc, &req).and_then(|lane| lane.line_insertion(req.insert_tick));
-    let row_h = crate::widgets::control::h(ctx);
+    let row_h = crate::ui_kit::control::h(ctx);
     let width = crate::scaling::scaled_font(ctx, 150.0);
     let curve_default = SegmentShape::from_css_bezier(0.42, 0.0, 0.58, 1.0);
     let options = [

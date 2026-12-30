@@ -293,7 +293,7 @@ fn param_row(
         |ui| {
             ui.add_space(tokens.px(8.0));
             let resp = crate::widgets::knob::knob_centered(ui, &mut norm, scale(KNOB_D));
-            crate::widgets::a11y::name_slider(&resp, info.name);
+            crate::ui_kit::a11y::name_slider(&resp, info.name);
             if resp.changed() {
                 value = info.denormalize(norm);
                 params.set(info.id, value);
