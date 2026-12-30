@@ -19,6 +19,7 @@ mod guard;
 mod ios;
 mod layers;
 mod ohos;
+mod quality;
 mod tracy;
 mod verify;
 mod version;
@@ -39,6 +40,7 @@ fn main() -> ExitCode {
         Some("emulator") => emulator::run(&args[1..]),
         Some("ios") => ios::run(&args[1..]),
         Some("guard") => guard::run(&args[1..]),
+        Some("quality") => quality::run(&args[1..]),
         Some("layers") => layers::run(&args[1..]),
         Some("ohos") => ohos::run(&args[1..]),
         Some("verify") => verify::run(&args[1..]),
@@ -62,6 +64,7 @@ fn print_help() {
          cargo xtask tracy             一条命令启动 Tracy 采集并导出 CSV（--seconds/--out/--keep-app）\n  \
          cargo xtask bundle-macos       打包 macOS .app 并生成 .dmg\n  \
          cargo xtask verify [crate..]   fmt --check + clippy + test + release\n  \
+         cargo xtask quality --base <提交>  对照基点和 HEAD 的源码规模与实现分布\n  \
          cargo xtask guard [选项]       自动选择并运行受影响回归检查（--plan/--staged/--base）\n  \
          cargo xtask guard hooks ...    可选安装/卸载 pre-commit 与 pre-push（仓库级）\n  \
          cargo xtask bench <name>       release 导出/加载性能基准（--help 看列表）\n  \
