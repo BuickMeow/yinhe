@@ -8,7 +8,7 @@
 //! 预览时按可见 chunk 扫描模型即可，不需要 by_key 全量缓存。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use yinhe_core::Selection;
 
@@ -20,70 +20,123 @@ struct Pending {
     selection: Selection,
 }
 
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-static RESULT: OnceLock<Mutex<Option<Pending>>> = OnceLock::new();
+/// 异步选区物化的状态：世代号与最近一次完成结果。
+///
+/// 生产端使用进程内唯一实例；测试使用独立实例，避免并行用例互相推进世代号或取走结果。
+#[derive(Clone)]
+struct Materializer {
+    inner: Arc<Inner>,
+}
 
-fn result_slot() -> &'static Mutex<Option<Pending>> {
-    RESULT.get_or_init(|| Mutex::new(None))
+struct Inner {
+    generation: AtomicU64,
+    result: Mutex<Option<Pending>>,
+}
+
+impl Materializer {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                generation: AtomicU64::new(0),
+                result: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// 历史操作（undo/redo）或选区被替换前作废尚未应用的结果，避免旧数据覆盖新状态。
+    fn invalidate(&self) {
+        self.inner.generation.fetch_add(1, Ordering::Relaxed);
+        // 位图可能有几十 MB：take 出来在锁外析构。
+        let stale = self
+            .inner
+            .result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        drop(stale);
+    }
+
+    /// 安排异步物化当前矩形选区的成员位图。重复调用会让旧任务的结果作废。
+    fn schedule(&self, s: &RenderScene) {
+        let Some(doc) = s.document.as_ref() else {
+            return;
+        };
+        if doc.edit.selected.is_empty() || doc.edit.selected.has_explicit_members() {
+            return;
+        }
+        let selection = doc.edit.selected.clone();
+        let original = selection.clone();
+        let model = doc.data.model.clone();
+        let generation = self
+            .inner
+            .generation
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let state = self.inner.clone();
+        std::thread::spawn(move || {
+            let mut materialized = selection;
+            materialized.materialize_pending(&*model);
+            if state.generation.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            if let Ok(mut slot) = state.result.lock() {
+                *slot = Some(Pending {
+                    generation,
+                    original,
+                    selection: materialized,
+                });
+            }
+        });
+    }
+
+    /// 在渲染/编辑入口应用已完成的结果；选区或模型已经变化时丢弃。
+    fn apply_pending(&self, s: &mut RenderScene) {
+        let Some(pending) = self
+            .inner
+            .result
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        else {
+            return;
+        };
+        if pending.generation != self.inner.generation.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(doc) = s.document.as_mut() else {
+            return;
+        };
+        // 只有选区输入与排程时完全一致才允许回填：显式单选/清空/筛选/
+        // 可编辑键变化都必须让旧物化结果作废，不能只看矩形。
+        if !doc
+            .edit
+            .selected
+            .materialization_input_unchanged(&pending.original)
+        {
+            return;
+        }
+        doc.edit.selected = pending.selection;
+    }
+}
+
+fn global() -> &'static Materializer {
+    static MATERIALIZER: OnceLock<Materializer> = OnceLock::new();
+    MATERIALIZER.get_or_init(Materializer::new)
 }
 
 /// 历史操作（undo/redo）或选区被替换前作废尚未应用的结果，避免旧数据覆盖新状态。
 pub fn invalidate() {
-    GENERATION.fetch_add(1, Ordering::Relaxed);
-    // 位图可能有几十 MB：take 出来在锁外析构。
-    let stale = result_slot().lock().ok().and_then(|mut slot| slot.take());
-    drop(stale);
+    global().invalidate();
 }
 
 /// 安排异步物化当前矩形选区的成员位图。重复调用会让旧任务的结果作废。
 pub fn schedule(s: &RenderScene) {
-    let Some(doc) = s.document.as_ref() else {
-        return;
-    };
-    if doc.edit.selected.is_empty() || doc.edit.selected.has_explicit_members() {
-        return;
-    }
-    let selection = doc.edit.selected.clone();
-    let original = selection.clone();
-    let model = doc.data.model.clone();
-    let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    std::thread::spawn(move || {
-        let mut materialized = selection;
-        materialized.materialize_pending(&*model);
-        if GENERATION.load(Ordering::Relaxed) != generation {
-            return;
-        }
-        if let Ok(mut slot) = result_slot().lock() {
-            *slot = Some(Pending {
-                generation,
-                original,
-                selection: materialized,
-            });
-        }
-    });
+    global().schedule(s);
 }
 
 /// 在渲染/编辑入口应用已完成的结果；选区或模型已经变化时丢弃。
 pub fn apply_pending(s: &mut RenderScene) {
-    let Some(pending) = result_slot().lock().ok().and_then(|mut slot| slot.take()) else {
-        return;
-    };
-    if pending.generation != GENERATION.load(Ordering::Relaxed) {
-        return;
-    }
-    let Some(doc) = s.document.as_mut() else {
-        return;
-    };
-    // 只有选区输入与排程时完全一致才允许回填：显式单选/清空/筛选/
-    // 可编辑键变化都必须让旧物化结果作废，不能只看矩形。
-    if !doc
-        .edit
-        .selected
-        .materialization_input_unchanged(&pending.original)
-    {
-        return;
-    }
-    doc.edit.selected = pending.selection;
+    global().apply_pending(s);
 }
 
 #[cfg(test)]
@@ -94,7 +147,8 @@ mod tests {
 
     #[test]
     fn pending_materialization_does_not_override_new_explicit_selection() {
-        invalidate();
+        let materializer = Materializer::new();
+        materializer.invalidate();
         let mut doc = yinhe_editor_core::Document::empty();
         doc.add_note(
             1,
@@ -134,7 +188,7 @@ mod tests {
             document: Some(doc),
             ..Default::default()
         };
-        schedule(&s);
+        materializer.schedule(&s);
         // 用户紧接着显式单选短音（矩形与待物化矩形恰好相同）。
         s.document
             .as_mut()
@@ -144,18 +198,23 @@ mod tests {
             .set_members([short_id]);
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let ready = result_slot().lock().ok().is_some_and(|slot| slot.is_some());
+            let ready = materializer
+                .inner
+                .result
+                .lock()
+                .ok()
+                .is_some_and(|slot| slot.is_some());
             if ready {
                 break;
             }
             assert!(Instant::now() < deadline, "后台物化应在 2 秒内完成");
             std::thread::sleep(Duration::from_millis(1));
         }
-        apply_pending(&mut s);
+        materializer.apply_pending(&mut s);
         let selected = &s.document.as_ref().unwrap().edit.selected;
         assert!(selected.members_contains(short_id));
         assert!(!selected.members_contains(long_id), "旧物化不得吸回长音");
         assert_eq!(selected.explicit_member_count(), Some(1));
-        invalidate();
+        materializer.invalidate();
     }
 }
