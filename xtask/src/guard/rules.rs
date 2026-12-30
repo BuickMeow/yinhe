@@ -190,6 +190,12 @@ pub fn build_plan(root: &Path, ws: &WorkspaceModel, scope: &Scope) -> Plan {
     if saw_production_code || saw_unknown {
         // 生产改动默认保留 quick 基准；未知路径也通过默认回归覆盖。
         planner.add_bench_quick("生产改动默认保留 bench quick");
+        // 架构扫描自测覆盖新增循环/循环扩大/已消除关键边回归，避免只在改扫描器时才运行。
+        add_group(
+            &mut planner,
+            "architecture-audit",
+            "生产改动检查循环结构与已消除依赖回归",
+        );
     }
     planner.finish()
 }
@@ -792,6 +798,24 @@ mod tests {
         ] {
             let plan = build_plan(&root, &ws(), &scope_for(vec![modified(path)]));
             assert!(ids(&plan).contains(&"architecture"), "{path}");
+        }
+    }
+
+    #[test]
+    fn production_changes_cover_architecture_audit_redlines() {
+        let root = crate::cmd::workspace_root();
+        for path in [
+            "crates/yinhe-audio/src/live_synth.rs",
+            "crates/yinhe-editor-core/src/history.rs",
+            "crates/yinhe-theme/src/color.rs",
+            "crates/yinhe-egui/src/widgets/toast/state/render.rs",
+        ] {
+            let plan = build_plan(&root, &ws(), &scope_for(vec![modified(path)]));
+            assert!(
+                ids(&plan).contains(&"architecture-audit"),
+                "{path} 缺少 architecture-audit: {:?}",
+                ids(&plan)
+            );
         }
     }
 
