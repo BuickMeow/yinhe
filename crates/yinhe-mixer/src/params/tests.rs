@@ -95,7 +95,7 @@ fn mixed_lc_loses_freeze() {
     let lc = p.add_track_lc(0);
     let source = p.add_track_lc(1);
     p.set_channel_send(ChannelId::Lc(source), ChannelId::Lc(lc), 0.5, false);
-    p.track_node_mut(lc).expect("lc").freeze = Some(crate::node::FrozenAudio {
+    p.track_node_mut(lc).expect("lc").freeze = Some(crate::params::FrozenAudio {
         source: "frozen".into(),
         source_revision: 1,
         sample_rate: 48_000,

@@ -15,7 +15,6 @@
 mod graph;
 pub mod insert_timeout;
 mod meter;
-mod node;
 mod param_queue;
 mod params;
 mod plugin;
@@ -27,9 +26,9 @@ pub use graph::{
     ChannelBuffers, ChannelSendTarget, InsertProcessor, MixerGraph, ResolvedChannelSend,
 };
 pub use meter::{MeterReading, MeterTap, SampleReading, SampleTap};
-pub use node::{ApGroup, FrozenAudio, MixerNode, RackParams};
 pub use param_queue::ParamQueue;
 pub use params::{
-    CHANNEL_COUNT, ChannelSend, InsertRef, MasterParams, MixerParams, PluginFormat, StripParams,
+    ApGroup, CHANNEL_COUNT, ChannelSend, FrozenAudio, InsertRef, MasterParams, MixerNode,
+    MixerParams, PluginFormat, RackParams, StripParams,
 };
 pub use plugin::{InstrumentProcessor, PluginEvent};
