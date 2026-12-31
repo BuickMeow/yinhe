@@ -855,4 +855,108 @@ mod tests {
         assert!(!overrides[0].solo, "Master 轨不参与独奏组");
         assert!(h.state().doc.history.can_undo(), "独奏应产生 undo 条目");
     }
+
+    /// 本地样本：真实 A07 Document 渲染图层面板，右键喇叭独奏/再右键取消，
+    /// 核对 UI 标签 A07 ↔ 源轨 9 / global channel 6，以及传给音频引擎的 TrackMasks。
+    #[test]
+    #[ignore = "需要本地波隙漂浮 MIDI 文件"]
+    fn boxi_floating_a07_layers_click_handoff_and_label() {
+        use egui_kittest::kittest::Queryable;
+        struct State {
+            doc: Document,
+            info: Option<crate::panel_state::InfoContent>,
+        }
+        let path = std::env::var("YINHE_TEST_BOXI_MIDI").unwrap_or_else(|_| {
+            "/Users/jieneng/Downloads/波隙漂浮（MIDI）/JINGYAN&灵社幻声 - 波隙漂浮.mid".into()
+        });
+        let parsed = yinhe_midi::parse_path(&path)
+            .unwrap_or_else(|e| panic!("缺少或无法解析波隙漂浮样本 {path}: {e}"));
+        let doc = Document::from_model(
+            "boxi.mid",
+            parsed,
+            yinhe_editor_core::QuantizePreset::Fraction(1, 4),
+            yinhe_editor_core::QuantizePreset::Fraction(1, 16),
+            Default::default(),
+            Default::default(),
+            None,
+        )
+        .expect("A07 document");
+        let track_idx = 9usize;
+        assert_eq!(
+            doc.data.model.tracks[track_idx].global_channel(),
+            6,
+            "A07 对应 global channel 6"
+        );
+        let info = &doc.edit.track_cache.info[track_idx];
+        assert_eq!(
+            crate::channel_labels::midi_label(info.port, info.channel),
+            "A07",
+            "界面标签应与实际路由一致"
+        );
+        let conductor = doc.edit.track_cache.conductor_idx;
+        let ordinal = (0..track_idx)
+            .filter(|i| Some(*i as u16) != conductor)
+            .count();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 1400.0))
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let _ = show(ui, &mut state.doc, None, &mut state.info, true);
+                },
+                State { doc, info: None },
+            );
+        h.run();
+        let mute_label = t!("hint.info.layer_mute").to_string();
+        let mut mute_centers: Vec<egui::Pos2> = h
+            .query_all_by_label(&mute_label)
+            .map(|n| n.rect().center())
+            .collect();
+        mute_centers.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let a07_mute = *mute_centers.get(ordinal).expect("A07 行应有喇叭开关");
+        let before_undo = h.state().doc.history.past_len();
+        crate::test_support::right_click_at(&mut h, a07_mute);
+        {
+            let state = h.state();
+            assert!(state.doc.edit.track_overrides[track_idx].solo);
+            assert!(!state.doc.edit.track_overrides[track_idx].muted);
+            let control = state.doc.compute_control_skip_mask();
+            assert!(control.iter().all(|&skip| !skip), "独奏不旁通控制");
+            let notes = state.doc.compute_note_skip_mask();
+            assert!(!notes[track_idx]);
+            assert!(
+                notes
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &skip)| i == track_idx || skip),
+                "其他轨音符隔离"
+            );
+            assert_eq!(state.doc.history.past_len(), before_undo + 1);
+        }
+        // 独奏期间用同一点击路径手动静音另一轨：控制掩码纳入手动静音。
+        let other_idx = 10usize;
+        let other_ordinal = (0..other_idx)
+            .filter(|i| Some(*i as u16) != conductor)
+            .count();
+        let other_mute = *mute_centers.get(other_ordinal).expect("另一轨喇叭");
+        crate::test_support::click_at(&mut h, other_mute);
+        assert!(h.state().doc.edit.track_overrides[other_idx].muted);
+        assert!(h.state().doc.compute_control_skip_mask()[other_idx]);
+        assert!(h.state().doc.compute_note_skip_mask()[other_idx]);
+        // 取消 A07 独奏：手动静音保留，A07 回到非独奏，掩码恢复手动静音组合。
+        crate::test_support::right_click_at(&mut h, a07_mute);
+        {
+            let state = h.state();
+            assert!(!state.doc.edit.track_overrides[track_idx].solo);
+            assert!(state.doc.edit.track_overrides[other_idx].muted);
+            let control = state.doc.compute_control_skip_mask();
+            let notes = state.doc.compute_note_skip_mask();
+            assert_eq!(control, notes);
+            assert!(control[other_idx]);
+            assert!(!control[track_idx]);
+        }
+        eprintln!(
+            "[a07-ui] label=A07 doc_track={track_idx} global_ch=6 solo_and_manual_mute_masks_ok"
+        );
+    }
 }
