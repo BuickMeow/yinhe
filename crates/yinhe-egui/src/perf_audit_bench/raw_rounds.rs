@@ -659,6 +659,7 @@ fn ar_full_song_zoom_bench() {
                 Arc::clone(&model),
                 view,
                 w,
+                true,
                 track_range,
                 track_range,
                 &visible,

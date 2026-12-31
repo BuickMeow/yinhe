@@ -165,6 +165,7 @@ impl App {
                 clip_enabled,
                 midi_only_automation,
                 audio_edit_enabled,
+                lod_enabled: settings.audio_mut().lod_enabled,
             };
             let (renderer, render_ctx, arr_scheduler) = if floating {
                 (

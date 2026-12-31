@@ -265,6 +265,7 @@ pub fn show(
             std::sync::Arc::clone(model_arc),
             view,
             w as f32,
+            cfg.lod_enabled,
             track_range,
             visible_track_range,
             data.track_visible,

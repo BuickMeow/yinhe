@@ -88,6 +88,8 @@ pub(crate) struct ArrangeViewCfg<'a> {
     pub midi_only_automation: bool,
     /// 是否允许编辑音频片段（黑乐谱只读播放）。
     pub audio_edit_enabled: bool,
+    /// 全局 LOD 摘要开关（关闭后 AR 与 PR 一样使用 Raw 原始层）。
+    pub lod_enabled: bool,
 }
 
 /// Arrange 布局几何。

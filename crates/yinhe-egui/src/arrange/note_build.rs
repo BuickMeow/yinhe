@@ -87,9 +87,13 @@ pub(crate) struct ArrNoteBuildOutput {
     pub build_ms: f64,
 }
 
-fn arr_note_build_params(view: &ArrangementView, hidden_notes: &HiddenNotes) -> (u64, u32) {
+fn arr_note_build_params(
+    view: &ArrangementView,
+    hidden_notes: &HiddenNotes,
+    lod_enabled: bool,
+) -> (u64, u32) {
     let ppu = view.base.pixels_per_tick as f32;
-    let summary_block = if hidden_notes.is_empty_hidden() {
+    let summary_block = if lod_enabled && hidden_notes.is_empty_hidden() {
         select_summary_level(ppu)
             .map(|level| u64::from(SUMMARY_BLOCK_TICKS[level]))
             .unwrap_or(0)
@@ -107,6 +111,7 @@ fn arr_note_build_params(view: &ArrangementView, hidden_notes: &HiddenNotes) -> 
 pub(crate) fn arr_note_layer_key(
     view: &ArrangementView,
     hidden_notes: &HiddenNotes,
+    lod_enabled: bool,
     win_lo: f64,
     win_hi: f64,
     track_range: (usize, usize),
@@ -114,7 +119,7 @@ pub(crate) fn arr_note_layer_key(
     doc_id: u64,
     note_sig: u64,
 ) -> u64 {
-    let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes);
+    let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes, lod_enabled);
     let merge_gap_ticks = u64::from(merge_gap_ticks);
     layer_cache_key(&[
         win_lo.to_bits(),
@@ -206,6 +211,7 @@ pub(crate) fn plan_arr_note_build_request(
     model: Arc<YinModel>,
     view: &ArrangementView,
     w: f32,
+    lod_enabled: bool,
     track_range: (usize, usize),
     visible_tracks: (usize, usize),
     track_visible: &[bool],
@@ -217,10 +223,11 @@ pub(crate) fn plan_arr_note_build_request(
     let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(view, w);
     let (visible_lo, visible_hi) = view.visible_tick_range(w);
     let hidden_hash = hidden_notes.hidden_hash();
-    let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes);
+    let (summary_block, merge_gap_ticks) = arr_note_build_params(view, hidden_notes, lod_enabled);
     let key = arr_note_layer_key(
         view,
         hidden_notes,
+        lod_enabled,
         win_lo,
         win_hi,
         track_range,
@@ -296,16 +303,17 @@ mod tests {
     fn arr_note_layer_key_uses_builder_params_not_raw_ppu_bits() {
         let view = ArrangementView::default();
         let hidden = HiddenNotes::default();
-        let key =
-            |v: &ArrangementView| arr_note_layer_key(v, &hidden, 0.0, 100_000.0, (2, 30), 17, 1, 9);
+        let key = |v: &ArrangementView| {
+            arr_note_layer_key(v, &hidden, true, 0.0, 100_000.0, (2, 30), 17, 1, 9)
+        };
         let base_key = key(&view);
         assert_ne!(
-            arr_note_layer_key(&view, &hidden, 0.0, 100_000.0, (2, 30), 17, 1, 10),
+            arr_note_layer_key(&view, &hidden, true, 0.0, 100_000.0, (2, 30), 17, 1, 10),
             base_key,
             "不同音符几何版本不得复用音符层"
         );
         assert_ne!(
-            arr_note_layer_key(&view, &hidden, 0.0, 100_000.0, (2, 30), 17, 2, 9),
+            arr_note_layer_key(&view, &hidden, true, 0.0, 100_000.0, (2, 30), 17, 2, 9),
             base_key,
             "不同文档身份不得复用音符层"
         );
@@ -325,7 +333,17 @@ mod tests {
         let mut hidden_notes = HiddenNotes::default();
         hidden_notes.insert(1, 60);
         assert_ne!(
-            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 1, 9),
+            arr_note_layer_key(
+                &no_hidden,
+                &hidden_notes,
+                true,
+                0.0,
+                100_000.0,
+                (2, 30),
+                17,
+                1,
+                9
+            ),
             base_key
         );
         let mut no_hidden = no_hidden;
@@ -336,6 +354,7 @@ mod tests {
             arr_note_layer_key(
                 &jitter_hidden,
                 &hidden_notes,
+                true,
                 0.0,
                 100_000.0,
                 (2, 30),
@@ -343,7 +362,17 @@ mod tests {
                 1,
                 9
             ),
-            arr_note_layer_key(&no_hidden, &hidden_notes, 0.0, 100_000.0, (2, 30), 17, 1, 9)
+            arr_note_layer_key(
+                &no_hidden,
+                &hidden_notes,
+                true,
+                0.0,
+                100_000.0,
+                (2, 30),
+                17,
+                1,
+                9
+            )
         );
     }
 
@@ -383,6 +412,7 @@ mod tests {
                 Arc::clone(m),
                 &view,
                 w,
+                true,
                 (0, 1),
                 (0, 1),
                 &[true],
@@ -458,6 +488,7 @@ mod tests {
                 Arc::clone(&model),
                 view,
                 w,
+                true,
                 (0, 1),
                 (0, 1),
                 &[true],
@@ -501,5 +532,49 @@ mod tests {
         let mut hidden_meta = new;
         hidden_meta.hidden_hash = hidden_notes.hidden_hash();
         assert!(!candidate_still_valid(&new, &hidden_meta, Some(&model)));
+    }
+
+    #[test]
+    fn ar_lod_toggle_switches_summary_and_raw_request_key() {
+        let mut model = YinModel {
+            tracks: vec![Arc::new(yinhe_core::TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 100,
+            end_tick: 400,
+            key: 60,
+            velocity: 90,
+        }]]);
+        model.rebuild();
+        let model = Arc::new(model);
+        let hidden = HiddenNotes::default();
+        let mut view = ArrangementView::default();
+        view.base.pixels_per_tick = 0.05;
+        view.base.left_panel_width = 0.0;
+        let w = 800.0;
+        let sig = arr_window_note_signature(&model, &view, w);
+        let make = |lod_enabled: bool| {
+            plan_arr_note_build_request(
+                Arc::clone(&model),
+                &view,
+                w,
+                lod_enabled,
+                (0, 1),
+                (0, 1),
+                &[true],
+                &hidden,
+                17,
+                1,
+                sig,
+            )
+            .meta
+        };
+        let with_lod = make(true);
+        let raw = make(false);
+        assert!(with_lod.summary_block > 0, "开启 LOD 时低倍率使用摘要档");
+        assert_eq!(raw.summary_block, 0, "关闭 LOD 时 AR 必须走 Raw 原始层");
+        assert_ne!(raw.key, with_lod.key, "LOD 开关变化必须使层缓存键失效重建");
     }
 }
