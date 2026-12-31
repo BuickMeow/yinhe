@@ -506,6 +506,13 @@ fn assert_boxi_state_eq(
     );
 }
 
+/// 单台 AudioEngine 栈体积较大；测试里需要多台时用独立栈帧装箱，避免 debug
+/// 测试线程 2MB 栈同时驻留多份引擎临时量导致栈溢出。
+#[inline(never)]
+fn boxed_engine(model: &Arc<YinModel>) -> Box<AudioEngine> {
+    Box::new(engine_for(model))
+}
+
 fn render_to_sample(engine: &mut AudioEngine, target: u64) {
     let mut out = vec![0.0f32; 512 * 2];
     while engine.sample_position() < target {
@@ -635,31 +642,55 @@ fn run_boxi_channel_modes(
     };
 
     // 1) 连续播放基准：首音前、首音后、持续发声、后一段。
-    let mut reference = engine_for(model);
-    render_to_sample(&mut reference, sect(t_before));
-    let ref_before = probe(&reference, global_ch);
-    render_to_sample(&mut reference, sect(t_onset));
-    let ref_onset = probe(&reference, global_ch);
-    let ref_onset_active = reference.playback.active_notes.len();
-    let ref_onset_track = a07_count(&reference);
-    assert!(ref_onset_track > 0, "{label}: 首音后目标轨应在响");
-    assert_eq!(ref_onset.cc[74], 127, "{label}: 首音附近 CC74=127");
-    assert_eq!(ref_onset.cc[91], 127, "{label}: 首音附近 CC91=127");
-    assert_eq!(ref_onset.cc[73], 72, "{label}: 首音附近 CC73=72");
-    assert_eq!(ref_onset.cc[11], 56, "{label}: 首音附近 CC11=56");
-    assert!(
-        (ref_onset.pitch_bend - expected_pb).abs() < 1e-4,
-        "{label}: PB={} 应为 {expected_pb}",
-        ref_onset.pitch_bend
-    );
-    render_to_sample(&mut reference, sect(t_sustain));
-    let ref_sustain = probe(&reference, global_ch);
-    let ref_sustain_active = reference.playback.active_notes.len();
-    let ref_sustain_track = a07_count(&reference);
-    assert!(ref_sustain_track > 0, "{label}: 持续段目标轨应在响");
-    render_to_sample(&mut reference, sect(t_later));
-    let ref_later = probe(&reference, global_ch);
-    let ref_later_active = reference.playback.active_notes.len();
+    // 每台 AudioEngine 体积较大：按块创建并及时释放，避免测试线程栈同时驻留多台引擎。
+    let (
+        ref_before,
+        ref_onset,
+        ref_onset_active,
+        ref_onset_track,
+        ref_sustain,
+        ref_sustain_active,
+        ref_sustain_track,
+        ref_later,
+        ref_later_active,
+    ) = {
+        let mut reference = boxed_engine(model);
+        render_to_sample(&mut reference, sect(t_before));
+        let ref_before = probe(&reference, global_ch);
+        render_to_sample(&mut reference, sect(t_onset));
+        let ref_onset = probe(&reference, global_ch);
+        let ref_onset_active = reference.playback.active_notes.len();
+        let ref_onset_track = a07_count(&reference);
+        assert!(ref_onset_track > 0, "{label}: 首音后目标轨应在响");
+        assert_eq!(ref_onset.cc[74], 127, "{label}: 首音附近 CC74=127");
+        assert_eq!(ref_onset.cc[91], 127, "{label}: 首音附近 CC91=127");
+        assert_eq!(ref_onset.cc[73], 72, "{label}: 首音附近 CC73=72");
+        assert_eq!(ref_onset.cc[11], 56, "{label}: 首音附近 CC11=56");
+        assert!(
+            (ref_onset.pitch_bend - expected_pb).abs() < 1e-4,
+            "{label}: PB={} 应为 {expected_pb}",
+            ref_onset.pitch_bend
+        );
+        render_to_sample(&mut reference, sect(t_sustain));
+        let ref_sustain = probe(&reference, global_ch);
+        let ref_sustain_active = reference.playback.active_notes.len();
+        let ref_sustain_track = a07_count(&reference);
+        assert!(ref_sustain_track > 0, "{label}: 持续段目标轨应在响");
+        render_to_sample(&mut reference, sect(t_later));
+        let ref_later = probe(&reference, global_ch);
+        let ref_later_active = reference.playback.active_notes.len();
+        (
+            ref_before,
+            ref_onset,
+            ref_onset_active,
+            ref_onset_track,
+            ref_sustain,
+            ref_sustain_active,
+            ref_sustain_track,
+            ref_later,
+            ref_later_active,
+        )
+    };
 
     // 2) 跳转 + chase（模拟 worker 异步返回后应用）。
     for (where_, tick, want) in [
@@ -690,106 +721,112 @@ fn run_boxi_channel_modes(
 
     // 3) 开头即 Solo：整段只保留目标轨音符，控制时间线/状态与连续播放一致；
     //    持续段取消 Solo 后其他轨跨点音符恢复，后续状态仍一致。
-    let mut from_start = engine_for(model);
-    from_start.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
-    render_to_sample(&mut from_start, sect(t_onset));
-    assert_boxi_state_eq(
-        &probe(&from_start, global_ch),
-        &ref_onset,
-        &format!("{label}: solo from start onset"),
-    );
-    assert_eq!(
-        from_start.playback.active_notes.len(),
-        ref_onset_track,
-        "{label}: 开头 Solo 仅目标轨音符"
-    );
-    assert!(
-        from_start
-            .playback
-            .active_notes
-            .iter()
-            .all(|n| n.0.track as usize == track_idx)
-    );
-    render_to_sample(&mut from_start, sect(t_sustain));
-    assert_boxi_state_eq(
-        &probe(&from_start, global_ch),
-        &ref_sustain,
-        &format!("{label}: solo from start sustain"),
-    );
-    assert_eq!(
-        from_start.playback.active_notes.len(),
-        ref_sustain_track,
-        "{label}: 持续段 Solo 目标轨音符数不变"
-    );
-    // 取消独奏：恢复所有轨音符与跨点音符。
-    from_start.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
-    render_to_sample(&mut from_start, sect(t_later));
-    assert_boxi_state_eq(
-        &probe(&from_start, global_ch),
-        &ref_later,
-        &format!("{label}: cancel solo later"),
-    );
-    assert_eq!(
-        from_start.playback.active_notes.len(),
-        ref_later_active,
-        "{label}: 取消独奏后跨点音符集合恢复"
-    );
+    {
+        let mut from_start = boxed_engine(model);
+        from_start.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
+        render_to_sample(&mut from_start, sect(t_onset));
+        assert_boxi_state_eq(
+            &probe(&from_start, global_ch),
+            &ref_onset,
+            &format!("{label}: solo from start onset"),
+        );
+        assert_eq!(
+            from_start.playback.active_notes.len(),
+            ref_onset_track,
+            "{label}: 开头 Solo 仅目标轨音符"
+        );
+        assert!(
+            from_start
+                .playback
+                .active_notes
+                .iter()
+                .all(|n| n.0.track as usize == track_idx)
+        );
+        render_to_sample(&mut from_start, sect(t_sustain));
+        assert_boxi_state_eq(
+            &probe(&from_start, global_ch),
+            &ref_sustain,
+            &format!("{label}: solo from start sustain"),
+        );
+        assert_eq!(
+            from_start.playback.active_notes.len(),
+            ref_sustain_track,
+            "{label}: 持续段 Solo 目标轨音符数不变"
+        );
+        // 取消独奏：恢复所有轨音符与跨点音符。
+        from_start.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
+        render_to_sample(&mut from_start, sect(t_later));
+        assert_boxi_state_eq(
+            &probe(&from_start, global_ch),
+            &ref_later,
+            &format!("{label}: cancel solo later"),
+        );
+        assert_eq!(
+            from_start.playback.active_notes.len(),
+            ref_later_active,
+            "{label}: 取消独奏后跨点音符集合恢复"
+        );
+    }
 
     // 4) 首音前 Solo、首音后退出：目标轨持续发声，控制状态不变，退出恢复。
-    let mut around_onset = engine_for(model);
-    render_to_sample(&mut around_onset, tick_to_sample(t_before));
-    around_onset.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
-    let solo_until = tick_to_sample(first_tick + 16);
-    render_to_sample(&mut around_onset, solo_until);
-    assert!(
-        around_onset
-            .playback
-            .active_notes
-            .iter()
-            .all(|n| n.0.track as usize == track_idx),
-        "{label}: 首音附近 Solo 播放中只应保留目标轨"
-    );
-    assert!(a07_count(&around_onset) > 0, "{label}: 首音后目标轨应发声");
-    around_onset.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
-    render_to_sample(&mut around_onset, sect(t_onset));
-    assert_boxi_state_eq(
-        &probe(&around_onset, global_ch),
-        &ref_onset,
-        &format!("{label}: solo before onset restore"),
-    );
-    assert_eq!(
-        around_onset.playback.active_notes.len(),
-        ref_onset_active,
-        "{label}: 首音后退出 Solo 恢复跨点音符集合"
-    );
+    {
+        let mut around_onset = boxed_engine(model);
+        render_to_sample(&mut around_onset, tick_to_sample(t_before));
+        around_onset.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
+        let solo_until = tick_to_sample(first_tick + 16);
+        render_to_sample(&mut around_onset, solo_until);
+        assert!(
+            around_onset
+                .playback
+                .active_notes
+                .iter()
+                .all(|n| n.0.track as usize == track_idx),
+            "{label}: 首音附近 Solo 播放中只应保留目标轨"
+        );
+        assert!(a07_count(&around_onset) > 0, "{label}: 首音后目标轨应发声");
+        around_onset.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
+        render_to_sample(&mut around_onset, sect(t_onset));
+        assert_boxi_state_eq(
+            &probe(&around_onset, global_ch),
+            &ref_onset,
+            &format!("{label}: solo before onset restore"),
+        );
+        assert_eq!(
+            around_onset.playback.active_notes.len(),
+            ref_onset_active,
+            "{label}: 首音后退出 Solo 恢复跨点音符集合"
+        );
+    }
 
     // 5) 持续发声时 Solo 进入/取消：目标轨在响音符不中断，控制状态不变。
-    let mut sustained = engine_for(model);
-    render_to_sample(&mut sustained, sect(t_sustain));
-    let before_toggle_track = a07_count(&sustained);
-    assert_eq!(before_toggle_track, ref_sustain_track);
-    sustained.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
-    assert_eq!(
-        a07_count(&sustained),
-        before_toggle_track,
-        "{label}: 持续段 Solo 不得杀目标轨在响音符"
-    );
-    assert_boxi_state_eq(
-        &probe(&sustained, global_ch),
-        &ref_sustain,
-        &format!("{label}: sustained solo"),
-    );
-    sustained.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
-    assert_eq!(
-        sustained.playback.active_notes.len(),
-        ref_sustain_active,
-        "{label}: 持续段取消 Solo 恢复音符集合"
-    );
-    assert_boxi_state_eq(
-        &probe(&sustained, global_ch),
-        &ref_sustain,
-        &format!("{label}: sustained cancel solo"),
-    );
+    {
+        let mut sustained = boxed_engine(model);
+        render_to_sample(&mut sustained, sect(t_sustain));
+        let before_toggle_track = a07_count(&sustained);
+        assert_eq!(before_toggle_track, ref_sustain_track);
+        sustained.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
+        assert_eq!(
+            a07_count(&sustained),
+            before_toggle_track,
+            "{label}: 持续段 Solo 不得杀目标轨在响音符"
+        );
+        assert_boxi_state_eq(
+            &probe(&sustained, global_ch),
+            &ref_sustain,
+            &format!("{label}: sustained solo"),
+        );
+        sustained.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
+        assert_eq!(
+            sustained.playback.active_notes.len(),
+            ref_sustain_active,
+            "{label}: 持续段取消 Solo 恢复音符集合"
+        );
+        assert_boxi_state_eq(
+            &probe(&sustained, global_ch),
+            &ref_sustain,
+            &format!("{label}: sustained cancel solo"),
+        );
+    }
 
     // 6) 手动静音组合：另一轨手动静音 + Solo 目标轨，退出 Solo 保留手动静音。
     let other_track = (0..n)
@@ -799,7 +836,7 @@ fn run_boxi_channel_modes(
     let mut manual_notes = vec![false; n];
     manual_control[other_track] = true;
     manual_notes[other_track] = true;
-    let mut manual_soloed = engine_for(model);
+    let mut manual_soloed = boxed_engine(model);
     manual_soloed.apply_track_masks(&control, &notes_muted, &manual_control, &manual_notes);
     render_to_sample(&mut manual_soloed, tick_to_sample(t_before));
     manual_soloed.apply_track_masks(&manual_control, &manual_notes, &manual_control, &solo_notes);
@@ -831,55 +868,61 @@ fn run_boxi_channel_modes(
         &ref_sustain,
         &format!("{label}: manual mute restored after solo"),
     );
+    drop(manual_soloed);
 
     // 7) 循环回绕：第一圈 Solo 再退出，第二圈到首音附近状态仍一致。
     let loop_start_tick = first_tick - 120;
     let loop_end_tick = first_tick + 240;
-    let loop_start_sample = tick_to_sample(loop_start_tick);
-    let loop_end_sample = tick_to_sample(loop_end_tick);
-    let loop_states = crate::spawn::compute_chase_states_for_test(model, loop_start_tick, &control);
-    let mut looped = engine_for(model);
-    looped.seek_to(loop_start_sample);
-    looped.apply_chase_result(&loop_states, &[]);
-    looped.set_loop(true, loop_start_tick, loop_end_tick);
-    looped.playback.loop_chase = Some(crate::engine::LoopChase {
-        generation: looped.playback.chase_generation,
-        start_tick: loop_start_tick,
-        states: loop_states,
-        plugin_params: Vec::new(),
-    });
-    render_to_sample(&mut looped, tick_to_sample(first_tick + 16));
-    looped.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
-    render_to_sample(&mut looped, tick_to_sample(first_tick + 64));
-    looped.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
-    let to_wrap = loop_end_sample + 1 - looped.sample_position();
-    render_frames(&mut looped, to_wrap);
-    assert!(
-        looped.sample_position() > loop_start_sample
-            && looped.sample_position() < loop_start_sample + 2048,
-        "{label}: 循环回绕后应位于第二圈起点附近：pos={} start={loop_start_sample}",
-        looped.sample_position()
-    );
-    render_to_sample(&mut looped, sect(t_onset));
-    assert_boxi_state_eq(
-        &probe(&looped, global_ch),
-        &ref_onset,
-        &format!("{label}: loop second lap after solo restore"),
-    );
-
+    {
+        let loop_start_sample = tick_to_sample(loop_start_tick);
+        let loop_end_sample = tick_to_sample(loop_end_tick);
+        let loop_states =
+            crate::spawn::compute_chase_states_for_test(model, loop_start_tick, &control);
+        let mut looped = boxed_engine(model);
+        looped.seek_to(loop_start_sample);
+        looped.apply_chase_result(&loop_states, &[]);
+        looped.set_loop(true, loop_start_tick, loop_end_tick);
+        looped.playback.loop_chase = Some(crate::engine::LoopChase {
+            generation: looped.playback.chase_generation,
+            start_tick: loop_start_tick,
+            states: loop_states,
+            plugin_params: Vec::new(),
+        });
+        render_to_sample(&mut looped, tick_to_sample(first_tick + 16));
+        looped.apply_track_masks(&control, &notes_muted, &control, &solo_notes);
+        render_to_sample(&mut looped, tick_to_sample(first_tick + 64));
+        looped.apply_track_masks(&control, &solo_notes, &control, &notes_muted);
+        let to_wrap = loop_end_sample + 1 - looped.sample_position();
+        render_frames(&mut looped, to_wrap);
+        assert!(
+            looped.sample_position() > loop_start_sample
+                && looped.sample_position() < loop_start_sample + 2048,
+            "{label}: 循环回绕后应位于第二圈起点附近：pos={} start={loop_start_sample}",
+            looped.sample_position()
+        );
+        render_to_sample(&mut looped, sect(t_onset));
+        assert_boxi_state_eq(
+            &probe(&looped, global_ch),
+            &ref_onset,
+            &format!("{label}: loop second lap after solo restore"),
+        );
+    }
     // 8) 离线导出模式忽略走带循环，连续渲染到同一位置状态一致。
-    let mut offline = engine_for(model);
-    offline.export.export_mode = true;
-    offline.playback.playing = false;
-    offline.set_loop(true, loop_start_tick, loop_end_tick);
-    offline.seek_to(0);
-    offline.playback.playing = true;
-    render_to_sample(&mut offline, sect(t_onset));
-    assert_boxi_state_eq(
-        &probe(&offline, global_ch),
-        &ref_onset,
-        &format!("{label}: offline export mode"),
-    );
+    {
+        let mut offline = boxed_engine(model);
+        offline.export.export_mode = true;
+        offline.playback.playing = false;
+        offline.set_loop(true, loop_start_tick, loop_end_tick);
+        offline.seek_to(0);
+        offline.playback.playing = true;
+        render_to_sample(&mut offline, sect(t_onset));
+        assert_boxi_state_eq(
+            &probe(&offline, global_ch),
+            &ref_onset,
+            &format!("{label}: offline export mode"),
+        );
+    }
+
     eprintln!(
         "[boxi-modes] {label} track={track_idx} global_ch={global_ch} first_tick={first_tick} pb={:.4} cc74={} cc91={} cc73={} cc11={} ok",
         ref_onset.pitch_bend,
@@ -944,10 +987,13 @@ fn boxi_floating_a07_ui_document_masks_handoff_to_engine() {
     let sect = |tick: u32| tick_to_sample(tick) + 2048;
 
     // 连续播放基准（无独奏/无静音）。
-    let mut reference = engine_for(&model);
-    render_to_sample(&mut reference, sect(t_onset));
-    let ref_onset = probe(&reference, 6);
-    let ref_active = reference.playback.active_notes.len();
+    let (ref_onset, ref_active) = {
+        let mut reference = engine_for(&model);
+        render_to_sample(&mut reference, sect(t_onset));
+        let ref_onset = probe(&reference, 6);
+        let ref_active = reference.playback.active_notes.len();
+        (ref_onset, ref_active)
+    };
 
     // 模拟图层面板右键 A07 喇叭：只改 Document overrides，再按 UI→音频
     // 交接路径计算 TrackMasks 并送入引擎（与 audio_sync::sync_skip_tracks 同源）。
