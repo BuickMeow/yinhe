@@ -89,20 +89,24 @@ pub(crate) struct VelocityPreview {
 }
 
 /// 将世界坐标预览按当前面板/视口投影回屏幕几何。
+///
+/// `panel_rect` 是整块面板矩形（含左侧目标下拉列）；与底图 shader 一致，
+/// 内容区左原点需再加 `left_panel_width`，否则松手交接预览会左移一个下拉列宽。
 pub(crate) fn preview_from_world(
     panel: &AutomationPanelView,
-    grid_rect: egui::Rect,
+    panel_rect: egui::Rect,
     color: egui::Color32,
     world: &[VelocityWorldMarker],
 ) -> VelocityPreview {
     let ppu = panel.base.pixels_per_tick;
     let scroll_x = panel.base.scroll_x;
+    let x_offset = f64::from(panel_rect.min.x) + f64::from(panel.left_panel_width());
     let markers = world
         .iter()
         .map(|m| {
-            let x = (f64::from(grid_rect.min.x) + f64::from(m.start_tick) * ppu - scroll_x) as f32;
+            let x = (x_offset + f64::from(m.start_tick) * ppu - scroll_x) as f32;
             let gate_w = (f64::from(m.length) * ppu) as f32;
-            let y = grid_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(m.velocity));
+            let y = panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(m.velocity));
             VelocityMarkerPreview {
                 center: egui::pos2(x, y),
                 radius: yinhe_types::velocity_marker_radius(MARKER_RADIUS, m.selected),
@@ -949,9 +953,12 @@ pub(crate) fn handle_velocity_marker_interaction(
             // 与松手时整组同一位移的提交一致。
             let mut bars = Vec::new();
             if let Some(midi_src) = midi {
+                // `visible_tick_range(width)` 会自行扣除 left_panel_width，
+                // 必须传整块面板宽度；传 grid_area.width() 会扣两次下拉列宽，
+                // 漏掉内容区右侧的选区成员。
                 yinhe_wgpu::build_selected_velocity_bars(
                     &mut bars,
-                    grid_area.width(),
+                    panel_rect.width(),
                     midi_src,
                     panel,
                     track_visible,
@@ -1742,6 +1749,110 @@ mod tests {
         let preview = preview.expect("拖动中应有预览");
         assert_eq!(preview.markers.len(), 2, "组内两个成员都应预览");
         assert!(preview.markers.iter().all(|m| m.selected));
+    }
+
+    /// 组拖预览的可见范围按整块面板宽度求：left_panel_width 只扣一次，
+    /// 内容区右边缘的选区成员不能被漏掉。
+    #[test]
+    fn marker_drag_preview_group_uses_full_panel_width() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        panel.base.left_panel_width = 80.0;
+        let a = note(0, 100, 340, 40);
+        // 圆点在 x = 80 + 700 = 780，位于内容区右侧。
+        let b = note(0, 700, 760, 120);
+        let src = MockSource::new([(60, vec![a]), (64, vec![b])]);
+        let markers = vec![marker(100, 240, 40, 0, 60), marker(700, 60, 120, 0, 64)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 761, 60, 64, 0, 0);
+        selected.set_members([a.id, b.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let panel_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let grid_area = egui::Rect::from_min_max(egui::pos2(80.0, 0.0), egui::pos2(800.0, 80.0));
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
+        let run = |events: Vec<egui::Event>,
+                   panel: &mut AutomationPanelView,
+                   selected: &mut Selection| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut preview = None;
+            let mut output = ctx.run_ui(raw, |ui| {
+                let (_, frame_preview, _, _) = handle_velocity_marker_interaction(
+                    ui,
+                    grid_area,
+                    panel_rect,
+                    panel,
+                    &markers,
+                    Some(&src),
+                    &[true; 4],
+                    &[],
+                    Some(0),
+                    selected,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    0,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                );
+                preview = frame_preview;
+            });
+            output.textures_delta.clear();
+            preview
+        };
+        let _ = run(
+            pointer_press(egui::pos2(180.0, y0)),
+            &mut panel,
+            &mut selected,
+        );
+        let preview = run(
+            vec![egui::Event::PointerMoved(egui::pos2(180.0, y1))],
+            &mut panel,
+            &mut selected,
+        )
+        .expect("拖动中应有预览");
+        assert_eq!(preview.markers.len(), 2, "右边缘选区成员也必须进入组拖预览");
+    }
+
+    /// 松手交接预览与底图共用内容区原点：整块面板矩形 + left_panel_width。
+    #[test]
+    fn preview_from_world_respects_left_panel_width() {
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 0.5;
+        panel.base.scroll_x = 20.0;
+        panel.base.left_panel_width = 80.0;
+        let panel_rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 80.0));
+        let preview = preview_from_world(
+            &panel,
+            panel_rect,
+            egui::Color32::WHITE,
+            &[VelocityWorldMarker {
+                start_tick: 200,
+                length: 100,
+                velocity: 64,
+                selected: false,
+            }],
+        );
+        let center = preview.markers[0].center;
+        assert_eq!(
+            center.x,
+            panel_rect.min.x + panel.left_panel_width() + 200.0 * 0.5 - 20.0,
+            "松手交接预览必须包含内容区左偏移"
+        );
+        assert_eq!(
+            center.y,
+            panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, 64.0)
+        );
     }
 
     /// 同轨、不同键、同起点、同力度的重叠圆点：选中 A 后拖圆点只改 A。
