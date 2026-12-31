@@ -217,3 +217,59 @@ GPU 竞争基准（44M 真实工程，ppu=0.15，每帧提交 PR 与各力度面
 - `cargo xtask quality --base 3cefed186`：通过（核心 App/Document/InstanceRenderer/ProgressiveState 字段数不变；源码行数 +3336 主要来自新增 ignored 基准与回归测试）。
 - `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`，**Yinhe 0.1.0 Build 4488 (0b655bbe3)**。
 - 定向单测：`automation_panel::` 65 passed/3 ignored；`arrange::scheduler::tests` 20 passed；`wgpu automation::` 68 passed/4 ignored；`arrangement::` 19 passed；`sel_hint::tests` 3 passed/1 ignored；`raw_velocity_*` 3 passed。未覆盖：真实桌面前台 FPS/触控板、Tracy GUI 人工会话、Android/iOS。
+
+## 第二轮收尾优化（2026-01-01 续）
+
+在上一节核实基础上继续落地了三项可独立验证的优化；测量环境同前（Apple M5 / release / 无头 GPU，44M 真实工程）。
+
+### 1. 力度条构建压缩分组与排序成本（提交 `fac2e1328`）
+
+改动：圆点就地改 `reserved` 不再复制整份 Vec；横线区间按 `(overlay, velocity, 选中优先轨道序, start)` 打包 u64 后用 rayon 并行排序，再线性同轨合并与跨轨遮挡，删除 `HashMap<组, Vec>` 和嵌套分组；`subtract_intervals` 改单指针线性扫描，`union_sorted` 改双指针归并；选中轨道用 1024×u64 位图替代比较器内 HashSet 哈希；圆点/横线分别并行排序后按未选中/选中分组拼接，去掉合并大 Vec 二次排序。
+
+| 场景（44M，同前基准） | 优化前 | 优化后 |
+|---|---:|---:|
+| 正向跨 4 屏单面板重建帧 | 中位 41.64ms / 最长 43.43ms | 中位 13.05ms / 最长 13.96ms（-68%） |
+| 反向跨 4 屏单面板重建帧 | 中位 38.62ms / 最长 42.22ms | 中位 12.73ms / 最长 14.47ms |
+| 快速缩小 0.30→0.128 重建帧 | 中位 31.49ms / 最长 33.46ms | 中位 10.34ms / 最长 10.53ms |
+| 双面板同帧跨 4 屏重建帧 | 中位 88.06ms / 最长 95.07ms | 中位 25.38ms / 最长 27.34ms（-71%） |
+| 合成 1M Raw 滚动重建帧 | 5.69ms | 2.54ms（带选区 14.58→8.73ms） |
+
+实例数与上传字节不变，逐帧几何覆盖 `not_current_frames=0`；单面板换窗 13ms 已回落到 16.7ms 预算内，双面板同帧 25ms 及 3–4 面板仍会超出预算（见下节方案）。
+
+### 2. PR 全量上传跨批重叠 GPU 拷贝（提交 `25aac5d1e`）
+
+改动：`flush_cull_stream_writes` 提交后只标记在途，下一批提交前再等待上一批完成；主线程写下一批 64MB 与 GPU 拷贝上一批重叠，始终限制一批在途 staging；`begin_streaming_cull_upload`/`clear_cull` 清理前等待在途提交。
+
+实测（3 次）：44M/533MB 全量上传同步 UI 时间 **149.2–205.4ms → 115.2–127.5ms**（-25%～-38%）；flush 同步等待 47.9–75.3ms → **0.8–0.9ms**；主线程写入 96–123ms → 108–121ms（剩余主体）。最后一排拷贝留在队列中与后续提交按序执行，不阻塞 UI。文档切换/PPQ/LOD 关→开仍会触发该全量重建，但阻塞从约 150–200ms 降至约 115–128ms。
+
+### 3. AR 遵循全局 LOD 开关（提交 `a5cd29bd9`）
+
+`ArrangeViewCfg` 增加 `lod_enabled` 并由设置透传；`arr_note_build_params` 仅在 `lod_enabled && 隐藏集合为空` 时按 ppu 选摘要档，关闭 LOD 时 `summary_block=0` 走 Raw；层键包含 `summary_block`，开关切换由 worker 重建。新增 `ar_lod_toggle_switches_summary_and_raw_request_key` 回归。开启 LOD（默认仍 true）行为不变；强制 Raw 实测见上一节（局部 225,128 实例/2.29ms，全曲 149,641 实例/34.72ms，UI 上传 0.25–0.29ms）。因此用户关闭 LOD 后 AR 不再自动使用摘要。
+
+### 更新后的多 AM 竞争数据
+
+同 `gpu_contention_bench`（44M，625,590 实例/面板，优化后）：
+
+| 模式 | CPU 帧中位 | AM 准备中位 | 换窗 max | GPU 等待中位（范围） | GPU P95（范围） | 首次打开 |
+|---|---:|---:|---:|---:|---:|---:|
+| PR 单独 | 0.26–0.58ms | — | — | 1.2–2.3ms | 3.0–4.9ms | — |
+| PR+AM×1 绘制 | 0.46–0.61ms | 0.09–0.13ms | 15–20ms | 5.7–7.1ms | 8.4–9.8ms | 27–46ms |
+| PR+AM×2 绘制 | 0.61–0.87ms | 0.18–0.25ms | 30ms | 10.3–15.4ms | 12.2–36.4ms | 69–103ms |
+| PR+AM×3 绘制 | 0.74–0.89ms | 0.27–0.35ms | 46ms | 13.5–15.4ms | 15.2–31.5ms | 78–145ms |
+| PR+AM×4 绘制 | 1.20–1.53ms | 0.49–0.61ms | 82ms | 17.7–25.4ms | 19.6–46.8ms | 106–177ms |
+
+GPU 等待仍是离屏队列清空等待（含 PR GPU + 各面板离屏整层绘制/拷贝，不含 CPU 与 egui 合成）；2 面板以上 GPU 仍接近或超过 60Hz 预算，属剩余瓶颈。静止 8 帧仍为 0 重建/0 绘制/0 纹理更新。
+
+### 剩余问题下一轮方案（不在本轮启动大规模架构重构）
+
+1. **AM 换窗双/多面板重建 25–82ms 与多面板 GPU 超预算**：
+   - CPU：多个力度面板在同一文档下共享同一份世界窗口实例（数据相同，面板高度/缩放只影响 uniforms），由一个 owner 构建、其余面板复用同一 GPU/CPU 实例缓冲；预计双面板换窗 25ms→13ms、实例内存 20MB→10MB。风险：选区/轨道显隐/主题若按面板不同需分键；面板关闭/切文档要释放引用；需要改 per-panel `InstanceRenderer` 所有权。
+   - GPU：当前每面板每滚动帧整层重绘 62.5 万实例（约 5ms/面板，Alpha 混合过绘为主）。下一轮评估：相同配置面板共享离屏纹理只绘一次；或借鉴 AR 单纹理重投影，平移时复用旧纹理并只补滚动露出的窄条，避免每帧整层重画。约束：不得降低精度或显示过期画面，需逐帧像素回归。
+2. **PR 全量上传 115–128ms 同步**：把按 key 流式上传状态机化，跨帧预算推进（保留当前 `UploadSyncState`/文档身份/取消与“无过期画面”语义），先做局部 chunk 分帧，目标单帧 <16.7ms；风险是跨帧状态、切文档取消与首帧呈现测试。当前已通过跨批重叠减少约 30%。
+3. **验证补强**：真实桌面 60Hz 前台 FPS/触控板会话、Tracy GUI 人工复测、Android/iOS 未覆盖。
+
+### 最终验收（补充）
+
+- `cargo xtask guard --base 3cefed186`（代码提交 `a5cd29bd9`）：**通过**；含 fmt/clippy/全部回归，wgpu-am 68 通过、egui-automation 65、wgpu-arr 19、bench-quick 16 用例全部通过；报告 `target/guard/run-1798739729-35251`。
+- `cargo xtask quality --base 3cefed186`：通过（核心对象字段数不变）。
+- `cargo xtask app`：提交后重新生成 `target/release/bundle/osx/Yinhe.app`（见最终交付说明版本号）。
