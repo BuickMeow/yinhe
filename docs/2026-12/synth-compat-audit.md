@@ -1,5 +1,7 @@
 # yinhe-synth 合成正确性与 GS/MSGS 兼容性审计报告（阶段 1 基线）
 
+后续进度与产品决定见 [DAW 前的 MIDI 基础里程碑](synth-compat-roadmap.md)。
+
 - 审计日期：2026-12-31
 - 基线提交：`91bcb88a2`（Chase 跳转状态与连续播放一致性修复后）
 - 被测对象：Yinhe 自研 `yinhe-synth`（`CpuSynth`）与完整 `AudioEngine` 播放链路
