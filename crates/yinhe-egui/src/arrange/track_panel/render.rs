@@ -280,6 +280,11 @@ pub(super) fn draw_automation_row(
     (am_ms_dirty, actions)
 }
 
+/// 轨道当前是否发声：手动静音优先；有独奏时仅独奏轨通过。
+fn track_audible(muted: bool, solo: bool, any_solo: bool) -> bool {
+    !muted && !(any_solo && !solo)
+}
+
 /// 普通轨行（含 Conductor / 文件夹 / 音频轨）的文本、听感圆点与电平表。
 ///
 /// 色带与 chevron 由调用方绘制（依赖行布局与展开状态）；本函数只处理
@@ -304,6 +309,8 @@ pub(super) fn draw_track_row(
     no_drag_rects: &mut Vec<egui::Rect>,
     // 黑乐谱工作区：所有 MIDI 轨直接显示 MIDI 源通道（不区分 LC/AP）。
     midi_only: bool,
+    // 面板级缓存：是否存在独奏轨（避免每个轨头重复扫描所有轨道）。
+    any_solo: bool,
 ) -> (bool, Vec<super::types::TrackAction>) {
     let mut audio_dirty = false;
     let mut actions = Vec::new();
@@ -408,11 +415,10 @@ pub(super) fn draw_track_row(
         }
 
         if !is_conductor && !is_folder {
-            // 听感圆点：亮 = 该轨当前发声（未被手动静音且未被其他轨独奏隔离）。
+            // 听感圆点：亮 = 该轨当前发声（手动静音优先，独奏只隔离非独奏轨）。
             let muted = track_overrides.get(idx).is_some_and(|o| o.muted);
-            let any_solo = track_overrides.iter().any(|o| o.solo);
             let solo = track_overrides.get(idx).is_some_and(|o| o.solo);
-            let audible = if any_solo { solo } else { !muted };
+            let audible = track_audible(muted, solo, any_solo);
 
             // 每轨电平表（L/R 双条、向上、dB 刻度；仅播放时非零）。
             let (meter_rect, dot_rect) = meter_and_dot_rects(row_rect);
@@ -709,5 +715,105 @@ mod tests {
             "静音圆点应在电平表左侧并留 2px 间隙：dot={dot:?}, meter={meter:?}"
         );
         assert!(!meter.intersects(dot), "电平表与静音灯不得重合");
+    }
+
+    #[test]
+    fn track_audible_prefers_mute_and_isolates_non_solo() {
+        assert!(track_audible(false, false, false));
+        assert!(!track_audible(true, false, false));
+        assert!(track_audible(false, true, true));
+        assert!(!track_audible(true, true, true), "静音优先于独奏");
+        assert!(!track_audible(false, false, true), "独奏隔离非独奏轨");
+    }
+
+    /// 独奏期间点击被独奏轨的听感圆点：手动静音立即生效，图标/音符掩码/控制
+    /// 掩码一致（不会出现音符继续响、灯不变但控制被旁通）。
+    #[test]
+    fn solo_track_mute_click_keeps_icon_and_masks_consistent() {
+        use egui_material_icons::icons::{ICON_VOLUME_OFF, ICON_VOLUME_UP};
+        use std::sync::Arc;
+        use yinhe_core::TrackData;
+        use yinhe_editor_core::document::TrackOverride;
+
+        struct State {
+            overrides: Vec<TrackOverride>,
+            tracks: Vec<Arc<TrackData>>,
+            dirty: bool,
+        }
+        let track = Arc::new(TrackData::new(0, 0));
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 60.0))
+            .build_ui_state(
+                |ui, st: &mut State| {
+                    let row =
+                        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(340.0, 48.0));
+                    let painter = ui.painter().clone();
+                    let ti = yinhe_core::TrackInfo {
+                        index: 0,
+                        name: "Solo".into(),
+                        note_count: 1,
+                        event_count: 1,
+                        port: 0,
+                        channel: 0,
+                    };
+                    let any_solo = st.overrides.iter().any(|o| o.solo);
+                    let (dirty, _) = draw_track_row(
+                        ui,
+                        &painter,
+                        row,
+                        row,
+                        48.0,
+                        0,
+                        &ti,
+                        &st.tracks,
+                        false,
+                        false,
+                        true,
+                        &mut st.overrides,
+                        &[],
+                        &((0.0, 0.0), (0.0, 0.0)),
+                        &mut Vec::new(),
+                        true,
+                        any_solo,
+                    );
+                    st.dirty |= dirty;
+                },
+                State {
+                    overrides: vec![TrackOverride {
+                        muted: false,
+                        solo: true,
+                    }],
+                    tracks: vec![track],
+                    dirty: false,
+                },
+            );
+        h.run();
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(340.0, 48.0));
+        let (_, dot) = meter_and_dot_rects(row);
+        let has_glyph = |h: &egui_kittest::Harness<'_, State>, glyph: &str| {
+            h.output().shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(t) => t.galley.text() == glyph,
+                _ => false,
+            })
+        };
+        assert!(
+            has_glyph(&h, ICON_VOLUME_UP.codepoint.to_string().as_str()),
+            "独奏轨初始应为可听图标"
+        );
+        crate::test_support::click_at(&mut h, dot.center());
+        assert!(h.state().overrides[0].muted, "左键点击应写入手动静音");
+        assert!(h.state().overrides[0].solo, "左键不覆写独奏标记");
+        assert!(h.state().dirty, "静音变化应标记音频失效");
+        assert!(
+            has_glyph(&h, ICON_VOLUME_OFF.codepoint.to_string().as_str()),
+            "静音优先后独奏轨图标应立即熄灭"
+        );
+        // 与 Document 掩码一致：音符和控制都被静音旁通。
+        let mut doc = yinhe_editor_core::Document::empty();
+        doc.edit.track_overrides[1].solo = true;
+        doc.edit.track_overrides[1].muted = true;
+        assert!(doc.compute_note_skip_mask()[1]);
+        assert!(doc.compute_control_skip_mask()[1]);
     }
 }

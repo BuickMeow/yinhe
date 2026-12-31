@@ -48,12 +48,25 @@ fn solo_track_is_independent_from_manual_mute_and_control_skip() {
     assert!(doc.edit.track_overrides[3].muted, "退出独奏恢复手动静音");
     let notes = doc.compute_note_skip_mask();
     assert!(!notes[1] && !notes[2] && notes[3]);
-    // 被手动静音的轨独奏：独奏期间可听，退出后仍静音。
+    // 被手动静音的轨独奏：静音优先，控制与音符均保持旁通；退出后仍静音。
     assert!(doc.solo_track(3));
-    assert!(!doc.compute_note_skip_mask()[3]);
+    assert!(
+        doc.compute_note_skip_mask()[3],
+        "静音优先：独奏被手动静音的轨仍不发声"
+    );
+    assert!(
+        doc.compute_control_skip_mask()[3],
+        "手动静音仍旁通其控制来源"
+    );
     assert!(doc.edit.track_overrides[3].muted);
+    // 独奏期间手动取消静音：目标轨恢复可听与控制参与。
+    doc.edit.track_overrides[3].muted = false;
+    assert!(!doc.compute_note_skip_mask()[3]);
+    assert!(!doc.compute_control_skip_mask()[3]);
+    doc.edit.track_overrides[3].muted = true;
     assert!(doc.solo_track(3));
     assert!(doc.compute_note_skip_mask()[3]);
+    assert!(doc.compute_control_skip_mask()[3]);
     assert!(doc.edit.track_overrides[3].muted);
 }
 

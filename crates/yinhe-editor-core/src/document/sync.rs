@@ -149,13 +149,13 @@ impl Document {
             .collect()
     }
 
-    /// 音符/音频发声跳过掩码：独奏时隔离非独奏轨；无独奏时等同手动静音。
+    /// 音符/音频发声跳过掩码：手动静音优先；有独奏时同时隔离非独奏轨。
     pub fn compute_note_skip_mask(&self) -> Vec<bool> {
         let any_solo = self.edit.track_overrides.iter().any(|ov| ov.solo);
         self.edit
             .track_overrides
             .iter()
-            .map(|ov| if any_solo { !ov.solo } else { ov.muted })
+            .map(|ov| ov.muted || (any_solo && !ov.solo))
             .collect()
     }
 

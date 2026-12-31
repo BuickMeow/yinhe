@@ -152,6 +152,8 @@ pub(crate) fn show(
     // 成熟实现：走 pointer_hits + pointer_over_popup，感知 Foreground popup 遮挡
     let hover_track = hover::hover_track(ui, panel_rect, row_layout, *scroll_y, lh);
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+    // 每个轨头不再各自扫描整张轨道列表判断独奏（O(N^2) → O(N)）。
+    let any_solo = track_overrides.iter().any(|o| o.solo);
 
     for row in first_row..last_row {
         let row_h = if row == total_rows {
@@ -331,6 +333,7 @@ pub(crate) fn show(
             master_meter,
             &mut no_drag_rects,
             midi_only,
+            any_solo,
         );
         audio_dirty |= track_audio_dirty;
         actions.extend(track_actions);
