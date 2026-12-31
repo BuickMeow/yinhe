@@ -39,6 +39,7 @@ pub mod region_objects;
 pub mod region_rasterize;
 pub mod region_transform;
 pub mod selection;
+pub mod sysex_edit;
 pub mod track_meta_edit;
 pub mod track_ops;
 

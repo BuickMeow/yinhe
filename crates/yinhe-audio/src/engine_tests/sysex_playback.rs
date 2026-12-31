@@ -30,18 +30,21 @@ fn sysex_playback_cursor_seek_and_mute() {
             track: 0,
             status: 0xF0,
             data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+            id: 0,
         },
         SysexEvent {
             tick: 240,
             track: 0,
             status: 0xF0,
             data: vec![0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7],
+            id: 0,
         },
         SysexEvent {
             tick: 480,
             track: 0,
             status: 0xF0,
             data: vec![0x55, 0x66, 0xF7],
+            id: 0,
         },
     ];
     model.rebuild();
@@ -177,6 +180,7 @@ fn gs_rhythm_part_multi_channel_state_and_seek() {
             track: 0,
             status: 0xF0,
             data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+            id: 0,
         },
         // x=2 → CH3 (index 2) Map 1
         SysexEvent {
@@ -184,6 +188,7 @@ fn gs_rhythm_part_multi_channel_state_and_seek() {
             track: 0,
             status: 0xF0,
             data: make_roland_dt1([0x40, 0x13, 0x15], 1),
+            id: 0,
         },
         // x=0 → CH10 (index 9) Off（关闭默认鼓组）
         SysexEvent {
@@ -191,6 +196,7 @@ fn gs_rhythm_part_multi_channel_state_and_seek() {
             track: 0,
             status: 0xF0,
             data: make_roland_dt1([0x40, 0x10, 0x15], 0),
+            id: 0,
         },
         // x=A → CH11 (index 10) Map 2
         SysexEvent {
@@ -198,6 +204,7 @@ fn gs_rhythm_part_multi_channel_state_and_seek() {
             track: 0,
             status: 0xF0,
             data: make_roland_dt1([0x40, 0x1A, 0x15], 2),
+            id: 0,
         },
     ];
     model.rebuild();
@@ -335,18 +342,21 @@ fn render_single_drum_candidate(
                 track: 0,
                 status: 0xF0,
                 data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+                id: 0,
             },
             SysexEvent {
                 tick: 10,
                 track: 0,
                 status: 0xF0,
                 data: make_roland_dt1([0x40, 0x00, 0x7F], 0),
+                id: 0,
             },
             SysexEvent {
                 tick: 20,
                 track: 0,
                 status: 0xF0,
                 data: make_roland_dt1([0x40, 0x10 | x, 0x15], 2),
+                id: 0,
             },
         ];
     }
@@ -453,7 +463,7 @@ fn general_serum_real_file_ch11_rhythm_part_restored() {
     let layout = crate::spawn::channels_for_model(&model);
     let dense_ch11 = layout.dense_for(10);
     assert_ne!(dense_ch11, u32::MAX);
-    let mut engine = AudioEngine::new(48_000, layout);
+    let mut engine = AudioEngine::new(48_000, layout.clone());
     engine.handle_command(AudioCommand::LoadModel {
         model: Arc::clone(&model),
     });
@@ -534,5 +544,271 @@ fn general_serum_real_file_ch11_rhythm_part_restored() {
             .unwrap();
         assert_eq!(p.bank, 128, "CH11 PC={want_prog} 段 bank 应仍为 128");
         assert_eq!(p.program, want_prog, "CH11 在该段 program 应为 {want_prog}");
+    }
+
+    // CH10（tick160 Map1）与 CH11（tick164 Map2）声明均在导入列表中，摘要可共享识别。
+    let is_rhythm = |e: &SysexEvent, tick: u32, ch: u8, map: u8| {
+        e.tick == tick
+            && matches!(
+                yinhe_types::interpret_sysex(e.status, &e.data).kind,
+                yinhe_types::SysexKind::GsRhythmPart { channel, map: m, .. }
+                    if channel == ch && m == map
+            )
+    };
+    assert!(model.sysex_events.iter().any(|e| is_rhythm(e, 160, 9, 1)));
+    assert!(model.sysex_events.iter().any(|e| is_rhythm(e, 164, 10, 2)));
+
+    // 移除 tick164 的 CH11 Rhythm Part 声明并重载：CH11 回到旋律 bank 0；恢复事件后回到 bank128。
+    let mut edited = (*model).clone();
+    let idx = edited
+        .sysex_events
+        .iter()
+        .position(|e| is_rhythm(e, 164, 10, 2))
+        .expect("CH11 declaration");
+    let removed = edited.sysex_events.remove(idx);
+    edited.rebuild();
+    let prepared = crate::prepare_model::prepare_model(&Arc::new(edited.clone()), 48_000, 1, false);
+    engine.apply_prepared_model(prepared, engine.tick_to_sample(165));
+    for _ in 0..4 {
+        engine.render(&mut out);
+    }
+    let p = engine
+        .synth
+        .cpu_synth
+        .debug_channel_probe(dense_ch11)
+        .unwrap();
+    assert_eq!(p.bank, 0, "移除 CH11 Rhythm Part 后应回到旋律 bank 0");
+    let dense_ch10 = layout.dense_for(9);
+    assert_ne!(dense_ch10, u32::MAX);
+    let p10 = engine
+        .synth
+        .cpu_synth
+        .debug_channel_probe(dense_ch10)
+        .unwrap();
+    assert_eq!(p10.bank, 128, "CH10 的独立 Map1 声明不受影响");
+
+    edited.sysex_events.push(removed);
+    edited.sysex_events.sort_by_key(|e| (e.tick, e.track));
+    edited.rebuild();
+    let restored = Arc::new(edited);
+    let prepared = crate::prepare_model::prepare_model(&restored, 48_000, 1, false);
+    engine.apply_prepared_model(prepared, engine.tick_to_sample(165));
+    for _ in 0..4 {
+        engine.render(&mut out);
+    }
+    let p = engine
+        .synth
+        .cpu_synth
+        .debug_channel_probe(dense_ch11)
+        .unwrap();
+    assert_eq!(p.bank, 128, "恢复 CH11 Rhythm Part 后应回到鼓组 bank 128");
+}
+
+/// M6：F0/F7 Escape 边界、事件编辑后 PreparedModel 重载按锚点重放前缀、
+/// 目标 tick 正常派发且不重复、双端口 Rhythm Part 状态互不污染。
+#[test]
+fn sysex_status_edit_reload_replay_and_dual_port_isolation() {
+    let mut t0 = TrackData::new(0, 0);
+    t0.name = "P0".into();
+    let mut t1 = TrackData::new(1, 0);
+    t1.name = "P1".into();
+    let mut model = YinModel {
+        tracks: vec![Arc::new(t0), Arc::new(t1)],
+        meta: ProjectMeta {
+            ppq: 480,
+            default_bpm: 120.0,
+            ..ProjectMeta::default()
+        },
+        ..Default::default()
+    };
+    model.load_track_notes(vec![
+        vec![NoteEvent {
+            start_tick: 0,
+            end_tick: 4000,
+            key: 60,
+            velocity: 100,
+            id: 0,
+        }],
+        vec![NoteEvent {
+            start_tick: 0,
+            end_tick: 4000,
+            key: 64,
+            velocity: 100,
+            id: 0,
+        }],
+    ]);
+    // F7 载荷伪装成 XG System On，绝不能被当作设备状态解释。
+    let xg_on = vec![0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7];
+    model.sysex_events = vec![
+        SysexEvent {
+            tick: 0,
+            track: 0,
+            status: 0xF0,
+            data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+            id: 0,
+        },
+        SysexEvent {
+            tick: 40,
+            track: 0,
+            status: 0xF7,
+            data: xg_on.clone(),
+            id: 0,
+        },
+        // 端口 1 的 CH11（x=A）声明 Map 2。
+        SysexEvent {
+            tick: 80,
+            track: 1,
+            status: 0xF0,
+            data: make_roland_dt1([0x40, 0x1A, 0x15], 2),
+            id: 0,
+        },
+        // 端口 0 的 CH11 先声明 Map 1，待编辑删除。
+        SysexEvent {
+            tick: 120,
+            track: 0,
+            status: 0xF0,
+            data: make_roland_dt1([0x40, 0x1A, 0x15], 1),
+            id: 0,
+        },
+        SysexEvent {
+            tick: 200,
+            track: 0,
+            status: 0xF0,
+            data: make_roland_dt1([0x40, 0x1A, 0x15], 0),
+            id: 0,
+        },
+    ];
+    model.ensure_sysex_ids();
+    model.rebuild();
+    let layout = crate::spawn::channels_for_model(&model);
+    let model = Arc::new(model);
+    let mut engine = AudioEngine::new(48_000, layout);
+    engine.handle_command(AudioCommand::LoadModel {
+        model: Arc::clone(&model),
+    });
+    let mut out = vec![0.0f32; 512 * 2];
+
+    engine.seek_to(engine.tick_to_sample(150));
+    assert_eq!(engine.playback.sysex_cursor, 4);
+    assert_eq!(
+        engine.playback.device_state.mode,
+        crate::midi_device::DeviceMode::Gm,
+        "F7 Escape 载荷不得触发 XG System On"
+    );
+    assert_eq!(
+        engine.playback.device_state.rhythm_map[10], 1,
+        "端口 0 CH11"
+    );
+    assert_eq!(
+        engine.playback.device_state.rhythm_map[16 + 10],
+        2,
+        "端口 1 CH11 独立 Map 2"
+    );
+    assert_eq!(
+        engine.playback.device_state.rhythm_map[16 + 9],
+        1,
+        "端口 1 默认 CH10 不受端口 0 影响"
+    );
+
+    // 编辑：移除端口 0 tick 120 的声明；worker 构建 PreparedModel 后音频线程仅安装 Arc。
+    let mut edited = (*model).clone();
+    let removed_idx = 3;
+    let removed = edited.sysex_events.remove(removed_idx);
+    edited.rebuild();
+    let prepared = crate::prepare_model::prepare_model(&Arc::new(edited.clone()), 48_000, 1, false);
+    assert_eq!(
+        prepared.sysex_timeline[1].status, 0xF7,
+        "时间线保留 F7 状态"
+    );
+    assert_eq!(prepared.sysex_timeline[1].data.as_ref(), xg_on.as_slice());
+    assert_eq!(prepared.sysex_timeline[2].port, 1, "端口归属在时间线预解析");
+    engine.apply_prepared_model(prepared, engine.tick_to_sample(150));
+    assert_eq!(engine.playback.sysex_cursor, 3, "前缀只剩 3 条消息");
+    assert_eq!(
+        engine.playback.device_state.rhythm_map[10], 0,
+        "删除端口 0 的旧声明后必须回到默认旋律"
+    );
+    assert_eq!(
+        engine.playback.device_state.rhythm_map[16 + 10],
+        2,
+        "端口 1 声明保留"
+    );
+
+    // seek 到目标 tick=80 正好：前缀只重放 tick<80；tick=80 由正常派发消费一次。
+    engine.playback.playing = true;
+    let target = engine.tick_to_sample(80);
+    engine.seek_to(target);
+    assert_eq!(engine.playback.sysex_cursor, 2);
+    assert_eq!(
+        engine.playback.device_state.rhythm_map[16 + 10],
+        0,
+        "目标 tick 尚未派发前不提前生效"
+    );
+    engine.render(&mut out);
+    let mut processed_at_target = false;
+    for _ in 0..20 {
+        engine.render(&mut out);
+        if engine.playback.sysex_cursor >= 3 {
+            processed_at_target = true;
+            break;
+        }
+    }
+    assert!(processed_at_target, "目标 tick 的 SysEx 应由正常派发消费");
+    assert_eq!(engine.playback.device_state.rhythm_map[16 + 10], 2);
+    let cursor_after = engine.playback.sysex_cursor;
+    engine.render(&mut out);
+    assert_eq!(engine.playback.sysex_cursor, cursor_after, "不得重复派发");
+
+    // 恢复被删除事件后重载：重放前缀重新生效。
+    edited.sysex_events.push(removed);
+    edited.sysex_events.sort_by_key(|e| (e.tick, e.track, e.id));
+    edited.rebuild();
+    let restored = Arc::new(edited);
+    let prepared = crate::prepare_model::prepare_model(&restored, 48_000, 1, false);
+    engine.apply_prepared_model(prepared, engine.tick_to_sample(150));
+    assert_eq!(engine.playback.device_state.rhythm_map[10], 1);
+    assert_eq!(engine.playback.device_state.rhythm_map[16 + 10], 2);
+}
+
+/// 本地样本：波隙漂浮 6 条 SysEx 分属端口 0/1，导入/播放后两个端口状态互不污染。
+#[test]
+#[ignore = "需要本地波隙漂浮 MIDI 文件"]
+fn boxi_floating_real_file_dual_port_sysex_isolated() {
+    let path = std::env::var("YINHE_TEST_BOXI_MIDI").unwrap_or_else(|_| {
+        "/Users/jieneng/Downloads/波隙漂浮（MIDI）/JINGYAN&灵社幻声 - 波隙漂浮.mid".into()
+    });
+    let Ok(model) = yinhe_midi::parse_path(&path) else {
+        return;
+    };
+    assert_eq!(model.sysex_events.len(), 6, "原曲 6 条 SysEx 全部保留");
+    let ports: Vec<u8> = model
+        .sysex_events
+        .iter()
+        .map(|e| model.tracks[e.track as usize].port)
+        .collect();
+    assert_eq!(ports, vec![0, 0, 0, 1, 1, 1]);
+    let model = Arc::new(model);
+    let layout = crate::spawn::channels_for_model(&model);
+    let mut engine = AudioEngine::new(48_000, layout);
+    engine.handle_command(AudioCommand::LoadModel {
+        model: Arc::clone(&model),
+    });
+    engine.seek_to(engine.tick_to_sample(1));
+    assert_eq!(engine.playback.sysex_cursor, 6);
+    assert_eq!(
+        engine.playback.device_state.mode,
+        crate::midi_device::DeviceMode::Gs
+    );
+    for port in [0usize, 1] {
+        assert_eq!(engine.playback.device_state.rhythm_map[port * 16 + 9], 1);
+        for ch in 0..16usize {
+            if ch != 9 {
+                assert_eq!(
+                    engine.playback.device_state.rhythm_map[port * 16 + ch],
+                    0,
+                    "端口 {port} 通道 {ch} 不应被另一端口污染"
+                );
+            }
+        }
     }
 }

@@ -493,6 +493,7 @@ fn load_yin_bytes_inner(
             .unwrap_or_default(),
         ..Default::default()
     };
+    model.ensure_sysex_ids();
     // 流式加载：第一遍只解压 key 列统计每桶容量，第二遍 5 列同步解析直接
     // 喂 NoteLoader（id 已随流落盘，非 0 保留），finish 逐桶排序分块。
     let total_notes: u64 = model_data.segments.iter().map(|s| s.count as u64).sum();

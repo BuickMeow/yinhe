@@ -136,6 +136,12 @@ impl YinModel {
             }
         }
 
+        // Sparse SysEx events also follow PPQ rescale + append offset.
+        for ev in &mut self.sysex_events {
+            ev.tick = rescale_tick(ev.tick, new_ppq, old_ppq, offset);
+        }
+        self.sysex_events.sort_by_key(|e| (e.tick, e.track, e.id));
+
         let region_scale = new_ppq as f64 / old_ppq as f64;
         self.meta.ppq = new_ppq;
         if !self.regions.is_empty() {
@@ -176,6 +182,9 @@ impl YinModel {
             bump(ev.tick);
         }
         for ev in &self.conductor.chord {
+            bump(ev.tick);
+        }
+        for ev in &self.sysex_events {
             bump(ev.tick);
         }
         for track in &self.tracks {

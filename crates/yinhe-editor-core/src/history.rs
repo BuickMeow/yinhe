@@ -97,9 +97,17 @@ pub enum EventListTarget {
     Marker,
     ConductorLyrics,
     ConductorChord,
-    Lyrics { track: u16 },
-    Chord { track: u16 },
-    ProgramChange { track: u16 },
+    Lyrics {
+        track: u16,
+    },
+    Chord {
+        track: u16,
+    },
+    ProgramChange {
+        track: u16,
+    },
+    /// 原始 SysEx 事件列表（全局稀疏列表；按事件 id 保留会话内身份）。
+    SysEx,
 }
 
 /// `EventList` 快照中的单个事件项。覆盖所有事件列表类型。
@@ -111,6 +119,7 @@ pub enum EventListItem {
     Lyrics(yinhe_types::LyricsEvent),
     Chord(yinhe_types::ChordEvent),
     ProgramChange(yinhe_types::PcEvent),
+    Sysex(yinhe_core::SysexEvent),
 }
 
 /// MIRINAE 区域对象集合的增量快照。
@@ -241,6 +250,8 @@ pub enum UndoAction {
         note_remap_inverse: Vec<u16>, // new_track -> old_track (for undo)
         deleted_notes: Vec<(Note, u8)>, // 被 remove_track 删掉的音符（含 key），用于 undo 恢复
         deleted_regions: Vec<yinhe_types::MirinaeRegion>, // 被删轨上的永久区域，用于 undo 恢复
+        /// 被删轨上的 SysEx 事件（undo 恢复；含原始显式 id）。
+        deleted_sysex: Vec<yinhe_core::SysexEvent>,
     },
     /// MIDI 导入：只存轨道/全局事件快照 + 新增音符的 id 区间。
     ///
@@ -518,9 +529,10 @@ impl UndoAction {
                 mut note_remap_inverse,
                 deleted_notes,
                 deleted_regions,
+                deleted_sysex,
             } => {
                 // 交换前后 + 交换 remap / inverse_remap。
-                // deleted_* 不交换：记录 remove_track 删掉的音符/区域，
+                // deleted_* 不交换：记录 remove_track 删掉的音符/区域/SysEx，
                 // 在 undo（tracks_after.len() > tracks_before.len()）时插回。
                 std::mem::swap(&mut tracks_before, &mut tracks_after);
                 std::mem::swap(&mut note_remap, &mut note_remap_inverse);
@@ -531,6 +543,7 @@ impl UndoAction {
                     note_remap_inverse,
                     deleted_notes,
                     deleted_regions,
+                    deleted_sysex,
                 }
             }
             UndoAction::ImportMidi {

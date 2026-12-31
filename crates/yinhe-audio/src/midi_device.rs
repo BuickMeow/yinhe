@@ -7,15 +7,43 @@
 pub(crate) use yinhe_types::midi_interpret::DeviceMode;
 pub(crate) use yinhe_types::midi_interpret::{DeviceEffect, DeviceState};
 
+use yinhe_core::YinModel;
+
 use crate::engine::AudioEngine;
 
-/// 播放时间线上的 SysEx（预存归属 port，避免播放/重放时反复查轨道表）。
+/// 播放时间线上的 SysEx（预存归属 port/status，零拷贝共享载荷）。
 #[derive(Clone, Debug)]
 pub(crate) struct PlaySysex {
     pub(crate) tick: u32,
     pub(crate) track: u16,
     pub(crate) port: u8,
-    pub(crate) data: Vec<u8>,
+    pub(crate) status: u8,
+    pub(crate) data: std::sync::Arc<[u8]>,
+}
+
+/// 在准备线程/加载路径构建播放时间线：排序、解析所属 port，载荷转 Arc
+/// 共享，音频回调只安装 Arc 指针，不做逐条载荷复制。
+pub(crate) fn build_sysex_timeline(model: &YinModel) -> std::sync::Arc<Vec<PlaySysex>> {
+    let mut sorted: Vec<PlaySysex> = model
+        .sysex_events
+        .iter()
+        .map(|e| {
+            let port = model
+                .tracks
+                .get(usize::from(e.track))
+                .map(|t| t.port)
+                .unwrap_or(0);
+            PlaySysex {
+                tick: e.tick,
+                track: e.track,
+                port,
+                status: e.status,
+                data: std::sync::Arc::from(e.data.as_slice()),
+            }
+        })
+        .collect();
+    sorted.sort_by_key(|e| (e.tick, e.track));
+    std::sync::Arc::new(sorted)
 }
 
 impl AudioEngine {

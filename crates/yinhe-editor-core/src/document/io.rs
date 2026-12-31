@@ -145,6 +145,7 @@ impl Document {
             // 自动化事件 id 不落盘：文档构建时兜底统一发号（幂等，已发号的
             // 只是重新编号；覆盖各平台加载路径与直接构造模型的调用方）。
             model.renumber_automation_ids();
+            model.ensure_sysex_ids();
 
             // Detect conductor track; insert one if missing.
             //（插入后需 rebuild 让 `track_note_count` 与轨号一致；新建的

@@ -854,7 +854,7 @@ fn build_events(
                 .get(usize::from(e.track))
                 .map(|t| t.port)
                 .unwrap_or(0);
-            let effects = device.handle_sysex(port, &e.data);
+            let effects = device.handle_sysex_event(port, e.status, &e.data);
             for eff in effects {
                 match eff {
                     DeviceEffect::Percussion { channel, on } => {
@@ -2082,6 +2082,7 @@ mod sysex_event_tests {
                 track: 0,
                 status: 0xF0,
                 data: dt1([0x40, 0x1A, 0x15], 2),
+                id: 0,
             },
             // tick 20: CH11 Part Bank MSB=8 -> CC0=8
             SysexEvent {
@@ -2089,6 +2090,7 @@ mod sysex_event_tests {
                 track: 0,
                 status: 0xF0,
                 data: dt1([0x40, 0x1A, 0x00], 8),
+                id: 0,
             },
             // tick 30: CH11 Part Program=16 -> ProgramChange(16)
             SysexEvent {
@@ -2096,6 +2098,7 @@ mod sysex_event_tests {
                 track: 0,
                 status: 0xF0,
                 data: dt1([0x40, 0x1A, 0x02], 16),
+                id: 0,
             },
         ];
         model.rebuild();
@@ -2141,6 +2144,59 @@ mod sysex_event_tests {
             )),
             "mute 轨的 SysEx Rhythm Part 不得生效"
         );
+    }
+
+    #[test]
+    fn cli_ignores_f7_escape_and_bad_checksum_sysex() {
+        let mut track = TrackData::new(0, 10);
+        track.automation_lanes = Vec::new();
+        let mut model = YinModel {
+            tracks: vec![std::sync::Arc::new(track)],
+            meta: ProjectMeta {
+                ppq: 480,
+                default_bpm: 120.0,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![yinhe_core::NoteEvent {
+            start_tick: 0,
+            end_tick: 480,
+            key: 60,
+            velocity: 100,
+            id: 0,
+        }]]);
+        model.sysex_events = vec![
+            // F7 Escape 载荷伪装 XG System On（若误解释会触发 ResetControllers）。
+            SysexEvent {
+                tick: 0,
+                track: 0,
+                status: 0xF7,
+                data: vec![0x43, 0x10, 0x4C, 0x00, 0x00, 0x7F, 0x00, 0xF7],
+                id: 0,
+            },
+            // 校验和错误的 GS Rhythm Part 不得生效。
+            SysexEvent {
+                tick: 0,
+                track: 0,
+                status: 0xF0,
+                data: vec![0x41, 0x10, 0x42, 0x12, 0x40, 0x1A, 0x15, 0x02, 0x00, 0xF7],
+                id: 0,
+            },
+        ];
+        model.rebuild();
+        let built = build_events(&model, &[true], 48_000, 4800, 1, 1);
+        assert_eq!(built.sysex_events, 2);
+        assert!(!built.events.iter().any(|ev| matches!(
+            ev,
+            SynthEvent::Control {
+                channel: 10,
+                event: ControlEvent::PercussionMode(true)
+                    | ControlEvent::Raw(121, _)
+                    | ControlEvent::ProgramChange(_),
+                ..
+            }
+        )));
     }
 }
 

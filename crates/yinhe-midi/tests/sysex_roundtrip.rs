@@ -112,3 +112,41 @@ fn sysex_preserved_and_exported_byte_for_byte() {
     assert_eq!(re2.sysex_events.len(), 1, "空轨过滤不得删掉含 SysEx 的轨");
     assert_eq!(re2.sysex_events[0].data, m2.sysex_events[0].data);
 }
+
+#[test]
+fn duplicate_identical_sysex_gets_distinct_session_ids_and_roundtrips() {
+    let mut body = Vec::new();
+    // 两条完全相同的 F0（同 tick 同载荷）+ 一条 F7 Escape。
+    for _ in 0..2 {
+        body.extend([0x00, 0xF0, 0x05, 0x7E, 0x7F, 0x09, 0x01, 0xF7]);
+    }
+    body.extend([0x00, 0xF7, 0x03, 0x80, 0xFF, 0x00]);
+    body.extend([0x00, 0xFF, 0x2F, 0x00]);
+    let mut smf = b"MThd".to_vec();
+    smf.extend(6u32.to_be_bytes());
+    smf.extend(0u16.to_be_bytes());
+    smf.extend(1u16.to_be_bytes());
+    smf.extend(480u16.to_be_bytes());
+    smf.extend(b"MTrk");
+    smf.extend((body.len() as u32).to_be_bytes());
+    smf.extend(body);
+    let model = yinhe_midi::parse_bytes(&smf).expect("parse");
+    assert_eq!(model.sysex_events.len(), 3);
+    let ids: std::collections::HashSet<u32> = model.sysex_events.iter().map(|e| e.id).collect();
+    assert_eq!(ids.len(), 3, "重复事件也必须有显式唯一 id");
+    assert!(ids.iter().all(|&id| id != 0));
+    assert_eq!(model.sysex_events[0].data, model.sysex_events[1].data);
+    assert_eq!(model.sysex_events[2].status, 0xF7);
+    assert_eq!(model.sysex_events[2].data, vec![0x80, 0xFF, 0x00]);
+
+    let out = yinhe_midi::write_to_bytes(&model).expect("export");
+    let re = yinhe_midi::parse_bytes(&out).expect("reimport");
+    assert_eq!(re.sysex_events.len(), 3);
+    assert_eq!(re.sysex_events[0].data, model.sysex_events[0].data);
+    assert_eq!(re.sysex_events[1].data, model.sysex_events[1].data);
+    assert_eq!(re.sysex_events[2].status, 0xF7);
+    assert_eq!(re.sysex_events[2].data, vec![0x80, 0xFF, 0x00]);
+    let re_ids: std::collections::HashSet<u32> = re.sysex_events.iter().map(|e| e.id).collect();
+    assert_eq!(re_ids.len(), 3);
+    assert!(re_ids.iter().all(|&id| id != 0));
+}

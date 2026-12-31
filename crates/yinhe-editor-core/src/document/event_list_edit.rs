@@ -80,6 +80,14 @@ impl Document {
                         .collect()
                 })
                 .unwrap_or_default(),
+            EventListTarget::SysEx => self
+                .data
+                .model
+                .sysex_events
+                .iter()
+                .cloned()
+                .map(EventListItem::Sysex)
+                .collect(),
         }
     }
 

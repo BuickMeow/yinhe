@@ -47,11 +47,13 @@ pub(crate) fn prepare_model(
     };
 
     let duration_samples = (model_duration_seconds(model) * sample_rate as f64) as u64;
+    let sysex_timeline = crate::midi_device::build_sysex_timeline(model);
 
     PreparedModel {
         model: AudioModel::from_model(model),
         yin_model: Arc::clone(model),
         cc_events,
+        sysex_timeline,
         duration_samples,
     }
 }

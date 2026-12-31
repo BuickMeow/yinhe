@@ -29,6 +29,7 @@ pub mod region_edit;
 mod source;
 pub mod synth;
 pub mod synth_params;
+pub mod sysex;
 pub mod time_format;
 pub mod view_base;
 
@@ -88,6 +89,10 @@ pub use source::NoteSource;
 pub use synth::Interpolation;
 pub use synth_params::{
     SYNTH_PARAMS, SynthParamCategory, SynthParamId, SynthParamInfo, SynthParams, synth_param_info,
+};
+pub use sysex::{
+    HexErrorKind, HexParseError, SysexCategory, SysexChecksum, SysexInfo, SysexKind, SysexVendor,
+    format_hex_bytes, interpret_sysex, parse_hex_bytes, roland_expected_checksum,
 };
 pub use time_format::{
     build_time_sig_segments, compute_bar_offsets, compute_measure_divisor, measure_bounds_at_tick,

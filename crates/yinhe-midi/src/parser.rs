@@ -306,6 +306,7 @@ pub fn parse_bytes_with_encoding(
             meta,
             ..Default::default()
         };
+        model.ensure_sysex_ids();
         loader.finish_with_progress(&mut model, |done_notes| {
             let ratio = (done_notes as f32 / notes_total.max(1) as f32).min(1.0);
             if let Ok(mut p) = progress.lock() {
@@ -1003,6 +1004,7 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
             track: 0, // 由汇总循环改写为最终 model 轨号
             status,
             data: data.to_vec(),
+            id: 0,
         });
     }
 

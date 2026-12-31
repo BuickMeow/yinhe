@@ -555,103 +555,72 @@ pub fn gs_part_x_to_channel(x: u8) -> Option<u8> {
     }
 }
 
-/// Roland GS DT1（`41 dev 42 12`）消息校验：地址+数据之和的补码等于校验和字节。
-fn roland_checksum_ok(body: &[u8]) -> bool {
-    if body.len() < 6 {
-        return false;
-    }
-    let data = &body[4..body.len() - 1];
-    let sum: u32 = data.iter().map(|&b| u32::from(b & 0x7F)).sum();
-    let expected = (0x80u32.wrapping_sub(sum & 0x7F)) & 0x7F;
-    u32::from(body[body.len() - 1]) == expected
-}
-
 impl DeviceState {
     /// 消费一条 SMF SysEx 载荷（不含 `F0` 状态字节；末尾 `F7` 自动剥离）。
     ///
     /// 更新内部模式与 Rhythm Part 表，并返回需要应用到音源的控制效果。
     /// 未知/非官方帧不修改任何状态，返回空 Vec（数据本身已在模型与导出链路无损保留）。
     pub fn handle_sysex(&mut self, port: u8, data: &[u8]) -> Vec<DeviceEffect> {
-        let body = data.strip_suffix(&[0xF7]).unwrap_or(data);
-        // GM1 System On (`7E dev 09 01`) / GM2 System On (`09 03`)：复位为 GM 默认
-        if matches!(body, [0x7E, _, 0x09, 0x01] | [0x7E, _, 0x09, 0x03]) {
-            self.mode = DeviceMode::Gm;
-            self.rhythm_map = default_rhythm_map();
-            return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
-        }
+        self.handle_sysex_event(port, 0xF0, data)
+    }
 
-        // Yamaha XG System On (`43 1n 4C 00 00 7E 00`) / XG Reset (`00 00 7F 00`)
-        if body.len() == 7
-            && body[0] == 0x43
-            && (0x10..=0x1F).contains(&body[1])
-            && body[2] == 0x4C
-            && body[3] == 0x00
-            && body[4] == 0x00
-            && (body[5] == 0x7E || body[5] == 0x7F)
-            && body[6] == 0x00
-        {
-            self.mode = DeviceMode::Xg;
-            self.rhythm_map = default_rhythm_map();
-            return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
+    /// 按 SMF 状态字节消费 SysEx：仅 F0 起始消息参与设备解释；F7 续包 /
+    /// Escape 不猜测设备语义，原样由模型与导出链路保留。
+    pub fn handle_sysex_event(&mut self, port: u8, status: u8, data: &[u8]) -> Vec<DeviceEffect> {
+        if status != 0xF0 {
+            return Vec::new();
         }
-
-        // Roland GS DT1：`41 dev 42 12 addr0 addr1 addr2 value sum`
-        if body.len() == 9
-            && body[0] == 0x41
-            && body[2] == 0x42
-            && body[3] == 0x12
-            && roland_checksum_ok(body)
-        {
-            let addr = [body[4], body[5], body[6]];
-            let value = body[7];
-            // GS Reset（Mode Select 40 00 7F = 00）：进入 GS 并恢复 GS 默认鼓组声部
-            if addr == [0x40, 0x00, 0x7F] && value == 0x00 {
+        let info = crate::sysex::interpret_sysex(status, data);
+        let checksum_ok = info.checksum.is_none_or(|c| c.ok());
+        match info.kind {
+            crate::sysex::SysexKind::GmSystemOn { .. } => {
+                self.mode = DeviceMode::Gm;
+                self.rhythm_map = default_rhythm_map();
+                return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
+            }
+            crate::sysex::SysexKind::XgSystemOn | crate::sysex::SysexKind::XgReset => {
+                self.mode = DeviceMode::Xg;
+                self.rhythm_map = default_rhythm_map();
+                return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
+            }
+            crate::sysex::SysexKind::GsReset if checksum_ok => {
                 self.mode = DeviceMode::Gs;
                 self.rhythm_map = default_rhythm_map();
                 return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
             }
-            // GS Part 块 `40 1x`：低 4 位 x 映射声部通道
-            if addr[0] == 0x40
-                && (0x10..=0x1F).contains(&addr[1])
-                && let Some(ch_local) = gs_part_x_to_channel(addr[1] & 0x0F)
-            {
-                let global_ch = ((port & 0x0F) as usize) * 16 + ch_local as usize;
-                match addr[2] {
-                    // 15H: Use for Rhythm Part（00=Off, 01=Map 1, 02=Map 2）
-                    0x15 if value <= 2 => {
-                        self.rhythm_map[global_ch] = value;
-                        return vec![DeviceEffect::Percussion {
-                            channel: global_ch as u8,
-                            on: value != 0,
-                        }];
-                    }
-                    // 00H: Part Bank Select MSB（Variation）→ CC0
-                    0x00 if value < 128 => {
-                        return vec![DeviceEffect::ChannelCc {
-                            channel: global_ch as u8,
-                            cc: 0,
-                            value,
-                        }];
-                    }
-                    // 01H: Part Bank Select LSB → CC32
-                    0x01 if value < 128 => {
-                        return vec![DeviceEffect::ChannelCc {
-                            channel: global_ch as u8,
-                            cc: 32,
-                            value,
-                        }];
-                    }
-                    // 02H: Part Program Change → 程序变更（bank 已设则走通道 PC）
-                    0x02 if value < 128 => {
-                        return vec![DeviceEffect::ChannelCc {
-                            channel: global_ch as u8,
-                            cc: 0xFF, // 由引擎识别为 ProgramChange 而非 Raw CC
-                            value,
-                        }];
-                    }
-                    _ => {}
-                }
+            crate::sysex::SysexKind::GsRhythmPart { channel, map, .. } if checksum_ok => {
+                let global_ch = ((port & 0x0F) as usize) * 16 + channel as usize;
+                self.rhythm_map[global_ch] = map;
+                return vec![DeviceEffect::Percussion {
+                    channel: global_ch as u8,
+                    on: map != 0,
+                }];
             }
+            crate::sysex::SysexKind::GsPartBankMsb { channel, value, .. } if checksum_ok => {
+                let global_ch = ((port & 0x0F) as usize) * 16 + channel as usize;
+                return vec![DeviceEffect::ChannelCc {
+                    channel: global_ch as u8,
+                    cc: 0,
+                    value,
+                }];
+            }
+            crate::sysex::SysexKind::GsPartBankLsb { channel, value, .. } if checksum_ok => {
+                let global_ch = ((port & 0x0F) as usize) * 16 + channel as usize;
+                return vec![DeviceEffect::ChannelCc {
+                    channel: global_ch as u8,
+                    cc: 32,
+                    value,
+                }];
+            }
+            crate::sysex::SysexKind::GsPartProgram { channel, value, .. } if checksum_ok => {
+                let global_ch = ((port & 0x0F) as usize) * 16 + channel as usize;
+                return vec![DeviceEffect::ChannelCc {
+                    channel: global_ch as u8,
+                    cc: 0xFF,
+                    value,
+                }];
+            }
+            _ => {}
         }
         Vec::new()
     }
@@ -747,5 +716,38 @@ mod device_state_tests {
             }]
         );
         assert_eq!(d.rhythm_map[26], 1);
+    }
+}
+
+#[cfg(test)]
+mod m6_sysex_device_tests {
+    use super::*;
+
+    #[test]
+    fn f7_escape_and_bad_checksum_do_not_change_device_state() {
+        let mut d = DeviceState::default();
+        // F7 载荷伪装成 XG System On：状态字节不是 F0，不得解释。
+        let xg = [0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7];
+        assert!(d.handle_sysex_event(0, 0xF7, &xg).is_empty());
+        assert_eq!(d.mode, DeviceMode::Gm);
+        // 校验和错误的 GS Reset / Rhythm Part 不生效。
+        assert!(
+            d.handle_sysex_event(
+                0,
+                0xF0,
+                &[0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x00, 0xF7]
+            )
+            .is_empty()
+        );
+        assert_eq!(d.mode, DeviceMode::Gm);
+        assert!(
+            d.handle_sysex_event(
+                0,
+                0xF0,
+                &[0x41, 0x10, 0x42, 0x12, 0x40, 0x1A, 0x15, 0x02, 0x00, 0xF7]
+            )
+            .is_empty()
+        );
+        assert_eq!(d.rhythm_map[10], 0);
     }
 }

@@ -61,14 +61,17 @@ mod tests {
                 track: 0,
                 status: 0xF0,
                 data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+                id: 1,
             },
             SysexEvent {
                 tick: 960,
                 track: 0,
                 status: 0xF0,
                 data: vec![0x55, 0xAA, 0x12, 0xF7], // 未知厂商字节
+                id: 2,
             },
         ];
+        model.next_sysex_id = 3;
         let bytes = crate::save_yin_bytes(&model).expect("save yin with sysex");
         let loaded = crate::load_yin_bytes(&bytes).expect("load yin with sysex");
         assert_eq!(
@@ -100,5 +103,34 @@ mod tests {
                 .sysex_events
                 .is_empty()
         );
+    }
+
+    /// id 不落盘：段仍是 v1 的 4 字段结构，旧读写器可逐字节解码。
+    #[test]
+    fn sysex_section_wire_format_stays_v1_without_session_ids() {
+        #[derive(serde::Deserialize)]
+        struct OldSysexEvent {
+            tick: u32,
+            track: u16,
+            status: u8,
+            data: Vec<u8>,
+        }
+        let model = yinhe_core::YinModel {
+            sysex_events: vec![SysexEvent {
+                tick: 7,
+                track: 0,
+                status: 0xF7,
+                data: vec![0x80, 0xFF, 0x00],
+                id: 42,
+            }],
+            ..Default::default()
+        };
+        let section = encode_sysex_section(&model, 3).unwrap().unwrap();
+        assert_eq!(&section[..4], &1u32.to_le_bytes());
+        let payload = zstd::decode_all(Cursor::new(&section[4..])).unwrap();
+        let old: Vec<OldSysexEvent> = postcard::from_bytes(&payload).expect("旧 v1 结构可解码");
+        assert_eq!(old.len(), 1);
+        assert_eq!((old[0].tick, old[0].track, old[0].status), (7, 0, 0xF7));
+        assert_eq!(old[0].data, vec![0x80, 0xFF, 0x00]);
     }
 }

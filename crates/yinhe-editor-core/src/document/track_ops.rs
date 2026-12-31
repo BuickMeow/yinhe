@@ -226,6 +226,7 @@ impl Document {
             note_remap_inverse,
             deleted_notes: Vec::new(),
             deleted_regions: Vec::new(),
+            deleted_sysex: Vec::new(),
         })
     }
 
@@ -314,6 +315,7 @@ impl Document {
             note_remap_inverse,
             deleted_notes: Vec::new(),
             deleted_regions: Vec::new(),
+            deleted_sysex: Vec::new(),
         })
     }
 
@@ -345,7 +347,8 @@ impl Document {
         let note_remap_inverse: Vec<u16> = (0..model.tracks.len())
             .map(|i| if i < idx { i as u16 } else { (i + 1) as u16 })
             .collect();
-        let (deleted_notes, deleted_regions) = model.apply_track_remap_collect(&note_remap);
+        let (deleted_notes, deleted_regions, deleted_sysex) =
+            model.apply_track_remap_collect(&note_remap);
         model.normalize_folder_structure();
         model.rebuild_stats_only();
         let tracks_after: Vec<Arc<yinhe_core::TrackData>> = model.tracks.clone();
@@ -360,6 +363,7 @@ impl Document {
             note_remap_inverse,
             deleted_notes,
             deleted_regions,
+            deleted_sysex,
         })
     }
 
@@ -404,6 +408,7 @@ impl Document {
             note_remap_inverse: new_to_old,
             deleted_notes: Vec::new(),
             deleted_regions: Vec::new(),
+            deleted_sysex: Vec::new(),
         })
     }
 
@@ -543,6 +548,7 @@ impl Document {
             note_remap_inverse,
             deleted_notes: Vec::new(),
             deleted_regions: Vec::new(),
+            deleted_sysex: Vec::new(),
         })
     }
 
@@ -592,9 +598,10 @@ impl Document {
 
         // 一趟完成删除 + 重编号 + 收集被删音符（供 undo）；remap 保序，
         // 统计重建无需全量 sort。
-        let (deleted_notes, deleted_regions): (
+        let (deleted_notes, deleted_regions, deleted_sysex): (
             Vec<(yinhe_types::Note, u8)>,
             Vec<yinhe_types::MirinaeRegion>,
+            Vec<yinhe_core::SysexEvent>,
         ) = model.apply_track_remap_collect(&note_remap);
         model.rebuild_stats_only();
         let num_tracks = model.tracks.len();
@@ -620,6 +627,7 @@ impl Document {
             note_remap_inverse,
             deleted_notes,
             deleted_regions,
+            deleted_sysex,
         })
     }
 
@@ -700,6 +708,7 @@ impl Document {
             note_remap_inverse,
             deleted_notes: Vec::new(),
             deleted_regions: Vec::new(),
+            deleted_sysex: Vec::new(),
         })
     }
 }

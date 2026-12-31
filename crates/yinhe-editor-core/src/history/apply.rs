@@ -201,6 +201,7 @@ impl UndoAction {
                 note_remap_inverse: _,
                 deleted_notes,
                 deleted_regions,
+                deleted_sysex,
             } => {
                 let model = Arc::make_mut(&mut doc.data.model);
                 model.tracks = tracks_after.clone();
@@ -222,6 +223,11 @@ impl UndoAction {
                             model.regions.insert(region.id, region.clone());
                         }
                         model.bump_region_revision();
+                    }
+                    if !deleted_sysex.is_empty() {
+                        model.sysex_events.extend(deleted_sysex.iter().cloned());
+                        model.sysex_events.sort_by_key(|e| (e.tick, e.track, e.id));
+                        model.ensure_sysex_ids();
                     }
                 }
                 // 轨道重映射保序（track 非排序键），统计重建无需全量 sort。
@@ -842,6 +848,18 @@ fn apply_event_list_delta(doc: &mut Document, delta: &super::EventListDelta) {
                     })
                     .collect();
             }
+        }
+        EventListTarget::SysEx => {
+            model.sysex_events = delta
+                .new
+                .iter()
+                .filter_map(|i| match i {
+                    EventListItem::Sysex(e) => Some(e.clone()),
+                    _ => None,
+                })
+                .collect();
+            model.sysex_events.sort_by_key(|e| (e.tick, e.track, e.id));
+            model.ensure_sysex_ids();
         }
     }
     if needs_tempo_rebuild {

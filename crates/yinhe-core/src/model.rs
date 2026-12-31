@@ -946,6 +946,8 @@ pub struct YinModel {
     /// 原始 SysEx 事件列表（稀疏按 `(tick, track)` 有序；不占用逐音符字段，
     /// 持久化在 `.yin` 可选第 8 段）。
     pub sysex_events: Vec<crate::SysexEvent>,
+    /// 全局 SysEx 事件 id 发号器（0 保留为未分配，实际从 1 开始；id 不落盘）。
+    pub next_sysex_id: u32,
     /// 全局音频片段 id 发号器（0 保留为哨兵，实际从 1 开始）。
     pub next_audio_clip_id: u32,
 
@@ -1006,6 +1008,7 @@ impl Default for YinModel {
             next_clip_id: 1,
             audio_sources: Vec::new(),
             sysex_events: Vec::new(),
+            next_sysex_id: 1,
             next_audio_clip_id: 1,
             next_automation_id: 1,
             regions: BTreeMap::new(),
@@ -1329,6 +1332,35 @@ impl YinModel {
             });
         }
         self.remap_region_tracks(remap);
+        let _ = self.remap_sysex_tracks(remap);
+    }
+
+    /// 让 SysEx 事件的轨号跟随轨道结构变化；被删轨事件返回供 undo 恢复。
+    fn remap_sysex_tracks(&mut self, remap: &[u16]) -> Vec<crate::SysexEvent> {
+        let events = std::mem::take(&mut self.sysex_events);
+        let mut kept = Vec::with_capacity(events.len());
+        let mut deleted = Vec::new();
+        let mut changed = false;
+        for mut ev in events {
+            match remap.get(usize::from(ev.track)) {
+                Some(&new) if new != u16::MAX => {
+                    if ev.track != new {
+                        ev.track = new;
+                        changed = true;
+                    }
+                    kept.push(ev);
+                }
+                _ => {
+                    deleted.push(ev);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            kept.sort_by_key(|e| (e.tick, e.track, e.id));
+        }
+        self.sysex_events = kept;
+        deleted
     }
 
     /// 让永久区域与普通音符共用同一份轨道重映射；被删轨上的区域随轨删除并返回。
@@ -1367,10 +1399,14 @@ impl YinModel {
     pub fn apply_track_remap_collect(
         &mut self,
         remap: &[u16],
-    ) -> (Vec<(yinhe_types::Note, u8)>, Vec<MirinaeRegion>) {
+    ) -> (
+        Vec<(yinhe_types::Note, u8)>,
+        Vec<MirinaeRegion>,
+        Vec<crate::SysexEvent>,
+    ) {
         let mut deleted = Vec::new();
         if remap.iter().enumerate().all(|(i, &new)| i as u16 == new) {
-            return (deleted, Vec::new());
+            return (deleted, Vec::new(), Vec::new());
         }
         for (key, bucket) in self.notes.iter_mut().enumerate() {
             let bucket = Arc::make_mut(bucket);
@@ -1386,7 +1422,8 @@ impl YinModel {
             });
         }
         let deleted_regions = self.remap_region_tracks(remap);
-        (deleted, deleted_regions)
+        let deleted_sysex = self.remap_sysex_tracks(remap);
+        (deleted, deleted_regions, deleted_sysex)
     }
 
     /// 轨道结构变化后，把每条 automation lane 的 `track` 字段同步为所属轨道
@@ -1771,6 +1808,34 @@ impl YinModel {
         if self.region_revision != self.region_stats_revision {
             self.rebuild_region_stats();
         }
+    }
+
+    /// 为缺少 id 或重复 id 的 SysEx 事件补齐身份，并推进发号器。
+    /// 保持现有事件顺序不变（排序由调用方/解析器负责）。
+    pub fn ensure_sysex_ids(&mut self) {
+        let mut events = std::mem::take(&mut self.sysex_events);
+        self.assign_sysex_ids(&mut events);
+        self.sysex_events = events;
+    }
+
+    /// 给事件列表分配/保留会话内唯一 id（同 tick 同内容重复事件也各有 id）。
+    /// 0 与重复 id 按当前发号器重分配，其余保留原 id。
+    pub fn assign_sysex_ids(&mut self, events: &mut [crate::SysexEvent]) {
+        let mut next = self.next_sysex_id.max(1);
+        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for ev in events {
+            if ev.id == 0 || !seen.insert(ev.id) {
+                while next == 0 || seen.contains(&next) {
+                    next = next.wrapping_add(1).max(1);
+                }
+                ev.id = next;
+                seen.insert(ev.id);
+                next = next.wrapping_add(1).max(1);
+            } else if ev.id >= next {
+                next = ev.id.wrapping_add(1).max(1);
+            }
+        }
+        self.next_sysex_id = next;
     }
 
     /// 加载后统一为自动化事件发号（conductor tempo + 每轨每条 lane）。

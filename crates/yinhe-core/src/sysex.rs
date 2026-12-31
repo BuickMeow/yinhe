@@ -17,4 +17,10 @@ pub struct SysexEvent {
     pub status: u8,
     /// 原始载荷字节。
     pub data: Vec<u8>,
+    /// 会话内显式事件身份（同 tick 同内容重复事件也各有不同 id）。
+    ///
+    /// 不持久化到 `.yin`（`serde(skip)` 保持第 8 段 wire format 与旧读写器兼容），
+    /// 加载后由 [`crate::YinModel::ensure_sysex_ids`] 分配。
+    #[serde(skip)]
+    pub id: u32,
 }

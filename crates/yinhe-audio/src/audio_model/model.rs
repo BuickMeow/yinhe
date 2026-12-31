@@ -15,6 +15,8 @@ pub(crate) struct PreparedModel {
     /// (for seek/chase dispatch) and the worker thread (for chase computation)
     /// without cloning the (potentially hundreds of thousands of) events.
     pub cc_events: Arc<Vec<SortedCC>>,
+    /// SysEx 播放时间线在 worker 预构建；音频回调只安装 Arc，不复制载荷。
+    pub sysex_timeline: Arc<Vec<crate::midi_device::PlaySysex>>,
     pub duration_samples: u64,
 }
 

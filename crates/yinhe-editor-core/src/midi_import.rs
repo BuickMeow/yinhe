@@ -241,6 +241,9 @@ fn event_end(src: &YinModel) -> u32 {
     for ev in &src.conductor.chord {
         end = end.max(ev.tick);
     }
+    for ev in &src.sysex_events {
+        end = end.max(ev.tick);
+    }
     for track in &src.tracks {
         for lane in &track.automation_lanes {
             if let Some(ev) = lane.events.last() {
@@ -319,6 +322,22 @@ pub fn merge_midi_into_model(
     let first_track = first_track?;
     let new_track_count = dst.tracks.len() - tracks_before.len();
     dst.push_empty_track_stats(new_track_count);
+
+    // 追加导入的 SysEx 保持原始字节/状态，归属重映射到新轨并重新发号；
+    // 源轨未包含在本次导入时该轨 SysEx 同样跳过。
+    for sx in &src.sysex_events {
+        let Some(Some(new_track)) = mapping.get(sx.track as usize).copied() else {
+            continue;
+        };
+        let mut ev = sx.clone();
+        ev.track = new_track as u16;
+        ev.id = 0;
+        dst.sysex_events.push(ev);
+    }
+    let mut sysex = std::mem::take(&mut dst.sysex_events);
+    dst.assign_sysex_ids(&mut sysex);
+    sysex.sort_by_key(|e| (e.tick, e.track, e.id));
+    dst.sysex_events = sysex;
 
     let mut imported_end = event_end(&src).max(offset);
 
@@ -399,6 +418,11 @@ pub fn revert_midi_import(
     note_keys: &[u8],
 ) {
     yinhe_core::remove_notes_by_id_range(model, note_id_start, note_id_end, note_keys);
+    // 导入轨均追加在旧轨之后：undo 时移除这些轨上的 SysEx，不碰原有事件。
+    let kept_tracks = tracks_before.len();
+    model
+        .sysex_events
+        .retain(|ev| (ev.track as usize) < kept_tracks);
     model.tracks = tracks_before;
     // 统计数组必须跟着轨道一起收缩：否则下一次 push_empty_track_stats 的新轨
     // 统计会落到旧长度之后，track_note_count 与 tracks 索引错位。

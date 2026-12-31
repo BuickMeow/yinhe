@@ -183,7 +183,9 @@ impl AudioEngine {
                 {
                     continue;
                 }
-                self.playback.device_state.handle_sysex(e.port, &e.data);
+                self.playback
+                    .device_state
+                    .handle_sysex_event(e.port, e.status, &e.data);
             }
         }
         // 复位会把每通道 bank 打回 0：重新声明鼓组/旋律模式，
