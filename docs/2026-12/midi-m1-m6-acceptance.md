@@ -237,3 +237,71 @@
 - Android/iOS 未实机验证（共享层变化已通过移动端单测/集成测试，未改移动 UI）；真实外接 MIDI 硬件、第三方插件未测。
 - 最后一个插件参数自动化来源被旁通时，音频引擎没有宿主基值来源，保持插件当前值（与修改前异步 chase 一致）；有剩余插件参数来源时同步恢复。
 - M4 已确认差异（Halo Pad 65/72 约 62ms 与 127 约 725ms、Release/Decay 形状、CC77、CC71/74 绝对差异、CC91/93 效果发送、CC64+123 尾音形状）继续保留为后续可执行任务。
+
+## M6 详细记录
+
+阶段起点（STAGE_BASE）：`0d6594979`（M5 验收文档提交）。代码提交：`6bb056a7d`（身份/解释/播放/导入事务）、`b6ea01289`（桌面事件浏览器与原始编辑窗口），本验收记录随后提交。
+
+### 状态归属、共享入口与失效规则
+
+- **会话内显式身份归 `YinModel.sysex_events` / `next_sysex_id`**：`SysexEvent.id` 标 `#[serde(skip)]`，不落盘；`.yin` 可选第 8 段继续使用 `sysex_section` v1 的 4 字段布局，旧读写器可逐字节解码（`sysex_section_wire_format_stays_v1_without_session_ids`）。`YinModel::assign_sysex_ids` 是唯一发号实现，解析 MIDI、加载 `.yin`、`Document::from_model`、追加导入和事件列表 delta 共用；同 tick 同内容重复事件各自持有稳定 id。
+- **编辑事务归 `Document::document/sysex_edit.rs`**：新增/按 id 修改/移动/复制/粘贴/批量删除通过 `apply_sysex_draft` 原子替换 `EventListTarget::SysEx` 快照，一次操作一次 undo；空目标、失效 id、无效轨道/状态整批拒绝，不写半条。轨道插入/复制/删除/分组/换位的 remap 在 `YinModel::remap_sysex_tracks` 中跟随；删除轨携带的 `deleted_sysex` 随 `TrackStructure` undo 精确恢复。MIDI 追加导入按源 PPQ 缩放、追加偏移和新轨映射保留 SysEx，undo 移除导入轨上的事件。`rescale_and_offset_ticks` 与 `content_end_tick` 已覆盖稀疏 SysEx。
+- **共享解释归 `yinhe_types::sysex::interpret_sysex`**：统一厂商/设备、GM/GM2/GS/XG System On 与 XG Reset、主音量、GS Rhythm Part/Bank LSB/MSB/Program、Roland DT1 校验和（expected/actual/ok）与显式 `fixed_checksum_payload`；F7 Escape 不猜设备，异常 8-bit 数据不猜合法 GS 参数，未知厂商保留原始字节。`DeviceState`、音频播放、CLI 离线渲染与桌面 UI 摘要共用这一份规则；枚举名由 `sysex_text.rs` 只负责本地化。
+- **播放失效与无复制交接**：`PlaySysex` 预存 `status/port/track` 并用 `Arc<[u8]>` 共享载荷；`PreparedModel.sysex_timeline` 在 worker 预构建，音频线程 `apply_prepared_model` 只安装 Arc。保存、撤销重做、导入与 UI 确认统一触发 `notify_audio_model_changed` → 全量模型重载 → 锚定听音位置 `seek_to(anchor)`：重置 `DeviceState` 并重放 `tick < anchor` 前缀，`tick == anchor` 交给正常 dispatch，不双发。移除旧的 `DeviceState` 内部重复解析/`roland_checksum_ok` 与 `set_sysex_timeline` 逐条克隆 `Vec<u8>` 路径。
+- **UI 草稿/目标归 `EventBrowserState` 与 `DialogState.sysex_editor`**：筛选与多选 id/剪贴板存事件浏览器；模态只持可取消草稿，确认时 `App::sysex_actions` 核对绑定 doc_id 与活动文档，复用 `with_undo` 与统一音频失效。切换文档/关闭标签/窗口收回归 `DialogState::cancel_doc_bound` / `cancel_for_doc` / `cancel_owned_by`，不写新文档。
+
+### 完成行为
+
+- 右栏事件浏览器全局/单轨显示 SysEx（F0/F7、摘要、字节数与十六进制预览），漏斗支持时间区间（tick 起止）、轨道、端口、厂商、类型筛选；未知厂商不显示为已知设备。
+- 新增按钮从指示线/所选轨打开编辑窗口；右键支持编辑、复制、粘贴、删除，列表支持 Cmd/Ctrl 多选并共用显式 id 目标规则，粘贴可落到所选轨或保留原轨，跨轨复制保留 status/原始载荷并分配新 id。
+- 编辑窗口支持 tick、目标轨、F0/F7 状态、十六进制原始载荷；非法字符/半字节定位到具体字符位置并禁用确定，错误保留草稿可取消，不写半条消息；已知 Roland 校验和只由「修正校验和」显式替换目标字节，未点击修正时既有异常数据逐字节保留，不自动补删 F7、不拼包、不剥离 Escape。编辑不向外部设备发送。
+- 移除/恢复 GS Rhythm Part 后音频设备状态按新时间线前缀重建；双端口同内容器隔离；CLI 仅 F0 参与设备解释。
+
+### 桌面 UI 验收记录（M6 页面）
+
+无历史 SysEx 页面旧图，按新增页面记录参考布局与最终实机证据（构建 `b6ea01289`，macOS Metal，系统字体，项目图册）：
+
+| 页面 | 参考/结构 | 最终证据 | 交互/适配结论 |
+| --- | --- | --- | --- |
+| 事件浏览器 SysEx 行与漏斗 | 复用 340×620 右栏事件表，顶栏轨道下拉 + 新增 + 漏斗；新增 SysEx 复选框及时间/轨道/端口/厂商/类型子筛选；无新增边框/说明小字/emoji | `target/ui-gallery/m6/{Dark,Light}-Panel-EventBrowser.png`；`target/ui-gallery/m6-narrow-en/*Panel-EventBrowser.png` | 深浅色、中文 100%、窄窗 300×560 + 英文通过；SysEx 类型列与摘要可见，未知项显示未知厂商；全局行标 T/P；键盘 Esc/点击取消依赖共享弹窗壳；多选/剪贴板路径由单元测试与目标规则实现覆盖，未做真实指针多选截图 |
+| SysEx 原始编辑模态 | 复用岛式模态壳（居中标题/固定头+滚动体+固定底栏/右对齐），字段行对齐现有 InsertPc/Scale 弹窗；长载荷/摘要使用非等宽比例字体 | `target/ui-gallery/m6/{Dark,Light}-Dialog-SysexEditor.png`；`target/ui-gallery/m6-narrow-en/*Dialog-SysexEditor.png`；`target/ui-gallery/m6-scale-125/*Dialog-SysexEditor.png` | 深浅色/中文 100%、英文窄窗、125% 全图册通过；kittest：非法输入禁用确定且点击不确认、Esc 取消、显式校验和修正后才改字节、未修正确认原样返回、280×220 极小窗口操作可达；焦点/遮罩封锁复用共享模态壳，未另做 150%/200% 收缩图（整轮图册受阻于既有弹窗，见下） |
+
+- 15 语言 key/占位符/源码引用一致性：`i18n_tests` 6 通过。
+- **既有问题（非 M6 改动，按要求报告）**：图册缩放矩阵 150% 在 `Dark-Dialog-ProjectSettings` 报 `SlotCells[1] 超出分配矩形`，200% 在 `Dark-Dialog-NewTrack` 同样报错；100%/125% 整轮通过，150% 时 M6 `SysExEditor` 已先绘制成功但整轮失败，因此 M6 的 150%/200% 截图记未测。本地未改这两个既有弹窗。
+
+### 检查结果
+
+- `cargo test -p yinhe-types --lib`：249 通过（`sysex` 共享解释/校验和/十六进制定位 + `m6_sysex_device_tests` F7/坏校验和）。
+- `cargo test -p yinhe-core --lib`：131 通过（含模型重映射/缩放/结束 tick 覆盖）。`cargo test -p yinhe-yin --lib`：29 通过（含 v1 线格式旧读写器兼容）；`yin-tests` guard 66 通过。
+- `cargo test -p yinhe-midi`：guard `midi-lib` 23 / `midi-tests` 99 通过（1 ignored）；`sysex_roundtrip` 2 项覆盖未知厂商/F7/纯 SysEx 轨/重复事件显式 id 与逐字节往返。
+- `cargo test -p yinhe-editor-core --lib`：655 通过/1 ignored；`cargo test -p yinhe-editor-core --test m6_sysex_edit`：7 通过（同 tick 重复事件只改一条、F0/F7/异常字节不修复、非法/取消/目标缺失整批拒绝、跨轨复制粘贴与端口归属、轨道插入/换位 remap 与 undo、新增导入/undo、保存快照隔离、只读目录保存失败保护原文件）。
+- `cargo test -p yinhe-audio --lib`：289 通过/30 ignored；本地样本 ignored 3 项通过：
+  - GENERAL SERUM：19 条全部导入；tick160 CH10 Map1、tick164 CH11 Map2；移除 tick164 后 CH11 回到旋律 bank 0 且 CH10 仍 128；恢复后 CH11 回到 bank 128；原 CH11 PC16/25/56 段及 seek 前/后行为保持。
+  - 波隙漂浮：6 条 SysEx 端口归属 `[0,0,0,1,1,1]`，播放前缀重放后两个端口仅各自 CH10 默认鼓、其余通道不串扰。
+  - 合成 `sysex_status_edit_reload_replay_and_dual_port_isolation` 覆盖 F7 伪装 XG On 不解释、PreparedModel 重载后旧状态失效/前缀重放、目标 tick 正常派发一次、双端口隔离。
+- `cargo test -p yinhe-cli`：guard `cli-tests` 16 通过；新增 `cli_ignores_f7_escape_and_bad_checksum_sysex`。
+- `cargo test -p yinhe-egui --bin yinhe-egui event_browser`：13 通过（新增筛选/未知摘要/缓存键）/ `dialogs::sysex_editor`：5 通过 / `i18n_tests`：6 通过；`desktop_gallery` 正常与窄窗 en-US 均通过。
+- `cargo clippy -p yinhe-types -p yinhe-core -p yinhe-yin -p yinhe-midi -p yinhe-audio -p yinhe-editor-core -p yinhe-cli -p yinhe-egui --all-targets`：无 warning。
+- `cargo xtask bench quick`：100 万音符全部 `ok=true`/`workload_ok=true`（解析中位 6.777ms、导出 8.976ms）；`cargo xtask bench edit`：14 用例全部通过（selection 1.939ms）。
+- M6 阶段 guard：在隔离 worktree 对 `--base 0d6594979` 先 `--plan` 再执行，总体通过，报告复制至 `target/guard/run-1798703355-77932/`；`synth-sfz-samples` 条件项缺 `YINHE_TEST_SFZ` 记未测；其余必需/条件项通过（音频、MIDI、.yin、移动端、GPU 条件项、bench quick/edit 均通过）。
+- M6 quality：`cargo xtask quality --base 0d6594979`（隔离工作树，日志 `/private/var/folders/gs/_prs479j56bdvpc9ggv9c9880000gn/T/opencode/m6-quality.log`）：完成，提示复核新增 `App` 实现文件 `crates/yinhe-egui/src/app/sysex_actions.rs`（请求落地/确认入口）与 `Document` 实现文件 `crates/yinhe-editor-core/src/document/sysex_edit.rs`（SysEx 事务分离以控制文档文件长度）；核心 `App`/`Document` 直接字段无新增（`Document` +1 个 `use`/模块挂接按 quality 统计为 +1 实现文件）、`InstanceRenderer`/`ProgressiveState` 字段不变，源码行数（含测试与 15 语言文案）+2865、非空文件 +5。M6 两提交生产文件（含内联测试，不含 locale/独立测试）+3028/-163，独立测试 +440，locale +1065；删除旧重复解析与逐条载荷克隆路径，保留 `sysex_section` v1 与 `DeviceState` 单实现。
+- 性能与内存：稀疏 `sysex_events` 不进入音符桶、不增加逐音符字段；编辑按列表大小 O(S) 快照，音频线程仅 Arc 指针替换，worker 预构建时间线；亿级音符 bench quick 不受影响。
+
+### 边界与未覆盖
+
+- Android/iOS UI 未改（共享层通过 mobile/core、flutter 守卫单测）；真实外接 MIDI 硬件、第三方插件未测；`synth-sfz-samples` 因缺 `YINHE_TEST_SFZ` 未测。
+- 图册 150%/200% 收缩矩阵受阻于既有 ProjectSettings/NewTrack 布局溢出（非 M6 页面），M6 页对应缩放截图记未测；完整 GS/XG 参数表单与自动化映射按任务书留待后续。
+- 截图与 kittest 未替代真实系统菜单/原生焦点/多屏与物理 MIDI 设备验收；色盲/辅助功能读屏仅使用共享模态与控件语义。
+
+## M1–M6 最终交付汇总
+
+| 阶段 | 已能做什么 | 提交范围 | 自动化/桌面/音频证据 | 阻塞与未测 |
+| --- | --- | --- | --- | --- |
+| M1 参数表 | AM/新建弹窗按编号、中英文检索并创建已知/未知 CC/RPN/NRPN，显示原值与位宽，已有 lane 可辨认 | `99a24f668`、`9fbda7499` | types 249/lib、editor/egui 回归、guard 报告 `target/guard/run-1798703355-77932` 与历史阶段报告 | 无；移动端 UI 未跟进（共享层通过） |
+| M2 Yinhe PC/Bank | Bank 独立事件、默认乐器与时间线共用音色速查、同 tick 冲突音符真实身份、无反向依赖 | `50e09100f`、`3ab528d2e`、`ee0ffd40e`、`d8a8ec2dc` | editor-core/egui 回归、`YINHE_TEST_SF2` 真枚举、图册 `target/ui-gallery/m2/`、guard `target/guard/run-1798695139-99758/` | 真实硬件/移动端未测 |
+| M3 原始数值单位 | CC7/11/10/64、RPN0/1/2、CC72/73/75 显示单位，原值始终可见，拖动/浮层/事件表共用公式 | `6d81d1d17` | types/dsp/synth/egui 回归、guard 覆盖 | 无 |
+| M4 BASSMIDI 包络 | CC73 曲线与活跃 Voice 阶段语义对齐 BASSMIDI；离线对照工具保留 94 用例 | `248aad512`、`0c25e786d`、`5e4c4336e`(+`9ac9b5793`) | 本机 BASS/BASSMIDI 实际运行 2.4.12.3 / 2.4.10.0，94 用例；`docs/2026-12/synth-audit/m4-result.json`、`target/m4-audit`；guard 报告 | 仍差异：Release/Decay 形状、Halo Pad 65/72≈62ms 与 127≈725ms、CC77、CC71/74 绝对差异、CC91/93 效果、CC64+123 尾音形状，留后续 |
+| M5 控制器/设备状态 | RPN/NRPN/CC 顺序与重置、旁通即时恢复、往返、seek、性能探针 | `15515a334`、`184d6089c`、`0d6594979` | M5 全 crate 回归、release+Tracy 性能 `target/m5-perf/`、guard `target/guard/run-1798700718-52862/` | 真实硬件/移动端未测；插件宿主基值回落边界见 M5 记录 |
+| M6 SysEx 原始编辑 | 事件浏览器筛选/多选/增删复制粘贴移动，F0/F7/Escape 原始字节编辑、校验和显式修正、显式 id 撤销重做、编辑后设备状态重放、双端口隔离 | `6bb056a7d`、`b6ea01289` | m6_sysex_edit 7、event_browser 13、sysex_editor 5、本地 GENERAL SERUM/波隙漂浮 ignored 3、CLI/MIDI/音频全回归、bench quick/edit、guard `target/guard/run-1798703355-77932/`、图册 `target/ui-gallery/{m6,m6-narrow-en,m6-scale-125}/` | 150%/200% 图册受既有弹窗溢出阻塞未测；真实硬件/移动端未测 |
+
+最终全区间收尾（真实 BASE `253a5167acb4705f23c1b66b4f8aabf3b6e59215` 的 guard/quality、release `.app` 路径与 Build）见下节最终收尾记录。
