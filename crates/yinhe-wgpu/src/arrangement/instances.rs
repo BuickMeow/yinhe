@@ -641,6 +641,42 @@ pub fn build_notes_culled_in_window_for_key(
     out.extend(notes);
 }
 
+/// 与 [`build_notes_culled_in_window_for_key`] 相同，但一次并行重建给定的一组
+/// 受影响 key，返回 `(key, 实例)` 列表；与整层构建共用 rayon 池，避免全曲
+/// 窗口下逐 key 串行扫描拖长调用线程。
+#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+pub fn build_notes_culled_in_window_for_keys(
+    keys: &[u8],
+    midi: &dyn NoteSource,
+    tick_start_f: f64,
+    tick_end_f: f64,
+    track_range: (usize, usize),
+    track_visible: &[bool],
+    hidden_notes: &dyn yinhe_types::HiddenFilter,
+    summary_block: Option<u32>,
+    merge_gap_ticks: u32,
+) -> Vec<(u8, Vec<NoteInstance>)> {
+    keys.par_iter()
+        .copied()
+        .map(|key| {
+            let mut notes = Vec::new();
+            build_notes_culled_in_window_for_key(
+                &mut notes,
+                midi,
+                key,
+                tick_start_f,
+                tick_end_f,
+                track_range,
+                track_visible,
+                hidden_notes,
+                summary_block,
+                merge_gap_ticks,
+            );
+            (key, notes)
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 fn build_notes_culled_range(
     out: &mut Vec<NoteInstance>,

@@ -605,26 +605,28 @@ impl ArrScheduler {
         }
         let summary_block =
             (hidden_empty && gpu.summary_block != 0).then_some(gpu.summary_block as u32);
+        // 受影响 key 的原始层重建彼此独立：交给已有并行构建器一次重建，
+        // 避免全曲窗口下逐 key 串行扫描把 UI 帧拖长（每个 key 只读自己的桶）。
+        let keys: Vec<u8> = affected
+            .iter()
+            .enumerate()
+            .filter_map(|(key, &is_affected)| is_affected.then_some(key as u8))
+            .collect();
+        let built_rows = yinhe_wgpu::build_arr_notes_culled_in_window_for_keys(
+            &keys,
+            &*request.model,
+            gpu.win_lo,
+            gpu.win_hi,
+            gpu.track_range,
+            &request.track_visible,
+            &request.hidden_notes,
+            summary_block,
+            updated.merge_gap_ticks,
+        );
         let mut built: Vec<Option<Vec<NoteInstance>>> =
             (0..yinhe_types::KEY_COUNT).map(|_| None).collect();
-        for (key, &is_affected) in affected.iter().enumerate() {
-            if !is_affected {
-                continue;
-            }
-            let mut notes = Vec::new();
-            yinhe_wgpu::build_arr_notes_culled_in_window_for_key(
-                &mut notes,
-                &*request.model,
-                key as u8,
-                gpu.win_lo,
-                gpu.win_hi,
-                gpu.track_range,
-                &request.track_visible,
-                &request.hidden_notes,
-                summary_block,
-                updated.merge_gap_ticks,
-            );
-            built[key] = Some(notes);
+        for (key, notes) in built_rows {
+            built[key as usize] = Some(notes);
         }
         let Some(old_layer) = renderer.note_layer_instances(0) else {
             return false;

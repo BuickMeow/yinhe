@@ -45,6 +45,7 @@ pub use arrangement::{
     build_notes as build_arr_notes, build_notes_culled as build_arr_notes_culled,
     build_notes_culled_in_window as build_arr_notes_culled_in_window,
     build_notes_culled_in_window_for_key as build_arr_notes_culled_in_window_for_key,
+    build_notes_culled_in_window_for_keys as build_arr_notes_culled_in_window_for_keys,
     build_notes_culled_in_window_timed as build_arr_notes_culled_in_window_timed,
     build_notes_culled_in_window_timed_cancellable as build_arr_notes_culled_in_window_timed_cancellable,
     plan_arr_window,
