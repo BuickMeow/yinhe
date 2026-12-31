@@ -135,10 +135,6 @@ pub fn build_velocity_bars_in_range(
     emit_velocity_layers(out, bars, Vec::new(), track_selected);
 }
 
-type LineGroups = std::collections::HashMap<(u32, u8, u16), Vec<(u32, u32)>>;
-type TrackLines = std::collections::HashMap<u16, Vec<(u32, u32)>>;
-type LayerVelocityLines = std::collections::HashMap<(u32, u8), TrackLines>;
-
 #[derive(Clone, Copy)]
 struct LineInterval {
     start: u32,
@@ -146,132 +142,6 @@ struct LineInterval {
     velocity: u8,
     track: u16,
     overlay: u32,
-}
-
-fn merge_intervals(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
-    if ranges.is_empty() {
-        return ranges;
-    }
-    ranges.sort_unstable();
-    let mut out: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
-    let mut cur = ranges[0];
-    for (s, e) in ranges.into_iter().skip(1) {
-        if s <= cur.1 {
-            cur.1 = cur.1.max(e);
-        } else {
-            out.push(cur);
-            cur = (s, e);
-        }
-    }
-    out.push(cur);
-    out
-}
-
-/// 从已合并区间中减去更高优先级轨道已经覆盖的部分。
-fn subtract_intervals(ranges: &[(u32, u32)], covered: &[(u32, u32)]) -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    for &(mut s, e) in ranges {
-        let mut j = 0usize;
-        while j < covered.len() && covered[j].1 <= s {
-            j += 1;
-        }
-        let mut j2 = j;
-        while s < e && j2 < covered.len() && covered[j2].0 < e {
-            let (cs, ce) = covered[j2];
-            if cs > s {
-                out.push((s, cs.min(e)));
-            }
-            if ce > s {
-                s = ce;
-            }
-            j2 += 1;
-        }
-        if s < e {
-            out.push((s, e));
-        }
-    }
-    out
-}
-
-fn union_sorted(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
-    let mut all = Vec::with_capacity(a.len() + b.len());
-    all.extend_from_slice(a);
-    all.extend_from_slice(b);
-    merge_intervals(all)
-}
-
-/// 输出力度层：圆点独立保留；横线按 (图层位, 力度, 轨道) 先同轨并集，
-/// 再按绘制优先级做跨轨遮挡剔除（不同力度永不互相剔除/合并）。
-fn emit_velocity_layers(
-    out: &mut Vec<VelocityBarInstance>,
-    dots_input: Vec<VelocityBarInstance>,
-    mut intervals_input: Vec<LineInterval>,
-    track_selected: &std::collections::HashSet<u16>,
-) {
-    use std::collections::HashMap;
-    let mut dots: Vec<VelocityBarInstance> = Vec::with_capacity(dots_input.len());
-    let mut grouped: LineGroups = HashMap::new();
-    for mut bar in dots_input {
-        let overlay = bar.reserved & 1;
-        let start = bar.tick;
-        let end = start.saturating_add(bar.length);
-        if end > start {
-            grouped
-                .entry((overlay, bar.velocity(), bar.track()))
-                .or_default()
-                .push((start, end));
-        }
-        bar.reserved = 4 | overlay;
-        dots.push(bar);
-    }
-    for line in intervals_input.drain(..) {
-        if line.end > line.start {
-            grouped
-                .entry((line.overlay & 1, line.velocity, line.track))
-                .or_default()
-                .push((line.start, line.end));
-        }
-    }
-    let mut by_layer_velocity: LayerVelocityLines = HashMap::new();
-    for ((overlay, velocity, track), ranges) in grouped {
-        let merged = merge_intervals(ranges);
-        by_layer_velocity
-            .entry((overlay, velocity))
-            .or_default()
-            .insert(track, merged);
-    }
-    let mut lines: Vec<VelocityBarInstance> = Vec::new();
-    for ((overlay, velocity), tracks_map) in by_layer_velocity {
-        let mut tracks: Vec<(u16, Vec<(u32, u32)>)> = tracks_map.into_iter().collect();
-        // 绘制顺序：选中轨道在上，再按轨道号小的在上；上层先画并遮挡下层。
-        tracks.sort_by_key(|(track, _)| (!track_selected.contains(track), *track));
-        let mut covered: Vec<(u32, u32)> = Vec::new();
-        for (track, ranges) in tracks {
-            let visible = if covered.is_empty() {
-                ranges.clone()
-            } else {
-                subtract_intervals(&ranges, &covered)
-            };
-            for (s, e) in visible {
-                lines.push(VelocityBarInstance {
-                    tick: s,
-                    length: e.saturating_sub(s),
-                    packed: VelocityBarInstance::pack(track, velocity, 0),
-                    reserved: 2 | overlay,
-                });
-            }
-            covered = if covered.is_empty() {
-                ranges
-            } else {
-                union_sorted(&covered, &ranges)
-            };
-        }
-    }
-    let mut all = Vec::with_capacity(lines.len() + dots.len());
-    all.extend(lines);
-    all.extend(dots);
-    sort_velocity_bars(&mut all, track_selected);
-    out.extend(all);
 }
 
 /// 遍历可见窗口内选区的原始力度目标（底图选中层与拖动 Ghost 共用同一份查询）。
@@ -447,16 +317,240 @@ pub fn build_selected_velocity_bars_in_range(
     emit_velocity_layers(out, bars, Vec::new(), &std::collections::HashSet::new());
 }
 
+/// 从已合并区间中减去更高优先级轨道已经覆盖的部分（两个区间表均按升序）。
+fn subtract_intervals(ranges: &[(u32, u32)], covered: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut j = 0usize;
+    for &(s, e) in ranges {
+        while j < covered.len() && covered[j].1 <= s {
+            j += 1;
+        }
+        let mut cur = s;
+        let mut k = j;
+        while cur < e && k < covered.len() && covered[k].0 < e {
+            let (cs, ce) = covered[k];
+            if cs > cur {
+                out.push((cur, cs.min(e)));
+            }
+            if ce > cur {
+                cur = ce;
+            }
+            k += 1;
+        }
+        if cur < e {
+            out.push((cur, e));
+        }
+    }
+    out
+}
+
+fn union_sorted(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    if a.is_empty() {
+        return b.to_vec();
+    }
+    if b.is_empty() {
+        return a.to_vec();
+    }
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut cur: Option<(u32, u32)> = None;
+    while i < a.len() || j < b.len() {
+        let next = if j >= b.len() || (i < a.len() && a[i].0 <= b[j].0) {
+            let v = a[i];
+            i += 1;
+            v
+        } else {
+            let v = b[j];
+            j += 1;
+            v
+        };
+        match cur.as_mut() {
+            Some(c) if next.0 <= c.1 => c.1 = c.1.max(next.1),
+            Some(c) => {
+                out.push(*c);
+                *c = next;
+            }
+            None => cur = Some(next),
+        }
+    }
+    if let Some(c) = cur {
+        out.push(c);
+    }
+    out
+}
+
+const TRACK_MASK_WORDS: usize = (u16::MAX as usize + 1) / 64;
+
+#[inline]
+fn track_is_selected(mask: &[u64; TRACK_MASK_WORDS], track: u16) -> bool {
+    let idx = track as usize;
+    (mask[idx >> 6] & (1u64 << (idx & 63))) != 0
+}
+
+fn selected_track_mask(track_selected: &std::collections::HashSet<u16>) -> [u64; TRACK_MASK_WORDS] {
+    let mut mask = [0u64; TRACK_MASK_WORDS];
+    for &track in track_selected {
+        let idx = track as usize;
+        mask[idx >> 6] |= 1u64 << (idx & 63);
+    }
+    mask
+}
+
+/// 输出力度层：圆点独立保留；横线按 (图层位, 力度, 轨道) 先同轨并集，
+/// 再按绘制优先级做跨轨遮挡剔除（不同力度永不互相剔除/合并）。
+///
+/// 原始输出顺序由 `sort_velocity_bars` 定义，与未选中层绘制顺序一致。
+/// 横线区间先按 `(overlay, velocity, 选中优先+轨道, start)` 编码排序再线性合并，
+/// 避免每个圆点都插入 HashMap<组, Vec> 的逐条分配和再次分组。
+fn emit_velocity_layers(
+    out: &mut Vec<VelocityBarInstance>,
+    mut dots: Vec<VelocityBarInstance>,
+    intervals_input: Vec<LineInterval>,
+    track_selected: &std::collections::HashSet<u16>,
+) {
+    let mask = selected_track_mask(track_selected);
+    let track_order = |track: u16| -> u32 {
+        if track_is_selected(&mask, track) {
+            u32::from(track)
+        } else {
+            65536 + u32::from(track)
+        }
+    };
+    // group = overlay(1) << 25 | velocity(7) << 17 | track_order(17)
+    let group_of = |overlay: u32, velocity: u8, track: u16| -> u64 {
+        (u64::from(overlay & 1) << 25) | (u64::from(velocity) << 17) | u64::from(track_order(track))
+    };
+    let mut intervals: Vec<(u64, u32)> = Vec::with_capacity(dots.len() + intervals_input.len());
+    for bar in &mut dots {
+        let overlay = bar.reserved & 1;
+        let start = bar.tick;
+        let end = start.saturating_add(bar.length);
+        if end > start {
+            intervals.push((
+                (group_of(overlay, bar.velocity(), bar.track()) << 32) | u64::from(start),
+                end,
+            ));
+        }
+        bar.reserved = 4 | overlay;
+    }
+    for line in intervals_input {
+        if line.end > line.start {
+            intervals.push((
+                (group_of(line.overlay & 1, line.velocity, line.track) << 32)
+                    | u64::from(line.start),
+                line.end,
+            ));
+        }
+    }
+    intervals.par_sort_unstable_by_key(|&(key, _)| key);
+
+    let mut lines: Vec<VelocityBarInstance> = Vec::new();
+    let mut covered: Vec<(u32, u32)> = Vec::new();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    let mut cur_group: Option<(u32, u8)> = None;
+    let mut cur_track: Option<u16> = None;
+    let mut i = 0usize;
+    while i < intervals.len() {
+        let (key, end) = intervals[i];
+        i += 1;
+        let group = key >> 32;
+        let start = key as u32;
+        let overlay = ((group >> 25) & 1) as u32;
+        let velocity = ((group >> 17) & 0x7F) as u8;
+        let track_ord = (group & 0x1FFFF) as u32;
+        let track = if track_ord < 65536 {
+            track_ord as u16
+        } else {
+            (track_ord - 65536) as u16
+        };
+        if cur_group != Some((overlay, velocity)) {
+            cur_group = Some((overlay, velocity));
+            covered.clear();
+            cur_track = None;
+        }
+        if cur_track != Some(track) {
+            cur_track = Some(track);
+            merged.clear();
+        }
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+        // 判断下一个区间是否即将切换分组/轨道；循环末尾统一 flush。
+        let next_same_group = i < intervals.len() && {
+            let ng = intervals[i].0 >> 32;
+            let no = ((ng >> 25) & 1) as u32;
+            let nv = ((ng >> 17) & 0x7F) as u8;
+            no == overlay && nv == velocity
+        };
+        let next_same_track = next_same_group && {
+            let ng = intervals[i].0 >> 32;
+            let no = (ng & 0x1FFFF) as u32;
+            let nt = if no < 65536 {
+                no as u16
+            } else {
+                (no - 65536) as u16
+            };
+            nt == track
+        };
+        if !next_same_track {
+            // flush 当前轨道并集到 covered/lines
+            let visible = if covered.is_empty() {
+                merged.clone()
+            } else {
+                subtract_intervals(&merged, &covered)
+            };
+            for (s, e) in visible {
+                lines.push(VelocityBarInstance {
+                    tick: s,
+                    length: e.saturating_sub(s),
+                    packed: VelocityBarInstance::pack(track, velocity, 0),
+                    reserved: 2 | overlay,
+                });
+            }
+            if covered.is_empty() {
+                covered = merged.clone();
+            } else {
+                covered = union_sorted(&covered, &merged);
+            }
+        }
+    }
+
+    // 按绘制顺序分组输出：未选中横线 → 未选中圆点 → 选中横线 → 选中圆点。
+    sort_velocity_bars_masked(&mut lines, &mask);
+    sort_velocity_bars_masked(&mut dots, &mask);
+    out.clear();
+    out.reserve(lines.len() + dots.len());
+    let line_split = lines
+        .iter()
+        .position(|b| track_is_selected(&mask, b.track()))
+        .unwrap_or(lines.len());
+    let dot_split = dots
+        .iter()
+        .position(|b| track_is_selected(&mask, b.track()))
+        .unwrap_or(dots.len());
+    out.extend_from_slice(&lines[..line_split]);
+    out.extend_from_slice(&dots[..dot_split]);
+    out.extend_from_slice(&lines[line_split..]);
+    out.extend_from_slice(&dots[dot_split..]);
+}
+
 /// 力度条绘制顺序（从下到上）：
 /// 1. 选中轨道在后（置顶）；2. 同组 `tick` 升序；
 /// 3. `velocity` 降序（响音先画/在下）；4. `track` 降序（轨道号小的在上）。
+#[cfg(test)]
 pub(crate) fn sort_velocity_bars(
     bars: &mut [VelocityBarInstance],
     track_selected: &std::collections::HashSet<u16>,
 ) {
-    bars.sort_unstable_by(|a, b| {
-        let sa = track_selected.contains(&a.track());
-        let sb = track_selected.contains(&b.track());
+    let mask = selected_track_mask(track_selected);
+    sort_velocity_bars_masked(bars, &mask);
+}
+
+fn sort_velocity_bars_masked(bars: &mut [VelocityBarInstance], mask: &[u64; TRACK_MASK_WORDS]) {
+    bars.par_sort_unstable_by(|a, b| {
+        let sa = track_is_selected(mask, a.track());
+        let sb = track_is_selected(mask, b.track());
         let la = (a.reserved & 2) != 0;
         let lb = (b.reserved & 2) != 0;
         sa.cmp(&sb)
