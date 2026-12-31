@@ -756,6 +756,13 @@ impl AudioEngine {
             if self.control_track_skipped(usize::from(track)) {
                 continue;
             }
+            // GS 模式由 SysEx Rhythm Part 表决定鼓/旋律，轨内 Bank 只选鼓组库；
+            // 裸 GM 模式才用轨内 Bank 阈值声明鼓/旋律（避免覆盖 GS Map1/2/Off）。
+            let port = ((global_ch >> 4) & 0x0F) as u8;
+            if self.playback.device_state.mode(port) != yinhe_types::midi_interpret::DeviceMode::Gm
+            {
+                continue;
+            }
             let dense = self.channel_layout.dense_for(usize::from(global_ch));
             if dense != u32::MAX {
                 let sample = self.playback.segment_start_sample;
