@@ -8,7 +8,7 @@ use eframe::egui;
 
 use yinhe_editor_core::document::Document;
 
-pub use state::{EventBrowserState, JumpRequest};
+pub use state::{EventBrowserState, JumpRequest, SysexRequest};
 pub use unified::show_events;
 
 /// 「歌曲统计」选项卡：工程名称 / 作者 / PPQ / 事件统计。

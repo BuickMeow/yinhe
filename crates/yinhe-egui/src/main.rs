@@ -53,6 +53,7 @@ mod scaling;
 mod selection;
 mod shortcuts;
 mod soundfont_presets;
+mod sysex_text;
 #[cfg(test)]
 mod test_support;
 mod theme;

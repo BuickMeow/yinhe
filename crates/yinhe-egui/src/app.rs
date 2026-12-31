@@ -48,6 +48,7 @@ pub(crate) mod rescale_state;
 pub(crate) mod soft_synth;
 pub(crate) mod splash;
 pub(crate) mod startup;
+pub(crate) mod sysex_actions;
 pub(crate) mod ui_wake;
 pub(crate) mod view_state;
 pub(crate) mod view_toggles;

@@ -24,6 +24,7 @@ pub(crate) enum DemoDialog {
     InsertBpm,
     InsertTimeSig,
     InsertPc,
+    SysexEditor,
     AudioSwitch,
     AutosaveRecovery,
     ArchivePicker,
@@ -39,7 +40,7 @@ pub(crate) enum DemoDialog {
 }
 
 impl DemoDialog {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::About,
         Self::Memory,
         Self::ErrorModal,
@@ -52,6 +53,7 @@ impl DemoDialog {
         Self::InsertBpm,
         Self::InsertTimeSig,
         Self::InsertPc,
+        Self::SysexEditor,
         Self::AudioSwitch,
         Self::AutosaveRecovery,
         Self::ArchivePicker,
@@ -80,6 +82,7 @@ impl DemoDialog {
             Self::InsertBpm => "dialog.insert_bpm.title",
             Self::InsertTimeSig => "dialog.insert_timesig.title",
             Self::InsertPc => "dialog.insert_pc.title",
+            Self::SysexEditor => "dialog.sysex.edit_title",
             Self::AudioSwitch => "dialog.audio_switch.title",
             Self::AutosaveRecovery => "dialog.autosave_recovery.title",
             Self::ArchivePicker => "dialog.archive.title",
@@ -212,6 +215,22 @@ impl crate::app::App {
                     Vec::new(),
                     0,
                 );
+            }
+            DemoDialog::SysexEditor => {
+                if let Some(idx) = self.docs.workspace_mut().active_doc {
+                    let doc = &self.docs.workspace().documents[idx];
+                    let doc_id = doc.doc_id;
+                    let options = crate::dialogs::sysex_editor::track_options(doc);
+                    let event = doc.data.model.sysex_events.first().cloned();
+                    if let Some(event) = event {
+                        self.dialogs.sysex_editor.open_edit(
+                            ctx.viewport_id(),
+                            doc_id,
+                            &event,
+                            options,
+                        );
+                    }
+                }
             }
             DemoDialog::AudioSwitch => {
                 self.audio.state.device_switch_pending = true;

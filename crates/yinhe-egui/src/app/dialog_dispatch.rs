@@ -1162,6 +1162,27 @@ impl App {
         {
             self.dialogs.edit_pc.open = false;
         }
+        if self.dialogs.sysex_editor.open && !doc_exists(self.dialogs.sysex_editor.doc_id()) {
+            self.dialogs.sysex_editor.open = false;
+        }
+        if self.dialogs.sysex_editor.open {
+            use crate::dialogs::sysex_editor::SysexEditorAction;
+            match self.dialogs.sysex_editor.show(ctx) {
+                SysexEditorAction::Confirm {
+                    doc_id,
+                    id,
+                    tick,
+                    track,
+                    status,
+                    data,
+                } => {
+                    self.dialogs.sysex_editor.open = false;
+                    self.confirm_sysex_editor(doc_id, id, tick, track, status, data);
+                }
+                SysexEditorAction::Cancel => self.dialogs.sysex_editor.open = false,
+                SysexEditorAction::None => {}
+            }
+        }
         if self.dialogs.edit_pc.open {
             match self.dialogs.edit_pc.show(ctx) {
                 EditPcAction::Confirm {

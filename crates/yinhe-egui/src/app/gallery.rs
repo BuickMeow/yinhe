@@ -274,6 +274,51 @@ fn desktop_gallery() {
                             .expect("添加示例音符");
                         doc.push_undo(action, "添加音符", before);
                     }
+                    {
+                        let model = std::sync::Arc::make_mut(&mut doc.data.model);
+                        model.sysex_events = vec![
+                            yinhe_core::SysexEvent {
+                                id: 0,
+                                tick: 0,
+                                track: 1,
+                                status: 0xF0,
+                                data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+                            },
+                            yinhe_core::SysexEvent {
+                                id: 0,
+                                tick: 60,
+                                track: 1,
+                                status: 0xF0,
+                                data: vec![
+                                    0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7,
+                                ],
+                            },
+                            yinhe_core::SysexEvent {
+                                id: 0,
+                                tick: 120,
+                                track: 1,
+                                status: 0xF0,
+                                data: vec![
+                                    0x41, 0x10, 0x42, 0x12, 0x40, 0x1A, 0x15, 0x02, 0x0F, 0xF7,
+                                ],
+                            },
+                            yinhe_core::SysexEvent {
+                                id: 0,
+                                tick: 180,
+                                track: 1,
+                                status: 0xF0,
+                                data: vec![0x55, 0xAA, 0x12, 0xF7],
+                            },
+                            yinhe_core::SysexEvent {
+                                id: 0,
+                                tick: 240,
+                                track: 1,
+                                status: 0xF7,
+                                data: vec![0x80, 0xFF, 0x00],
+                            },
+                        ];
+                        model.ensure_sysex_ids();
+                    }
                     doc.sync_track_caches_with_conductor_color(crate::theme::conductor_color_f32());
                     if matches!(
                         case,

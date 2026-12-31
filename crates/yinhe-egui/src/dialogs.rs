@@ -25,6 +25,7 @@ pub mod scale;
 pub mod settings;
 pub mod sf_list;
 pub mod synth_config;
+pub mod sysex_editor;
 pub mod system_monitor;
 pub mod tap_tempo;
 pub mod unsaved;

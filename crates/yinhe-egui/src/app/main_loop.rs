@@ -781,6 +781,7 @@ impl eframe::App for App {
         // 下一帧的键盘/原生菜单/工具栏命令按新目标路由。
         self.apply_pending_editor_focus(ui.ctx());
         self.open_pc_edit_from_event_browser(ui.ctx());
+        self.handle_sysex_requests_from_event_browser(ui.ctx());
         // 分层 Esc：若本帧没有活动手势被取消，则清除当前编辑器选区；
         // 手势取消、菜单/模态/文本三层已在各自入口消费 Esc。
         if crate::escape::finish_frame(ui.ctx()) {

@@ -26,6 +26,8 @@ pub(crate) struct DialogState {
     pub insert_pc: crate::dialogs::insert_event::InsertPcState,
     /// 编辑已有时间线 PC（事件浏览器双击入口）。
     pub edit_pc: crate::dialogs::insert_event::EditPcState,
+    /// SysEx 原始编辑/新增窗口（事件浏览器入口）。
+    pub sysex_editor: crate::dialogs::sysex_editor::SysexEditorState,
     /// 类人化参数弹窗。
     pub humanize: crate::dialogs::humanize::HumanizeDialogState,
     /// 音符去重（OR）弹窗。
@@ -57,6 +59,9 @@ impl DialogState {
         }
         if self.edit_pc.open && self.edit_pc.owner() == owner {
             self.edit_pc.open = false;
+        }
+        if self.sysex_editor.open && self.sysex_editor.owner() == owner {
+            self.sysex_editor.open = false;
         }
         if self.humanize.open && self.humanize.owner() == owner {
             self.humanize.close();
@@ -92,6 +97,9 @@ impl DialogState {
         if self.edit_pc.open && self.edit_pc.doc_id() == doc_id {
             self.edit_pc.open = false;
         }
+        if self.sysex_editor.open && self.sysex_editor.doc_id() == doc_id {
+            self.sysex_editor.open = false;
+        }
         if self.humanize.open && self.humanize.doc_id() == doc_id {
             self.humanize.close();
         }
@@ -123,6 +131,7 @@ impl DialogState {
         self.insert_timesig.open = false;
         self.insert_pc.open = false;
         self.edit_pc.open = false;
+        self.sysex_editor.open = false;
         self.humanize.close();
         self.overlap_remover.close();
         self.automation_picker.open = false;
