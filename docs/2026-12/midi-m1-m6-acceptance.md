@@ -130,7 +130,8 @@
 
 ### 结论与修复
 
-- **CC73 曲线与 BASSMIDI 实测修正**：合成 SF2（基础起音 2s）实测 BASSMIDI v≤64 为 `orig × 2^((v-64)/8)`、v>64 为 `orig + ((v-64)/63)^3 × 15s`（v=127 恰加 15s），原 Yinhe `(v/64)^5` 与 `/64` 偏差明显（如基础 2s、CC73=32：BASS 125ms vs 旧 Yinhe 62.5ms；CC73=127：BASS 17.0s vs 旧 Yinhe 16.31s）。已更新共享 `midi_value::env_curve_seconds`，合成 SF2 10 档（unset/0/32/63/64/65/72/80/96/127）全部 matched（t90 差 ≤2ms），MSGS Oboe 10 档全部 matched；MSGS Halo Pad 的 >64 档 matched，v≤64 存在确认差异（Yinhe t90 比 BASS/FS 多约 62ms，属该音色样本/层/循环包络差异，非 CC73 曲线）。
+- **CC73 曲线与 BASSMIDI 实测修正**：合成 SF2（基础起音 2s）实测 BASSMIDI v≤64 为 `orig × 2^((v-64)/8)`、v>64 为 `orig + ((v-64)/63)^3 × 15s`（v=127 恰加 15s），原 Yinhe `(v/64)^5` 与 `/64` 偏差明显（如基础 2s、CC73=32：BASS 125ms vs 旧 Yinhe 62.5ms；CC73=127：BASS 17.0s vs 旧 Yinhe 16.31s）。已更新共享 `midi_value::env_curve_seconds`，合成 SF2 10 档（unset/0/32/63/64/65/72/80/96/127）全部 matched（t90 差 ≤2ms），MSGS Oboe 10 档全部 matched。
+- **MSGS Halo Pad 结论修正（按 m4-result.json）**：并非“>64 档全部 matched”。unset/0/32/63/64 与 65、72 档的 t90 均约差 62ms（BASS 168ms vs Yinhe 230ms）且标为 diff；80/96/127 档标为 matched，但 127 档绝对差为 725ms（BASS t90=13118ms vs Yinhe t90=13843ms，t50 也差 135ms），80/96 档绝对差分别 0/0ms 而 t50 差 4/11ms。差异原因未经定位，不归因于采样层或循环包络，保留为待查差异；CC73 曲线本身在合成 SF2 与 MSGS Oboe 上已证实。
 - **M3 公式同步**：CC73=80 增量由 +234.375ms 变为 +245.714ms（原起音 100ms 总时长 345.714ms）；v=32 倍率由 ×1/32 变为 ×1/16；CC72 去除旧 20ms 下限。M3 UI/单测已同步更新并通过。
 - **活跃 Voice 语义**：BASSMIDI 实测按键前设置、起音中改 CC73、同值重复、起音中仅改 CC72、释放中仅改 CC73/CC72；修复前 Yinhe 在任意 CC72/73/75 变化时重置当前阶段进度并重启无关阶段。修复后保留归一化进度比例、仅缩放对应阶段时长：合成 SF2 活跃起音/同值/仅改 CC72 与 BASS 最大归一化差 0.0035 内 matched；释放中改 CC73 不再重启（单测回归），CC72 释放中改值按 16s 新时长比例推进与 BASS 一致。新建/调制重算/实时更新统一使用 `env_frames_for_cc`。
 - **CC123 + 踏板**：修复前 Yinhe CC123 在踏板按住时直接释放（-52dB）；修复后保持电平（与 BASS 差 0.04dB），松踏板后释放；残余尾音差异来自 Release 曲线形状。
@@ -147,6 +148,15 @@
 - BASSMIDI/FluidSynth/Yinhe 各 94 用例均渲染有效非静音音频（静音仅显式 CC7/11=0 用例），`bassmidi_ref.py` 校验 WAV 格式、有限样本与非静音。
 - 对照结果：35 项 case 级 matched；22 项 diff 全部归入上述确认差异（Release/Decay 形状、Halo Pad 基线、CC77、FX 发送、CC64 尾音形状），无未解释的 Attack 曲线差异。
 - 阶段 guard（隔离 worktree，M4 STAGE_BASE `535dd5f97`）：`cargo xtask guard --base 535dd5f97` 通过，报告在隔离 target `guard/run-1798697054-17626`（已随阶段收尾复制至 `target/guard/`）。
+
+### M4 后续可执行任务（未在 M5/M6 遗忘）
+
+- Release/Decay 幅度形状：当前 `(1-t)^8` 与 BASSMIDI 线性 dB（100dB/标称时长）差异，需在后续包络工作单独基准/修复。
+- CC77（GM2 颤音深度）在 MSGS 下 BASS 有 93Hz 深度响应、Yinhe 为 0；CC76/78 目标样本无显著响应。
+- CC71/74 滤波器：方向一致但绝对 centroid 存在差异（BASS 36/176/758/2635/7740Hz vs Yinhe 38/190/809/2894/8783Hz），后续完整调制/滤波算法处理。
+- CC91/93 效果发送：事件已到达音源，但效果算法尾音/幅度与 BASS/FluidSynth 不同，留待 M7 之后完整效果算法。
+- MSGS Halo Pad 65/72 档 62ms 与 127 档 725ms 差异待定位（不预先归因采样层）。
+- CC64+123 松踏板尾音形状随 Release 形状问题一并处理。
 
 ## M5 详细记录
 
