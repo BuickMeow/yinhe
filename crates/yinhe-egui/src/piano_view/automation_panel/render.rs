@@ -3,6 +3,7 @@ use super::velocity::VelocityPreview;
 use crate::render_context::RenderContext;
 use eframe::egui;
 use rust_i18n::t;
+use std::sync::Arc;
 use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 use yinhe_wgpu::{AutomationGhost, InstanceRenderer, prepare_automation_with_stats_and_wake};
 
@@ -14,7 +15,7 @@ use yinhe_theme::AutomationTargetLabel;
 struct RetainedVelocityPreview {
     target: AutomationTarget,
     color: egui::Color32,
-    world: Vec<super::velocity::VelocityWorldMarker>,
+    world: Arc<[super::velocity::VelocityWorldMarker]>,
 }
 
 impl Default for RetainedVelocityPreview {
@@ -22,7 +23,7 @@ impl Default for RetainedVelocityPreview {
         Self {
             target: AutomationTarget::Tempo,
             color: egui::Color32::TRANSPARENT,
-            world: Vec::new(),
+            world: Arc::from([]),
         }
     }
 }
@@ -209,7 +210,7 @@ pub(crate) fn render_panel_content(
                 RetainedVelocityPreview {
                     target: panel.selected_target.clone(),
                     color: preview.color,
-                    world: preview.world.clone(),
+                    world: Arc::from(preview.world.as_slice()),
                 },
             )
         });
@@ -1108,6 +1109,7 @@ mod tests {
             );
         }
     }
+
     /// AM 自动化曲线编辑结束：拖动 Ghost 层被撤销的同一帧，新 revision 的基础
     /// 曲线必须与先前显示连续衔接、无空帧，最终像素与全新底图重绘一致。
     #[test]

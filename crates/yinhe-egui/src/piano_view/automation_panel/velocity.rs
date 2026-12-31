@@ -949,42 +949,50 @@ pub(crate) fn handle_velocity_marker_interaction(
             selected: true,
         };
         let (markers, world) = if d.group {
-            // 组拖动预览整个选中组（只构建当前可见视口内的选区成员），
-            // 与松手时整组同一位移的提交一致。
-            let mut bars = Vec::new();
-            if let Some(midi_src) = midi {
-                // `visible_tick_range(width)` 会自行扣除 left_panel_width，
-                // 必须传整块面板宽度；传 grid_area.width() 会扣两次下拉列宽，
-                // 漏掉内容区右侧的选区成员。
-                yinhe_wgpu::build_selected_velocity_bars(
-                    &mut bars,
-                    panel_rect.width(),
-                    midi_src,
-                    panel,
-                    track_visible,
-                    selected,
-                );
-            }
+            // 组拖动直接消费选区圆点与原始 gate，不再先构建底图完整绘制层
+            // （合并线/跨轨遮挡/多类型排序）再过滤，只扫描被拖动轨道。
             let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
-            let filtered = bars
-                .into_iter()
-                // 只预览圆点实例（圆点携带原始 gate 长度），合并线会重复。
-                .filter(|b| b.reserved & 4 != 0 && b.track() == d.track)
-                .map(move |b| {
-                    let v = (i32::from(b.velocity()) + delta).clamp(1, 127) as u8;
-                    (b.tick, b.length, v)
-                });
+            let mut dots: Vec<(u32, u32, u8)> = Vec::new();
+            {
+                #[cfg(feature = "tracy")]
+                let _span = tracy_client::span!("AM::VelGhostVisit");
+                if let Some(midi_src) = midi {
+                    // `visible_tick_range(width)` 会自行扣除 left_panel_width，
+                    // 必须传整块面板宽度；传 grid_area.width() 会扣两次下拉列宽，
+                    // 漏掉内容区右侧的选区成员。
+                    yinhe_wgpu::visit_selected_velocity_notes(
+                        midi_src,
+                        panel,
+                        panel_rect.width(),
+                        track_visible,
+                        selected,
+                        Some(d.track),
+                        |_key, note| {
+                            let length = note.end_tick.saturating_sub(note.start_tick);
+                            let v = (i32::from(note.velocity) + delta).clamp(1, 127) as u8;
+                            dots.push((note.start_tick, length, v));
+                        },
+                    );
+                }
+            }
+            {
+                #[cfg(feature = "tracy")]
+                let _span = tracy_client::span!("AM::VelGhostSort");
+                // 与底图选中层保持同一绘制顺序（tick 升序、同 tick 力度降序）：
+                // Ghost 圆点带对比色外环，顺序变化会改变重叠处外环/填充的覆盖。
+                dots.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.2.cmp(&a.2)));
+            }
             if released {
-                let world: Vec<VelocityWorldMarker> = filtered
-                    .map(|(tick, length, v)| to_world(tick, length, v))
-                    .collect();
-                let markers = world
-                    .iter()
-                    .map(|m| preview_marker(m.start_tick, m.length, m.velocity))
-                    .collect();
+                let mut markers = Vec::with_capacity(dots.len());
+                let mut world = Vec::with_capacity(dots.len());
+                for (tick, length, v) in dots {
+                    markers.push(preview_marker(tick, length, v));
+                    world.push(to_world(tick, length, v));
+                }
                 (markers, world)
             } else {
-                let markers = filtered
+                let markers = dots
+                    .into_iter()
                     .map(|(tick, length, v)| preview_marker(tick, length, v))
                     .collect();
                 (markers, Vec::new())
@@ -2378,5 +2386,251 @@ mod tests {
             selected.members_contains(b.id) && !selected.members_contains(a.id),
             "原选区保持不变"
         );
+    }
+
+    /// 组拖 Ghost 提前按目标轨道过滤：多轨选区只预览被拖动轨道，
+    /// 松手帧 world 与拖动 markers 同序同值；提交编辑仍只针对目标轨道成员。
+    #[test]
+    fn marker_drag_preview_group_filters_other_tracks_and_matches_world() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        panel.base.left_panel_width = 80.0;
+        let a = note(0, 100, 340, 40);
+        let b = note(1, 700, 760, 120);
+        let src = MockSource::new([(60, vec![a]), (64, vec![b])]);
+        let markers = vec![marker(100, 240, 40, 0, 60), marker(700, 60, 120, 1, 64)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 761, 60, 64, 0, 1);
+        selected.set_members([a.id, b.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let panel_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let grid_area = egui::Rect::from_min_max(egui::pos2(80.0, 0.0), egui::pos2(800.0, 80.0));
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
+        let run = |events: Vec<egui::Event>,
+                   panel: &mut AutomationPanelView,
+                   selected: &mut Selection| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = (Vec::new(), None);
+            let mut output = ctx.run_ui(raw, |ui| {
+                let (edits, preview, _, _) = handle_velocity_marker_interaction(
+                    ui,
+                    grid_area,
+                    panel_rect,
+                    panel,
+                    &markers,
+                    Some(&src),
+                    &[true; 4],
+                    &[],
+                    Some(0),
+                    selected,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    0,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                );
+                out = (edits, preview);
+            });
+            output.textures_delta.clear();
+            out
+        };
+        let _ = run(
+            pointer_press(egui::pos2(180.0, y0)),
+            &mut panel,
+            &mut selected,
+        );
+        let (_, preview) = run(
+            vec![egui::Event::PointerMoved(egui::pos2(180.0, y1))],
+            &mut panel,
+            &mut selected,
+        );
+        let preview = preview.expect("拖动中应有预览");
+        assert_eq!(preview.markers.len(), 1, "仅目标轨道成员进入组拖 Ghost");
+        assert!(preview.world.is_empty(), "拖动中不构建松手 world");
+
+        let (edits, release) = run(
+            pointer_release(egui::pos2(180.0, y1)),
+            &mut panel,
+            &mut selected,
+        );
+        let release = release.expect("松手帧保留预览");
+        assert_eq!(release.markers.len(), 1);
+        assert_eq!(release.world.len(), 1);
+        assert_eq!(release.world[0].start_tick, a.start_tick);
+        assert_eq!(release.world[0].length, a.end_tick - a.start_tick);
+        assert_eq!(release.world[0].velocity, 60);
+        assert_eq!(edits.len(), 1, "只提交目标轨道成员");
+        assert_eq!(edits[0].0.track, 0);
+    }
+
+    /// 两个完全重合、身份不同的选中音符：预览沿用历史单实例去重，
+    /// 松手提交仍按身份分别产生编辑，不改变编辑成员语义。
+    #[test]
+    fn marker_drag_identical_overlap_preview_dedups_but_submits_both_ids() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = Note {
+            id: 100,
+            ..note(0, 500, 700, 40)
+        };
+        let b = Note {
+            id: 101,
+            ..note(0, 500, 700, 40)
+        };
+        let src = MockSource::new([(60, vec![a, b])]);
+        let markers = vec![marker(500, 200, 40, 0, 60)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(500, 701, 60, 60, 0, 0);
+        selected.set_members([100, 101]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
+        let run = |events: Vec<egui::Event>,
+                   panel: &mut AutomationPanelView,
+                   selected: &mut Selection| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = (Vec::new(), None);
+            let mut output = ctx.run_ui(raw, |ui| {
+                let (edits, preview, _, _) = handle_velocity_marker_interaction(
+                    ui,
+                    grid,
+                    grid,
+                    panel,
+                    &markers,
+                    Some(&src),
+                    &[true; 4],
+                    &[],
+                    Some(0),
+                    selected,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    0,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                );
+                out = (edits, preview);
+            });
+            output.textures_delta.clear();
+            out
+        };
+        let _ = run(
+            pointer_press(egui::pos2(500.0, y0)),
+            &mut panel,
+            &mut selected,
+        );
+        let (_, preview) = run(
+            vec![egui::Event::PointerMoved(egui::pos2(500.0, y1))],
+            &mut panel,
+            &mut selected,
+        );
+        assert_eq!(
+            preview.expect("拖动中应有预览").markers.len(),
+            1,
+            "完全重合的同属性音符只生成一个预览实例"
+        );
+        let (edits, _) = run(
+            pointer_release(egui::pos2(500.0, y1)),
+            &mut panel,
+            &mut selected,
+        );
+        let ids: std::collections::HashSet<u32> = edits.iter().map(|(_, id)| *id).collect();
+        assert_eq!(ids.len(), 2, "提交仍按两个音符身份各产生一次编辑");
+        assert!(ids.contains(&100) && ids.contains(&101));
+    }
+
+    /// 组拖 Ghost 保持底图选中层绘制顺序：tick 升序，同 tick 力度降序
+    /// （力度越大 y 越小，绘制在后/在上），避免重叠外环与填充覆盖变化。
+    #[test]
+    fn marker_drag_preview_group_keeps_base_draw_order() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 500, 700, 40);
+        let b = note(0, 500, 620, 100);
+        let c = note(0, 600, 800, 90);
+        let src = MockSource::new([(60, vec![a]), (62, vec![b]), (64, vec![c])]);
+        let markers = vec![
+            marker(500, 200, 40, 0, 60),
+            marker(500, 120, 100, 0, 62),
+            marker(600, 200, 90, 0, 64),
+        ];
+        let mut selected = Selection::default();
+        selected.add_rect_track(500, 801, 60, 64, 0, 0);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let y0 = panel.velocity_to_y(MARKER_RADIUS, 40.0);
+        let y1 = panel.velocity_to_y(MARKER_RADIUS, 60.0);
+        let run = |events: Vec<egui::Event>,
+                   panel: &mut AutomationPanelView,
+                   selected: &mut Selection| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut preview = None;
+            let mut output = ctx.run_ui(raw, |ui| {
+                let (_, p, _, _) = handle_velocity_marker_interaction(
+                    ui,
+                    grid,
+                    grid,
+                    panel,
+                    &markers,
+                    Some(&src),
+                    &[true; 4],
+                    &[],
+                    Some(0),
+                    selected,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    0,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                );
+                preview = p;
+            });
+            output.textures_delta.clear();
+            preview
+        };
+        let _ = run(
+            pointer_press(egui::pos2(500.0, y0)),
+            &mut panel,
+            &mut selected,
+        );
+        let preview = run(
+            vec![egui::Event::PointerMoved(egui::pos2(500.0, y1))],
+            &mut panel,
+            &mut selected,
+        )
+        .expect("拖动中应有预览");
+        assert_eq!(preview.markers.len(), 3);
+        let m = &preview.markers;
+        assert_eq!(m[0].center.x, m[1].center.x, "同 tick 两个圆点同 x");
+        assert!(
+            m[0].center.y < m[1].center.y,
+            "同 tick 力度大（y 小）的先画在底层：{m:?}"
+        );
+        assert!(m[2].center.x > m[0].center.x, "tick 升序排列");
     }
 }

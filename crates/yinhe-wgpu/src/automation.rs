@@ -16,7 +16,7 @@ pub use prepare::{
     prepare_with_stats as prepare_automation_with_stats,
     prepare_with_stats_and_wake as prepare_automation_with_stats_and_wake,
 };
-pub use velocity_bars::build_selected_velocity_bars;
+pub use velocity_bars::{build_selected_velocity_bars, visit_selected_velocity_notes};
 pub use velocity_manager::{
     VelocityRequest, VelocitySnapshot, VelocitySummaryManager, velocity_data_key,
 };

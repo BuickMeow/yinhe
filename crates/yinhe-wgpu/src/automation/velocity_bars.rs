@@ -252,18 +252,20 @@ fn emit_velocity_layers(
     out.extend(all);
 }
 
-/// 构建选中音符的力度 marker（LOD 摘要省略的选中音符也不丢失显示）。
+/// 遍历可见窗口内选区的原始力度目标（底图选中层与拖动 Ghost 共用同一份查询）。
 ///
-/// 只在可见 tick 范围内的选区矩形里扫描原始音符，按真实音符身份输出；
-/// 输出顺序复用 `sort_velocity_bars`，与未选中层绘制顺序一致。
-#[allow(clippy::too_many_arguments)]
-pub fn build_selected_velocity_bars(
-    out: &mut Vec<VelocityBarInstance>,
-    w: f32,
+/// 只扫描可见 tick 范围内的选区矩形与原始音符（含区域派生音符）；按真实音符
+/// 身份输出，`track_filter = Some(track)` 时提前过滤目标轨道，避免生成随后
+/// 被丢弃的其他轨道实例。历史选中层会对完全重合（track/start/key/end/vel
+/// 相同、身份不同）的音符只输出一个实例，这里沿用同一去重语义。
+pub fn visit_selected_velocity_notes(
     midi: &dyn NoteSource,
     view: &AutomationPanelView,
+    w: f32,
     track_visible: &[bool],
     selection: &yinhe_core::Selection,
+    track_filter: Option<u16>,
+    mut visit: impl FnMut(u8, &yinhe_types::Note),
 ) {
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
     if tick_end <= tick_start || selection.rects.is_empty() {
@@ -276,7 +278,12 @@ pub fn build_selected_velocity_bars(
         std::collections::HashSet::new();
     for key in 0u8..=yinhe_types::MAX_KEY {
         let mut intervals: Vec<(u32, u32)> = Vec::new();
-        for (idx, &(ts, te, kl, kh, _, _)) in selection.rects.iter().enumerate() {
+        for (idx, &(ts, te, kl, kh, tl, th)) in selection.rects.iter().enumerate() {
+            if let Some(track) = track_filter
+                && (track < tl || track > th)
+            {
+                continue;
+            }
             if key < kl || key > kh || !selection.key_allowed(idx, key) {
                 continue;
             }
@@ -306,6 +313,11 @@ pub fn build_selected_velocity_bars(
                 {
                     continue;
                 }
+                if let Some(track) = track_filter
+                    && note.track != track
+                {
+                    continue;
+                }
                 if !track_visible
                     .get(note.track as usize)
                     .copied()
@@ -325,16 +337,48 @@ pub fn build_selected_velocity_bars(
                 )) {
                     continue;
                 }
+                visit(key, &note);
+            }
+        }
+    }
+}
+
+/// 构建选中音符的力度 marker（LOD 摘要省略的选中音符也不丢失显示）。
+///
+/// 只在可见 tick 范围内的选区矩形里扫描原始音符，按真实音符身份输出；
+/// 输出顺序复用 `sort_velocity_bars`，与未选中层绘制顺序一致。
+#[allow(clippy::too_many_arguments)]
+pub fn build_selected_velocity_bars(
+    out: &mut Vec<VelocityBarInstance>,
+    w: f32,
+    midi: &dyn NoteSource,
+    view: &AutomationPanelView,
+    track_visible: &[bool],
+    selection: &yinhe_core::Selection,
+) {
+    {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("AM::VelSelQuery");
+        visit_selected_velocity_notes(
+            midi,
+            view,
+            w,
+            track_visible,
+            selection,
+            None,
+            |key, note| {
                 out.push(VelocityBarInstance {
                     tick: note.start_tick,
                     length: note.end_tick.saturating_sub(note.start_tick),
                     packed: VelocityBarInstance::pack(note.track, note.velocity, key),
                     reserved: 1,
                 });
-            }
-        }
+            },
+        );
     }
     let bars = std::mem::take(out);
+    #[cfg(feature = "tracy")]
+    let _span = tracy_client::span!("AM::VelSelEmit");
     emit_velocity_layers(out, bars, Vec::new(), &std::collections::HashSet::new());
 }
 
@@ -771,5 +815,54 @@ mod tests {
         sort_velocity_bars(&mut v, &sel);
         let tracks: Vec<u16> = v.iter().map(|b| b.track()).collect();
         assert_eq!(tracks, vec![1, 2, 0], "未选中在下；选中组轨道号小的在最上");
+    }
+
+    /// 共用选区查询：按目标轨道提前过滤、完全重合的同属性音符沿用单实例去重，
+    /// 且与 build_selected_velocity_bars 的圆点集合一致。
+    #[test]
+    fn visit_selected_velocity_notes_filters_track_and_matches_selected_dots() {
+        let mut notes = vec![
+            make_bar(100, 10, 80, 0),
+            Note {
+                id: 99,
+                ..make_bar(100, 10, 80, 0)
+            },
+            make_bar(100, 10, 80, 1),
+        ];
+        notes.sort_by_key(|n| n.start_tick);
+        let src = MockSource {
+            notes: NoteBucket::from_sorted(notes),
+        };
+        let view = AutomationPanelView::default();
+        let mut sel = yinhe_core::Selection::default();
+        sel.add_rect_track(0, 1000, 60, 60, 0, 1);
+
+        let mut all: Vec<(u16, u32, u32, u8)> = Vec::new();
+        visit_selected_velocity_notes(&src, &view, 400.0, &[true; 4], &sel, None, |_, n| {
+            all.push((n.track, n.start_tick, n.end_tick - n.start_tick, n.velocity));
+        });
+        assert_eq!(
+            all,
+            vec![(0, 100, 10, 80), (1, 100, 10, 80)],
+            "同属性重复音符只输出一个实例，不同轨道全部保留"
+        );
+
+        let mut bars = Vec::new();
+        build_selected_velocity_bars(&mut bars, 400.0, &src, &view, &[true; 4], &sel);
+        let mut dots: Vec<(u16, u32, u32, u8)> = bars
+            .iter()
+            .filter(|b| b.reserved & 4 != 0)
+            .map(|b| (b.track(), b.tick, b.length, b.velocity()))
+            .collect();
+        dots.sort_unstable();
+        let mut expected = all.clone();
+        expected.sort_unstable();
+        assert_eq!(dots, expected, "共用查询与选中层圆点集合一致");
+
+        let mut track1: Vec<(u16, u32, u32, u8)> = Vec::new();
+        visit_selected_velocity_notes(&src, &view, 400.0, &[true; 4], &sel, Some(1), |_, n| {
+            track1.push((n.track, n.start_tick, n.end_tick - n.start_tick, n.velocity));
+        });
+        assert_eq!(track1, vec![(1, 100, 10, 80)], "Ghost 提前过滤其他轨道");
     }
 }
