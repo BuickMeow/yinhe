@@ -741,6 +741,8 @@ mod perf;
 mod profile;
 #[path = "engine_tests/r4_state_solo.rs"]
 mod r4_state_solo;
+#[path = "engine_tests/r5_drum.rs"]
+mod r5_drum;
 #[path = "engine_tests/render.rs"]
 mod render;
 #[path = "engine_tests/synth_audit.rs"]

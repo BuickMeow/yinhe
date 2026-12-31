@@ -1068,13 +1068,19 @@ fn channel_instruments_roundtrip() {
         program: 0,
         is_drum: true,
     });
+    m.channel_instruments[3].as_mut().unwrap().bank_msb = 7;
+    m.channel_instruments[3].as_mut().unwrap().bank_lsb = 2;
+    m.ensure_channel_drum_defaults();
+    m.channel_drum_defaults[3] = None; // 显式跟随设备，不因 is_drum=false 变成显式旋律
+    m.channel_drum_defaults[9] = Some(true);
+    m.channel_drum_defaults[4] = Some(false);
     let bytes = save_yin_bytes(&m).unwrap();
     let loaded = load_yin_bytes(&bytes).unwrap();
     assert_eq!(
         loaded.channel_instruments[3],
         Some(yinhe_core::ChannelInstrument {
-            bank_msb: 0,
-            bank_lsb: 0,
+            bank_msb: 7,
+            bank_lsb: 2,
             program: 42,
             is_drum: false,
         })
@@ -1089,6 +1095,11 @@ fn channel_instruments_roundtrip() {
         })
     );
     assert_eq!(loaded.channel_instruments[0], None);
+    assert_eq!(loaded.channel_drum_default(3), None);
+    assert_eq!(loaded.channel_drum_default(9), Some(true));
+    assert_eq!(loaded.channel_drum_default(4), Some(false));
+    let inst3 = loaded.channel_instruments[3].unwrap();
+    assert_eq!((inst3.bank_msb, inst3.bank_lsb, inst3.program), (7, 2, 42));
 }
 
 #[test]

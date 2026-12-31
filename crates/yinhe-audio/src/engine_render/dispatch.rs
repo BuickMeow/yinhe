@@ -135,6 +135,15 @@ impl AudioEngine {
         {
             return false;
         }
+        if let Some(&(event_tick, _, _, _)) = self
+            .playback
+            .model
+            .as_ref()
+            .and_then(|m| m.percussion_timeline.get(self.playback.percussion_cursor))
+            && event_tick < end_exclusive
+        {
+            return false;
+        }
         let limit = self.synth.voice_budget.onset_limit().filter(|_| {
             !self.export.export_mode
                 && self.export.freeze_capture.is_none()
@@ -404,6 +413,7 @@ impl AudioEngine {
     fn dispatch_unified_tick(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
         let model = self.playback.yin_model.clone()?;
         let mut next: Option<u32> = None;
+        self.dispatch_percussion_until(tick);
         let track_count = model.tracks.len();
         let slots = track_count + 1;
         let mut scratch = std::mem::take(&mut self.playback.order_scratch);
@@ -714,7 +724,50 @@ impl AudioEngine {
                 next = Some(next.map_or(sx_tick, |t| t.min(sx_tick)));
             }
         }
+        if let Some(&(event_tick, _, _, _)) = self
+            .playback
+            .model
+            .as_ref()
+            .and_then(|m| m.percussion_timeline.get(self.playback.percussion_cursor))
+            && event_tick < block_end_tick
+        {
+            next = Some(next.map_or(event_tick, |t| t.min(event_tick)));
+        }
         next
+    }
+
+    /// 稀疏鼓组声明时间线：按 tick 推进当前 tick 及之前的 Bank/PC 鼓模式声明，
+    /// 跳过手动静音源轨，不预读未来声明。
+    fn dispatch_percussion_until(&mut self, tick: u32) {
+        loop {
+            let next = self
+                .playback
+                .model
+                .as_ref()
+                .and_then(|m| m.percussion_timeline.get(self.playback.percussion_cursor))
+                .copied();
+            let Some((event_tick, track, global_ch, on)) = next else {
+                break;
+            };
+            if event_tick > tick {
+                break;
+            }
+            self.playback.percussion_cursor += 1;
+            if self.control_track_skipped(usize::from(track)) {
+                continue;
+            }
+            let dense = self.channel_layout.dense_for(usize::from(global_ch));
+            if dense != u32::MAX {
+                let sample = self.playback.segment_start_sample;
+                self.synth
+                    .cpu_synth
+                    .send_event(yinhe_synth::SynthEvent::Control {
+                        sample,
+                        channel: dense as u8,
+                        event: yinhe_synth::ControlEvent::PercussionMode(on),
+                    });
+            }
+        }
     }
 
     /// 派发单条 SysEx（统一时序路径）。

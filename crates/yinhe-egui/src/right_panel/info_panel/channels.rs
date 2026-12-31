@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui;
-use egui_material_icons::icons::ICON_LIBRARY_MUSIC;
+use egui_material_icons::icons::{ICON_CLOSE, ICON_LIBRARY_MUSIC, ICON_LOCATION_ON};
 use rust_i18n::t;
 
 use yinhe_core::{ChannelInstrument, TrackKind};
@@ -27,6 +27,8 @@ pub(crate) struct ChannelsOut {
     pub model_changed: bool,
     /// 请求打开某源通道的内置音源音色库配置窗口。
     pub open_synth_config: Option<u8>,
+    /// 当前鼓映射来源定位请求。
+    pub locate: Option<crate::right_panel::info_panel::DrumLocate>,
 }
 
 /// 一行 = 一个被工程使用的 MIDI 源通道。
@@ -92,7 +94,7 @@ fn table_slots(tokens: &Tokens, control_h: f32, height: f32) -> SlotRow {
         .fixed(tokens.px(30.0))
         .fixed(control_h + tokens.px(16.0))
         .fraction(1.0)
-        .fixed(control_h + tokens.px(16.0))
+        .fixed(control_h + tokens.px(16.0) + tokens.px(32.0))
         .fixed(tokens.px(20.0))
         .gap(tokens.px(4.0))
         .height(height)
@@ -161,6 +163,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
 
     ui.vertical(|ui| {
         ui.set_width(ui.available_width().max(1.0));
+        let current_tick = doc.edit.cursor_tick.map(|t| t.max(0.0) as u32).unwrap_or(0);
         row_card(ui, |ui| {
             header_row(ui, &tokens, control_h);
             egui::ScrollArea::vertical()
@@ -169,6 +172,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                 .show(ui, |ui| {
                     for row in &rows {
                         let ch = row.channel;
+                        let drum_view = doc.data.model.channel_drum_view(ch, current_tick);
                         let model_current = doc
                             .data
                             .model
@@ -192,6 +196,9 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                         let mut active = false;
                         let mut select_clicked = false;
                         let mut open_sf = false;
+                        let mut drum_action: Option<Option<bool>> = None;
+                        let mut locate_action: Option<crate::right_panel::info_panel::DrumLocate> =
+                            None;
 
                         table_slots(&tokens, control_h, control_h).show(ui, &[], |cells| {
                             // ── 通道标签：点击选中该通道全部轨道 ──
@@ -261,17 +268,62 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                                 }
                             });
 
-                            // ── 鼓通道 ──
+                            // ── 默认鼓通道（独立于默认 Bank/PC；当前映射在悬浮提示）──
                             cells.child_centered(3, |ui| {
-                                let mut d = next.is_drum;
-                                let name = t!("track.drum_channel").to_string();
-                                controls::switch(ui, &tokens, &mut d, name.as_str(), true);
-                                if d != next.is_drum {
-                                    next.is_drum = d;
-                                    // 显式切换鼓通道即结束「跟随 MIDI」，写入覆盖。
-                                    follow = false;
-                                    changed = true;
-                                }
+                                ui.horizontal(|ui| {
+                                    let before =
+                                        crate::right_panel::info_panel::drum_ui::default_switch(
+                                            &drum_view,
+                                        );
+                                    let mut d = before;
+                                    let name = t!("track.drum_channel").to_string();
+                                    let resp =
+                                        controls::switch(ui, &tokens, &mut d, name.as_str(), true);
+                                    crate::widgets::hint::hover(
+                                        ui.ctx(),
+                                        &resp,
+                                        crate::right_panel::info_panel::drum_ui::hover_text(
+                                            &drum_view,
+                                        ),
+                                    );
+                                    if d != before {
+                                        drum_action = Some(Some(d));
+                                    } else if resp.secondary_clicked()
+                                        && drum_view.default_override.is_some()
+                                    {
+                                        drum_action = Some(None);
+                                    }
+                                    if drum_view.default_override.is_some() {
+                                        let label = t!("track.drum_default_clear").to_string();
+                                        let clear = controls::icon_button_sized(
+                                            ui, &tokens, ICON_CLOSE, &label, false, true, 16.0,
+                                        );
+                                        crate::widgets::hint::hover(ui.ctx(), &clear, &label);
+                                        if clear.clicked() {
+                                            drum_action = Some(None);
+                                        }
+                                    }
+                                    if let Some(loc) =
+                                        crate::right_panel::info_panel::drum_ui::locate_of(
+                                            &drum_view,
+                                        )
+                                    {
+                                        let label = t!("track.drum_locate").to_string();
+                                        let icon = controls::icon_button_sized(
+                                            ui,
+                                            &tokens,
+                                            ICON_LOCATION_ON,
+                                            &label,
+                                            false,
+                                            true,
+                                            16.0,
+                                        );
+                                        crate::widgets::hint::hover(ui.ctx(), &icon, &label);
+                                        if icon.clicked() {
+                                            locate_action = Some(loc);
+                                        }
+                                    }
+                                });
                             });
 
                             // ── 此通道内置音源音色库入口 ──
@@ -293,6 +345,19 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                             });
                         });
 
+                        if let Some(loc) = locate_action {
+                            out.locate = Some(loc);
+                        }
+                        if let Some(value) = drum_action {
+                            if let Some(p) = pending.take() {
+                                commit_pending(doc, p, &mut out);
+                            }
+                            let before = doc.capture_snapshot();
+                            if let Some(action) = doc.set_channel_drum_default(ch, value) {
+                                doc.push_undo(action, t!("undo.edit_track_info").as_ref(), before);
+                                out.model_changed = true;
+                            }
+                        }
                         if select_clicked {
                             doc.edit.track_selected.clear();
                             for &ti in &row.tracks {

@@ -200,6 +200,7 @@ fn save_yin_bytes_inner(
     };
     let mut mapping = MappingFile::from_tracks(&model.tracks);
     mapping.channel_instruments = model.channel_instruments.clone();
+    mapping.channel_drum_defaults = model.channel_drum_defaults.clone();
     mapping.synth_params = model
         .synth_params
         .iter()
@@ -444,6 +445,7 @@ fn load_yin_bytes_inner(
             is_drum: true,
         });
     }
+    let channel_drum_defaults = mapping.normalized_channel_drum_defaults(&channel_instruments);
     let mut synth_params = vec![yinhe_types::SynthParams::default(); 256];
     for entry in &mapping.synth_params {
         synth_params[entry.channel as usize] = entry.params;
@@ -458,6 +460,7 @@ fn load_yin_bytes_inner(
     let mut model = YinModel {
         conductor: Arc::new(model_data.conductor),
         channel_instruments,
+        channel_drum_defaults,
         synth_params,
         tracks,
         meta: ProjectMeta {

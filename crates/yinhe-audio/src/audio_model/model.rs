@@ -45,6 +45,8 @@ pub(crate) struct AudioModel {
     /// 这是界面上「鼓通道」开关的唯一去路——没有它，关鼓会被 GM 默认值
     /// 和 `bank == 128` 锁定语义吃掉（鼓通道改为旋律时声音不变）。
     pub channel_percussion: Vec<Option<bool>>,
+    /// 轨内 Bank/PC 鼓组声明时间线（按 tick/源轨稳定排序）：`(tick, track, global_ch, on)`。
+    pub percussion_timeline: Vec<(u32, u16, u16, bool)>,
 }
 
 impl AudioModel {
@@ -90,20 +92,24 @@ impl AudioModel {
         // 通道级默认乐器里的鼓声明：显式 `is_drum`。
         // 未设置（None）= 不表态，交给 GM 约定（每 port 的 9 通道默认鼓）。
         let channel_percussion = (0..yinhe_types::MIDI_CHANNEL_COUNT)
-            .map(|ch| {
-                model
-                    .channel_instruments
-                    .get(ch)
-                    .copied()
-                    .flatten()
-                    .map(|inst| inst.is_drum)
-            })
+            .map(|ch| model.channel_drum_default(ch))
             .collect();
+        let mut percussion_timeline: Vec<(u32, u16, u16, bool)> = Vec::new();
+        for (track_idx, banks) in track_banks.iter().enumerate() {
+            let Some(ch) = track_channels.get(track_idx).copied().flatten() else {
+                continue;
+            };
+            for &(tick, value) in banks {
+                percussion_timeline.push((tick, track_idx as u16, u16::from(ch), value >= 120));
+            }
+        }
+        percussion_timeline.sort_by_key(|&(tick, track, _, _)| (tick, track));
         Self {
             track_channels,
             track_banks,
             clip_fades,
             channel_percussion,
+            percussion_timeline,
         }
     }
 
@@ -143,6 +149,32 @@ impl AudioModel {
             for &(_, value) in banks {
                 out.push((src, value >= 120));
             }
+        }
+        out
+    }
+    /// 目标 tick 之前（含）生效的鼓组声明，跳过手动静音轨；不预读未来 Bank。
+    pub(crate) fn percussion_declarations_at(
+        &self,
+        tick: u32,
+        skip_track: &[bool],
+    ) -> Vec<(u16, bool)> {
+        let mut out: Vec<(u16, bool)> = Vec::new();
+        for port in 0..16u16 {
+            out.push((port * 16 + 9, true));
+        }
+        for (ch, declared) in self.channel_percussion.iter().enumerate() {
+            if let Some(on) = declared {
+                out.push((ch as u16, *on));
+            }
+        }
+        for &(event_tick, track, ch, on) in &self.percussion_timeline {
+            if event_tick > tick {
+                break;
+            }
+            if skip_track.get(usize::from(track)).copied().unwrap_or(false) {
+                continue;
+            }
+            out.push((ch, on));
         }
         out
     }

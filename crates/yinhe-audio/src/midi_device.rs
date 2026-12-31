@@ -62,6 +62,17 @@ pub(crate) fn build_sysex_timeline(model: &YinModel) -> std::sync::Arc<Vec<PlayS
     std::sync::Arc::new(sorted)
 }
 
+/// 工程初态设备状态：GM 约定 + 通道默认鼓属性（时间线之前）。
+pub(crate) fn model_device_state(model: &YinModel) -> DeviceState {
+    let mut state = DeviceState::default();
+    for (ch, slot) in state.rhythm_map.iter_mut().enumerate() {
+        if let Some(on) = model.channel_drum_default(ch) {
+            *slot = if on { 1 } else { 0 };
+        }
+    }
+    state
+}
+
 /// 重放 [0, tick] 前缀的设备 SysEx，计算跳过指定手动静音轨后的设备状态。
 /// 供旁通/取消旁通 Setup 轨时按端口重算设备模式与 Rhythm Map，不扫描全曲音符。
 pub(crate) fn replay_device_state_at(
@@ -76,7 +87,7 @@ pub(crate) fn replay_device_state_at(
         let e = &model.sysex_events[i];
         (e.tick, e.track, i)
     });
-    let mut state = DeviceState::default();
+    let mut state = model_device_state(model);
     for i in order {
         let e = &model.sysex_events[i];
         let ti = usize::from(e.track);

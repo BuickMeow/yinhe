@@ -200,11 +200,13 @@ pub enum UndoAction {
         instrument_before: Option<yinhe_core::ChannelInstrument>,
         instrument_after: Option<yinhe_core::ChannelInstrument>,
     },
-    /// 通道级默认乐器变更（MIX 通道属性面板）。
+    /// 通道级默认乐器/默认鼓属性变更（MIX 通道属性面板、通道面板）。
     ChannelInstrument {
         channel: u8,
         before: Option<yinhe_core::ChannelInstrument>,
         after: Option<yinhe_core::ChannelInstrument>,
+        drum_before: Option<bool>,
+        drum_after: Option<bool>,
     },
     /// 工程封面变更（只嵌入最终一张图）。
     Cover {
@@ -491,12 +493,17 @@ impl UndoAction {
                 channel,
                 mut before,
                 mut after,
+                mut drum_before,
+                mut drum_after,
             } => {
                 std::mem::swap(&mut before, &mut after);
+                std::mem::swap(&mut drum_before, &mut drum_after);
                 UndoAction::ChannelInstrument {
                     channel,
                     before,
                     after,
+                    drum_before,
+                    drum_after,
                 }
             }
             UndoAction::Cover { mut old, mut new } => {

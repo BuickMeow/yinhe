@@ -158,6 +158,30 @@ pub fn show_left(
 }
 
 /// 侧栏（左/右共用）实际内容渲染。
+/// 点击鼓映射来源：聚焦对应轨的事件浏览器筛选并请求时间线跳转。
+fn apply_drum_locate(
+    loc: info_panel::DrumLocate,
+    browser: &mut event_browser::EventBrowserState,
+    jump: &mut Option<event_browser::JumpRequest>,
+) {
+    browser.selected_track = Some(loc.track);
+    browser.filter.sysex = true;
+    browser.filter.notes = false;
+    browser.filter.automation = false;
+    browser.filter.pc = false;
+    browser.filter.text = false;
+    browser.filter.tempo = false;
+    browser.filter.time_sig = false;
+    browser.filter.key_sig = false;
+    browser.filter.markers = false;
+    browser.filter.sysex_tick_min = Some(loc.tick);
+    browser.filter.sysex_tick_max = Some(loc.tick);
+    *jump = Some(event_browser::JumpRequest {
+        tick: loc.tick,
+        note: Some((loc.track, 0)),
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_layout(
     ui: &mut egui::Ui,
@@ -247,6 +271,9 @@ fn show_layout(
                         if out.open_synth_config.is_some() {
                             open_synth_config = out.open_synth_config;
                         }
+                        if let Some(loc) = out.locate {
+                            apply_drum_locate(loc, event_browser_state, &mut jump_request);
+                        }
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("rpanel_channel_scroll")
@@ -265,6 +292,9 @@ fn show_layout(
                                     mixer_before = out.mixer_before;
                                 }
                                 open_synth_config = out.open_synth_config;
+                                if let Some(loc) = out.locate {
+                                    apply_drum_locate(loc, event_browser_state, &mut jump_request);
+                                }
                             });
                     }
                 }

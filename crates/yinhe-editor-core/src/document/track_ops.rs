@@ -1208,17 +1208,88 @@ impl Document {
         instrument: Option<yinhe_core::ChannelInstrument>,
     ) -> Option<UndoAction> {
         let model = Arc::make_mut(&mut self.data.model);
-        let slot = model.channel_instruments.get_mut(channel as usize)?;
-        let before = *slot;
-        if before == instrument {
+        model.ensure_channel_drum_defaults();
+        let idx = channel as usize;
+        let before = model.channel_instruments.get(idx).copied().flatten();
+        if idx >= model.channel_instruments.len() {
             return None;
         }
-        *slot = instrument;
+        let drum_before = model.channel_drum_default(idx);
+        let drum_after = match instrument {
+            None => None,
+            Some(new) => {
+                let explicit_change = before.is_some_and(|old| old.is_drum != new.is_drum);
+                if new.is_drum && drum_before != Some(true) {
+                    Some(true)
+                } else if explicit_change {
+                    Some(new.is_drum)
+                } else {
+                    drum_before
+                }
+            }
+        };
+        let mut after = instrument;
+        if let Some(inst) = after.as_mut() {
+            inst.is_drum = drum_after.unwrap_or(false);
+        }
+        if before == after && drum_before == drum_after {
+            return None;
+        }
+        model.channel_instruments[idx] = after;
+        model.channel_drum_defaults[idx] = drum_after;
         self.data.bump_revision();
         Some(UndoAction::ChannelInstrument {
             channel,
             before,
-            after: instrument,
+            after,
+            drum_before,
+            drum_after,
+        })
+    }
+
+    /// 只改通道默认鼓属性（Some(true/false)=显式默认鼓/旋律，None=跟随设备）。
+    /// 保留既有默认 Bank/Program；清除鼓覆盖不会删除默认乐器。
+    pub fn set_channel_drum_default(
+        &mut self,
+        channel: u8,
+        value: Option<bool>,
+    ) -> Option<UndoAction> {
+        let model = Arc::make_mut(&mut self.data.model);
+        model.ensure_channel_drum_defaults();
+        let idx = channel as usize;
+        if idx >= model.channel_instruments.len() || idx >= model.channel_drum_defaults.len() {
+            return None;
+        }
+        let before = model.channel_instruments[idx];
+        let drum_before = model.channel_drum_defaults[idx];
+        if drum_before == value && value.is_none() {
+            return None;
+        }
+        let mut after = before;
+        match value {
+            Some(on) => {
+                let mut inst = after.unwrap_or_default();
+                inst.is_drum = on;
+                after = Some(inst);
+            }
+            None => {
+                if let Some(inst) = after.as_mut() {
+                    inst.is_drum = false;
+                }
+            }
+        }
+        if before == after && drum_before == value {
+            return None;
+        }
+        model.channel_instruments[idx] = after;
+        model.channel_drum_defaults[idx] = value;
+        self.data.bump_revision();
+        Some(UndoAction::ChannelInstrument {
+            channel,
+            before,
+            after,
+            drum_before,
+            drum_after: value,
         })
     }
 }

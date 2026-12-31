@@ -159,6 +159,7 @@ impl ProjectData {
     /// 从轨道重建；保存前必须从 model 补回，否则通道默认乐器会被清空。
     pub fn sync_mapping_file(&mut self) {
         let channel_instruments = self.model.channel_instruments.clone();
+        let channel_drum_defaults = self.model.channel_drum_defaults.clone();
         let synth_params: Vec<_> = self
             .model
             .synth_params
@@ -172,6 +173,7 @@ impl ProjectData {
             .collect();
         self.mapping_file = MappingFile::from_tracks(&self.model.tracks);
         self.mapping_file.channel_instruments = channel_instruments;
+        self.mapping_file.channel_drum_defaults = channel_drum_defaults;
         self.mapping_file.synth_params = synth_params;
     }
 

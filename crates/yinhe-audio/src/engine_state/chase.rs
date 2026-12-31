@@ -255,6 +255,14 @@ impl AudioEngine {
             }
         }
 
+        if old_skip_track != new_skip_track {
+            self.reapply_percussion();
+            if !self.playback.sysex_events.is_empty() {
+                let sample = self.playback.sample_position;
+                self.apply_device_rhythm_state(sample);
+            }
+        }
+
         // 插件参数自动化 lane 同步恢复：新来源值变化/新增时立即下发；
         // 被旁通且无剩余来源的插件参数没有宿主基值，保持插件当前值
         // （与异步 chase 原本行为一致）。

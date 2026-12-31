@@ -198,7 +198,10 @@ impl AudioEngine {
             .sysex_events
             .partition_point(|e| e.tick < self.playback.current_tick);
         if !self.playback.sysex_events.is_empty() {
-            self.playback.device_state = crate::midi_device::DeviceState::default();
+            self.playback.device_state = match self.playback.yin_model.as_deref() {
+                Some(model) => crate::midi_device::model_device_state(model),
+                None => crate::midi_device::DeviceState::default(),
+            };
             let skip_track = &self.playback.skip_track;
             let events = &self.playback.sysex_events[..self.playback.sysex_cursor];
             for e in events {

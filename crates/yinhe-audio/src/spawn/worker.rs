@@ -510,7 +510,7 @@ pub(crate) fn compute_chase_states_masked(
             let e = &model.sysex_events[i];
             (e.tick, e.track, i)
         });
-        let mut device = crate::midi_device::DeviceState::default();
+        let mut device = crate::midi_device::model_device_state(model);
         let mut ordinals: std::collections::HashMap<(u16, u32), u16> =
             std::collections::HashMap::new();
         for i in order {
@@ -605,11 +605,12 @@ pub(crate) fn compute_chase_states_masked(
         let Some(inst) = model.channel_instruments.get(ch).and_then(|i| i.as_ref()) else {
             continue;
         };
+        let is_drum = model.channel_drum_default(ch).unwrap_or(inst.is_drum);
         let pc = yinhe_types::PcEvent {
             tick: 0,
             program: inst.program,
-            bank_msb: if inst.is_drum { 0xFF } else { inst.bank_msb },
-            bank_lsb: if inst.is_drum { 0xFF } else { inst.bank_lsb },
+            bank_msb: if is_drum { 0xFF } else { inst.bank_msb },
+            bank_lsb: if is_drum { 0xFF } else { inst.bank_lsb },
         };
         let mut base = Vec::new();
         push_program_change(&pc, ch as u32, u16::MAX, &mut base);

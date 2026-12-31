@@ -14,6 +14,7 @@ impl AudioEngine {
     fn install_sysex_timeline(&mut self, timeline: Arc<Vec<crate::midi_device::PlaySysex>>) {
         self.playback.sysex_events = timeline;
         self.playback.sysex_cursor = 0;
+        self.playback.percussion_cursor = 0;
         self.playback.device_state = crate::midi_device::DeviceState::default();
     }
 
@@ -31,6 +32,7 @@ impl AudioEngine {
         self.playback.cc_cursor = 0;
         let timeline = crate::midi_device::build_sysex_timeline(model);
         self.install_sysex_timeline(timeline);
+        self.playback.device_state = crate::midi_device::model_device_state(model);
         self.playback.dispatched_skip = ChaseSkip::default();
         self.playback.active_notes.clear();
 
@@ -102,6 +104,7 @@ impl AudioEngine {
             crate::audio_model::build_am_lane_skip(&yin_model, &self.playback.am_ms);
         self.playback.yin_model = Some(Arc::clone(&yin_model));
         self.install_sysex_timeline(prepared.sysex_timeline);
+        self.playback.device_state = crate::midi_device::model_device_state(&yin_model);
         let model = self.playback.yin_model.clone();
         if let Some(model) = model {
             self.apply_all_synth_params(&model);
@@ -166,7 +169,8 @@ impl AudioEngine {
     }
 
     fn setup_percussion(&mut self, model: &AudioModel) {
-        let declarations = model.percussion_declarations();
+        let skip = self.playback.skip_track.clone();
+        let declarations = model.percussion_declarations_at(0, &skip);
         self.apply_percussion_declarations(&declarations);
     }
 
@@ -205,8 +209,10 @@ impl AudioEngine {
                 events[ch].push(PcAt {
                     tick: 0,
                     // 鼓通道的 bank 由 PercussionMode 固定为 128，不重复下发。
-                    bank_msb: (!inst.is_drum).then_some(inst.bank_msb),
-                    bank_lsb: (!inst.is_drum).then_some(inst.bank_lsb),
+                    bank_msb: (!model.channel_drum_default(ch).unwrap_or(inst.is_drum))
+                        .then_some(inst.bank_msb),
+                    bank_lsb: (!model.channel_drum_default(ch).unwrap_or(inst.is_drum))
+                        .then_some(inst.bank_lsb),
                     program: inst.program,
                 });
             }
@@ -286,10 +292,18 @@ impl AudioEngine {
 
     /// 复位后重新声明鼓组模式（seek / stop / loop 回绕调用）。
     pub(crate) fn reapply_percussion(&mut self) {
-        let Some(model) = self.playback.model.as_ref() else {
-            return;
+        let tick = self.playback.current_tick;
+        let skip = self.playback.skip_track.clone();
+        let (declarations, cursor) = match self.playback.model.as_ref() {
+            Some(model) => (
+                model.percussion_declarations_at(tick, &skip),
+                model
+                    .percussion_timeline
+                    .partition_point(|&(event_tick, _, _, _)| event_tick <= tick),
+            ),
+            None => return,
         };
-        let declarations = model.percussion_declarations();
+        self.playback.percussion_cursor = cursor;
         self.apply_percussion_declarations(&declarations);
     }
 

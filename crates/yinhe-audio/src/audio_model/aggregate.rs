@@ -120,11 +120,12 @@ pub(crate) fn flatten_automation_to_cc_events_filtered(
     // （鼓组不占真实 bank 号，随便发会被 xsynth 当成普通 bank 查不到音色）。
     for (ch, inst) in model.channel_instruments.iter().enumerate() {
         if let Some(inst) = inst {
+            let is_drum = model.channel_drum_default(ch).unwrap_or(inst.is_drum);
             let pc = yinhe_types::PcEvent {
                 tick: 0,
                 program: inst.program,
-                bank_msb: if inst.is_drum { 0xFF } else { inst.bank_msb },
-                bank_lsb: if inst.is_drum { 0xFF } else { inst.bank_lsb },
+                bank_msb: if is_drum { 0xFF } else { inst.bank_msb },
+                bank_lsb: if is_drum { 0xFF } else { inst.bank_lsb },
             };
             push_program_change(&pc, ch as u32, u16::MAX, &mut cc_events);
         }

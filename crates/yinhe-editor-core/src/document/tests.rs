@@ -58,6 +58,43 @@ fn solo_track_is_independent_from_manual_mute_and_control_skip() {
 }
 
 #[test]
+fn drum_default_override_keeps_bank_program_and_clears_to_follow() {
+    let mut doc = Document::empty();
+    let ch = 3u8;
+    doc.set_channel_instrument(
+        ch,
+        Some(yinhe_core::ChannelInstrument {
+            bank_msb: 7,
+            bank_lsb: 2,
+            program: 40,
+            is_drum: false,
+        }),
+    );
+    let action = doc
+        .set_channel_drum_default(ch, Some(true))
+        .expect("set drum");
+    let inst = doc.model().channel_instruments[ch as usize].unwrap();
+    assert!(inst.is_drum);
+    assert_eq!((inst.bank_msb, inst.bank_lsb, inst.program), (7, 2, 40));
+    assert_eq!(doc.model().channel_drum_default(ch as usize), Some(true));
+    // 撤销/重做
+    assert_eq!(doc.model().channel_drum_default(ch as usize), Some(true));
+    doc.push_undo(action, "drum", doc.capture_snapshot());
+    doc.undo();
+    assert_eq!(doc.model().channel_drum_default(ch as usize), None);
+    let inst = doc.model().channel_instruments[ch as usize].unwrap();
+    assert_eq!((inst.bank_msb, inst.bank_lsb, inst.program), (7, 2, 40));
+    doc.redo();
+    assert_eq!(doc.model().channel_drum_default(ch as usize), Some(true));
+
+    // 清除鼓覆盖回到跟随设备，但保留默认 Bank/Program。
+    doc.set_channel_drum_default(ch, None).expect("clear drum");
+    assert_eq!(doc.model().channel_drum_default(ch as usize), None);
+    let inst = doc.model().channel_instruments[ch as usize].unwrap();
+    assert_eq!((inst.bank_msb, inst.bank_lsb, inst.program), (7, 2, 40));
+}
+
+#[test]
 fn solo_channel_group_is_exclusive_and_independent_from_tracks() {
     use yinhe_types::ChannelId;
     let mut doc = Document::empty();

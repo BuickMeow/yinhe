@@ -31,6 +31,8 @@ pub(crate) struct ChannelInfoOut {
     pub mixer_before: Option<Box<yinhe_mixer::MixerParams>>,
     /// 请求打开该通道的内置音源音色库配置窗口。
     pub open_synth_config: Option<u8>,
+    /// 当前鼓映射来源定位请求（点击当前状态）。
+    pub locate: Option<crate::right_panel::info_panel::DrumLocate>,
 }
 
 /// 从 `info_content` 或选中轨解析当前通道。
@@ -175,7 +177,7 @@ fn show_channel(
             group_header(ui, t!("track.default_instrument").as_ref());
             let mut model_changed = false;
             row_card(ui, |ui| {
-                model_changed |= instrument::show(ui, doc, global);
+                model_changed |= instrument::show(ui, doc, global, &mut out.locate);
                 if profile.has(Cap::SoundFont) {
                     field_row(ui, t!("soundfont.title").as_ref(), |ui| {
                         if crate::ui_kit::compat::flat_button_filled_auto(

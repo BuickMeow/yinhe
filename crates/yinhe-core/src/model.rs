@@ -894,6 +894,12 @@ pub struct YinModel {
     /// None = 不覆盖，按 MIDI 内 PC / program 0。
     pub channel_instruments: Vec<Option<ChannelInstrument>>,
 
+    /// 每个源 MIDI 通道的默认鼓组属性：`None` = 跟随设备/时间线，
+    /// `Some(true)` = 显式默认鼓组，`Some(false)` = 显式默认旋律。
+    /// 与 `channel_instruments[ch].is_drum` 分离：清除鼓覆盖不删除默认 Bank/PC。
+    /// 空 Vec 视为旧工程，读取时从 `channel_instruments` 的 `is_drum` 迁移。
+    pub channel_drum_defaults: Vec<Option<bool>>,
+
     /// 内置音源的可调参数（按全局通道 0..256）。默认 = 不改变音色库。
     /// 持久化在 `mapping.json`（自描述 JSON），不进 data 段的 postcard。
     pub synth_params: Vec<yinhe_types::SynthParams>,
@@ -999,6 +1005,7 @@ impl Default for YinModel {
             tempo_automation_muted: false,
             meta: ProjectMeta::default(),
             channel_instruments: vec![None; yinhe_types::MIDI_CHANNEL_COUNT],
+            channel_drum_defaults: Vec::new(),
             synth_params: vec![
                 yinhe_types::SynthParams::default();
                 yinhe_types::MIDI_CHANNEL_COUNT
@@ -1075,6 +1082,33 @@ impl YinModel {
             channel_instruments,
             ..Default::default()
         }
+    }
+
+    /// 通道默认鼓属性（None=跟随设备；旧模型无新字段时回退 `is_drum`）。
+    pub fn channel_drum_default(&self, channel: usize) -> Option<bool> {
+        if let Some(slot) = self.channel_drum_defaults.get(channel) {
+            return *slot;
+        }
+        self.channel_instruments
+            .get(channel)
+            .and_then(|o| o.map(|i| i.is_drum))
+    }
+
+    /// 将旧工程的鼓默认从 `channel_instruments.is_drum` 迁移到 256 项显式表。
+    pub fn ensure_channel_drum_defaults(&mut self) {
+        if self.channel_drum_defaults.len() == yinhe_types::MIDI_CHANNEL_COUNT {
+            return;
+        }
+        let old = std::mem::take(&mut self.channel_drum_defaults);
+        let mut v = vec![None; yinhe_types::MIDI_CHANNEL_COUNT];
+        for (ch, slot) in v.iter_mut().enumerate() {
+            *slot = old.get(ch).copied().flatten().or_else(|| {
+                self.channel_instruments
+                    .get(ch)
+                    .and_then(|o| o.map(|i| i.is_drum))
+            });
+        }
+        self.channel_drum_defaults = v;
     }
 
     /// 全局通道的内置音源参数（越界 = 默认值）。

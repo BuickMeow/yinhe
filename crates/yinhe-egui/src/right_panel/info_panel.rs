@@ -12,6 +12,7 @@
 mod anchor;
 mod channel;
 mod channels;
+pub(crate) mod drum_ui;
 mod history;
 mod layers;
 mod layers_groups;
@@ -126,6 +127,8 @@ pub(crate) fn show_channel(
 }
 
 /// 「通道」面板（黑乐谱工作区）：按 MIDI 源通道一页批量配置默认乐器与鼓。
+pub(crate) use drum_ui::DrumLocate;
+
 pub(crate) fn show_channels(
     ui: &mut egui::Ui,
     doc: Option<&mut Document>,

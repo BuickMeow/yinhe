@@ -108,6 +108,8 @@ pub(crate) struct PlaybackState {
     /// 按 `(tick, track)` 排序的原始 SysEx 时间线（稀疏；无 SysEx 工程为空 Vec）。
     pub(crate) sysex_events: Arc<Vec<crate::midi_device::PlaySysex>>,
     pub(crate) sysex_cursor: usize,
+    /// 轨内 Bank/PC 鼓组声明时间线游标（按 tick 稀疏推进）。
+    pub(crate) percussion_cursor: usize,
     /// 设备级模式状态（GM/GS/XG），随 SysEx 播放与 seek 重放同步更新。
     pub(crate) device_state: crate::midi_device::DeviceState,
     pub(crate) cc_cursor: usize,
@@ -330,6 +332,7 @@ impl AudioEngine {
                     cc_events: Arc::new(Vec::new()),
                     sysex_events: Arc::new(Vec::new()),
                     sysex_cursor: 0,
+                    percussion_cursor: 0,
                     device_state: crate::midi_device::DeviceState::default(),
                     cc_cursor: 0,
                     dispatched_skip: ChaseSkip::default(),

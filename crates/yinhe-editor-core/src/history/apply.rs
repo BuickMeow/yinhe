@@ -146,12 +146,19 @@ impl UndoAction {
                 *instrument_channel,
                 *instrument_after,
             ),
-            UndoAction::ChannelInstrument { channel, after, .. } => {
-                if let Some(slot) = Arc::make_mut(&mut doc.data.model)
-                    .channel_instruments
-                    .get_mut(*channel as usize)
-                {
+            UndoAction::ChannelInstrument {
+                channel,
+                after,
+                drum_after,
+                ..
+            } => {
+                let model = Arc::make_mut(&mut doc.data.model);
+                model.ensure_channel_drum_defaults();
+                if let Some(slot) = model.channel_instruments.get_mut(*channel as usize) {
                     *slot = *after;
+                }
+                if let Some(slot) = model.channel_drum_defaults.get_mut(*channel as usize) {
+                    *slot = *drum_after;
                 }
                 doc.data.bump_revision();
             }

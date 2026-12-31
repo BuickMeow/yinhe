@@ -28,6 +28,9 @@ pub struct MappingFile {
     /// 无 MIDI PC 时生效；任一 PC 事件覆盖它。
     #[serde(default)]
     pub channel_instruments: Vec<Option<yinhe_core::ChannelInstrument>>,
+    /// 通道默认鼓属性（None=跟随设备；旧工程缺省时由 is_drum 迁移）。
+    #[serde(default)]
+    pub channel_drum_defaults: Vec<Option<bool>>,
     /// 内置音源参数覆盖（只存非默认项；旧存档缺省为空）。
     #[serde(default)]
     pub synth_params: Vec<ChannelSynthParams>,
@@ -149,7 +152,7 @@ impl MappingFile {
         }
 
         Self {
-            version: 3,
+            version: 4,
             ports,
             ..Default::default()
         }
@@ -173,6 +176,24 @@ impl MappingFile {
     ///
     /// 旧 `mapping.json` 只有 16 项（甚至缺字段）；这里统一补齐，
     /// 调用方不需要再关心数组长度。
+    /// 归一化通道默认鼓属性表到 256 项：旧版本（<4）从 channel_instruments.is_drum
+    /// 迁移以保持旧有效行为；新版本缺省/跟随保留 None。
+    pub fn normalized_channel_drum_defaults(
+        &self,
+        channel_instruments: &[Option<yinhe_core::ChannelInstrument>],
+    ) -> Vec<Option<bool>> {
+        let mut out = if self.version >= 4 && !self.channel_drum_defaults.is_empty() {
+            self.channel_drum_defaults.clone()
+        } else {
+            channel_instruments
+                .iter()
+                .map(|inst| inst.map(|i| i.is_drum))
+                .collect()
+        };
+        out.resize(yinhe_types::MIDI_CHANNEL_COUNT, None);
+        out
+    }
+
     pub fn normalized_channel_instruments(&self) -> Vec<Option<yinhe_core::ChannelInstrument>> {
         let mut out = self.channel_instruments.clone();
         out.resize(yinhe_types::MIDI_CHANNEL_COUNT, None);
@@ -186,6 +207,41 @@ impl MappingFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_drum_defaults_roundtrip_and_v3_migration() {
+        let mut mapping = MappingFile {
+            version: 4,
+            channel_instruments: vec![
+                None,
+                Some(yinhe_core::ChannelInstrument {
+                    bank_msb: 1,
+                    bank_lsb: 2,
+                    program: 3,
+                    is_drum: false,
+                }),
+            ],
+            channel_drum_defaults: vec![Some(false), None],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&mapping).unwrap();
+        let back: MappingFile = serde_json::from_str(&json).unwrap();
+        let inst = back.normalized_channel_instruments();
+        let drums = back.normalized_channel_drum_defaults(&inst);
+        assert_eq!(drums.len(), yinhe_types::MIDI_CHANNEL_COUNT);
+        assert_eq!(drums[0], Some(false));
+        assert_eq!(
+            drums[1], None,
+            "显式跟随保留 None，不把 is_drum=false 当显式旋律"
+        );
+
+        mapping.version = 3;
+        mapping.channel_drum_defaults.clear();
+        let inst = mapping.normalized_channel_instruments();
+        let drums = mapping.normalized_channel_drum_defaults(&inst);
+        assert_eq!(drums[0], None);
+        assert_eq!(drums[1], Some(false), "旧版从 is_drum 迁移");
+    }
 
     #[test]
     fn legacy_16_channel_instruments_deserialize_and_normalize() {

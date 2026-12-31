@@ -12,6 +12,7 @@
 
 mod audio_warp;
 mod automation;
+pub mod channel_drum;
 mod clip;
 mod events;
 pub mod io_util;
