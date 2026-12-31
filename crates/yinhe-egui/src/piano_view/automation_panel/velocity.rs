@@ -251,48 +251,13 @@ pub(crate) fn handle_velocity_interaction(
     });
     let in_grid = pos.is_some_and(|p| grid_area.contains(p));
 
-    let mut stroke: Option<VelocityStroke> = ui.ctx().data(|d| d.get_temp(stroke_id));
-    if stroke.is_some() && crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
-        ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id));
-        return (Vec::new(), None, None, None);
-    }
+    let cancel_requested = crate::escape::gesture_cancel_requested(ui.ctx());
     let hit_ticks = f64::from(HIT_PX) / ppu;
     let selection = VelocitySelection {
         pr_sel_rect,
         pr_track_selected,
         selected,
     };
-
-    if pressed && in_grid {
-        if let Some((_, tick, value)) = mouse {
-            // 单击也要命中：零长线段 + 容差收集一次
-            let mut touched = HashMap::new();
-            collect_segment(
-                midi,
-                track,
-                ((tick, value), (tick, value)),
-                hit_ticks,
-                &mut touched,
-                selection,
-            );
-            stroke = Some(VelocityStroke {
-                track,
-                last: (tick, value),
-                touched,
-            });
-        }
-    } else if down && let (Some(s), Some((_, tick, value))) = (stroke.as_mut(), mouse) {
-        let last = s.last;
-        collect_segment(
-            midi,
-            s.track,
-            (last, (tick, value)),
-            hit_ticks,
-            &mut s.touched,
-            selection,
-        );
-        s.last = (tick, value);
-    }
 
     let color = crate::theme::rgba_to_color32((
         track_color[0],
@@ -318,57 +283,84 @@ pub(crate) fn handle_velocity_interaction(
         None
     };
 
-    let mut edits = Vec::new();
-    let mut preview = None;
-    let mut tooltip = None;
-    if released {
-        if let Some(s) = stroke.take() {
-            edits = s
-                .touched
-                .values()
-                .map(|b| {
-                    (
-                        VelocityEdit {
-                            track: s.track,
-                            start_tick: b.start_tick,
-                            key: b.key,
-                            velocity: b.new_velocity,
-                        },
-                        b.id,
-                    )
-                })
-                .collect();
-            preview = Some(build_preview(
-                &s,
-                grid_area,
-                panel_rect,
-                panel,
-                color,
-                ui.ctx().pixels_per_point(),
-                true,
-            ));
+    let ppp = ui.ctx().pixels_per_point();
+    let (edits, preview, cancelled) = ui.ctx().data_mut(|d| {
+        let slot = d.get_temp_mut_or_default::<Option<VelocityStroke>>(stroke_id);
+        if cancel_requested && slot.is_some() {
+            *slot = None;
+            return (Vec::new(), None, true);
         }
-        ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id));
-    } else {
-        if let Some(s) = &stroke {
-            preview = Some(build_preview(
-                s,
-                grid_area,
-                panel_rect,
-                panel,
-                color,
-                ui.ctx().pixels_per_point(),
-                false,
-            ));
-            tooltip = mouse.map(|(p, tick, value)| (tick as u32, value, p));
-        }
-        match stroke {
-            Some(s) => {
-                ui.ctx().data_mut(|d| d.insert_temp(stroke_id, s));
+        if pressed && in_grid {
+            if let Some((_, tick, value)) = mouse {
+                // 单击也要命中：零长线段 + 容差收集一次
+                let mut touched = HashMap::new();
+                collect_segment(
+                    midi,
+                    track,
+                    ((tick, value), (tick, value)),
+                    hit_ticks,
+                    &mut touched,
+                    selection,
+                );
+                *slot = Some(VelocityStroke {
+                    track,
+                    last: (tick, value),
+                    touched,
+                });
             }
-            None => ui.ctx().data_mut(|d| d.remove::<VelocityStroke>(stroke_id)),
+        } else if down && let (Some(s), Some((_, tick, value))) = (slot.as_mut(), mouse) {
+            let last = s.last;
+            collect_segment(
+                midi,
+                s.track,
+                (last, (tick, value)),
+                hit_ticks,
+                &mut s.touched,
+                selection,
+            );
+            s.last = (tick, value);
         }
+
+        if released {
+            if let Some(s) = slot.take() {
+                let edits = s
+                    .touched
+                    .values()
+                    .map(|b| {
+                        (
+                            VelocityEdit {
+                                track: s.track,
+                                start_tick: b.start_tick,
+                                key: b.key,
+                                velocity: b.new_velocity,
+                            },
+                            b.id,
+                        )
+                    })
+                    .collect();
+                let preview = Some(build_preview(
+                    &s, grid_area, panel_rect, panel, color, ppp, true,
+                ));
+                (edits, preview, false)
+            } else {
+                (Vec::new(), None, false)
+            }
+        } else {
+            let preview = slot
+                .as_ref()
+                .map(|s| build_preview(s, grid_area, panel_rect, panel, color, ppp, false));
+            (Vec::new(), preview, false)
+        }
+    });
+    if cancelled {
+        crate::escape::mark_gesture_cancelled(ui.ctx());
+        return (Vec::new(), None, None, None);
     }
+    let tooltip = if !released && preview.is_some() {
+        mouse.map(|(p, tick, value)| (tick as u32, value, p))
+    } else {
+        None
+    };
 
     (edits, preview, tooltip, hover_note)
 }
