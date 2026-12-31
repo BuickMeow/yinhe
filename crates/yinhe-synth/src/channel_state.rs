@@ -409,24 +409,9 @@ pub fn dense_channel(channel: usize) -> Option<usize> {
     (channel < MAX_CHANNELS).then_some(channel)
 }
 
-/// xsynth `calculate_curve`：CC72/73 值缩放 region 原始时长（秒）。
-/// v<=64: (v/64)^5 × dur；v>64: dur + ((v-64)/64)^3 × 15
-/// release 有 0.02s 下限；attack 无下限。返回帧数。
-pub(crate) fn env_curve_frames(
-    value: u8,
-    orig_frames: f32,
-    sample_rate: u32,
-    is_release: bool,
-) -> f32 {
-    let dur = orig_frames / sample_rate as f32;
-    let curve = if value <= 64 {
-        (value as f32 / 64.0).powi(5) * dur
-    } else {
-        dur + ((value as f32 - 64.0) / 64.0).powi(3) * 15.0
-    };
-    let secs = if is_release { curve.max(0.02) } else { curve };
-    secs * sample_rate as f32
-}
+/// xsynth `calculate_curve`：CC72/73/75 值缩放 region 原始时长。
+/// 实际计算与 UI 时间参照共用 `yinhe_types::midi_value::env_curve_*`。
+pub(crate) use yinhe_types::midi_value::env_curve_frames;
 
 /// GM2 NRPN → 现有 CC 语义的别名（标准 14-bit 参数号 `(MSB << 7) | LSB`）。
 ///

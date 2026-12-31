@@ -68,16 +68,29 @@ pub(super) fn show_anchor_info(
             }
         });
 
-        // ── Value ──
+        // ── Value ──（原值可编辑；同行展示同源单位，不反算写回）
         let guard = lane_guard(ui, "val", node, track_idx, lane_idx, target);
         let mut edit_value = target.to_display_value(value) as f64;
+        let value_display = yinhe_types::midi_value::format_target_value(target, value);
         crate::right_panel::panel_ui::field_row(ui, t!("anchor.value").as_ref(), |ui| {
             let resp = ui.add(
                 crate::ui_kit::compat::decimal_drag_value(&mut edit_value)
                     .range(0.0..=max_val as f64)
                     .speed(1.0),
             );
-            crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.value"));
+            if let Some(detail) = &value_display.detail {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(detail).color(crate::theme::text_secondary()),
+                    )
+                    .truncate(),
+                );
+            }
+            let hover = match &value_display.detail {
+                Some(detail) => format!("{}\n{detail}", t!("hint.anchor.value")),
+                None => t!("hint.anchor.value").to_string(),
+            };
+            crate::widgets::hint::hover(ui.ctx(), &resp, hover);
             if resp.gained_focus() {
                 guard.gained(ui.ctx(), doc);
             }

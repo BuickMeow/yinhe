@@ -1,5 +1,7 @@
 use eframe::egui;
 
+use yinhe_types::midi_value::format_target_value;
+
 /// Hover/drag tooltip 数据。锚点和控制点用不同的显示内容。
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HoverTooltip {
@@ -63,7 +65,7 @@ pub(crate) fn tooltip_lines(
             } else if *target == yinhe_types::AutomationTarget::Tempo {
                 format!("{value:.2} BPM")
             } else {
-                target.format_display_value(*value)
+                format_target_value(target, *value).text()
             };
             (vec![pos_str, val_str], *pos)
         }
@@ -113,5 +115,29 @@ mod tests {
         let (lines, _) = tooltip_lines(&cp, &yinhe_types::AutomationTarget::Tempo, false, None);
         assert_eq!(lines.len(), 4);
         assert!(lines[0].starts_with("X1:"));
+    }
+
+    #[test]
+    fn tooltip_lines_show_raw_value_with_shared_units() {
+        let pos = egui::pos2(0.0, 0.0);
+        let tip = HoverTooltip::Anchor {
+            tick: 0,
+            value: 64.0 / 127.0,
+            pos,
+        };
+        let cc7 = yinhe_types::AutomationTarget::CC { controller: 7 };
+        let (lines, _) = tooltip_lines(&tip, &cc7, false, None);
+        assert_eq!(lines[1], "64 · -11.9 dB");
+        let cc73 = yinhe_types::AutomationTarget::CC { controller: 73 };
+        let tip73 = HoverTooltip::Anchor {
+            tick: 0,
+            value: 80.0 / 127.0,
+            pos,
+        };
+        let (lines, _) = tooltip_lines(&tip73, &cc73, false, None);
+        assert_eq!(lines[1], "80 · +234.375 ms");
+        let cc91 = yinhe_types::AutomationTarget::CC { controller: 91 };
+        let (lines, _) = tooltip_lines(&tip, &cc91, false, None);
+        assert_eq!(lines[1], "64", "无可靠映射只显示原值");
     }
 }

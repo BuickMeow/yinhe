@@ -11,6 +11,7 @@ pub mod hidden_notes;
 mod log_zoom;
 pub mod metadata;
 pub mod midi_interpret;
+pub mod midi_value;
 pub mod mirinae;
 mod mixer_node;
 mod mute_group;

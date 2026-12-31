@@ -92,7 +92,8 @@ fn build_events(
                     tick: e.tick,
                     kind: EventKind::Automation {
                         label: label.clone(),
-                        value: lane.target.format_display_value(e.value),
+                        value: yinhe_types::midi_value::format_target_value(&lane.target, e.value)
+                            .text(),
                     },
                 });
             }
@@ -152,7 +153,11 @@ fn build_events(
                             tick: e.tick,
                             kind: EventKind::Automation {
                                 label: label.clone(),
-                                value: lane.target.format_display_value(e.value),
+                                value: yinhe_types::midi_value::format_target_value(
+                                    &lane.target,
+                                    e.value,
+                                )
+                                .text(),
                             },
                         });
                     }

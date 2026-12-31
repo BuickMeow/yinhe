@@ -168,6 +168,7 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
     let width = crate::ui_kit::popup::clamp_width(ctx, field_width.max(menu_width));
     let mut tick_edit = tick as f64;
     let mut value_edit = target.to_display_value(value) as f64;
+    let value_display = yinhe_types::midi_value::format_target_value(&target, value);
     let mut tick_guard: Option<LaneUndoGuard> = None;
     let mut value_guard: Option<LaneUndoGuard> = None;
     let mut menu_action: Option<TimelineMenuAction> = None;
@@ -263,7 +264,19 @@ pub(crate) fn show(ctx: &egui::Context, doc: &mut Document) -> AnchorPopupOutcom
                         t!("anchor.value").to_string(),
                     )
                 });
-                crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.anchor.value"));
+                if let Some(detail) = &value_display.detail {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(detail).color(crate::theme::text_secondary()),
+                        )
+                        .truncate(),
+                    );
+                }
+                let hover = match &value_display.detail {
+                    Some(detail) => format!("{}\n{detail}", t!("hint.anchor.value")),
+                    None => t!("hint.anchor.value").to_string(),
+                };
+                crate::widgets::hint::hover(ui.ctx(), &resp, hover);
                 if resp.gained_focus() {
                     guard.gained(ui.ctx(), doc);
                 }
@@ -443,6 +456,10 @@ mod tests {
             h.query_all_by_label_contains(t!("anchor.value").as_ref())
                 .next()
                 .is_some()
+        );
+        assert!(
+            h.query_all_by_label_contains("-11.9 dB").next().is_some(),
+            "数值框旁应显示同源单位（64 → -11.9 dB）"
         );
         assert!(!h.state().changed);
         h.event(egui::Event::Key {

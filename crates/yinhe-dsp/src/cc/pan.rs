@@ -11,16 +11,10 @@
 //! 本模块处理乐曲内容，两者串联、互不相干。
 
 use yinhe_mixer::InsertProcessor;
+use yinhe_types::midi_value::pan_gains_norm;
 
 use crate::cc::CC_RAMP_SECONDS;
 use crate::dsp::smooth::Smoothed;
-
-/// 等功率声像增益。
-#[inline]
-fn pan_gains(pan: f32) -> (f32, f32) {
-    let angle = pan * std::f32::consts::FRAC_PI_2;
-    (angle.cos().min(1.0), angle.sin().min(1.0))
-}
 
 /// 通道声像。
 pub struct ChannelPan {
@@ -41,13 +35,13 @@ impl InsertProcessor for ChannelPan {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         if self.pan.is_ramping() {
             for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                let (gl, gr) = pan_gains(self.pan.next_value());
+                let (gl, gr) = pan_gains_norm(self.pan.next_value());
                 *l *= gl;
                 *r *= gr;
             }
             return;
         }
-        let (gl, gr) = pan_gains(self.pan.current());
+        let (gl, gr) = pan_gains_norm(self.pan.current());
         for l in left.iter_mut() {
             *l *= gl;
         }
@@ -81,7 +75,7 @@ mod tests {
         let mut l = [1.0; 8];
         let mut r = [1.0; 8];
         p.process(&mut l, &mut r);
-        let (gl, gr) = pan_gains(64.0 / 127.0);
+        let (gl, gr) = pan_gains_norm(64.0 / 127.0);
         assert!((l[0] - gl).abs() < 1e-5);
         assert!((r[0] - gr).abs() < 1e-5);
     }

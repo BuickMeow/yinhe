@@ -11,15 +11,17 @@
 //! 但它们是效果器自己的参数。
 
 use yinhe_mixer::InsertProcessor;
+use yinhe_types::midi_value::channel_gain;
 
 use crate::cc::CC_RAMP_SECONDS;
 use crate::dsp::smooth::Smoothed;
 
 /// 通道音量/表情。
 pub struct ChannelGain {
+    /// 原始 MIDI 值 0..127（与显示换算共用 `midi_value::channel_gain`）。
     volume: f32,
     expression: f32,
-    /// `(volume * expression)^2` 的平滑值。
+    /// `((volume/127) * (expression/127))^2` 的平滑值。
     gain: Smoothed,
     ramp_samples: u32,
 }
@@ -28,15 +30,15 @@ impl ChannelGain {
     pub fn new(sample_rate: u32) -> Self {
         // 默认 Volume=127、Expression=127（满增益）。
         Self {
-            volume: 1.0,
-            expression: 1.0,
+            volume: 127.0,
+            expression: 127.0,
             gain: Smoothed::new(1.0),
             ramp_samples: (sample_rate as f32 * CC_RAMP_SECONDS).max(1.0) as u32,
         }
     }
 
     fn update_target(&mut self) {
-        let target = (self.volume * self.expression).powi(2);
+        let target = channel_gain(self.volume, self.expression);
         self.gain.set_target(target, self.ramp_samples);
     }
 }
@@ -69,8 +71,8 @@ impl InsertProcessor for ChannelGain {
 
     fn apply_cc(&mut self, cc: u8, value: f32) {
         match cc {
-            7 => self.volume = value / 127.0,
-            11 => self.expression = value / 127.0,
+            7 => self.volume = value,
+            11 => self.expression = value,
             _ => return,
         }
         self.update_target();

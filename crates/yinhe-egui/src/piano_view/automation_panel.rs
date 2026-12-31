@@ -148,7 +148,8 @@ pub fn show_panels(
                 } else if panel.selected_target == AutomationTarget::Tempo {
                     format!("{:.2} BPM", value)
                 } else {
-                    panel.selected_target.format_display_value(value)
+                    yinhe_types::midi_value::format_target_value(&panel.selected_target, value)
+                        .text()
                 };
                 let sel_text = if !panel.anchor_sel_rects.is_empty()
                     && let Some(sh) = cfg.sel_hint
