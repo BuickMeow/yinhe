@@ -327,8 +327,11 @@ impl AudioEngine {
                 continue;
             }
             let sample = self.playback.segment_start_sample;
-            let data = self.playback.sysex_events[i].data.clone();
-            self.apply_device_sysex(port, &data, sample);
+            let effects = self
+                .playback
+                .device_state
+                .handle_sysex(port, &self.playback.sysex_events[i].data);
+            self.apply_device_effects(effects, sample);
         }
         self.playback.sysex_cursor = seg_end;
         if self.playback.sysex_cursor < self.playback.sysex_events.len() {

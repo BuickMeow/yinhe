@@ -266,7 +266,11 @@ fn gs_rhythm_part_multi_channel_state_and_seek() {
 
     // seek 回 tick 40 再补发 GM System On（经模型 lane 之外直接测 device_state 的 reset 效果）
     engine.seek_to(engine.tick_to_sample(40));
-    engine.apply_device_sysex(0, &[0x7E, 0x7F, 0x09, 0x01, 0xF7], engine.sample_position());
+    let effects = engine
+        .playback
+        .device_state
+        .handle_sysex(0, &[0x7E, 0x7F, 0x09, 0x01, 0xF7]);
+    engine.apply_device_effects(effects, engine.sample_position());
     advance_to_tick(&mut engine, 42);
     assert_eq!(bank_of(&engine, 2), Some(0), "GM System On 后 CH3 恢复旋律");
     assert_eq!(

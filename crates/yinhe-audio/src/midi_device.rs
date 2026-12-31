@@ -193,9 +193,8 @@ impl AudioEngine {
         }
     }
 
-    /// 实时播放一条未 mute 的 SysEx：经设备状态机解释并把效果投递到音源事件队列。
-    pub(crate) fn apply_device_sysex(&mut self, port: u8, data: &[u8], sample: u64) {
-        let effects = self.playback.device_state.handle_sysex(port, data);
+    /// 把设备状态机解释出的控制效果投递到音源事件队列（实时线程与测试共用）。
+    pub(crate) fn apply_device_effects(&mut self, effects: Vec<DeviceEffect>, sample: u64) {
         for eff in effects {
             match eff {
                 DeviceEffect::Percussion { channel, on } => {
