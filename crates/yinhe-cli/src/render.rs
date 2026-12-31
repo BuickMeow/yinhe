@@ -264,11 +264,13 @@ struct BuiltEvents {
 
 struct Pending {
     sample: u64,
+    /// 原始 tick：极高 PPQ / 快速度下多个 tick 可能映射到同一 sample，
+    /// 必须先按 tick 保持时间因果，再按轨道/同 tick 秩序排序。
+    tick: u32,
     order: u64,
     /// 稀疏同 tick 秩序记录的组合排序键（0 = 默认顺序）。
     /// 高 32 位 = 槽位（aux=notes_before*2，note=ordinal*2+1），低 32 位 = aux 序号。
     order_key: u64,
-    order_track: u16,
     /// 与实时 dispatch 一致的源轨排序键（0 = 合成默认声明；i+1 = 源轨 i）。
     sort_track: u32,
     /// 与音频 canonical_event_key 相同的规范顺序（kind<<32 | param）。
@@ -312,6 +314,7 @@ fn target_canonical(target: &yinhe_types::AutomationTarget) -> u64 {
 fn push_control(
     pending: &mut Vec<Pending>,
     order: &mut u64,
+    tick: u32,
     sample: u64,
     channel: u8,
     event: ControlEvent,
@@ -319,9 +322,9 @@ fn push_control(
 ) {
     pending.push(Pending {
         sample,
+        tick,
         order: *order,
         order_key: 0,
-        order_track: 0,
         sort_track: 0,
         canonical: canonical_key(yinhe_core::tick_order::CANONICAL_SYSEX, 0),
         event: SynthEvent::Control {
@@ -344,7 +347,6 @@ fn set_pending_sort(
         p.canonical = canonical;
         if let Some(key) = order_key {
             p.order_key = key;
-            p.order_track = track_idx as u16;
         }
     }
 }
@@ -445,6 +447,7 @@ fn emit_target_events(
             push_control(
                 pending,
                 order,
+                tick,
                 sample,
                 channel,
                 ControlEvent::Raw(*controller, (value.clamp(0.0, 1.0) * 127.0).round()),
@@ -456,6 +459,7 @@ fn emit_target_events(
             push_control(
                 pending,
                 order,
+                tick,
                 sample,
                 channel,
                 ControlEvent::PitchBend((raw - 8192.0) / 8192.0),
@@ -468,6 +472,7 @@ fn emit_target_events(
                 push_control(
                     pending,
                     order,
+                    tick,
                     sample,
                     channel,
                     ControlEvent::Raw(cc, f32::from(val)),
@@ -481,6 +486,7 @@ fn emit_target_events(
                 push_control(
                     pending,
                     order,
+                    tick,
                     sample,
                     channel,
                     ControlEvent::Raw(cc, f32::from(val)),
@@ -499,6 +505,7 @@ fn emit_target_events(
                 MidiBinding::Cc(cc) => push_control(
                     pending,
                     order,
+                    tick,
                     sample,
                     channel,
                     ControlEvent::Raw(cc, (value.clamp(0.0, 1.0) * 127.0).round()),
@@ -509,6 +516,7 @@ fn emit_target_events(
                     push_control(
                         pending,
                         order,
+                        tick,
                         sample,
                         channel,
                         ControlEvent::PitchBend((raw - 8192.0) / 8192.0),
@@ -522,6 +530,7 @@ fn emit_target_events(
                         push_control(
                             pending,
                             order,
+                            tick,
                             sample,
                             channel,
                             ControlEvent::Raw(cc, f32::from(val)),
@@ -594,6 +603,7 @@ fn build_events(
             &mut pending,
             &mut order,
             0,
+            0,
             ch,
             ControlEvent::PercussionMode(is_drum),
             0,
@@ -614,6 +624,7 @@ fn build_events(
                     &mut pending,
                     &mut order,
                     0,
+                    0,
                     ch,
                     ControlEvent::Raw(0, f32::from(inst.bank_msb)),
                     0,
@@ -624,6 +635,7 @@ fn build_events(
                     &mut pending,
                     &mut order,
                     0,
+                    0,
                     ch,
                     ControlEvent::Raw(32, f32::from(inst.bank_lsb)),
                     0,
@@ -633,6 +645,7 @@ fn build_events(
         push_control(
             &mut pending,
             &mut order,
+            0,
             0,
             ch,
             ControlEvent::ProgramChange(inst.program),
@@ -691,9 +704,9 @@ fn build_events(
             }
             pending.push(Pending {
                 sample: start_sample,
+                tick: n.start_tick,
                 order,
                 order_key: 0,
-                order_track: track_idx as u16,
                 sort_track: track_idx as u32 + 1,
                 canonical: canonical_key(yinhe_core::tick_order::CANONICAL_NOTE, 0),
                 event: SynthEvent::NoteOn {
@@ -884,6 +897,7 @@ fn build_events(
                 push_control(
                     &mut pending,
                     &mut order,
+                    pc.tick,
                     sample,
                     ch,
                     ControlEvent::Raw(0, f32::from(pc.bank_msb)),
@@ -895,6 +909,7 @@ fn build_events(
                 push_control(
                     &mut pending,
                     &mut order,
+                    pc.tick,
                     sample,
                     ch,
                     ControlEvent::Raw(32, f32::from(pc.bank_lsb)),
@@ -905,6 +920,7 @@ fn build_events(
             push_control(
                 &mut pending,
                 &mut order,
+                pc.tick,
                 sample,
                 ch,
                 ControlEvent::ProgramChange(pc.program),
@@ -969,6 +985,7 @@ fn build_events(
                         push_control(
                             &mut pending,
                             &mut order,
+                            e.tick,
                             sample,
                             channel,
                             ControlEvent::PercussionMode(on),
@@ -982,7 +999,7 @@ fn build_events(
                         } else {
                             ControlEvent::Raw(cc, f32::from(value))
                         };
-                        push_control(&mut pending, &mut order, sample, channel, ce, 0);
+                        push_control(&mut pending, &mut order, e.tick, sample, channel, ce, 0);
                     }
                     DeviceEffect::ResetControllers { port_mask } => {
                         for p in 0..16u16 {
@@ -999,6 +1016,7 @@ fn build_events(
                                 push_control(
                                     &mut pending,
                                     &mut order,
+                                    e.tick,
                                     sample,
                                     g,
                                     ControlEvent::Raw(121, 0.0),
@@ -1008,6 +1026,7 @@ fn build_events(
                                 push_control(
                                     &mut pending,
                                     &mut order,
+                                    e.tick,
                                     sample,
                                     g,
                                     ControlEvent::PercussionMode(on),
@@ -1034,7 +1053,7 @@ fn build_events(
         } else {
             p.canonical
         };
-        (p.sample, p.sort_track, phase, inner, p.order)
+        (p.sample, p.tick, p.sort_track, phase, inner, p.order)
     });
     let events = pending.into_iter().map(|p| p.event).collect();
     BuiltEvents {
@@ -2496,5 +2515,212 @@ mod pc_order_events_tests {
             pc0 < n72 && n72 < pc40 && pc40 < n60,
             "降序音符归属顺序错误：{tags:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tick_causality_tests {
+    use super::*;
+    use std::sync::Arc;
+    use yinhe_core::{ProjectMeta, SysexEvent, TrackData, YinModel};
+    use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShape};
+
+    fn ev(tick: u32, value: f32) -> AutomationEvent {
+        AutomationEvent {
+            id: 0,
+            tick,
+            value,
+            shape: SegmentShape::Step,
+        }
+    }
+
+    fn lane(cc: u8, tick: u32, value: f32) -> AutomationLane {
+        AutomationLane {
+            target: AutomationTarget::CC { controller: cc },
+            track: 0,
+            events: vec![ev(tick, value)],
+        }
+    }
+
+    /// 高 PPQ：tick 5/6/7 落在同一 sample，tick 先后必须压过轨序/规范顺序。
+    fn high_ppq_model(tracks: Vec<Arc<TrackData>>, sysex: Vec<SysexEvent>) -> YinModel {
+        let per_track_notes: Vec<Vec<yinhe_core::NoteEvent>> =
+            tracks.iter().map(|t| t.notes.clone()).collect();
+        let mut model = YinModel {
+            tracks,
+            meta: ProjectMeta {
+                ppq: 96_000,
+                default_bpm: 120.0,
+                ..ProjectMeta::default()
+            },
+            sysex_events: sysex,
+            ..Default::default()
+        };
+        model.load_track_notes(per_track_notes);
+        model.ensure_sysex_ids();
+        model.rebuild();
+        model
+    }
+
+    fn tags_on_channel(built: &BuiltEvents, ch: u8) -> Vec<String> {
+        built
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                SynthEvent::Control {
+                    channel,
+                    event: ControlEvent::Raw(cc, v),
+                    ..
+                } if *channel == ch => Some(format!("cc{cc}={}", v.round() as u8)),
+                SynthEvent::Control {
+                    channel,
+                    event: ControlEvent::ProgramChange(p),
+                    ..
+                } if *channel == ch => Some(format!("pc{p}")),
+                SynthEvent::NoteOn { channel, key, .. } if *channel == ch => {
+                    Some(format!("note{key}"))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cli_same_sample_cross_tick_cross_track_reset_cc_note_keeps_tick_order() {
+        let make = |setup_first: bool| {
+            let mut lead = TrackData::new(0, 0);
+            lead.name = "Lead".into();
+            lead.automation_lanes = vec![lane(74, 6, 80.0 / 127.0)];
+            lead.notes.push(yinhe_core::NoteEvent {
+                id: 0,
+                start_tick: 7,
+                end_tick: 4000,
+                key: 60,
+                velocity: 100,
+            });
+            let mut setup = TrackData::new(0, 0);
+            setup.name = "Setup".into();
+            let (tracks, setup_idx) = if setup_first {
+                (vec![Arc::new(setup), Arc::new(lead)], 0u16)
+            } else {
+                (vec![Arc::new(lead), Arc::new(setup)], 1u16)
+            };
+            let sysex = vec![SysexEvent {
+                tick: 5,
+                track: setup_idx,
+                status: 0xF0,
+                data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+                id: 0,
+            }];
+            sequence_model(high_ppq_model(tracks, sysex))
+        };
+        for setup_first in [true, false] {
+            let model = make(setup_first);
+            let s5 = tick_to_sample(5, &model, 48_000);
+            assert_eq!(s5, tick_to_sample(6, &model, 48_000));
+            assert_eq!(s5, tick_to_sample(7, &model, 48_000));
+            assert_eq!(s5, 1, "ppq=96000/120BPM 下 tick 5/6/7 同落 sample 1");
+            let built = build_events(&model, &[true, true], 48_000, 4800, 1, 1);
+            assert_eq!(
+                tags_on_channel(&built, 0),
+                vec!["cc121=0", "cc74=80", "note60"],
+                "setup_first={setup_first}: tick5 Reset 必须早于 tick6 CC74 与 tick7 NoteOn"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_same_sample_cross_tick_same_track_keeps_tick_order() {
+        let mut lead = TrackData::new(0, 0);
+        lead.name = "Lead".into();
+        lead.automation_lanes = vec![lane(121, 5, 0.0), lane(74, 6, 80.0 / 127.0)];
+        lead.notes.push(yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 7,
+            end_tick: 4000,
+            key: 60,
+            velocity: 100,
+        });
+        let mut model = high_ppq_model(vec![Arc::new(lead)], Vec::new());
+        model.rebuild();
+        let s5 = tick_to_sample(5, &model, 48_000);
+        assert_eq!(s5, tick_to_sample(6, &model, 48_000));
+        assert_eq!(s5, tick_to_sample(7, &model, 48_000));
+        let built = build_events(&model, &[true], 48_000, 4800, 1, 1);
+        assert_eq!(
+            tags_on_channel(&built, 0),
+            vec!["cc121=0", "cc74=80", "note60"],
+            "同轨跨 tick 不得被 canonical 参数序重排"
+        );
+    }
+
+    fn sequence_model(mut model: YinModel) -> YinModel {
+        model.rebuild();
+        model
+    }
+}
+
+#[cfg(test)]
+mod real_file_tick_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "需要本地 Cyberhexad MIDI 文件"]
+    fn cyberhexad_real_file_cli_tick0_setup_precedes_channel_controls() {
+        let path = std::env::var("YINHE_TEST_CYBERHEXAD_MIDI")
+            .unwrap_or_else(|_| "/Users/jieneng/Music/MIDIs/Cyberhexad.mid".into());
+        let model = yinhe_midi::parse_path(&path)
+            .unwrap_or_else(|e| panic!("缺少或无法解析 Cyberhexad 样本 {path}: {e}"));
+        let mask = vec![true; model.tracks.len()];
+        let built = build_events(&model, &mask, 48_000, 4800, 1, 1);
+        for ch in [7u8, 10] {
+            let pos = |pred: &dyn Fn(&SynthEvent) -> bool| {
+                built
+                    .events
+                    .iter()
+                    .position(|e| match e {
+                        SynthEvent::Control { channel, .. } if *channel == ch => pred(e),
+                        SynthEvent::NoteOn { channel, .. } if *channel == ch => pred(e),
+                        _ => false,
+                    })
+                    .unwrap_or_else(|| panic!("ch{ch} 缺少目标事件"))
+            };
+            let reset = pos(&|e| {
+                matches!(
+                    e,
+                    SynthEvent::Control {
+                        event: ControlEvent::Raw(121, _),
+                        ..
+                    }
+                )
+            });
+            let cc74 = pos(&|e| {
+                matches!(
+                    e,
+                    SynthEvent::Control {
+                        event: ControlEvent::Raw(74, v),
+                        ..
+                    } if (v - 80.0).abs() < 1e-3
+                )
+            });
+            let note = pos(&|e| matches!(e, SynthEvent::NoteOn { .. }));
+            let pc = pos(&|e| {
+                matches!(
+                    e,
+                    SynthEvent::Control {
+                        event: ControlEvent::ProgramChange(0),
+                        ..
+                    }
+                )
+            });
+            assert!(
+                reset < cc74 && cc74 < note,
+                "ch{ch}: Setup Reset 必须先于源轨 11/15 的 CC74=80 与 NoteOn: reset={reset} cc74={cc74} note={note}"
+            );
+            assert!(
+                reset < pc,
+                "ch{ch}: Setup Reset 应先于同 tick 的 PC/CC 控制: reset={reset} pc={pc}"
+            );
+        }
     }
 }
