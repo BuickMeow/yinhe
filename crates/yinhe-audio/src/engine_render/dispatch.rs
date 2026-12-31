@@ -312,17 +312,23 @@ impl AudioEngine {
             .playback
             .sysex_events
             .partition_point(|e| e.tick <= tick);
-        for e in &self.playback.sysex_events[seg_start..seg_end] {
+        for i in seg_start..seg_end {
+            let (track, port) = {
+                let e = &self.playback.sysex_events[i];
+                (e.track, e.port)
+            };
             if self
                 .playback
                 .skip_track
-                .get(usize::from(e.track))
+                .get(usize::from(track))
                 .copied()
                 .unwrap_or(false)
             {
                 continue;
             }
-            self.playback.device_state.handle_sysex(&e.data);
+            let sample = self.playback.segment_start_sample;
+            let data = self.playback.sysex_events[i].data.clone();
+            self.apply_device_sysex(port, &data, sample);
         }
         self.playback.sysex_cursor = seg_end;
         if self.playback.sysex_cursor < self.playback.sysex_events.len() {

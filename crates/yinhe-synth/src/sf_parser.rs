@@ -404,11 +404,15 @@ pub fn select_key_infos_multi(
     ) {
         return Some(infos);
     }
-    // GS/XG 鼓组 bank 120..127 找不到时回退到标准鼓 bank 128/0。
-    if (120..128).contains(&bank)
-        && let Some(infos) = select_in_program(entries, [128, 128], 0, key, velocity)
-    {
-        return Some(infos);
+    // GS/XG 鼓组 bank 120..127 找不到时先回退到标准鼓 bank 128 的同 preset，
+    // 再回退 (128, 0)，避免音色库无该鼓变奏 bank 时丢失所选鼓组种类。
+    if (120..128).contains(&bank) {
+        if let Some(infos) = select_in_program(entries, [128, 128], preset, key, velocity) {
+            return Some(infos);
+        }
+        if let Some(infos) = select_in_program(entries, [128, 128], 0, key, velocity) {
+            return Some(infos);
+        }
     }
     let (rb, rp) = if bank == 128 { (128, 0) } else { (0, preset) };
     if let Some(infos) = select_in_program(entries, [rb, rb], rp, key, velocity) {
@@ -483,8 +487,9 @@ pub fn expand_layers_for_programs(entries: &[KeyMapEntry], programs: &[(u8, u8, 
         if b1 != b0 {
             candidates.push((b1, preset));
         }
-        // GS/XG 鼓 bank 120..127 回退 128/0。
+        // GS/XG 鼓 bank 120..127 回退顺序：先 (128, preset) 再 (128, 0)。
         if (120..128).contains(&bank) {
+            candidates.push((128, preset));
             candidates.push((128, 0));
         }
         // 主选全落空后的兜底：鼓 bank 用 128/0，旋律 bank 用 0/preset。
@@ -527,10 +532,13 @@ fn select_layers_inner(
     ) {
         return Some(s);
     }
-    if (120..128).contains(&bank)
-        && let Some(s) = select_in_program_ex(entries, [128, 128], 0, key, velocity, release)
-    {
-        return Some(s);
+    if (120..128).contains(&bank) {
+        if let Some(s) = select_in_program_ex(entries, [128, 128], preset, key, velocity, release) {
+            return Some(s);
+        }
+        if let Some(s) = select_in_program_ex(entries, [128, 128], 0, key, velocity, release) {
+            return Some(s);
+        }
     }
     let (rb, rp) = if bank == 128 { (128, 0) } else { (0, preset) };
     if let Some(s) = select_in_program_ex(entries, [rb, rb], rp, key, velocity, release) {
@@ -1230,5 +1238,17 @@ mod tests {
         expand_layers_for_programs(&entries, &[(128, 0, 0)]);
         assert_eq!(cdrum.load(Ordering::Relaxed), 1, "鼓通道展开 (128, 0)");
         assert_eq!(c0.load(Ordering::Relaxed), 0, "有真鼓 bank 时不回退 bank 0");
+    }
+    #[test]
+    fn drum_variation_bank_fallback_keeps_preset_before_zero() {
+        let entries = vec![entry(128, 0, 36, 1.0), entry(128, 25, 36, 25.0)];
+        let sel = select_key_info_multi(&entries, 121, 0, 25, 36, 100).expect("应命中鼓组回退");
+        assert!(
+            (sel.volume - 25.0).abs() < 1e-3,
+            "应保留 preset 25 而非回退 program 0，实际 vol={}",
+            sel.volume
+        );
+        let sel0 = select_key_info_multi(&entries, 121, 0, 99, 36, 100).expect("应命中标准鼓兜底");
+        assert!((sel0.volume - 1.0).abs() < 1e-3);
     }
 }

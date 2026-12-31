@@ -151,9 +151,33 @@ impl AudioEngine {
         // 第一个未来事件卡住 → 新位置一直不发声，直到播放头追上旧位置。
         self.playback.sample_position = sample;
         self.playback.current_tick = self.sample_to_tick(sample);
+        self.playback.sysex_cursor = self
+            .playback
+            .sysex_events
+            .partition_point(|e| e.tick < self.playback.current_tick);
+        if !self.playback.sysex_events.is_empty() {
+            self.playback.device_state = crate::midi_device::DeviceState::default();
+            let skip_track = &self.playback.skip_track;
+            let events = &self.playback.sysex_events[..self.playback.sysex_cursor];
+            for e in events {
+                if skip_track
+                    .get(usize::from(e.track))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                self.playback.device_state.handle_sysex(e.port, &e.data);
+            }
+        }
         // 复位会把每通道 bank 打回 0：重新声明鼓组/旋律模式，
         // 否则 seek/循环回绕后鼓通道变回钢琴（「鼓通道开关无效」的表象之一）。
         self.reapply_percussion();
+        // SysEx 声明的 Rhythm Part（GS Map 1/Map 2/Off）优先于默认 GM CH10 鼓组声明，
+        // 必须先于 apply_program_state_at 下发，保证随后的 bank/CC0 与 PC 作用于正确鼓组/旋律库。
+        if !self.playback.sysex_events.is_empty() {
+            self.apply_device_rhythm_state(self.playback.sample_position);
+        }
         // 音色选择必须同步于第一批音符：异步 chase 只补 CC/RPN，
         // program/bank 若也等它，seek 后开头会先响默认钢琴。
         self.apply_program_state_at(self.playback.current_tick);
@@ -221,16 +245,6 @@ impl AudioEngine {
             .playback
             .cc_events
             .partition_point(|cc| cc.tick < self.playback.current_tick);
-        self.playback.sysex_cursor = self
-            .playback
-            .sysex_events
-            .partition_point(|e| e.tick < self.playback.current_tick);
-        if !self.playback.sysex_events.is_empty() {
-            self.playback.device_state = crate::midi_device::DeviceState::default();
-            for e in &self.playback.sysex_events[..self.playback.sysex_cursor] {
-                self.playback.device_state.handle_sysex(&e.data);
-            }
-        }
         // 自 seek 点起重新打点：之前 dispatch 的控制器全部作废，chase 恢复全量生效
         //（跳过掩码为空，应用 chase 时不跳过任何控制器）。
         self.playback.dispatched_skip = ChaseSkip::default();

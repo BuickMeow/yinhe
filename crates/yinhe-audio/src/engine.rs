@@ -106,7 +106,7 @@ pub(crate) struct PlaybackState {
     /// `Arc` 共享给 worker 线程做 chase 计算。
     pub(crate) cc_events: Arc<Vec<SortedCC>>,
     /// 按 `(tick, track)` 排序的原始 SysEx 时间线（稀疏；无 SysEx 工程为空 Vec）。
-    pub(crate) sysex_events: Arc<Vec<yinhe_core::SysexEvent>>,
+    pub(crate) sysex_events: Arc<Vec<crate::midi_device::PlaySysex>>,
     pub(crate) sysex_cursor: usize,
     /// 设备级模式状态（GM/GS/XG），随 SysEx 播放与 seek 重放同步更新。
     pub(crate) device_state: crate::midi_device::DeviceState,

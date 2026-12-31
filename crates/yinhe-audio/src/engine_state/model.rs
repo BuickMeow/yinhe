@@ -10,8 +10,24 @@ use crate::engine::AudioEngine;
 
 impl AudioEngine {
     /// 安装模型 SysEx 时间线并重置播放游标与设备状态（后续由 seek_to/relocate 按位置重建）。
-    fn set_sysex_timeline(&mut self, events: &[yinhe_core::SysexEvent]) {
-        let mut sorted = events.to_vec();
+    fn set_sysex_timeline(&mut self, model: &YinModel) {
+        let mut sorted: Vec<crate::midi_device::PlaySysex> = model
+            .sysex_events
+            .iter()
+            .map(|e| {
+                let port = model
+                    .tracks
+                    .get(usize::from(e.track))
+                    .map(|t| t.port)
+                    .unwrap_or(0);
+                crate::midi_device::PlaySysex {
+                    tick: e.tick,
+                    track: e.track,
+                    port,
+                    data: e.data.clone(),
+                }
+            })
+            .collect();
         sorted.sort_by_key(|e| (e.tick, e.track));
         self.playback.sysex_events = Arc::new(sorted);
         self.playback.sysex_cursor = 0;
@@ -30,7 +46,7 @@ impl AudioEngine {
         self.playback.chase_generation = self.playback.chase_generation.wrapping_add(1);
         self.playback.loop_chase = None;
         self.playback.cc_cursor = 0;
-        self.set_sysex_timeline(&model.sysex_events);
+        self.set_sysex_timeline(model);
         self.playback.dispatched_skip = ChaseSkip::default();
         self.playback.active_notes.clear();
 
@@ -99,9 +115,8 @@ impl AudioEngine {
         // 用当前 AM M/S 旁通集重建 lane 跳过掩码（模型可能是新结构）。
         self.playback.am_lane_skip =
             crate::audio_model::build_am_lane_skip(&yin_model, &self.playback.am_ms);
-        let sx_clone = yin_model.sysex_events.clone();
-        self.playback.yin_model = Some(yin_model);
-        self.set_sysex_timeline(&sx_clone);
+        self.playback.yin_model = Some(Arc::clone(&yin_model));
+        self.set_sysex_timeline(&yin_model);
         let model = self.playback.yin_model.clone();
         if let Some(model) = model {
             self.apply_all_synth_params(&model);
