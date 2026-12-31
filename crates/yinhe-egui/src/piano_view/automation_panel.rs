@@ -12,6 +12,8 @@ use crate::panel_state::{InfoContent, RightTab};
 #[cfg(test)]
 use yinhe_types::AutomationPanelView;
 
+#[cfg(test)]
+mod bench;
 pub(crate) mod interaction;
 pub(crate) mod velocity;
 

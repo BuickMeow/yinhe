@@ -23,6 +23,12 @@ pub(crate) struct StreamingLoadStats {
     pub keys_uploaded: u32,
     pub flushes: u32,
     pub flush_bytes: u64,
+    /// 主线程等待后台构建交付的墙钟累计（ms）。
+    pub recv_wait_ms: f64,
+    /// 主线程消费/写入 GPU 实例的墙钟累计（ms）。
+    pub upload_ms: f64,
+    /// 提交并等待 GPU 的墙钟累计（ms）。
+    pub flush_ms: f64,
 }
 
 /// 运行一次按 key 的流式构建上传。
@@ -109,7 +115,10 @@ where
         drop(tx);
 
         loop {
-            let Ok((key, payload, bytes)) = rx.recv() else {
+            let recv_start = std::time::Instant::now();
+            let received = rx.recv();
+            stats.recv_wait_ms += recv_start.elapsed().as_secs_f64() * 1000.0;
+            let Ok((key, payload, bytes)) = received else {
                 break;
             };
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
@@ -118,13 +127,17 @@ where
                 temp_live.fetch_sub(bytes, Ordering::Relaxed);
                 break;
             }
+            let upload_start = std::time::Instant::now();
             let consumed = upload(ctx, key, payload);
+            stats.upload_ms += upload_start.elapsed().as_secs_f64() * 1000.0;
             temp_live.fetch_sub(bytes, Ordering::Relaxed);
             uploaded_any = true;
             stats.keys_uploaded += 1;
             pending_bytes += bytes;
             if pending_bytes >= STREAM_FLUSH_BYTES {
+                let flush_start = std::time::Instant::now();
                 flush(ctx);
+                stats.flush_ms += flush_start.elapsed().as_secs_f64() * 1000.0;
                 stats.flushes += 1;
                 stats.flush_bytes += pending_bytes;
                 pending_bytes = 0;
@@ -143,7 +156,9 @@ where
     });
 
     if pending_bytes > 0 || uploaded_any {
+        let flush_start = std::time::Instant::now();
         flush(ctx);
+        stats.flush_ms += flush_start.elapsed().as_secs_f64() * 1000.0;
         stats.flushes += 1;
         stats.flush_bytes += pending_bytes;
     }

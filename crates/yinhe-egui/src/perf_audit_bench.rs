@@ -12,6 +12,7 @@
 
 mod am_velocity;
 mod ghost;
+mod raw_rounds;
 
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
