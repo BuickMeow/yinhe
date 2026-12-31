@@ -15,6 +15,7 @@ use yinhe_dsp::cc::chain::ChannelDspChain;
 use yinhe_mixer::{ChannelSend, InsertRef, MixerNode, MixerParams};
 use yinhe_synth::{ControlEvent, CpuSynth, SynthEvent};
 use yinhe_types::automation::{MidiBinding, builtin_param};
+use yinhe_types::midi_interpret::{DeviceEffect, DeviceState};
 use yinhe_types::{ChannelId, Interpolation};
 
 use crate::args::{OptionDef, ParsedArgs, parse_u32_arg, parse_u64_str};
@@ -258,6 +259,7 @@ struct BuiltEvents {
     active_channels: Vec<u8>,
     notes_considered: u64,
     notes_rendered: u64,
+    sysex_events: u64,
 }
 
 struct Pending {
@@ -509,6 +511,7 @@ fn build_events(
     let mut control_events = 0u64;
     let mut notes_considered = 0u64;
     let mut notes_rendered = 0u64;
+    let mut sysex_events = 0u64;
 
     // 3) 轨道自动化 + Program Change
     for (track_idx, track) in model.tracks.iter().enumerate() {
@@ -659,6 +662,92 @@ fn build_events(
         }
     }
 
+    // 5) SysEx 设备语义离线解释（与 AudioEngine 的 DeviceState 同一实现）：按 tick 顺序
+    // 重放未 mute 轨的 SysEx，把 Rhythm Part / Bank / Program / Reset 效果展开成普通
+    // 通道控制事件并入同一时间线排序，保证无头渲染的鼓组/系统配置与实时播放一致。
+    if !model.sysex_events.is_empty() {
+        let mut order_idx: Vec<usize> = (0..model.sysex_events.len()).collect();
+        order_idx.sort_by_key(|&i| {
+            let e = &model.sysex_events[i];
+            (e.tick, e.track)
+        });
+        let mut device = DeviceState::default();
+        for i in order_idx {
+            let e = &model.sysex_events[i];
+            sysex_events += 1;
+            if !playable_mask
+                .get(usize::from(e.track))
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let sample = tick_to_sample(e.tick, model, sample_rate);
+            let port = model
+                .tracks
+                .get(usize::from(e.track))
+                .map(|t| t.port)
+                .unwrap_or(0);
+            let effects = device.handle_sysex(port, &e.data);
+            for eff in effects {
+                match eff {
+                    DeviceEffect::Percussion { channel, on } => {
+                        max_note_channel = max_note_channel.max(channel);
+                        push_control(
+                            &mut pending,
+                            &mut order,
+                            sample,
+                            channel,
+                            ControlEvent::PercussionMode(on),
+                            0,
+                        );
+                    }
+                    DeviceEffect::ChannelCc { channel, cc, value } => {
+                        max_note_channel = max_note_channel.max(channel);
+                        let ce = if cc == 0xFF {
+                            ControlEvent::ProgramChange(value)
+                        } else {
+                            ControlEvent::Raw(cc, f32::from(value))
+                        };
+                        push_control(&mut pending, &mut order, sample, channel, ce, 0);
+                    }
+                    DeviceEffect::ResetControllers { port_mask } => {
+                        for p in 0..16u16 {
+                            if port_mask & (1u16 << p) == 0 {
+                                continue;
+                            }
+                            for c in 0..16u16 {
+                                let g = p * 16 + c;
+                                if g > 255 {
+                                    continue;
+                                }
+                                let g = g as u8;
+                                max_note_channel = max_note_channel.max(g);
+                                push_control(
+                                    &mut pending,
+                                    &mut order,
+                                    sample,
+                                    g,
+                                    ControlEvent::Raw(121, 0.0),
+                                    0,
+                                );
+                                let on = device.rhythm_map[usize::from(g)] != 0;
+                                push_control(
+                                    &mut pending,
+                                    &mut order,
+                                    sample,
+                                    g,
+                                    ControlEvent::PercussionMode(on),
+                                    0,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pending.sort_by_key(|p| (p.sample, p.priority, p.order));
     let events = pending.into_iter().map(|p| p.event).collect();
     BuiltEvents {
@@ -672,6 +761,7 @@ fn build_events(
         active_channels,
         notes_considered,
         notes_rendered,
+        sysex_events,
     }
 }
 
@@ -1760,6 +1850,7 @@ fn render_impl(
             "audio_clips": audio_clips,
             "audio_tracks": model.tracks.iter().filter(|t| t.kind == yinhe_core::TrackKind::Audio).map(|t| json!({"uuid": t.uuid, "name": t.name})).collect::<Vec<_>>(),
             "unsupported_automation_events": built.skipped_unsupported_lane_events,
+            "sysex_events": built.sysex_events,
             "unsupported_automation_targets": built.unsupported_lane_targets,
             "plugins": "CLI 离线渲染只加载内置 CpuSynth；CLAP/VST3 插件默认严格模式报 missing_resource，--approx 才显式跳过并列出",
             "mixer_effects": "混音台非默认推子/发送链/insert/自动化默认严格模式报 missing_resource，--approx 才显式跳过并列出",
@@ -1771,4 +1862,106 @@ fn render_impl(
         },
         "warnings": warnings,
     }))
+}
+
+#[cfg(test)]
+mod sysex_event_tests {
+    use super::*;
+    use yinhe_core::{ProjectMeta, SysexEvent, TrackData, YinModel};
+
+    #[test]
+    fn cli_build_events_expands_sysex_rhythm_and_bank_and_respects_mute() {
+        let mut track = TrackData::new(0, 10); // CH11 (global 10)
+        track.automation_lanes = Vec::new();
+        let mut model = YinModel {
+            tracks: vec![std::sync::Arc::new(track)],
+            meta: ProjectMeta {
+                ppq: 480,
+                default_bpm: 120.0,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![yinhe_core::NoteEvent {
+            start_tick: 960,
+            end_tick: 1920,
+            key: 36,
+            velocity: 100,
+            id: 0,
+        }]]);
+        // 构造 Roland GS DT1 帧的辅助
+        let dt1 = |addr: [u8; 3], value: u8| -> Vec<u8> {
+            let sum: u32 = addr.iter().map(|&b| u32::from(b)).sum::<u32>() + u32::from(value);
+            let chk = (0x80u32.wrapping_sub(sum & 0x7F)) & 0x7F;
+            vec![
+                0x41, 0x10, 0x42, 0x12, addr[0], addr[1], addr[2], value, chk as u8, 0xF7,
+            ]
+        };
+        model.sysex_events = vec![
+            // tick 10: CH11 (x=A) Map 2 -> PercussionMode(true) on global channel 10
+            SysexEvent {
+                tick: 10,
+                track: 0,
+                status: 0xF0,
+                data: dt1([0x40, 0x1A, 0x15], 2),
+            },
+            // tick 20: CH11 Part Bank MSB=8 -> CC0=8
+            SysexEvent {
+                tick: 20,
+                track: 0,
+                status: 0xF0,
+                data: dt1([0x40, 0x1A, 0x00], 8),
+            },
+            // tick 30: CH11 Part Program=16 -> ProgramChange(16)
+            SysexEvent {
+                tick: 30,
+                track: 0,
+                status: 0xF0,
+                data: dt1([0x40, 0x1A, 0x02], 16),
+            },
+        ];
+        model.rebuild();
+
+        let built = build_events(&model, &[true], 48_000, 4800, 1, 1);
+        assert_eq!(built.sysex_events, 3);
+        let perc_idx = built.events.iter().position(|ev| {
+            matches!(
+                ev,
+                SynthEvent::Control {
+                    channel: 10,
+                    event: ControlEvent::PercussionMode(true),
+                    ..
+                }
+            )
+        });
+        let cc0_idx = built.events.iter().position(|ev| {
+            matches!(ev, SynthEvent::Control { channel: 10, event: ControlEvent::Raw(0, v), sample } if (*v - 8.0).abs() < 1e-3 && *sample > 0)
+        });
+        let pc_idx = built.events.iter().position(|ev| {
+            matches!(ev, SynthEvent::Control { channel: 10, event: ControlEvent::ProgramChange(16), sample } if *sample > 0)
+        });
+        assert!(
+            perc_idx.is_some() && cc0_idx.is_some() && pc_idx.is_some(),
+            "SysEx 效果必须进入 CLI 音源事件流"
+        );
+        assert!(
+            perc_idx < cc0_idx && cc0_idx < pc_idx,
+            "效果顺序必须按 tick 先后排列"
+        );
+
+        // 轨道被 mute 时，该轨 SysEx 不得产生任何效果事件（初始 CH10 鼓声明不受影响的通道 10 保持无 PercussionMode）
+        let muted = build_events(&model, &[false], 48_000, 4800, 1, 1);
+        assert_eq!(muted.sysex_events, 3, "计数仍记录工程里的 SysEx 总数");
+        assert!(
+            !muted.events.iter().any(|ev| matches!(
+                ev,
+                SynthEvent::Control {
+                    channel: 10,
+                    event: ControlEvent::PercussionMode(true),
+                    ..
+                }
+            )),
+            "mute 轨的 SysEx Rhythm Part 不得生效"
+        );
+    }
 }

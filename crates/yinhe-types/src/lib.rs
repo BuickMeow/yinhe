@@ -48,7 +48,10 @@ pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
 pub use hash::*;
 pub use hidden_notes::{HiddenFilter, HiddenNoteEntry, HiddenNotes, HiddenNotesBuilder};
 pub use metadata::{ChordEvent, KeySigEvent, LyricsEvent, MarkerEvent, ScaleType, from_midi_sf_mi};
-pub use midi_interpret::{RpnCcOutcome, RpnDecoder, RpnMode, nrpn_alias_cc};
+pub use midi_interpret::{
+    DeviceEffect, DeviceMode, DeviceState, RpnCcOutcome, RpnDecoder, RpnMode, gs_part_x_to_channel,
+    nrpn_alias_cc,
+};
 pub use mirinae::{
     MIRINAE_GENERATOR_VERSION, MirinaeRegion, RegionGrid, RegionGridAlign, RegionId, RegionNote,
     VelocityGradient,
