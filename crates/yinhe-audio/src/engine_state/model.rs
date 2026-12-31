@@ -20,6 +20,13 @@ impl AudioEngine {
 
     pub(crate) fn load_model(&mut self, model: &Arc<YinModel>) {
         let audio_model = AudioModel::from_model(model);
+        // 先落定新模型的默认 skip，再按新 skip 计算 tick0 鼓组状态。
+        self.playback.skip_track = model
+            .tracks
+            .iter()
+            .map(|t| t.kind == yinhe_core::TrackKind::Audio && t.audio_clips.is_empty())
+            .collect();
+        self.playback.skip_notes = self.playback.skip_track.clone();
         self.setup_percussion(&audio_model);
 
         self.playback.cc_events = flatten_automation_to_cc_events_filtered(
@@ -47,13 +54,6 @@ impl AudioEngine {
         // 不能按音符数判定）。空轨的音符本来就不会被 dispatch（没有音符），
         // 而自动化（CC/PB/RPN）必须照常发送——此前用 audible_count==0 过滤会
         // 误杀挂在无音符轨上的全部自动化事件（cyber-night 的根因）。
-        self.playback.skip_track = model
-            .tracks
-            .iter()
-            .map(|t| t.kind == yinhe_core::TrackKind::Audio && t.audio_clips.is_empty())
-            .collect();
-        self.playback.skip_notes = self.playback.skip_track.clone();
-
         self.playback.note_cursor =
             core::array::from_fn(|_| crate::playback_cursor::PlaybackNoteCursor::default());
         self.playback.current_tick = 0;
