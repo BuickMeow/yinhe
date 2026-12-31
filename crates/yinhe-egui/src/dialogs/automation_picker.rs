@@ -1,12 +1,11 @@
 //! 「添加自动化」窗口（内部模态）。
 //!
-//! 自动化属于**乐器设备**（XSynth 或插件），不属于音轨。窗口是**单选**选择器：
-//! - 自定义 CC：数字步进器选控制器号；
-//! - 自定义 RPN：数字步进器选参数号；
-//! - 设备自带参数（含 Pitch Bend、XSynth 内置参数 / 插件参数），可搜索。
+//! 窗口是**单选**选择器：设备自带参数（含 Pitch Bend、插件参数）可搜索；
+//! MIDI 控制参数（CC / RPN / NRPN）使用共享 [`ParamPickerState`] 输入编号、
+//! Decimal / MSB:LSB、中英文名称检索并按需创建已知或未知参数。
 //!
-//! 选中一项后点底部「添加」：由 App 落模型（建一条 AM lane）并关窗。
-//! 窗口本身不修改模型，只返回 [`Toggle`] 动作。
+//! 选中一项后点底部「添加」或按 Enter：由 App 落模型（建一条 AM lane）并关窗。
+//! 窗口本身不修改模型，只返回 [`AutomationPickerAction`]。
 
 use eframe::egui;
 use rust_i18n::t;
@@ -16,13 +15,14 @@ use crate::ui_kit::components;
 use crate::ui_kit::controls;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
+use crate::widgets::param_picker::{ParamPickerAction, ParamPickerConfig, ParamPickerState};
 
 /// 单选状态。
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Selection {
+    /// 共享 MIDI 参数选择器中的目标。
     #[default]
-    CustomCc,
-    CustomRpn,
+    Param,
     /// 指向 `entries` 的索引。
     Entry(usize),
 }
@@ -45,7 +45,6 @@ pub(crate) enum AutomationPickerMode {
 }
 
 /// 窗口状态（挂在 App 上，跨帧保留；打开时重置）。
-#[derive(Default)]
 pub(crate) struct AutomationPickerState {
     pub open: bool,
     /// 打开时所属窗口。
@@ -68,10 +67,31 @@ pub(crate) struct AutomationPickerState {
     filter_dirty: bool,
     /// 当前选中项。
     selection: Selection,
-    /// 自定义 CC 控制器号。
-    custom_cc: i32,
-    /// 自定义 RPN 参数号。
-    custom_rpn: i32,
+    /// 共享 MIDI 参数选择器状态。
+    param_picker: ParamPickerState,
+    /// 是否允许创建 MIDI 参数（Conductor/Tempo 轨禁用）。
+    midi_params_enabled: bool,
+}
+
+impl Default for AutomationPickerState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            owner: egui::ViewportId::ROOT,
+            doc_id: 0,
+            track_idx: 0,
+            mode: AutomationPickerMode::default(),
+            title: String::new(),
+            device_name: String::new(),
+            entries: Vec::new(),
+            filtered: Vec::new(),
+            search: String::new(),
+            filter_dirty: true,
+            selection: Selection::default(),
+            param_picker: ParamPickerState::default(),
+            midi_params_enabled: true,
+        }
+    }
 }
 
 /// 用户动作（窗口不修改模型，交给 App 处理）。
@@ -154,10 +174,14 @@ impl AutomationPickerState {
         self.mode = mode;
         self.title = title;
         self.device_name = device_name;
+        // Conductor / Tempo 只有全局速度目标，禁用 MIDI 参数创建。
+        self.midi_params_enabled =
+            !(entries.len() == 1 && entries[0].target == AutomationTarget::Tempo);
         self.entries = entries;
         self.search.clear();
         self.filter_dirty = true;
         self.selection = Selection::default();
+        self.param_picker = ParamPickerState::default();
         self.rebuild_filter();
     }
 
@@ -165,6 +189,7 @@ impl AutomationPickerState {
     pub(crate) fn select_entry(&mut self, index: usize) {
         if index < self.entries.len() {
             self.selection = Selection::Entry(index);
+            self.param_picker.selected = None;
         }
     }
 
@@ -192,16 +217,35 @@ impl AutomationPickerState {
         self.filter_dirty = false;
     }
 
-    /// 当前选中项对应的目标（越界返回 None）。
+    /// 当前选中项对应的目标（越界/Null/目标不明返回 None）。
     fn selected_target(&self) -> Option<AutomationTarget> {
         match self.selection {
-            Selection::CustomCc => Some(AutomationTarget::CC {
-                controller: self.custom_cc.clamp(0, 127) as u8,
-            }),
-            Selection::CustomRpn => Some(AutomationTarget::Rpn {
-                parameter: self.custom_rpn.clamp(0, 127) as u16,
-            }),
+            Selection::Param => {
+                if self.midi_params_enabled {
+                    self.param_picker.resolved_target()
+                } else {
+                    None
+                }
+            }
             Selection::Entry(i) => self.entries.get(i).map(|e| e.target.clone()),
+        }
+    }
+
+    /// 构造确认动作；窗口本身不写模型。
+    fn confirm_action(&self, target: AutomationTarget) -> AutomationPickerAction {
+        match &self.mode {
+            AutomationPickerMode::AddLane => AutomationPickerAction::Toggle {
+                doc_id: self.doc_id,
+                track_idx: self.track_idx,
+                target,
+                add: true,
+            },
+            AutomationPickerMode::InsertEvent { tick, tracks } => AutomationPickerAction::Insert {
+                doc_id: self.doc_id,
+                tick: *tick,
+                tracks: tracks.clone(),
+                target,
+            },
         }
     }
 }
@@ -227,6 +271,7 @@ pub(crate) fn show_modal(
     };
     let cancel_label = t!("common.cancel").to_string();
     let doc_id = state.doc_id;
+    let primary_enabled = state.selected_target().is_some();
     let outcome = crate::modal::show_with_footer(
         ctx,
         crate::modal::ModalOptions {
@@ -244,48 +289,72 @@ pub(crate) fn show_modal(
                 state.rebuild_filter();
             }
             ui.spacing_mut().item_spacing.y = tokens.px(10.0);
-            content(ui, tokens, state);
+            content(ui, tokens, state)
         },
-        crate::modal::ModalFooter::cancel_primary(&cancel_label, &primary_label, true),
+        crate::modal::ModalFooter::cancel_primary(&cancel_label, &primary_label, primary_enabled),
     );
     let Some(outcome) = outcome else {
         return AutomationPickerAction::None;
     };
-    let mut action = AutomationPickerAction::None;
-    let closed =
-        outcome.dismissed || outcome.footer_clicked == Some(0) || outcome.footer_clicked == Some(1);
-    if outcome.footer_clicked == Some(1)
-        && let Some(target) = state.selected_target()
-    {
-        action = match &state.mode {
-            AutomationPickerMode::AddLane => AutomationPickerAction::Toggle {
-                doc_id,
-                track_idx: state.track_idx,
-                target,
-                add: true,
-            },
-            AutomationPickerMode::InsertEvent { tick, tracks } => AutomationPickerAction::Insert {
-                doc_id,
-                tick: *tick,
-                tracks: tracks.clone(),
-                target,
-            },
-        };
-    }
-    if closed {
+    let (picker_confirm, picker_cancel) = outcome.inner;
+    if picker_cancel || outcome.dismissed || outcome.footer_clicked == Some(0) {
         crate::modal::release_current(ctx);
         state.open = false;
-        if matches!(action, AutomationPickerAction::None) {
-            return AutomationPickerAction::Close;
-        }
+        return AutomationPickerAction::Close;
     }
-    action
+    let confirmed = picker_confirm.or_else(|| {
+        if outcome.footer_clicked == Some(1) {
+            state.selected_target()
+        } else {
+            None
+        }
+    });
+    if let Some(target) = confirmed {
+        let action = state.confirm_action(target);
+        crate::modal::release_current(ctx);
+        state.open = false;
+        return action;
+    }
+    // 主按钮被点击但没有明确可写目标：保持窗口打开，不写入任何对象。
+    AutomationPickerAction::None
 }
 
-/// 内容区：自定义 CC / 自定义 RPN 两行 + 设备参数单选列表。
-fn content(ui: &mut egui::Ui, tokens: &Tokens, state: &mut AutomationPickerState) {
+/// 内容区：共享 MIDI 参数选择器 + 设备参数单选列表。
+fn content(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    state: &mut AutomationPickerState,
+) -> (Option<AutomationTarget>, bool) {
     let width = ui.available_width().max(1.0);
     let row_h = tokens.px(36.0);
+    let mut confirmed = None;
+    let mut cancelled = false;
+
+    // 统一的 MIDI 参数选择器（CC / RPN / NRPN）。
+    let picker_action = crate::widgets::param_picker::show_param_picker(
+        ui,
+        tokens,
+        &mut state.param_picker,
+        ParamPickerConfig {
+            id_salt: "dialog_param_picker",
+            max_list_height: tokens.px(190.0),
+            click_confirms: false,
+            enabled: state.midi_params_enabled,
+        },
+    );
+    match picker_action {
+        ParamPickerAction::None => {}
+        ParamPickerAction::Selected(target) => {
+            state.selection = Selection::Param;
+            state.param_picker.selected = Some(target);
+        }
+        ParamPickerAction::Confirmed(target) => {
+            state.selection = Selection::Param;
+            state.param_picker.selected = Some(target.clone());
+            confirmed = Some(target);
+        }
+        ParamPickerAction::Cancelled => cancelled = true,
+    }
 
     // 设备自带参数：标题 + 搜索（固定，不随列表滚动）。
     let (header_rect, _) =
@@ -336,7 +405,7 @@ fn content(ui: &mut egui::Ui, tokens: &Tokens, state: &mut AutomationPickerState
                     ui,
                     tokens,
                     &mut state.search,
-                    150.0,
+                    tokens.px(150.0),
                     t!("mix.search").as_ref(),
                     "auto_picker_search",
                     true,
@@ -348,107 +417,50 @@ fn content(ui: &mut egui::Ui, tokens: &Tokens, state: &mut AutomationPickerState
         state.filter_dirty = true;
     }
 
-    let cc_hint = t!("hint.pr.custom_cc").to_string();
-    let rpn_hint = t!("hint.pr.custom_rpn").to_string();
-    let cc_label = t!("arrange.custom_cc").to_string();
-    let rpn_label = t!("arrange.custom_rpn").to_string();
+    let list_h = (ui.ctx().input(|i| i.content_rect().height()) * 0.30)
+        .clamp(tokens.px(96.0), tokens.px(190.0));
     components::panel_card(ui, tokens, 6.0, 6.0, |ui| {
-        ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-        if pick_row(
-            ui,
-            state.selection == Selection::CustomCc,
-            &cc_label,
-            Some((&mut state.custom_cc, &cc_hint)),
-            row_h,
-            tokens.px(10.0),
-            tokens.px(13.0),
-        ) {
-            state.selection = Selection::CustomCc;
-        }
-        if pick_row(
-            ui,
-            state.selection == Selection::CustomRpn,
-            &rpn_label,
-            Some((&mut state.custom_rpn, &rpn_hint)),
-            row_h,
-            tokens.px(10.0),
-            tokens.px(13.0),
-        ) {
-            state.selection = Selection::CustomRpn;
-        }
+        ui.set_height(list_h);
+        ui.set_min_height(list_h);
+        egui::ScrollArea::vertical()
+            .id_salt("automation_picker_list")
+            .auto_shrink([false, false])
+            .max_height(list_h)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = tokens.px(2.0);
+                let mut clicked: Option<usize> = None;
+                for &pi in &state.filtered {
+                    let label = state.entries[pi].label.clone();
+                    let selected = state.selection == Selection::Entry(pi);
+                    if pick_row(
+                        ui,
+                        selected,
+                        &label,
+                        row_h,
+                        tokens.px(10.0),
+                        tokens.px(13.0),
+                    ) {
+                        clicked = Some(pi);
+                    }
+                }
+                if let Some(pi) = clicked {
+                    state.selection = Selection::Entry(pi);
+                    state.param_picker.selected = None;
+                }
+                if state.filtered.is_empty() {
+                    crate::widgets::hint::empty_hint(ui, t!("automation.param_no_match").as_ref());
+                }
+            });
     });
 
-    ui.add_space(tokens.px(2.0));
-    let (kicker_rect, _) =
-        ui.allocate_exact_size(egui::vec2(width, tokens.px(16.0)), egui::Sense::hover());
-    let _ = typography::paint_line(
-        ui.painter(),
-        tokens,
-        TypeStyle::SectionKicker,
-        tokens.palette.text_3,
-        t!("arrange.common_cc").as_ref(),
-        egui::Rect::from_min_max(
-            egui::pos2(kicker_rect.min.x + tokens.px(4.0), kicker_rect.min.y),
-            kicker_rect.max,
-        ),
-        false,
-    );
-    ui.add_space(tokens.px(2.0));
-
-    let list_top = ui.cursor().min.y;
-    let list_h = (ui.ctx().input(|i| i.content_rect().height()) * 0.42)
-        .clamp(tokens.px(120.0), tokens.px(250.0));
-    let list_rect = egui::Rect::from_min_size(
-        egui::pos2(ui.cursor().min.x, list_top),
-        egui::vec2(width, list_h),
-    );
-    ui.allocate_rect(list_rect, egui::Sense::hover());
-    let inner_h = (list_h - tokens.px(12.0)).max(1.0);
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(list_rect)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-        |ui| {
-            components::panel_card(ui, tokens, 6.0, 6.0, |ui| {
-                ui.set_height(inner_h);
-                ui.set_min_height(inner_h);
-                egui::ScrollArea::vertical()
-                    .id_salt("automation_picker_list")
-                    .auto_shrink([false, false])
-                    .max_height(inner_h)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = tokens.px(2.0);
-                        let mut clicked: Option<usize> = None;
-                        for &pi in &state.filtered {
-                            let label = state.entries[pi].label.clone();
-                            if pick_row(
-                                ui,
-                                state.selection == Selection::Entry(pi),
-                                &label,
-                                None,
-                                row_h,
-                                tokens.px(10.0),
-                                tokens.px(13.0),
-                            ) {
-                                clicked = Some(pi);
-                            }
-                        }
-                        if let Some(pi) = clicked {
-                            state.selection = Selection::Entry(pi);
-                        }
-                    });
-            });
-        },
-    );
+    (confirmed, cancelled)
 }
 
-/// 一行单选：单选圆点在左、名称居中偏左；可选步进器在右。
-/// 整行空白区域可点选中，步进器保留自身交互。
+/// 一行单选：单选圆点在左、名称居中偏左；整行空白区域可点选中。
 fn pick_row(
     ui: &mut egui::Ui,
     selected: bool,
     label: &str,
-    stepper: Option<(&mut i32, &str)>,
     row_h: f32,
     pad: f32,
     _label_size: f32,
@@ -487,13 +499,8 @@ fn pick_row(
             ui.painter()
                 .circle_filled(radio_center, tokens.px(3.5), tokens.palette.accent);
         }
-        let stepper_w = if stepper.is_some() {
-            tokens.px(96.0) + tokens.px(8.0)
-        } else {
-            0.0
-        };
         let text_x = radio_center.x + tokens.px(14.0);
-        let text_max = (row_rect.max.x - pad - stepper_w - text_x).max(1.0);
+        let text_max = (row_rect.max.x - pad - text_x).max(1.0);
         let galley = typography::layout_truncated(
             ui.painter(),
             &tokens,
@@ -507,23 +514,6 @@ fn pick_row(
             galley,
             tokens.palette.text,
         );
-    }
-    if let Some((value, hint)) = stepper {
-        let stepper_rect = egui::Rect::from_min_size(
-            egui::pos2(
-                row_rect.max.x - pad - tokens.px(96.0),
-                row_rect.center().y - tokens.px(16.0),
-            ),
-            egui::vec2(tokens.px(96.0), tokens.px(32.0)),
-        );
-        let mut child_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(stepper_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        let sr =
-            controls::number_field(&mut child_ui, &tokens, value, 0..=127, 1, 96.0, label, true);
-        let _ = sr.on_hover_text(hint);
     }
     row_resp.clicked()
 }
@@ -542,8 +532,50 @@ mod geom_tests {
         ctx
     }
 
-    /// 回归：带步进器的行与普通行必须等高、同距、左缘对齐（曾因用
-    /// `scope_builder` 放步进器导致父游标回退，行距变成 27/33 不一致）。
+    #[test]
+    fn dialog_and_am_picker_resolve_same_unknown_param_and_refuse_null() {
+        use yinhe_types::ParamKind;
+        let mut dialog = AutomationPickerState::default();
+        dialog.open(
+            egui::ViewportId::ROOT,
+            7,
+            0,
+            "T".into(),
+            "Dev".into(),
+            vec![],
+        );
+        dialog.param_picker.switch_kind(ParamKind::Rpn);
+        dialog.param_picker.query = "160".into();
+        let mut am_picker = crate::widgets::param_picker::ParamPickerState::default();
+        am_picker.switch_kind(ParamKind::Rpn);
+        am_picker.query = "160".into();
+        assert_eq!(
+            dialog.selected_target(),
+            am_picker.resolved_target(),
+            "新建弹窗与 AM 入口必须得到同一个目标"
+        );
+        assert_eq!(
+            dialog.selected_target(),
+            Some(AutomationTarget::Rpn { parameter: 160 })
+        );
+        match dialog.confirm_action(dialog.selected_target().unwrap()) {
+            AutomationPickerAction::Toggle {
+                target, add: true, ..
+            } => assert_eq!(target, AutomationTarget::Rpn { parameter: 160 }),
+            _ => panic!("AddLane 应产生 Toggle add=true"),
+        }
+        // Null 与越界不可确认写入。
+        dialog.param_picker.query = "16383".into();
+        assert_eq!(dialog.selected_target(), None);
+        dialog.param_picker.query = "16384".into();
+        assert_eq!(dialog.selected_target(), None);
+        // 切换类别不带入原编号/选中项。
+        dialog.param_picker.switch_kind(ParamKind::Nrpn);
+        assert!(dialog.param_picker.query.is_empty());
+        assert_eq!(dialog.selected_target(), None);
+    }
+
+    /// 回归：设备条目行必须等高、同距、左缘对齐。
     #[test]
     fn rows_share_pitch_and_left_edge() {
         let ctx = init_ctx();
@@ -551,7 +583,6 @@ mod geom_tests {
         let pad = crate::scaling::scaled_font(&ctx, 8.0);
         let mut tops: Vec<f32> = Vec::new();
         let mut minx: Vec<f32> = Vec::new();
-        let mut v = 0i32;
         let mut item_spacing_y = 0.0f32;
         let out = ctx.run_ui(
             egui::RawInput {
@@ -571,8 +602,7 @@ mod geom_tests {
                             let cursor = ui.cursor();
                             tops.push(cursor.min.y);
                             minx.push(cursor.min.x);
-                            let stepper = if i < 2 { Some((&mut v, "hint")) } else { None };
-                            let _ = pick_row(ui, i == 0, "Pitch Bend", stepper, row_h, pad, 12.0);
+                            let _ = pick_row(ui, i == 0, "Pitch Bend", row_h, pad, 12.0);
                         }
                     });
             },

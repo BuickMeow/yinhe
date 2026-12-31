@@ -10,6 +10,10 @@ use yinhe_types::{AutomationLane, AutomationPanelView, AutomationTarget};
 
 use crate::theme;
 use crate::ui_kit::layout::SlotRow;
+use crate::ui_kit::tokens::Tokens;
+use crate::widgets::param_picker::{
+    ParamPickerAction, ParamPickerConfig, ParamPickerState, show_param_picker,
+};
 
 use super::constants::automation_targets;
 
@@ -72,7 +76,7 @@ fn combo_menu<T>(
     icon: egui_material_icons::MaterialIcon,
     tooltip: &str,
     width: f32,
-    content: impl FnOnce(&mut egui::Ui) -> Option<T>,
+    content: impl FnOnce(&mut egui::Ui, egui::Id) -> Option<T>,
 ) -> Option<T> {
     let resp = crate::widgets::hover::hover_button(
         ui,
@@ -92,7 +96,7 @@ fn combo_menu<T>(
         .show(|ui| {
             crate::ui_kit::popup::fit_width(ui, width);
             chosen = crate::widgets::menu::popup_scroll(ui, ("auto_combo_scroll", resp.id), |ui| {
-                content(ui)
+                content(ui, resp.id)
             });
             if chosen.is_some() {
                 ui.close();
@@ -140,22 +144,18 @@ pub(crate) fn show_target_combo(
                         .x
                 })
             };
-            let stepper_w = scale(96.0);
             let mut content_w = measure(t!("automation.velocity").as_ref());
             for target in &targets {
                 content_w = content_w.max(measure(&target.display_name()));
             }
-            content_w = content_w
-                .max(measure(t!("automation.custom_cc").as_ref()) + stepper_w + scale(10.0));
-            content_w = content_w
-                .max(measure(t!("automation.custom_rpn").as_ref()) + stepper_w + scale(10.0));
-            let target_w = (content_w + scale(24.0)).clamp(scale(150.0), scale(380.0));
+            content_w = content_w.max(scale(340.0));
+            let target_w = (content_w + scale(24.0)).clamp(scale(340.0), scale(420.0));
             combo_menu(
                 ui,
                 ICON_TIMELINE,
                 t!("hint.pr.target_combo").as_ref(),
                 target_w,
-                |ui| {
+                |ui, combo_id| {
                     let mut picked = false;
                     // Conductor 与其他轨道显示范围一致（仅 Tempo 可编辑由 dispatch 层限制）
                     let vel_selected = panel.show_velocity;
@@ -186,71 +186,64 @@ pub(crate) fn show_target_combo(
                         }
                     }
                     ui.separator();
-                    // 自定义 CC / RPN：目标名在左、数字步进器在右。
-                    {
-                        let mut v = match &panel.selected_target {
-                            AutomationTarget::CC { controller } => *controller as i32,
-                            _ => 0,
-                        };
-                        let old = v;
-                        let row_h = crate::ui_kit::control::h(ui.ctx());
-                        let row = SlotRow::new()
-                            .fraction(1.0)
-                            .fixed(stepper_w)
-                            .gap(scale(10.0))
-                            .height(row_h);
-                        row.show(ui, &[], |cells| {
-                            cells.child_centered(0, |ui| {
-                                ui.label(t!("automation.custom_cc").as_ref());
-                            });
-                            cells.child_centered(1, |ui| {
-                                crate::ui_kit::compat::stepper(&mut v)
-                                    .range(0..=127)
-                                    .step(1.0)
-                                    .width(stepper_w)
-                                    .show(ui);
-                            });
+                    // 统一 MIDI 参数选择器（编号/名称、十进制与 MSB:LSB、CC/RPN/NRPN）。
+                    let picker_key = combo_id.with("am_param_picker_state");
+                    let mut picker_state = ui
+                        .ctx()
+                        .data(|d| d.get_temp::<ParamPickerState>(picker_key))
+                        .unwrap_or_else(|| {
+                            let mut s = ParamPickerState::default();
+                            if matches!(
+                                panel.selected_target,
+                                AutomationTarget::CC { .. }
+                                    | AutomationTarget::Rpn { .. }
+                                    | AutomationTarget::Nrpn { .. }
+                            ) {
+                                s.locate(Some(&panel.selected_target));
+                            } else {
+                                s.selected = None;
+                            }
+                            s
                         });
-                        if v != old {
-                            panel.selected_target = AutomationTarget::CC {
-                                controller: v.clamp(0, 127) as u8,
-                            };
-                            panel.show_velocity = false;
-                            panel.dirty = true;
+                    if picker_state.current != Some(panel.selected_target.clone()) {
+                        if matches!(
+                            panel.selected_target,
+                            AutomationTarget::CC { .. }
+                                | AutomationTarget::Rpn { .. }
+                                | AutomationTarget::Nrpn { .. }
+                        ) {
+                            picker_state.locate(Some(&panel.selected_target));
+                        } else {
+                            picker_state.current = Some(panel.selected_target.clone());
+                            picker_state.selected = None;
+                            picker_state.query.clear();
                         }
                     }
-                    {
-                        let mut v = match &panel.selected_target {
-                            AutomationTarget::Rpn { parameter } => *parameter as i32,
-                            _ => 0,
-                        };
-                        let old = v;
-                        let row_h = crate::ui_kit::control::h(ui.ctx());
-                        let row = SlotRow::new()
-                            .fraction(1.0)
-                            .fixed(stepper_w)
-                            .gap(scale(10.0))
-                            .height(row_h);
-                        row.show(ui, &[], |cells| {
-                            cells.child_centered(0, |ui| {
-                                ui.label(t!("automation.custom_rpn").as_ref());
-                            });
-                            cells.child_centered(1, |ui| {
-                                crate::ui_kit::compat::stepper(&mut v)
-                                    .range(0..=127)
-                                    .step(1.0)
-                                    .width(stepper_w)
-                                    .show(ui);
-                            });
-                        });
-                        if v != old {
-                            panel.selected_target = AutomationTarget::Rpn {
-                                parameter: v.clamp(0, 127) as u16,
-                            };
+                    let param_enabled = channel.is_some() && !editing_is_conductor;
+                    match show_param_picker(
+                        ui,
+                        &Tokens::active(ui.ctx()),
+                        &mut picker_state,
+                        ParamPickerConfig {
+                            id_salt: "am_inline_param_picker",
+                            max_list_height: scale(150.0),
+                            click_confirms: true,
+                            enabled: param_enabled,
+                        },
+                    ) {
+                        ParamPickerAction::None | ParamPickerAction::Selected(_) => {}
+                        ParamPickerAction::Confirmed(target) => {
+                            panel.selected_target = target;
                             panel.show_velocity = false;
                             panel.dirty = true;
+                            picked = true;
+                        }
+                        ParamPickerAction::Cancelled => {
+                            ui.close();
                         }
                     }
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(picker_key, picker_state));
                     picked.then_some(())
                 },
             );
@@ -296,7 +289,7 @@ pub(crate) fn show_target_combo(
                     ICON_SHOW_CHART,
                     t!("hint.pr.anchor_shape").as_ref(),
                     shape_w,
-                    |ui| {
+                    |ui, _combo_id| {
                         ui.label(selected_text.as_str());
                         ui.separator();
                         let curve_label = t!("automation.curve");
