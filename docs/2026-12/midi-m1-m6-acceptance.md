@@ -22,7 +22,7 @@
 | M1 统一参数表与新建入口 | AM 下拉与添加自动化弹窗均可输入编号/MSB:LSB、中英文检索、创建已知/未知 CC/RPN/NRPN；Null/保留值不可创建；lane 标题可辨认；键盘确认/取消 | `99a24f668`、`9fbda7499` | 见下方 M1 记录 | 见下方 | 通过（UI 旧图对照：基线图册已生成，新版图册已复核） | `target/ui-gallery/m1/`、`target/guard/` | 其他语言名称仅英文回退；移动端 UI 未改 | M2 |
 | M2 可逆 Yinhe PC 与通道默认乐器 | Bank 独立保留与稀疏顺序；通道默认乐器/时间线 PC 共用音色速查；冲突音符按真实身份归属 | `50e09100f`、`3ab528d2e`、`ee0ffd40e`、`d8a8ec2dc` | 见 M2 记录；guard `--base af41041e8` | 见 M2 记录 | 通过（真实硬件未测） | `target/guard/run-1798695139-99758/`、`target/ui-gallery/m2/` | Android/iOS、真实硬件 MIDI、条件 SFZ 样本 | M3 |
 | M3 原始数值与可解释单位 | 原值旁显示同源 dB/声像/开关/音高/时间参照；无可靠映射只显示原值 | `6d81d1d17` | 见 M3 记录 | 见 M3 记录 | 通过 | 见 M3 记录 | Android/iOS、真实听感 | M4 |
-| M4 BASSMIDI 对照与 Attack | - | - | - | - | 未开始 | - | - | - |
+| M4 BASSMIDI 对照与 Attack | 对齐 CC72/73/75 时长曲线与活跃 Voice 阶段语义；CC123+踏板；逐项给出 BASSMIDI 对照 | `248aad512`、`0c25e786d` | m4_cases / bassmidi_ref / m4_analyze；synth 回归 | 94 用例 ×3 引擎 | 通过（部分控制器确认差异） | `docs/2026-12/synth-audit/m4-result.json`、`target/m4-audit` | 真机听感、Android/iOS；Release/Decay 形状与部分调制/效果算法 | M5 |
 | M5 控制器编辑、设备状态与往返 | - | - | - | - | 未开始 | - | - | - |
 | M6 SysEx 事件列表与原始编辑 | - | - | - | - | 未开始 | - | - | - |
 
@@ -96,7 +96,7 @@
 ### 完成行为
 
 - 新增 `yinhe-types::midi_value`：增益 `channel_gain((vol/127)*(expr/127))^2`、`pan_gains_norm`、包络 `env_curve_seconds/frames` 与全部显示格式化；`yinhe-dsp::ChannelGain/ChannelPan` 与 `yinhe-synth::env_curve_frames` 改为直接复用同源纯函数。
-- 显示先按消息位宽量化到原始整数：CC7/11 显示单控制器 dB（零值 −∞ dB），组合增益函数单独提供；CC10 显示左右位置；CC64 显示 ON/OFF；RPN0 半音+音分、RPN1 音分、RPN2 半音；CC72/73/75 显示当前曲线可证明增量或倍率，已知原始时长时可给总时长（CC73=80 增量 234.375ms，原始 0ms→234.375ms，原始 100ms→334.375ms）。
+- 显示先按消息位宽量化到原始整数：CC7/11 显示单控制器 dB（零值 −∞ dB），组合增益函数单独提供；CC10 显示左右位置；CC64 显示 ON/OFF；RPN0 半音+音分、RPN1 音分、RPN2 半音；CC72/73/75 显示当前曲线可证明增量或倍率，已知原始时长时可给总时长（M3 当时公式 CC73=80 增量 234.375ms；M4 按 BASSMIDI 实测更新为 +245.714ms、原始 100ms→345.714ms，见 M4 记录）。
 - 拖动/悬浮浮层、锚点 popup、锚点信息面板与事件浏览器共用 `format_target_value`；未知参数与 CC91 等只显示原值；原值始终保留在拖动/输入框，单位只作显示，不反算写回。
 
 ### 检查结果
@@ -110,3 +110,39 @@
 
 - 切换音源不改数据由 M2 预设目录回归与纯函数无状态设计保证，未另建真实多音源切换手动录屏。
 - Android/iOS 未验证；实际听感在 M4 统一对照。
+
+## M4 详细记录
+
+阶段起点（STAGE_BASE）：`535dd5f97`（M1–M3 验收文档提交）。
+
+### 参照配置与复跑
+
+- BASS/BASSMIDI：本机 `/Users/jieneng/Documents/GitHub/mojie/bass/libbass.dylib`（BASS `0x2041203` = 2.4.12.3）与 `libbassmidi.dylib`（BASSMIDI `0x2041000` = 2.4.10.0），`Bass::init` 无声设备、48kHz 立体声 f32 解码流、1024 复音、`BASS_STREAM_DECODE`，默认 `BASS_MIDI_NOFX`（CC91/93 用例单独关闭 NOFX）；不 vendor 库。
+- FluidSynth 2.6.2 辅助对照：`-ni -q -T wav -O s16 -r 48000 -g 1.0`（默认 `-R 0 -C 0`，发送用例打开效果）。
+- Yinhe：`synth_audit_render_cases`（release，完整 AudioEngine 链路），同一份合成 SF2 / MSGS.sf2；输出 48kHz/512 块/linear 插值。
+- 复跑命令：
+  - `YINHE_AUDIT_DIR=target/m4-audit/cases python3 docs/2026-12/synth-audit/m4_cases.py --fluidsynth`
+  - `BASS_DIR=/Users/jieneng/Documents/GitHub/mojie/bass python3 docs/2026-12/synth-audit/bassmidi_ref.py --manifest target/m4-audit/cases/meta.json --out-dir target/m4-audit/cases/bass_wav`
+  - `YINHE_AUDIT_DIR=target/m4-audit/cases YINHE_AUDIT_SF2=/Users/jieneng/Music/Soundfonts/MSGS.sf2 cargo test --release -p yinhe-audio --lib synth_audit_render_cases -- --ignored`
+  - `python3 docs/2026-12/synth-audit/m4_analyze.py --dir target/m4-audit/cases`
+- 本次实际输出保留在 `/private/var/folders/gs/_prs479j56bdvpc9ggv9c9880000gn/T/opencode/yinhe-m4-audit/`（94 用例；结果摘要已复制到 `docs/2026-12/synth-audit/m4-result.json`）。
+- 误差口径固定：时间差异 ≤max(5ms, 8%)，相对 dB ≤0.5dB，活跃 Voice 归一化包络最大差 ≤0.03；各档固定增益独立记录，未逐档归一化。
+
+### 结论与修复
+
+- **CC73 曲线与 BASSMIDI 实测修正**：合成 SF2（基础起音 2s）实测 BASSMIDI v≤64 为 `orig × 2^((v-64)/8)`、v>64 为 `orig + ((v-64)/63)^3 × 15s`（v=127 恰加 15s），原 Yinhe `(v/64)^5` 与 `/64` 偏差明显（如基础 2s、CC73=32：BASS 125ms vs 旧 Yinhe 62.5ms；CC73=127：BASS 17.0s vs 旧 Yinhe 16.31s）。已更新共享 `midi_value::env_curve_seconds`，合成 SF2 10 档（unset/0/32/63/64/65/72/80/96/127）全部 matched（t90 差 ≤2ms），MSGS Oboe 10 档全部 matched；MSGS Halo Pad 的 >64 档 matched，v≤64 存在确认差异（Yinhe t90 比 BASS/FS 多约 62ms，属该音色样本/层/循环包络差异，非 CC73 曲线）。
+- **M3 公式同步**：CC73=80 增量由 +234.375ms 变为 +245.714ms（原起音 100ms 总时长 345.714ms）；v=32 倍率由 ×1/32 变为 ×1/16；CC72 去除旧 20ms 下限。M3 UI/单测已同步更新并通过。
+- **活跃 Voice 语义**：BASSMIDI 实测按键前设置、起音中改 CC73、同值重复、起音中仅改 CC72、释放中仅改 CC73/CC72；修复前 Yinhe 在任意 CC72/73/75 变化时重置当前阶段进度并重启无关阶段。修复后保留归一化进度比例、仅缩放对应阶段时长：合成 SF2 活跃起音/同值/仅改 CC72 与 BASS 最大归一化差 0.0035 内 matched；释放中改 CC73 不再重启（单测回归），CC72 释放中改值按 16s 新时长比例推进与 BASS 一致。新建/调制重算/实时更新统一使用 `env_frames_for_cc`。
+- **CC123 + 踏板**：修复前 Yinhe CC123 在踏板按住时直接释放（-52dB）；修复后保持电平（与 BASS 差 0.04dB），松踏板后释放；残余尾音差异来自 Release 曲线形状。
+- **CC72/75 对照**：时长曲线公式已匹配 BASS（v≤64 每 8 档减半、v>64 /63 三次加 15s；CC72/CC75 各档时长达标），但 Yinhe 衰减/释放幅度形状仍是 `(1-t)^8`，BASS 为线性 dB（100dB/标称时长）：基础 release 1s 时 BASS -20/-40/-60dB 为 202/398/602ms，Yinhe 258/444/580ms；decay -20dB 达点在 BASS 202ms、Yinhe 486ms。属确认差异，未在本轮改写包络形状（会波及性能与听感，列为后续包络工作）。
+- **CC7/11/10**：合成 SF2 扫档 BASS 与 Yinhe 相对 127 的 dB 曲线一致（CC7 127→20：0/-4.15/-11.9/-20.07/-32.1 vs 0/-4.15/-11.9/-20.07/-32.11，最大差 0.01dB）；CC10 L/R 差在 32/64/96 最大差 0.24dB；零值均为静音。
+- **CC71/74**：噪声 SF2 扫档方向与幅度一致（centroid BASS 36/176/758/2635/7740Hz vs Yinhe 38/190/809/2894/8783Hz，方向一致；共振 64→127 均抬升）；未发现重复应用（SF2 自定义调制器清理由既有逻辑保留）。
+- **CC1/76–78**：CC1 调制深度 BASS 19.6Hz / Yinhe 20.7Hz / FS 20.1Hz 基本一致；CC76/78 在 MSGS program0 两边均无显著效果（目标设备未实现/样本无 LFO 响应）；CC77 BASS 有 93Hz 深度响应而 Yinhe 0，确认差异（GM2 颤音深度在 MSGS `vibLfoToPitch amt=0` 下 BASS 仍生效，归后续完整调制算法）。
+- **CC91/93 发送**：BASS tail +26.3dB / Yinhe +15.5dB（CC91=127 vs 0），CC93 BASS -0.8dB / Yinhe +3.1dB；效果算法与参数不同（完整效果算法按任务书留 M7 后），仅确认发送事件已到达且不透传丢失。
+- **CC120/121/123**：CC120 后 30/80/150ms 均静音（matched）；CC121 重置弯音回中心（pitch_windows matched）；CC123+踏板保持电平 matched（尾音形状差异同 Release）。
+
+### 检查结果
+
+- `cargo test -p yinhe-types --lib` / `yinhe-dsp` / `yinhe-synth` / `yinhe-egui` 相关用例与 clippy 全部通过。
+- BASSMIDI/FluidSynth/Yinhe 各 94 用例均渲染有效非静音音频（静音仅显式 CC7/11=0 用例），`bassmidi_ref.py` 校验 WAV 格式、有限样本与非静音。
+- 对照结果：35 项 case 级 matched；22 项 diff 全部归入上述确认差异（Release/Decay 形状、Halo Pad 基线、CC77、FX 发送、CC64 尾音形状），无未解释的 Attack 曲线差异。
