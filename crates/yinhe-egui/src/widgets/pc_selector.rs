@@ -307,7 +307,7 @@ pub(crate) fn show_direct_inputs(
             allow_unspecified_bank,
             (id_salt, "lsb"),
         );
-        crate::right_panel::panel_ui::field_row(ui, t!("track.program_label").as_ref(), |ui| {
+        crate::ui_kit::compat::form_row(ui, t!("track.program_label").as_ref(), |ui| {
             let mut value = i32::from(selection.program);
             let w = ui.available_width().max(1.0);
             let resp =
@@ -333,7 +333,7 @@ fn optional_bank_row(
     id_salt: impl std::hash::Hash + std::fmt::Debug + Copy,
 ) -> bool {
     let mut changed = false;
-    crate::right_panel::panel_ui::field_row(ui, title, |ui| {
+    crate::ui_kit::compat::form_row(ui, title, |ui| {
         if !allow_unspecified {
             let mut v = i32::from(value.unwrap_or(0));
             let w = ui.available_width().max(1.0);
