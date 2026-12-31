@@ -10,6 +10,7 @@
 //! 注意：这些是 headless 生产调度测量，不等同于真实桌面前台 UI/触控板 FPS；
 //! 桌面 Tracy 采集见 `docs/2026-12/desktop-tracy-collection.md`。
 
+mod am_velocity;
 mod ghost;
 
 use std::collections::{HashMap, HashSet};

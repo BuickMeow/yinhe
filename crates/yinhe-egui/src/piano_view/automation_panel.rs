@@ -13,7 +13,7 @@ use crate::panel_state::{InfoContent, RightTab};
 use yinhe_types::AutomationPanelView;
 
 pub(crate) mod interaction;
-mod velocity;
+pub(crate) mod velocity;
 
 mod constants;
 mod dispatch;
