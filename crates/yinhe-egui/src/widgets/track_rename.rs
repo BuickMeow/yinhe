@@ -38,7 +38,7 @@ pub(crate) fn active(ui: &egui::Ui, idx: usize) -> bool {
     })
 }
 
-/// 在 `rect` 绘制重命名编辑框。提交时返回新名称（已 trim、非空）。
+/// 在 `rect` 绘制重命名编辑框。提交时返回新名称（已 trim，可为空以恢复显示回退）。
 ///
 /// 不画输入框边框/背景，看起来就是原文本原地进入编辑。
 pub(crate) fn show(
@@ -76,8 +76,7 @@ pub(crate) fn show(
     }
     if submitted {
         ui.data_mut(|d| d.remove::<RenameState>(state_id()));
-        let name = state.text.trim().to_string();
-        return (!name.is_empty()).then_some(name);
+        return Some(state.text.trim().to_string());
     }
     ui.data_mut(|d| d.insert_temp(state_id(), state));
     None

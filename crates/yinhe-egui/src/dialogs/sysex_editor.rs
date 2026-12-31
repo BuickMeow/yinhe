@@ -390,11 +390,7 @@ pub(crate) fn track_options(doc: &yinhe_editor_core::document::Document) -> Vec<
         .iter()
         .enumerate()
         .map(|(i, tr)| {
-            let name = if tr.name.is_empty() {
-                t!("event_browser.track_unnamed", n = i).to_string()
-            } else {
-                tr.name.clone()
-            };
+            let name = yinhe_core::track_display_name(&tr.name, i);
             (
                 i as u16,
                 t!(

@@ -881,7 +881,7 @@ impl App {
             let track = doc.data.model.tracks.get(track_idx)?;
             (doc.edit.track_cache.conductor_idx == Some(track_idx as u16)
                 || track.kind == yinhe_core::TrackKind::Master)
-                .then(|| track.name.clone())
+                .then(|| yinhe_core::track_display_name(&track.name, track_idx))
         };
         if let Some(title) = master_title {
             let target = yinhe_types::AutomationTarget::Tempo;
@@ -896,7 +896,7 @@ impl App {
         let (title, device_name, mut entries, channel) = {
             let doc = &self.docs.workspace_mut().documents[idx];
             let track = doc.data.model.tracks.get(track_idx)?;
-            let track_name = track.name.clone();
+            let track_name = yinhe_core::track_display_name(&track.name, track_idx);
             let ch = track.global_channel();
             // 该通道的乐器链（可多个）：空 = 内置合成器。
             let instruments: Vec<(u64, String)> = doc

@@ -3572,6 +3572,22 @@ mod tests {
         assert_eq!(m.alloc_region_id(), None);
         assert_eq!(m.next_region_id, u32::MAX);
     }
+
+    #[test]
+    fn track_display_name_falls_back_only_for_empty_names() {
+        assert_eq!(track_display_name("", 1), "Track 1");
+        assert_eq!(track_display_name("   ", 3), "Track 3");
+        assert_eq!(track_display_name("Lead", 3), "Lead");
+        let info = TrackInfo {
+            index: 7,
+            name: String::new(),
+            note_count: 0,
+            event_count: 0,
+            port: 0,
+            channel: 0,
+        };
+        assert_eq!(info.display_name(), "Track 7");
+    }
 }
 
 /// Display-oriented track info derived from `TrackData` for UI panels.
@@ -3583,4 +3599,21 @@ pub struct TrackInfo {
     pub event_count: u64,
     pub port: u8,
     pub channel: u8,
+}
+
+impl TrackInfo {
+    /// 显示用轨名：空名只在界面回退为 `Track {index}`，不写回数据。
+    pub fn display_name(&self) -> String {
+        track_display_name(&self.name, self.index as usize)
+    }
+}
+
+/// 轨道显示名：空轨名（未命名 MIDI 轨或用户清空）只在显示层回退为
+/// `Track {index}`，不写回 `TrackData.name`，避免导出 MIDI 时凭空写入名字。
+pub fn track_display_name(name: &str, index: usize) -> String {
+    if name.trim().is_empty() {
+        format!("Track {index}")
+    } else {
+        name.to_string()
+    }
 }

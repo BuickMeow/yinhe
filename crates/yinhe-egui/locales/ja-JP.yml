@@ -575,7 +575,6 @@ dialog.memory.by_subsystem: "サブシステム別"
 dialog.memory.note: "注：GPUリソースカウントは明示的に作成されたwgpu Texture/Bufferサイズを反映します。ドライバーレイヤーのオーバーヘッド（swapchain、depth、pipeline cache等）は含まれません。"
 
 # ── イベントブラウザ ──
-event_browser.track_unnamed: "トラック #%{n} (無名)"
 event_browser.track_named: "トラック #%{n} — %{name}"
 event_browser.channel_prefix: "Channelプレフィックス"
 event_browser.color: "カラー"

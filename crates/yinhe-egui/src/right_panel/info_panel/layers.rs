@@ -94,7 +94,7 @@ pub(crate) fn show(
                     .unwrap_or(true);
                 let locked = doc.edit.track_locked.get(i).copied().unwrap_or(false);
                 let muted = doc.edit.track_overrides.get(i).is_some_and(|ov| ov.muted);
-                let name = doc.data.model.tracks[i].name.clone();
+                let name = yinhe_core::track_display_name(&doc.data.model.tracks[i].name, i);
                 let color = doc
                     .edit
                     .track_cache
@@ -957,6 +957,48 @@ mod tests {
         }
         eprintln!(
             "[a07-ui] label=A07 doc_track={track_idx} global_ch=6 solo_and_manual_mute_masks_ok"
+        );
+    }
+
+    /// 空轨名在图层行按统一显示规则回退 `Track N`，模型仍保持空串。
+    #[test]
+    fn layer_row_shows_display_fallback_for_empty_track_name() {
+        struct State {
+            doc: Document,
+            info: Option<crate::panel_state::InfoContent>,
+        }
+        let mut doc = Document::empty();
+        {
+            let model = std::sync::Arc::make_mut(&mut doc.data.model);
+            std::sync::Arc::make_mut(&mut model.tracks[1]).name.clear();
+        }
+        doc.edit.track_cache.info[1].name.clear();
+        let mut h = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(340.0, 600.0))
+            .build_ui_state(
+                |ui, state: &mut State| {
+                    let _ = show(ui, &mut state.doc, None, &mut state.info, true);
+                },
+                State { doc, info: None },
+            );
+        h.run();
+        let texts: Vec<&str> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"001 Track 1"),
+            "图层行空轨名应显示 001 Track 1，实际文本 {texts:?}"
+        );
+        assert!(
+            h.state().doc.data.model.tracks[1].name.is_empty(),
+            "图层显示回退不得写回模型"
         );
     }
 }

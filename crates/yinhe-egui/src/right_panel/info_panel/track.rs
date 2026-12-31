@@ -74,11 +74,7 @@ fn show_track_fields(
     let track_idx = track_idx.min(num_tracks - 1);
 
     let is_conductor = Some(track_idx as u16) == doc.edit.track_cache.conductor_idx;
-    let title = if doc.data.model.tracks[track_idx].name.is_empty() {
-        t!("hint.track", n = track_idx).to_string()
-    } else {
-        doc.data.model.tracks[track_idx].name.clone()
-    };
+    let title = yinhe_core::track_display_name(&doc.data.model.tracks[track_idx].name, track_idx);
     let subtitle = if is_conductor {
         t!("panel.track.subtitle_conductor").to_string()
     } else {

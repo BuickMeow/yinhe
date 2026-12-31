@@ -70,13 +70,9 @@ fn track_tooltip(doc: &Document, row: &ChannelRow) -> String {
             .model
             .tracks
             .get(ti)
-            .map(|t| t.name.as_str())
-            .unwrap_or("");
-        if name.is_empty() {
-            names.push(format!("{ti:03}"));
-        } else {
-            names.push(format!("{ti:03} {name}"));
-        }
+            .map(|t| yinhe_core::track_display_name(&t.name, ti))
+            .unwrap_or_else(|| yinhe_core::track_display_name("", ti));
+        names.push(format!("{ti:03} {name}"));
     }
     format!(
         "{} · {}",

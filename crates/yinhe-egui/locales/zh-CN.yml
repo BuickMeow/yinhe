@@ -654,7 +654,6 @@ dialog.memory.by_subsystem: "按子系统分类"
 dialog.memory.note: "注：GPU 资源计数反映应用显式创建的 wgpu Texture/Buffer 大小；驱动层额外开销（swapchain、depth、pipeline cache 等）不纳入此项统计。"
 
 # ── 事件浏览器 ──
-event_browser.track_unnamed: "轨道 #%{n} (未命名)"
 event_browser.track_named: "轨道 #%{n} — %{name}"
 event_browser.channel_prefix: "Channel 前缀"
 event_browser.color: "颜色"

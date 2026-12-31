@@ -654,7 +654,6 @@ dialog.memory.by_subsystem: "By Subsystem"
 dialog.memory.note: "Note: GPU resource count reflects explicitly created wgpu Texture/Buffer sizes; driver overhead (swapchain, depth, pipeline cache, etc.) is not included."
 
 # ── Event browser ──
-event_browser.track_unnamed: "Track #%{n} (unnamed)"
 event_browser.track_named: "Track #%{n} — %{name}"
 event_browser.channel_prefix: "Channel Prefix"
 event_browser.color: "Color"

@@ -38,6 +38,7 @@ pub use model::{
     ArtistRef, AudioClip, AudioSource, ChannelInstrument, ConductorData, CoverArt, ProjectMeta,
     SongInfo, TrackAudioTarget, TrackCapabilities, TrackContent, TrackData, TrackInfo, TrackKind,
     YinModel, clip_fade_gain, effective_fades, resolve_capable_track, resolve_track_content,
+    track_display_name,
 };
 pub use model_stats::{NoteInput, NoteLoader, RescaleProgress, TrackStatsDelta};
 pub use model_transform::remove_notes_by_id_range;

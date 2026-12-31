@@ -632,7 +632,6 @@ dialog.memory.by_subsystem: "Alt Sisteme Göre"
 dialog.memory.note: "Not: GPU kaynak sayısı açıkça oluşturulan wgpu Texture/Buffer boyutlarını yansıtır; sürücü ek yükü (swapchain, derinlik, işlem hattı önbelleği vb.) dahil değildir."
 
 # ── Event browser ──
-event_browser.track_unnamed: "Parça #%{n} (adsız)"
 event_browser.track_named: "Parça #%{n} — %{name}"
 event_browser.channel_prefix: "Kanal Öneki"
 event_browser.color: "Renk"

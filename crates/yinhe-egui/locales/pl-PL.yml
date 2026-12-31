@@ -632,7 +632,6 @@ dialog.memory.by_subsystem: "Według podsystemu"
 dialog.memory.note: "Uwaga: liczba zasobów GPU odzwierciedla jawnie utworzone rozmiary tekstur/buforów wgpu; narzut sterownika (swapchain, głębia, pamięć podręczna potoków itd.) nie jest uwzględniony."
 
 # ── Event browser ──
-event_browser.track_unnamed: "Ścieżka #%{n} (nienazwana)"
 event_browser.track_named: "Ścieżka #%{n} — %{name}"
 event_browser.channel_prefix: "Prefiks kanału"
 event_browser.color: "Kolor"

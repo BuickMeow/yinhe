@@ -236,6 +236,28 @@ fn track_panel_rename_commits_single_undo_and_redo() {
 }
 
 #[test]
+fn track_panel_empty_name_title_uses_display_fallback() {
+    let mut doc = track_document();
+    {
+        let model = Arc::make_mut(&mut doc.data.model);
+        Arc::make_mut(&mut model.tracks[1]).name.clear();
+    }
+    doc.edit.track_cache.info[1].name.clear();
+    let mut h = panel_harness(doc, None, single_track_layout(), egui::vec2(340.0, 620.0));
+    h.run();
+
+    assert!(
+        text_y(&h, "Track 1").is_some(),
+        "空轨名标题应回退显示 Track 1"
+    );
+    assert_eq!(
+        h.state().doc.data.model.tracks[1].name,
+        "",
+        "标题回退不得写回模型"
+    );
+}
+
+#[test]
 fn track_panel_color_picker_edits_arbitrary_color_with_undo() {
     let doc = track_document();
     // 未自定义颜色时模型存 DEFAULT_TRACK_COLOR 哨兵，显示色由轨道调色板推导。

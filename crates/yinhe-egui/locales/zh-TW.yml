@@ -529,7 +529,6 @@ dialog.memory.by_subsystem: "依子系統分類"
 dialog.memory.note: "註：GPU 資源計數反映應用程式顯式建立的 wgpu Texture/Buffer 大小；驅動程式層的額外開銷（swapchain、depth、pipeline cache 等）不納入此項統計。"
 
 # ── 事件浏览器 ──
-event_browser.track_unnamed: "音軌 #%{n} (未命名)"
 event_browser.track_named: "音軌 #%{n} — %{name}"
 event_browser.channel_prefix: "Channel 前綴"
 event_browser.color: "顏色"

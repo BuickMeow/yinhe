@@ -421,19 +421,15 @@ pub fn show_events(
             ui.spacing_mut().item_spacing.x = gap;
             let global_label = t!("event_browser.scope.global").to_string();
             let current = match state.selected_track {
-                Some(i) => doc
-                    .data
-                    .model
-                    .tracks
-                    .get(i as usize)
-                    .map(|tr| {
-                        if tr.name.is_empty() {
-                            t!("event_browser.track_unnamed", n = i).to_string()
-                        } else {
-                            tr.name.clone()
-                        }
-                    })
-                    .unwrap_or_else(|| t!("event_browser.track_unnamed", n = i).to_string()),
+                Some(i) => {
+                    let name = doc
+                        .data
+                        .model
+                        .tracks
+                        .get(i as usize)
+                        .map_or("", |tr| tr.name.as_str());
+                    yinhe_core::track_display_name(name, i as usize)
+                }
                 None => global_label.clone(),
             };
             let icon_w = row_h;
@@ -449,12 +445,7 @@ pub fn show_events(
                     state.selected_track = None;
                 }
                 for (i, track) in doc.data.model.tracks.iter().enumerate() {
-                    let name = &track.name;
-                    let label = if name.is_empty() {
-                        t!("event_browser.track_unnamed", n = i).to_string()
-                    } else {
-                        name.clone()
-                    };
+                    let label = yinhe_core::track_display_name(&track.name, i);
                     if crate::ui_kit::compat::combo_item(
                         ui,
                         state.selected_track == Some(i as u16),
@@ -639,11 +630,7 @@ pub fn show_events(
                                     t!("event_browser.filter.sysex_all_tracks").to_string(),
                                 ))
                                 .chain(doc.data.model.tracks.iter().enumerate().map(|(i, tr)| {
-                                    let label = if tr.name.is_empty() {
-                                        t!("event_browser.track_unnamed", n = i).to_string()
-                                    } else {
-                                        tr.name.clone()
-                                    };
+                                    let label = yinhe_core::track_display_name(&tr.name, i);
                                     (Some(i as u16), label)
                                 }))
                                 .collect();

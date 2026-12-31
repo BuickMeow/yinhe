@@ -155,7 +155,7 @@ pub(super) fn draw_automation_row(
     // 紧凑模式单行（×0.45 居中）；唯一差异是文本内容（自动化名 / 所属音轨）。
     let text_x = badge_rect.max.x + 6.0;
     let label = super::super::am_lanes::lane_label(&lane.target);
-    let owner = track_info[track].name.clone();
+    let owner = track_info[track].display_name();
     if show_details {
         let font = detail_font(lh);
         painter.text(
@@ -326,7 +326,7 @@ pub(super) fn draw_track_row(
         .unwrap_or("conductor");
     let row_a11y_id = ui.make_persistent_id(("track_row_a11y", row_key));
     let muted = track_overrides.get(idx).is_some_and(|o| o.muted);
-    let mut row_label = format!("#{:03} {}", ti.index, ti.name);
+    let mut row_label = format!("#{:03} {}", ti.index, ti.display_name());
     if muted {
         row_label.push_str(&format!(" · {}", t!("mix.mute")));
     }
@@ -385,7 +385,7 @@ pub(super) fn draw_track_row(
             crate::theme::text_primary(),
         );
 
-        let name = &ti.name;
+        let name = ti.display_name();
         let name_font = detail_font(lh);
         let name_y = badge_rect.min.y + lh * 0.70;
         if crate::widgets::track_rename::active(ui, idx) {
@@ -408,7 +408,7 @@ pub(super) fn draw_track_row(
             painter.text(
                 egui::pos2(text_x, name_y),
                 egui::Align2::LEFT_CENTER,
-                name,
+                &name,
                 name_font,
                 crate::theme::text_primary(),
             );
@@ -470,7 +470,7 @@ pub(super) fn draw_track_row(
             crate::theme::text_primary(),
         );
 
-        let name = &ti.name;
+        let name = ti.display_name();
         let name_font = compact_font(lh);
         if crate::widgets::track_rename::active(ui, idx) {
             let name_rect = egui::Rect::from_min_size(
@@ -492,7 +492,7 @@ pub(super) fn draw_track_row(
             painter.text(
                 egui::pos2(text_x + 40.0, badge_rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                name,
+                &name,
                 name_font,
                 crate::theme::text_primary(),
             );
@@ -815,5 +815,90 @@ mod tests {
         doc.edit.track_overrides[1].muted = true;
         assert!(doc.compute_note_skip_mask()[1]);
         assert!(doc.compute_control_skip_mask()[1]);
+    }
+
+    /// 空轨名只在 AR 行显示层回退 `Track N`，且详情/紧凑两种行高都生效，
+    /// 不得把回退名写回模型（导出 MIDI 时仍保持空名）。
+    #[test]
+    fn empty_track_name_paints_display_fallback_without_writing_data() {
+        use std::sync::Arc;
+        use yinhe_core::TrackData;
+        use yinhe_editor_core::document::TrackOverride;
+
+        struct State {
+            overrides: Vec<TrackOverride>,
+            tracks: Vec<Arc<TrackData>>,
+        }
+
+        let run = |show_details: bool| -> (Vec<String>, String) {
+            let mut track = TrackData::new(0, 0);
+            track.name.clear();
+            let mut h = egui_kittest::Harness::builder()
+                .allow_missing_glyphs()
+                .with_size(egui::vec2(340.0, 60.0))
+                .build_ui_state(
+                    |ui, st: &mut State| {
+                        let row = egui::Rect::from_min_size(
+                            egui::pos2(0.0, 0.0),
+                            egui::vec2(340.0, 48.0),
+                        );
+                        let painter = ui.painter().clone();
+                        let ti = yinhe_core::TrackInfo {
+                            index: 1,
+                            name: st.tracks[0].name.clone(),
+                            note_count: 0,
+                            event_count: 0,
+                            port: 0,
+                            channel: 0,
+                        };
+                        let _ = draw_track_row(
+                            ui,
+                            &painter,
+                            row,
+                            row,
+                            48.0,
+                            0,
+                            &ti,
+                            &st.tracks,
+                            false,
+                            false,
+                            show_details,
+                            &mut st.overrides,
+                            &[],
+                            &((0.0, 0.0), (0.0, 0.0)),
+                            &mut Vec::new(),
+                            true,
+                            false,
+                        );
+                    },
+                    State {
+                        overrides: vec![TrackOverride::default()],
+                        tracks: vec![Arc::new(track)],
+                    },
+                );
+            h.run();
+            let texts = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+            (texts, h.state().tracks[0].name.clone())
+        };
+
+        for show_details in [true, false] {
+            let (texts, stored) = run(show_details);
+            assert!(
+                texts.iter().any(|t| t == "Track 1"),
+                "空轨名应显示 Track 1（show_details={show_details}），实际文本 {texts:?}"
+            );
+            assert!(
+                stored.is_empty(),
+                "显示回退不得写回 TrackData.name（show_details={show_details}）"
+            );
+        }
     }
 }

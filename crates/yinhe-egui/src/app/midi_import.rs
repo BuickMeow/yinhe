@@ -396,11 +396,7 @@ impl App {
                     .show(ui, |ui| {
                         for (i, track) in pending.summary.tracks.iter().enumerate() {
                             let mut checked = pending.include.get(i).copied().unwrap_or(false);
-                            let name = if track.name.is_empty() {
-                                format!("Track {}", i + 1)
-                            } else {
-                                track.name.clone()
-                            };
+                            let name = yinhe_core::track_display_name(&track.name, i + 1);
                             let meta = format!(
                                 "CH {}{} · {} notes{}",
                                 (b'A' + track.port.min(15)) as char,

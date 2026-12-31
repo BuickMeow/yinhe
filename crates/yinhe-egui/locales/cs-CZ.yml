@@ -632,7 +632,6 @@ dialog.memory.by_subsystem: "Podle subsystému"
 dialog.memory.note: "Poznámka: Počet GPU prostředků odráží explicitně vytvořené velikosti wgpu Texture/Buffer; režie ovladače (swapchain, hloubka, mezipaměť pipeline atd.) není zahrnuta."
 
 # ── Event browser ──
-event_browser.track_unnamed: "Stopa #%{n} (bez názvu)"
 event_browser.track_named: "Stopa #%{n} — %{name}"
 event_browser.channel_prefix: "Předpona kanálu"
 event_browser.color: "Barva"

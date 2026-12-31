@@ -87,7 +87,7 @@ fn channel_title(doc: &Document, ch: ChannelId) -> String {
                 .track_cache
                 .info
                 .get(t as usize)
-                .map(|ti| format!("{:03} {}", ti.index, ti.name))
+                .map(|ti| format!("{:03} {}", ti.index, ti.display_name()))
                 .unwrap_or_else(|| format!("{:03}", t)),
             _ => crate::channel_labels::lc_label(
                 doc.mixer.lc_display_map().get(&lc).copied().unwrap_or(0),

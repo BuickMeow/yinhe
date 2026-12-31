@@ -79,8 +79,13 @@ fn position_label(doc: &yinhe_editor_core::document::Document, tick: u32) -> Str
 fn targets_label(doc: &yinhe_editor_core::document::Document, tracks: &[u16]) -> String {
     let name = tracks
         .first()
-        .and_then(|&t| doc.data.model.tracks.get(t as usize))
-        .map(|t| t.name.clone())
+        .and_then(|&t| {
+            doc.data
+                .model
+                .tracks
+                .get(t as usize)
+                .map(|tr| yinhe_core::track_display_name(&tr.name, t as usize))
+        })
         .unwrap_or_default();
     if tracks.len() <= 1 {
         t!("dialog.insert_pc.targets_single", name = name).to_string()

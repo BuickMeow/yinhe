@@ -551,7 +551,6 @@ dialog.memory.by_subsystem: "서브시스템별"
 dialog.memory.note: "참고: GPU 리소스 카운트는 명시적으로 생성된 wgpu Texture/Buffer 크기를 반영합니다. 드라이버 계층 오버헤드(swapchain, depth, pipeline cache 등)는 포함되지 않습니다."
 
 # ── 이벤트 브라우저 ──
-event_browser.track_unnamed: "트랙 #%{n} (이름 없음)"
 event_browser.track_named: "트랙 #%{n} — %{name}"
 event_browser.channel_prefix: "Channel 접두사"
 event_browser.color: "색상"

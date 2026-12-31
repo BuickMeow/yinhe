@@ -90,8 +90,8 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> bool {
                             .model
                             .tracks
                             .get(ti as usize)
-                            .map(|t| t.name.clone())
-                            .unwrap_or_default();
+                            .map(|t| yinhe_core::track_display_name(&t.name, ti as usize))
+                            .unwrap_or_else(|| yinhe_core::track_display_name("", ti as usize));
                         format!("{:03} {}", ti, name)
                     }
                 };
