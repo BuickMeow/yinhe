@@ -747,3 +747,5 @@ mod synth_audit;
 mod sysex_playback;
 #[path = "engine_tests/template.rs"]
 mod template;
+#[path = "engine_tests/track_meter.rs"]
+mod track_meter;

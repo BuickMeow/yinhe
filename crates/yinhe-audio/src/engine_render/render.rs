@@ -59,6 +59,15 @@ impl AudioEngine {
         self.drain_live_midi_queue(frames);
         // 每轨峰值按输出块统计（块内按事件分段，段间取最大）。
         self.synth.cpu_synth.reset_track_peaks();
+        // 音频轨来源峰值同样按输出块统计（本块所有 span 取最大）。
+        self.meter.audio_track_peaks.clear();
+        self.meter.audio_track_peaks.resize(
+            self.playback
+                .model
+                .as_ref()
+                .map_or(0, |m| m.track_channels.len()),
+            (0.0, 0.0),
+        );
         // 音频轨缓冲是覆盖写；整块只清一次，之后各 span 按 offset 写入。
         self.clear_audio_buffers(frames);
         self.playback.loop_wrap_offsets.clear();
@@ -493,6 +502,7 @@ impl AudioEngine {
             layout: &self.channel_layout,
             skip_track: &self.playback.skip_track,
             sample_rate: self.sample_rate as f64,
+            track_peaks: &mut self.meter.audio_track_peaks,
         };
         renderer.render_block(block_start_sample, offset_frames, frames);
     }

@@ -603,9 +603,9 @@ fn test_track_existence_activates_channel() {
     assert_eq!(engine.playback.active_notes.len(), 1);
 }
 
-/// 回归：音轨电平表读混音通道的 post-fader 表，推子变小后读数同步变小。
+/// R2：AR 轨道表不再读混音通道表；通道缓冲/推子变化不伪造来源轨电平。
 #[test]
-fn track_meter_reads_post_fader_channel_meter() {
+fn track_meter_does_not_read_mix_channel_buffer_or_fader() {
     let model = make_model_with_notes(vec![(60, 0, 4_800, 100, 0)]);
     let layout = crate::spawn::channels_for_model(&model);
     let mut engine = AudioEngine::new(48_000, layout);
@@ -628,7 +628,7 @@ fn track_meter_reads_post_fader_channel_meter() {
         cb.left.fill(1.0);
         cb.right.fill(1.0);
     }
-    let _ = engine.mix.mixer.process(); // 推子斜坡过渡块
+    let _ = engine.mix.mixer.process();
     {
         let cb = engine.mix.mixer.channel_buffers_mut(0).expect("channel");
         cb.left.fill(1.0);
@@ -639,17 +639,19 @@ fn track_meter_reads_post_fader_channel_meter() {
 
     let levels = engine.meter.track_levels.lock().unwrap().clone();
     assert_eq!(levels.len(), 1, "一轨一个电平表槽");
-    let single = core::f32::consts::FRAC_1_SQRT_2;
-    assert!(
-        (levels[0].0 - 0.5 * single).abs() < 1e-6,
-        "L={}",
-        levels[0].0
+    assert_eq!(
+        levels[0],
+        (0.0, 0.0),
+        "没有来源 voice，AR 表不得跟随通道缓冲"
     );
-    assert!(
-        (levels[0].1 - 0.5 * single).abs() < 1e-6,
-        "R={}",
-        levels[0].1
-    );
+    let mix = engine.channel_layout.dense_for(0);
+    let (ml, _) = engine
+        .mix
+        .mixer
+        .channel_meter_reading(mix as usize)
+        .expect("mix meter")
+        .read();
+    assert!(ml > 0.0, "MIX 通道表仍是 post-fader 通道电平");
 }
 
 #[test]

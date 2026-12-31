@@ -44,6 +44,8 @@ pub(super) struct AudioClipRenderer<'a> {
     pub layout: &'a ChannelLayout,
     pub skip_track: &'a [bool],
     pub sample_rate: f64,
+    /// 每轨来源峰值累计（调用方按输出块清零；仅音频轨写入）。
+    pub track_peaks: &'a mut [(f32, f32)],
 }
 
 impl AudioClipRenderer<'_> {
@@ -114,6 +116,8 @@ impl AudioClipRenderer<'_> {
                     continue;
                 };
                 let out_end = offset_frames + frames;
+                let mut peak_l = 0.0f32;
+                let mut peak_r = 0.0f32;
                 for g in from..to {
                     let n = offset_frames + (g - block_start) as usize;
                     if n >= out_end {
@@ -139,10 +143,16 @@ impl AudioClipRenderer<'_> {
                     if src_pos >= pcm.frames as f64 {
                         continue;
                     }
-                    let left = cubic_sample(&pcm.left, src_pos);
-                    let right = cubic_sample(&pcm.right, src_pos);
-                    cb.left[n] += left * gain;
-                    cb.right[n] += right * gain;
+                    let left = cubic_sample(&pcm.left, src_pos) * gain;
+                    let right = cubic_sample(&pcm.right, src_pos) * gain;
+                    cb.left[n] += left;
+                    cb.right[n] += right;
+                    peak_l = peak_l.max(left.abs());
+                    peak_r = peak_r.max(right.abs());
+                }
+                if let Some(slot) = self.track_peaks.get_mut(track_idx) {
+                    slot.0 = slot.0.max(peak_l);
+                    slot.1 = slot.1.max(peak_r);
                 }
             }
         }
@@ -233,7 +243,6 @@ mod tests {
             track_banks: vec![Vec::new()],
             clip_fades: vec![vec![(0.0, 0.0)]],
             channel_percussion: vec![None; yinhe_types::MIDI_CHANNEL_COUNT],
-            interleave_ticks: Vec::new(),
         };
         let mut mixer = MixerGraph::new(64);
         mixer.resize(layout.compacted_channels() as usize, 64, &[]);
@@ -245,11 +254,95 @@ mod tests {
             layout: &layout,
             skip_track: &[],
             sample_rate: sr as f64,
+            track_peaks: &mut [],
         };
         // 在 1.0s 处：240 BPM 下 clip 已结束，不应再出声。
         renderer.render_block(sr as u64, 0, 64);
         let buf = mixer.channel_buffers_mut(0).unwrap();
         let peak = buf.left.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak < 1e-6, "clip 结束后不应继续输出，peak={peak}");
+    }
+
+    #[test]
+    fn audio_track_peaks_follow_own_clip_signal_and_skip() {
+        use std::collections::HashMap;
+        use yinhe_core::{AudioClip, TrackData, TrackKind, YinModel};
+        use yinhe_mixer::MixerGraph;
+
+        let sr = 48_000u32;
+        let frames = 128usize;
+        let left: Arc<[f32]> = Arc::from(vec![0.4f32; frames]);
+        let right = Arc::clone(&left);
+        let decoded = Arc::new(DecodedAudio {
+            sample_rate: sr,
+            frames,
+            left: Arc::clone(&left),
+            right,
+            peaks: crate::audio_source::WavePeaks::build(&left, &left),
+        });
+        let sources = HashMap::from([("s".to_string(), decoded)]);
+        let mut model = YinModel::default();
+        let mut active = TrackData::new(0, 0);
+        active.kind = TrackKind::Audio;
+        active.audio_channel = Some(0);
+        active.audio_clips.push(AudioClip {
+            id: 1,
+            source: "s".into(),
+            start_seconds: 0.0,
+            offset_seconds: 0.0,
+            duration_seconds: 1.0,
+            gain: 0.5,
+            fade_in_seconds: 0.0,
+            fade_out_seconds: 0.0,
+            reversed: false,
+            start_beat: None,
+            warp: None,
+        });
+        let mut silent = TrackData::new(0, 0);
+        silent.kind = TrackKind::Audio;
+        silent.audio_channel = Some(0);
+        model.tracks.push(Arc::new(active));
+        model.tracks.push(Arc::new(silent));
+        model.rebuild_tempo_map();
+        let layout = ChannelLayout::from_model(&model);
+        let audio_model = AudioModel {
+            track_channels: vec![None; 2],
+            track_banks: vec![Vec::new(); 2],
+            clip_fades: vec![vec![(0.0, 0.0)], Vec::new()],
+            channel_percussion: vec![None; yinhe_types::MIDI_CHANNEL_COUNT],
+        };
+        let mut mixer = MixerGraph::new(64);
+        mixer.resize(layout.compacted_channels() as usize, 64, &[]);
+        let mut peaks = vec![(0.0f32, 0.0f32); 2];
+        let mut renderer = AudioClipRenderer {
+            model: &model,
+            audio_model: &audio_model,
+            sources: &sources,
+            mixer: &mut mixer,
+            layout: &layout,
+            skip_track: &[],
+            sample_rate: sr as f64,
+            track_peaks: &mut peaks,
+        };
+        renderer.render_block(0, 0, 64);
+        assert!(
+            peaks[0].0 > 0.15 && peaks[0].1 > 0.15,
+            "本轨片段应有效: {peaks:?}"
+        );
+        assert_eq!(peaks[1], (0.0, 0.0), "同通道空音频轨不亮");
+        // 跳过被隔离的音频轨后不再记录其峰值。
+        peaks.fill((0.0, 0.0));
+        let mut renderer = AudioClipRenderer {
+            model: &model,
+            audio_model: &audio_model,
+            sources: &sources,
+            mixer: &mut mixer,
+            layout: &layout,
+            skip_track: &[true, false],
+            sample_rate: sr as f64,
+            track_peaks: &mut peaks,
+        };
+        renderer.render_block(0, 0, 64);
+        assert_eq!(peaks, vec![(0.0, 0.0), (0.0, 0.0)]);
     }
 }

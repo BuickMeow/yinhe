@@ -1173,12 +1173,27 @@ impl CpuSynth {
             } else {
                 ch
             };
+            let mut peak_l = 0.0f32;
+            let mut peak_r = 0.0f32;
             if dest < channels {
                 let buf = buffers[dest].borrow_mut();
                 for i in 0..frames {
-                    buf.left[out_offset + i] += block[i * 6];
-                    buf.right[out_offset + i] += block[i * 6 + 1];
+                    let l = block[i * 6];
+                    let r = block[i * 6 + 1];
+                    buf.left[out_offset + i] += l;
+                    buf.right[out_offset + i] += r;
+                    peak_l = peak_l.max(l.abs());
+                    peak_r = peak_r.max(r.abs());
                 }
+            } else {
+                for i in 0..frames {
+                    peak_l = peak_l.max(block[i * 6].abs());
+                    peak_r = peak_r.max(block[i * 6 + 1].abs());
+                }
+            }
+            if let Some(slot_peak) = self.track_peaks.get_mut(track) {
+                slot_peak.0 = slot_peak.0.max(peak_l);
+                slot_peak.1 = slot_peak.1.max(peak_r);
             }
             self.fx_tail[track] = self.fx_tail[track].saturating_sub(frames as u32);
         }

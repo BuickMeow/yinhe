@@ -152,8 +152,10 @@ pub(crate) struct PlaybackState {
 
 /// 电平表与空闲通道跳过掩码（渲染线程写、UI 读）。
 pub(crate) struct MeterState {
-    /// 每轨电平读数端（L/R 峰值，0..∞）。
+    /// 每轨来源信号电平读数端（L/R 峰值，0..∞；共享通道混音前）。
     pub(crate) track_levels: Arc<Mutex<Vec<(f32, f32)>>>,
+    /// 音频轨本块片段渲染峰值（来源轨信号，不混入通道推子/声像）。
+    pub(crate) audio_track_peaks: Vec<(f32, f32)>,
     /// 空闲通道跳过的活跃掩码（每块复用，避免音频线程分配）。
     pub(crate) channel_active: Vec<bool>,
 }
@@ -350,6 +352,7 @@ impl AudioEngine {
                 },
                 meter: MeterState {
                     track_levels: Arc::new(Mutex::new(Vec::new())),
+                    audio_track_peaks: Vec::new(),
                     channel_active: Vec::new(),
                 },
                 block_start_sample: 0,
@@ -436,11 +439,13 @@ impl AudioEngine {
         Arc::clone(&self.meter.track_levels)
     }
 
-    /// 发布每轨电平（渲染线程每块调用）。
+    /// 发布每轨来源电平（渲染线程每块调用）。
     ///
-    /// 读该轨最终进入的混音通道表（per-track LC，或共享 MIDI 通道）；
-    /// 通道表是 post-fader/post-pan，推子/声像/静音会同步反映到音轨表。
-    /// 未播放或被 mute 的轨 → 0。
+    /// AR 轨道表回答“哪条来源轨在响”：内置音源取 `CpuSynth` 在共享通道
+    /// 混音前的逐轨峰值（含轨道内效果，不含混音台通道推子/声像）；音频轨取
+    /// 本轨片段信号（含片段增益/淡入淡出）；纯 CC/休止轨为 0；插件轨仅有
+    /// 混合返回时不伪造逐轨峰值。MIX 通道表仍读混音台 post-fader/post-pan。
+    /// 未播放或当前被静音/独奏隔离（skip_track）的轨 → 0。
     pub(crate) fn publish_track_levels(&self) {
         let Ok(mut g) = self.meter.track_levels.lock() else {
             return;
@@ -457,31 +462,31 @@ impl AudioEngine {
             g.fill((0.0, 0.0));
             return;
         }
+        let tracks = self
+            .playback
+            .yin_model
+            .as_ref()
+            .map(|m| m.tracks.as_slice());
         for (i, slot) in g.iter_mut().enumerate() {
             if self.playback.skip_track.get(i).copied().unwrap_or(false) {
                 *slot = (0.0, 0.0);
                 continue;
             }
-            // 每轨表读该轨最终进入的混音通道（per-track LC，或共享 MIDI 通道）。
-            // 混音台表是 post-fader/post-pan，所以推子/声像/静音会同时反映到音轨表。
-            let dense = {
-                let lc_dense = self.channel_layout.track_lc_dense(i);
-                if lc_dense != u32::MAX {
-                    Some(lc_dense)
-                } else {
-                    model
-                        .track_channels
-                        .get(i)
-                        .copied()
-                        .flatten()
-                        .map(|ch| self.channel_layout.dense_for(ch as usize))
-                        .filter(|&d| d != u32::MAX)
-                }
+            let kind = tracks
+                .and_then(|tracks| tracks.get(i))
+                .map(|t| t.kind)
+                .unwrap_or(yinhe_core::TrackKind::Midi);
+            *slot = match kind {
+                yinhe_core::TrackKind::Audio => self
+                    .meter
+                    .audio_track_peaks
+                    .get(i)
+                    .copied()
+                    .unwrap_or((0.0, 0.0)),
+                // 内置音源来源轨峰值；插件轨/纯 CC 轨没有 CPU voice → 0。
+                yinhe_core::TrackKind::Midi => self.synth.cpu_synth.track_peak(i),
+                yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder => (0.0, 0.0),
             };
-            *slot = dense
-                .and_then(|d| self.mix.mixer.channel_meter_reading(d as usize))
-                .map(|reading| reading.read())
-                .unwrap_or((0.0, 0.0));
         }
     }
 
