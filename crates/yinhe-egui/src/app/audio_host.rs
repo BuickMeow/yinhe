@@ -73,6 +73,8 @@ pub(crate) struct AudioHost {
     pub midi_recording: Option<crate::app::midi_input::RecordingState>,
     /// 步进输入：每按一键在光标处写入一个默认长度音符并前进一步。
     pub step_input: bool,
+    /// 音源预设目录后台枚举状态（按音源配置签名刷新，不持久化）。
+    pub preset_catalogs: crate::soundfont_presets::PresetCatalogManager,
 }
 
 impl Default for AudioHost {
@@ -91,6 +93,7 @@ impl Default for AudioHost {
             chord_source: None,
             midi_recording: None,
             step_input: false,
+            preset_catalogs: Default::default(),
         }
     }
 }

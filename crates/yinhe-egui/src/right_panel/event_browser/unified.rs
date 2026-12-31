@@ -21,6 +21,10 @@ enum EventKind {
     },
     Pc {
         program: u8,
+        bank_msb: u8,
+        bank_lsb: u8,
+        track: u16,
+        occurrence: u16,
     },
     Automation {
         label: String,
@@ -119,10 +123,24 @@ fn build_events(
                 }
             }
             if filter.pc {
+                let mut prev_tick: Option<u32> = None;
+                let mut occurrence = 0u16;
                 for e in &track.program_change {
+                    if prev_tick == Some(e.tick) {
+                        occurrence = occurrence.saturating_add(1);
+                    } else {
+                        prev_tick = Some(e.tick);
+                        occurrence = 0;
+                    }
                     out.push(UnifiedEvent {
                         tick: e.tick,
-                        kind: EventKind::Pc { program: e.program },
+                        kind: EventKind::Pc {
+                            program: e.program,
+                            bank_msb: e.bank_msb,
+                            bank_lsb: e.bank_lsb,
+                            track: track_idx,
+                            occurrence,
+                        },
                     });
                 }
             }
@@ -464,6 +482,8 @@ pub fn show_events(
     let filter = state.filter;
     let clicked = Arc::new(std::sync::Mutex::new(None::<(u32, Option<(u16, u8)>)>));
     let clicked_cb = clicked.clone();
+    let pc_edit = Arc::new(std::sync::Mutex::new(None::<super::state::PcEditRequest>));
+    let pc_edit_write = pc_edit.clone();
     with_events(
         doc,
         scope,
@@ -541,9 +561,32 @@ pub fn show_events(
                                 )
                                 .to_string(),
                             ),
-                            EventKind::Pc { program } => (
+                            EventKind::Pc {
+                                program,
+                                bank_msb,
+                                bank_lsb,
+                                ..
+                            } => (
                                 t!("event_browser.title.program_change").to_string(),
-                                t!("event_browser.detail.program", program = program).to_string(),
+                                if *bank_msb == 0xFF && *bank_lsb == 0xFF {
+                                    t!("event_browser.detail.program", program = program)
+                                        .to_string()
+                                } else {
+                                    format!(
+                                        "{} · Bank {}:{}",
+                                        t!("event_browser.detail.program", program = program),
+                                        if *bank_msb == 0xFF {
+                                            "–".to_string()
+                                        } else {
+                                            bank_msb.to_string()
+                                        },
+                                        if *bank_lsb == 0xFF {
+                                            "–".to_string()
+                                        } else {
+                                            bank_lsb.to_string()
+                                        }
+                                    )
+                                },
                             ),
                             EventKind::Automation { label, value } => {
                                 (label.clone(), value.clone())
@@ -608,8 +651,18 @@ pub fn show_events(
                         if row
                             .response()
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
+                            .double_clicked()
+                            && let EventKind::Pc {
+                                track, occurrence, ..
+                            } = ev.kind
                         {
+                            *pc_edit_write.lock().unwrap() = Some(super::state::PcEditRequest {
+                                track,
+                                tick: ev.tick,
+                                occurrence,
+                            });
+                        }
+                        if row.response().clicked() {
                             let note = match ev.kind {
                                 EventKind::Note { key, .. } => scope.map(|t| (t, key)),
                                 _ => None,
@@ -627,6 +680,9 @@ pub fn show_events(
         },
     );
     let req = clicked.lock().ok().and_then(|mut g| g.take());
+    if let Some(edit) = pc_edit.lock().ok().and_then(|mut g| g.take()) {
+        state.pc_edit_request = Some(edit);
+    }
     req.map(|(tick, note)| JumpRequest { tick, note })
 }
 

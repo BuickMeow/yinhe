@@ -10,6 +10,7 @@ use rust_i18n::t;
 use yinhe_editor_core::document::Document;
 
 /// Program 的 GM 名字（鼓通道走鼓组表）。越界返回 None。
+#[cfg(test)]
 pub(crate) fn program_name(is_drum: bool, program: u8) -> Option<&'static str> {
     if is_drum {
         yinhe_types::gm::drum_kit_name(program)
@@ -56,50 +57,27 @@ fn show_fields(
     );
 
     ui.add_enabled_ui(!follow_midi, |ui| {
-        for (label, field) in [
-            ("track.bank_msb", &mut next.bank_msb),
-            ("track.bank_lsb", &mut next.bank_lsb),
-        ] {
-            crate::right_panel::panel_ui::field_row(ui, t!(label).as_ref(), |ui| {
-                if ui
-                    .add(
-                        crate::ui_kit::compat::decimal_drag_value(field)
-                            .range(0..=127)
-                            .speed(0.2),
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-            });
-        }
-
-        crate::right_panel::panel_ui::field_row(ui, t!("track.program_label").as_ref(), |ui| {
-            if ui
-                .add(
-                    crate::ui_kit::compat::decimal_drag_value(&mut next.program)
-                        .range(0..=127)
-                        .speed(0.2),
-                )
-                .changed()
+        let tokens = crate::ui_kit::tokens::Tokens::active(ui.ctx());
+        let catalog = crate::soundfont_presets::catalog_for_channel(ui.ctx(), channel);
+        let mut selection = crate::widgets::pc_selector::PcSelection::from_channel(next);
+        crate::right_panel::panel_ui::field_row(ui, t!("pc.preset_label").as_ref(), |ui| {
+            if crate::widgets::pc_selector::show_pc_selector(
+                ui,
+                &tokens,
+                &mut selection,
+                &catalog,
+                "channel_instrument_pc",
+                false,
+                true,
+            )
+            .changed
             {
                 changed = true;
             }
-            if let Some(name) = program_name(next.is_drum, next.program) {
-                ui.add_space(crate::theme::GAP_SM);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(name)
-                            .size(crate::scaling::scaled_font(
-                                ui.ctx(),
-                                crate::theme::BODY_FONT,
-                            ))
-                            .color(crate::theme::text_secondary()),
-                    )
-                    .truncate(),
-                );
-            }
         });
+        if changed {
+            next = selection.to_channel();
+        }
     });
 
     let drum_before = next.is_drum;

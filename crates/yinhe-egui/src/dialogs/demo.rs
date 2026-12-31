@@ -210,6 +210,7 @@ impl crate::app::App {
                     "1.1.0".to_string(),
                     "Demo".to_string(),
                     Vec::new(),
+                    0,
                 );
             }
             DemoDialog::AudioSwitch => {

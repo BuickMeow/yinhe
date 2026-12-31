@@ -21,6 +21,7 @@ pub(crate) mod menu;
 pub(crate) mod meter;
 pub(crate) mod object_popup;
 pub(crate) mod param_picker;
+pub(crate) mod pc_selector;
 pub mod quantize_button;
 pub mod quantize_popup;
 pub(crate) mod quantize_selector;

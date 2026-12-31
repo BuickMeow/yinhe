@@ -312,7 +312,8 @@ pub struct InsertPcState {
     owner: egui::ViewportId,
     doc_id: u64,
     tick: u32,
-    program: u8,
+    selection: crate::widgets::pc_selector::PcSelection,
+    catalog_channel: u8,
     position: String,
     /// 目标轨道描述（“Piano 等 3 条轨道”）。
     targets: String,
@@ -325,13 +326,13 @@ pub enum InsertPcAction {
     /// 确定：在绑定文档的 `tick` 处向打开时锁定的轨道插入 PC 事件。
     Confirm {
         doc_id: u64,
-        tick: u32,
-        program: u8,
+        event: yinhe_types::PcEvent,
     },
     Cancel,
 }
 
 impl InsertPcState {
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
         owner: egui::ViewportId,
@@ -340,12 +341,19 @@ impl InsertPcState {
         position: String,
         targets: String,
         tracks: Vec<u16>,
+        catalog_channel: u8,
     ) {
         self.open = true;
         self.owner = owner;
         self.doc_id = doc_id;
         self.tick = tick;
-        self.program = 0;
+        self.selection = crate::widgets::pc_selector::PcSelection {
+            bank_msb: None,
+            bank_lsb: None,
+            program: 0,
+            is_drum: false,
+        };
+        self.catalog_channel = catalog_channel;
         self.position = position;
         self.targets = targets;
         self.tracks = tracks;
@@ -365,45 +373,140 @@ impl InsertPcState {
         }
         let title = t!("dialog.insert_pc.title").to_string();
         let position = t!("dialog.insert_pc.position", pos = &self.position).to_string();
-        let mut program_i = i32::from(self.program);
+        let catalog = crate::soundfont_presets::catalog_for_channel(ctx, self.catalog_channel);
+        let selection = &mut self.selection;
         let result = show_param_window(
             ctx,
             "insert_pc_dialog",
             &title,
-            [360.0, 200.0],
+            [420.0, 200.0],
             self.doc_id,
             |ui, tokens| {
                 context_label(ui, tokens, &position);
-                components::form_row(
-                    ui,
-                    tokens,
-                    t!("event_browser.header.program").as_ref(),
-                    |ui| {
-                        let w = (ui.available_width() / tokens.factor).max(1.0);
-                        controls::number_field(
-                            ui,
-                            tokens,
-                            &mut program_i,
-                            0..=127,
-                            2,
-                            w,
-                            "Program",
-                            true,
-                        );
-                    },
-                );
+                components::form_row(ui, tokens, t!("pc.preset_label").as_ref(), |ui| {
+                    let _ = crate::widgets::pc_selector::show_pc_selector(
+                        ui,
+                        tokens,
+                        selection,
+                        &catalog,
+                        "insert_pc_selector",
+                        true,
+                        true,
+                    );
+                });
                 context_label(ui, tokens, &self.targets);
             },
         );
-        self.program = program_i.clamp(0, 127) as u8;
         match result {
             Some(true) => InsertPcAction::Confirm {
                 doc_id: self.doc_id,
-                tick: self.tick,
-                program: self.program,
+                event: self.selection.to_event(self.tick),
             },
             Some(false) => InsertPcAction::Cancel,
             None => InsertPcAction::None,
+        }
+    }
+}
+
+// ── 编辑已有时间线 PC（事件浏览器双击入口，复用共享 Yinhe PC 选择器）──
+
+/// 「编辑音色（PC）」窗口状态（显式身份：track + tick + occurrence）。
+#[derive(Default)]
+pub struct EditPcState {
+    pub open: bool,
+    owner: egui::ViewportId,
+    doc_id: u64,
+    track: u16,
+    old_tick: u32,
+    occurrence: u16,
+    selection: crate::widgets::pc_selector::PcSelection,
+    catalog_channel: u8,
+    position: String,
+}
+
+pub enum EditPcAction {
+    None,
+    Confirm {
+        doc_id: u64,
+        track: u16,
+        old_tick: u32,
+        occurrence: u16,
+        event: yinhe_types::PcEvent,
+    },
+    Cancel,
+}
+
+impl EditPcState {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        &mut self,
+        owner: egui::ViewportId,
+        doc_id: u64,
+        track: u16,
+        old_tick: u32,
+        occurrence: u16,
+        event: &yinhe_types::PcEvent,
+        catalog_channel: u8,
+        position: String,
+    ) {
+        self.open = true;
+        self.owner = owner;
+        self.doc_id = doc_id;
+        self.track = track;
+        self.old_tick = old_tick;
+        self.occurrence = occurrence;
+        self.selection = crate::widgets::pc_selector::PcSelection::from_event(event);
+        self.catalog_channel = catalog_channel;
+        self.position = position;
+    }
+
+    pub(crate) fn owner(&self) -> egui::ViewportId {
+        self.owner
+    }
+
+    pub(crate) fn doc_id(&self) -> u64 {
+        self.doc_id
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> EditPcAction {
+        if !self.open || self.owner != ctx.viewport_id() {
+            return EditPcAction::None;
+        }
+        let title = t!("dialog.edit_pc.title").to_string();
+        let position = t!("dialog.insert_pc.position", pos = &self.position).to_string();
+        let catalog = crate::soundfont_presets::catalog_for_channel(ctx, self.catalog_channel);
+        let selection = &mut self.selection;
+        let result = show_param_window(
+            ctx,
+            "edit_pc_dialog",
+            &title,
+            [420.0, 200.0],
+            self.doc_id,
+            |ui, tokens| {
+                context_label(ui, tokens, &position);
+                components::form_row(ui, tokens, t!("pc.preset_label").as_ref(), |ui| {
+                    let _ = crate::widgets::pc_selector::show_pc_selector(
+                        ui,
+                        tokens,
+                        selection,
+                        &catalog,
+                        "edit_pc_selector",
+                        true,
+                        true,
+                    );
+                });
+            },
+        );
+        match result {
+            Some(true) => EditPcAction::Confirm {
+                doc_id: self.doc_id,
+                track: self.track,
+                old_tick: self.old_tick,
+                occurrence: self.occurrence,
+                event: self.selection.to_event(self.old_tick),
+            },
+            Some(false) => EditPcAction::Cancel,
+            None => EditPcAction::None,
         }
     }
 }

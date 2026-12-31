@@ -83,7 +83,7 @@ fn track_tooltip(doc: &Document, row: &ChannelRow) -> String {
     )
 }
 
-/// 表格列：通道 / 跟随 / MSB / LSB / Program / 鼓 / 音色库。
+/// 表格列：通道 / 跟随 / 共享 Yinhe PC 选择器 / 鼓 / 音色库。
 ///
 /// 各列固定宽度：默认右栏（320）内容区恰好完整放下；面板拖窄时右侧列
 /// 会被裁剪而不是把数字框压成零宽。
@@ -91,9 +91,7 @@ fn table_slots(tokens: &Tokens, control_h: f32, height: f32) -> SlotRow {
     SlotRow::new()
         .fixed(tokens.px(30.0))
         .fixed(control_h + tokens.px(16.0))
-        .fixed(tokens.px(44.0))
-        .fixed(tokens.px(44.0))
-        .fixed(tokens.px(44.0))
+        .fraction(1.0)
         .fixed(control_h + tokens.px(16.0))
         .fixed(tokens.px(20.0))
         .gap(tokens.px(4.0))
@@ -104,9 +102,7 @@ fn header_row(ui: &mut egui::Ui, tokens: &Tokens, control_h: f32) {
     let labels = [
         t!("panel.channels.channel").to_string(),
         t!("panel.channels.follow").to_string(),
-        t!("panel.channels.msb").to_string(),
-        t!("panel.channels.lsb").to_string(),
-        t!("track.program_label").to_string(),
+        t!("pc.preset_label").to_string(),
         t!("panel.channels.drum").to_string(),
         String::new(),
     ];
@@ -235,71 +231,38 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                                 // 开关是离散点击：当帧即可提交，不延续拖动会话。
                             });
 
-                            // ── Bank MSB / Bank LSB / Program ──
-                            for (col, label) in
-                                [(2usize, "track.bank_msb"), (3usize, "track.bank_lsb")]
-                            {
-                                cells.child_centered(col, |ui| {
-                                    let name = t!(label).to_string();
-                                    let w = ui.available_width();
-                                    let field = match col {
-                                        2 => &mut next.bank_msb,
-                                        _ => &mut next.bank_lsb,
-                                    };
-                                    let resp = ui.name_inputs(name, |ui| {
-                                        ui.add_enabled(
-                                            !follow,
-                                            crate::ui_kit::compat::decimal_drag_value(field)
-                                                .range(0..=127)
-                                                .speed(0.2)
-                                                .width(w),
-                                        )
-                                    });
-                                    if resp.changed() {
+                            // ── 共享 Yinhe PC 选择器（音色速查 + 直接输入）──
+                            cells.child_centered(2, |ui| {
+                                let tokens = Tokens::active(ui.ctx());
+                                let catalog =
+                                    crate::soundfont_presets::catalog_for_channel(ui.ctx(), ch);
+                                let mut selection =
+                                    crate::widgets::pc_selector::PcSelection::from_channel(next);
+                                ui.add_enabled_ui(!follow, |ui| {
+                                    if crate::widgets::pc_selector::show_pc_selector(
+                                        ui,
+                                        &tokens,
+                                        &mut selection,
+                                        &catalog,
+                                        &format!("channels_pc_{ch}"),
+                                        false,
+                                        !follow,
+                                    )
+                                    .changed
+                                    {
+                                        next = selection.to_channel();
                                         changed = true;
                                     }
-                                    if resp.has_focus()
-                                        || resp.dragged()
-                                        || resp.is_pointer_button_down_on()
-                                    {
-                                        active = true;
-                                    }
                                 });
-                            }
-
-                            cells.child_centered(4, |ui| {
-                                let name = t!("track.program_label").to_string();
-                                let w = ui.available_width();
-                                let is_drum = next.is_drum;
-                                let resp = ui.name_inputs(name, |ui| {
-                                    ui.add_enabled(
-                                        !follow,
-                                        crate::ui_kit::compat::decimal_drag_value(
-                                            &mut next.program,
-                                        )
-                                        .range(0..=127)
-                                        .speed(0.2)
-                                        .width(w),
-                                    )
-                                });
-                                if resp.changed() {
-                                    changed = true;
-                                }
-                                if resp.has_focus()
-                                    || resp.dragged()
-                                    || resp.is_pointer_button_down_on()
+                                if egui::Popup::is_any_open(ui.ctx())
+                                    || ui.ctx().input(|i| i.pointer.any_down())
                                 {
                                     active = true;
-                                }
-                                if let Some(name) =
-                                    super::channel::program_name(is_drum, next.program)
-                                {
-                                    let _ = resp.on_hover_text(name);
                                 }
                             });
 
                             // ── 鼓通道 ──
-                            cells.child_centered(5, |ui| {
+                            cells.child_centered(3, |ui| {
                                 let mut d = next.is_drum;
                                 let name = t!("track.drum_channel").to_string();
                                 controls::switch(ui, &tokens, &mut d, name.as_str(), true);
@@ -312,7 +275,7 @@ pub(crate) fn show(ui: &mut egui::Ui, doc: &mut Document) -> ChannelsOut {
                             });
 
                             // ── 此通道内置音源音色库入口 ──
-                            cells.child_centered(6, |ui| {
+                            cells.child_centered(4, |ui| {
                                 let label = t!("soundfont.title").to_string();
                                 let resp = controls::icon_button_sized(
                                     ui,
@@ -571,21 +534,30 @@ mod tests {
         );
     }
 
-    /// 连续拖动 MSB 数字框：拖完后只压入一条撤销，模型保存最终值。
+    /// 通道面板共享 PC 选择器：直接从弹层内拖动 MSB，关闭弹层后只压一条撤销。
     #[test]
     fn drag_bank_msb_commits_single_undo_step() {
         let mut doc = document_with_channels(&[(0, 0)]);
-        // 关闭「跟随 MIDI」，让 Bank MSB 数字框可编辑。
+        // 关闭「跟随 MIDI」，让 PC 选择器可编辑。
         doc.set_channel_instrument(0, Some(ChannelInstrument::default()));
         let mut h = harness(doc);
         h.step();
         h.step();
+        let combo_center = h.get_by_role(egui::Role::ComboBox).rect().center();
+        click(&mut h, combo_center);
         let label = t!("track.bank_msb").to_string();
-        let center = h
-            .query_by_role_and_label(egui::Role::SpinButton, &label)
-            .expect("行内应有 Bank MSB 数字框")
-            .rect()
-            .center();
+        let center = {
+            use egui_kittest::kittest::NodeT as _;
+            h.query_all_by_role(egui::Role::SpinButton)
+                .find(|n| {
+                    n.accesskit_node()
+                        .label()
+                        .is_some_and(|l| l.starts_with(label.as_str()))
+                })
+                .expect("选择器弹层内应有 Bank MSB 数字框")
+                .rect()
+                .center()
+        };
         let before = h.state().history.past_len();
         h.event(egui::Event::PointerMoved(center));
         h.step();
@@ -608,6 +580,8 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         });
+        h.step();
+        h.key_press(egui::Key::Escape);
         h.step();
         h.step();
         let slot = h.state().data.model.channel_instruments[0].expect("应写入默认乐器");

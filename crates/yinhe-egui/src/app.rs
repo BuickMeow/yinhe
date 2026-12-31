@@ -42,6 +42,7 @@ pub(crate) mod poll;
 mod poll_export;
 mod poll_load;
 mod poll_save;
+pub(crate) mod preset_sync;
 pub(crate) mod render_host;
 pub(crate) mod rescale_state;
 pub(crate) mod soft_synth;

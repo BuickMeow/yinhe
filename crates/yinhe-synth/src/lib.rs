@@ -32,7 +32,8 @@ pub use sf_cache::prefetch_key_maps;
 pub use sf_cache::prefetch_key_maps_with_progress;
 pub use sf_cache::sweep_key_map_cache;
 pub use sf_parser::{
-    KeyInfo, KeyMapEntry, LoopMode, build_key_maps, load_wav_as_f32, select_key_info,
-    select_key_info_multi, select_key_infos, select_key_infos_multi,
+    KeyInfo, KeyMapEntry, LoopMode, Sf2PresetInfo, build_key_maps, list_sf2_presets,
+    list_soundfont_presets, load_wav_as_f32, select_key_info, select_key_info_multi,
+    select_key_infos, select_key_infos_multi,
 };
 pub use yinhe_types::{DEFAULT_KEY_VOICE_LIMIT, DEFAULT_MAX_VOICES};

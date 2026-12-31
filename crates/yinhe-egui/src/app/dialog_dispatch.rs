@@ -1132,7 +1132,9 @@ impl App {
 
     /// 插入菜单参数窗口（BPM / 拍号 / 音色）：每帧渲染与落地。
     fn show_insert_dialogs(&mut self, ctx: &egui::Context) {
-        use crate::dialogs::insert_event::{InsertBpmAction, InsertPcAction, InsertTimeSigAction};
+        use crate::dialogs::insert_event::{
+            EditPcAction, InsertBpmAction, InsertPcAction, InsertTimeSigAction,
+        };
         // 绑定文档已关闭时自动取消，不回退到其他活动文档。
         let doc_exists = |doc_id: u64| {
             self.docs
@@ -1149,6 +1151,32 @@ impl App {
         }
         if self.dialogs.insert_pc.open && !doc_exists(self.dialogs.insert_pc.doc_id()) {
             self.dialogs.insert_pc.open = false;
+        }
+        if self.dialogs.edit_pc.open
+            && !self
+                .docs
+                .workspace()
+                .documents
+                .iter()
+                .any(|doc| doc.doc_id == self.dialogs.edit_pc.doc_id())
+        {
+            self.dialogs.edit_pc.open = false;
+        }
+        if self.dialogs.edit_pc.open {
+            match self.dialogs.edit_pc.show(ctx) {
+                EditPcAction::Confirm {
+                    doc_id,
+                    track,
+                    old_tick,
+                    occurrence,
+                    event,
+                } => {
+                    self.dialogs.edit_pc.open = false;
+                    self.confirm_edit_pc(doc_id, track, old_tick, occurrence, event);
+                }
+                EditPcAction::Cancel => self.dialogs.edit_pc.open = false,
+                EditPcAction::None => {}
+            }
         }
         if self.dialogs.insert_bpm.open {
             match self.dialogs.insert_bpm.show(ctx) {
@@ -1177,13 +1205,9 @@ impl App {
         }
         if self.dialogs.insert_pc.open {
             match self.dialogs.insert_pc.show(ctx) {
-                InsertPcAction::Confirm {
-                    doc_id,
-                    tick,
-                    program,
-                } => {
+                InsertPcAction::Confirm { doc_id, event } => {
                     self.dialogs.insert_pc.open = false;
-                    self.confirm_insert_pc(doc_id, tick, program);
+                    self.confirm_insert_pc(doc_id, event);
                 }
                 InsertPcAction::Cancel => self.dialogs.insert_pc.open = false,
                 InsertPcAction::None => {}
@@ -1226,7 +1250,7 @@ impl App {
 
     /// 「插入音色（PC）」确认：只写入绑定文档，目标轨道已失效时过滤；
     /// 文档关闭或切换后不回退到其他活动文档。
-    fn confirm_insert_pc(&mut self, doc_id: u64, tick: u32, program: u8) {
+    fn confirm_insert_pc(&mut self, doc_id: u64, event: yinhe_types::PcEvent) {
         let tracks = std::mem::take(&mut self.dialogs.insert_pc.tracks);
         if tracks.is_empty() {
             return;
@@ -1254,9 +1278,36 @@ impl App {
         doc.track_events_batch_with_undo(
             &tracks,
             "undo.insert_pc_event",
-            move |d, t| d.insert_program_change_event(t, tick, program),
+            move |d, t| d.insert_program_change_event_full(t, event),
             |t| yinhe_editor_core::history::EventListTarget::ProgramChange { track: t },
         );
+    }
+
+    /// 编辑已有时间线 PC：按 (track, old_tick, occurrence) 显式身份更新，写入一条 undo。
+    fn confirm_edit_pc(
+        &mut self,
+        doc_id: u64,
+        track: u16,
+        old_tick: u32,
+        occurrence: u16,
+        event: yinhe_types::PcEvent,
+    ) {
+        let Some(doc_idx) = self.docs.workspace_mut().index_of_doc(doc_id) else {
+            return;
+        };
+        let changed = {
+            let doc = &mut self.docs.workspace_mut().documents[doc_idx];
+            doc.event_list_edit_with_undo(
+                yinhe_editor_core::history::EventListTarget::ProgramChange { track },
+                t!("undo.edit_pc").as_ref(),
+                |d| {
+                    d.replace_program_change_event(track, old_tick, occurrence, event);
+                },
+            )
+        };
+        if changed {
+            self.notify_audio_model_changed();
+        }
     }
 
     /// 渲染音轨属性 / 工程设置浮动面板（独立视口子窗口）。

@@ -269,9 +269,58 @@ impl App {
         let position = position_label(doc, tick);
         let targets = targets_label(doc, &tracks);
         let doc_id = doc.doc_id;
-        self.dialogs
-            .insert_pc
-            .open(ctx.viewport_id(), doc_id, tick, position, targets, tracks);
+        let catalog_channel = tracks
+            .first()
+            .and_then(|&t| doc.data.model.tracks.get(t as usize))
+            .map(|track| track.global_channel())
+            .unwrap_or(0);
+        self.dialogs.insert_pc.open(
+            ctx.viewport_id(),
+            doc_id,
+            tick,
+            position,
+            targets,
+            tracks,
+            catalog_channel,
+        );
+    }
+
+    /// 若事件浏览器双击了 PC 行，按显式身份打开编辑窗口（同一帧取走请求）。
+    pub(crate) fn open_pc_edit_from_event_browser(&mut self, ctx: &egui::Context) {
+        let Some(req) = self.event_browser_state.pc_edit_request.take() else {
+            return;
+        };
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return;
+        };
+        let Some(doc) = self.docs.workspace().documents.get(idx) else {
+            return;
+        };
+        let Some(track) = doc.data.model.tracks.get(req.track as usize) else {
+            return;
+        };
+        let Some(event) = track
+            .program_change
+            .iter()
+            .filter(|e| e.tick == req.tick)
+            .nth(usize::from(req.occurrence))
+            .copied()
+        else {
+            return;
+        };
+        let doc_id = doc.doc_id;
+        let catalog_channel = track.global_channel();
+        let position = position_label(doc, req.tick);
+        self.dialogs.edit_pc.open(
+            ctx.viewport_id(),
+            doc_id,
+            req.track,
+            req.tick,
+            req.occurrence,
+            &event,
+            catalog_channel,
+            position,
+        );
     }
 
     /// 打开「插入调号 / 调式」窗口（复用调式对话框的插入模式）。

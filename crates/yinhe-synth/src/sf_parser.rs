@@ -18,6 +18,32 @@ use crate::sfz::FilterType;
 /// 与 Butterworth 一致的 Q（低通基准）。
 const Q_BUTTERWORTH: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
+/// 一个 SF2 音色库中的 preset 目录条目（只读 phdr，不展开采样）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sf2PresetInfo {
+    /// SF2 头里的 wBank（通常 0..=128；128 = 鼓组 bank）。
+    pub bank: u16,
+    /// MIDI Program Change 编号（0 基）。
+    pub preset: u8,
+    pub name: String,
+}
+
+/// 只读取 SF2 文件 `phdr` 块枚举预设（不展开采样/区域），用于 UI 音色速查。
+///
+/// 文件不是 SF2、缺少 phdr 或读取失败时返回错误，调用方保留原始数字编号。
+pub fn list_sf2_presets(path: &Path) -> Result<Vec<Sf2PresetInfo>, String> {
+    sf2_raw::list_sf2_presets(path)
+}
+
+/// 枚举可显示/可映射的 SF2 预设；非 SF2（如 SFZ/插件）返回 `None`。
+pub fn list_soundfont_presets(path: &Path) -> Option<Vec<Sf2PresetInfo>> {
+    let ext = path.extension().and_then(|e| e.to_str())?;
+    if !ext.eq_ignore_ascii_case("sf2") {
+        return None;
+    }
+    list_sf2_presets(path).ok()
+}
+
 pub mod extra;
 mod sf2;
 mod sf2_raw;
@@ -1250,5 +1276,67 @@ mod tests {
         );
         let sel0 = select_key_info_multi(&entries, 121, 0, 99, 36, 100).expect("应命中标准鼓兜底");
         assert!((sel0.volume - 1.0).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod preset_list_tests {
+    use super::*;
+
+    fn phdr_record(name: &str, bank: u16, preset: u16) -> Vec<u8> {
+        let mut rec = vec![0u8; 38];
+        let bytes = name.as_bytes();
+        let n = bytes.len().min(20);
+        rec[..n].copy_from_slice(&bytes[..n]);
+        rec[20..22].copy_from_slice(&preset.to_le_bytes());
+        rec[22..24].copy_from_slice(&bank.to_le_bytes());
+        rec
+    }
+
+    #[test]
+    fn list_sf2_presets_reads_phdr_without_samples() {
+        let mut phdr = Vec::new();
+        phdr.extend(phdr_record("Grand", 0, 0));
+        phdr.extend(phdr_record("Kit", 128, 16));
+        let mut eop = vec![0u8; 38];
+        eop[..3].copy_from_slice(b"EOP");
+        phdr.extend(eop);
+
+        let mut pdta = b"pdta".to_vec();
+        pdta.extend_from_slice(b"phdr");
+        pdta.extend_from_slice(&(phdr.len() as u32).to_le_bytes());
+        pdta.extend_from_slice(&phdr);
+        if phdr.len() % 2 == 1 {
+            pdta.push(0);
+        }
+        let mut body = b"sfbk".to_vec();
+        body.extend_from_slice(b"LIST");
+        body.extend_from_slice(&(pdta.len() as u32).to_le_bytes());
+        body.extend_from_slice(&pdta);
+        let mut file = b"RIFF".to_vec();
+        file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        file.extend_from_slice(&body);
+
+        let path =
+            std::env::temp_dir().join(format!("yinhe-sf2-preset-list-{}.sf2", std::process::id()));
+        std::fs::write(&path, &file).unwrap();
+        let presets = list_sf2_presets(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            presets,
+            vec![
+                Sf2PresetInfo {
+                    bank: 0,
+                    preset: 0,
+                    name: "Grand".into(),
+                },
+                Sf2PresetInfo {
+                    bank: 128,
+                    preset: 16,
+                    name: "Kit".into(),
+                },
+            ]
+        );
+        assert!(list_soundfont_presets(&path).is_none());
     }
 }

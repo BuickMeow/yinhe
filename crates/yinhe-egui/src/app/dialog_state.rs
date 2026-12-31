@@ -24,6 +24,8 @@ pub(crate) struct DialogState {
     pub insert_bpm: crate::dialogs::insert_event::InsertBpmState,
     pub insert_timesig: crate::dialogs::insert_event::InsertTimeSigState,
     pub insert_pc: crate::dialogs::insert_event::InsertPcState,
+    /// 编辑已有时间线 PC（事件浏览器双击入口）。
+    pub edit_pc: crate::dialogs::insert_event::EditPcState,
     /// 类人化参数弹窗。
     pub humanize: crate::dialogs::humanize::HumanizeDialogState,
     /// 音符去重（OR）弹窗。
@@ -52,6 +54,9 @@ impl DialogState {
         }
         if self.insert_pc.open && self.insert_pc.owner() == owner {
             self.insert_pc.open = false;
+        }
+        if self.edit_pc.open && self.edit_pc.owner() == owner {
+            self.edit_pc.open = false;
         }
         if self.humanize.open && self.humanize.owner() == owner {
             self.humanize.close();
@@ -84,6 +89,9 @@ impl DialogState {
         if self.insert_pc.open && self.insert_pc.doc_id() == doc_id {
             self.insert_pc.open = false;
         }
+        if self.edit_pc.open && self.edit_pc.doc_id() == doc_id {
+            self.edit_pc.open = false;
+        }
         if self.humanize.open && self.humanize.doc_id() == doc_id {
             self.humanize.close();
         }
@@ -114,6 +122,7 @@ impl DialogState {
         self.insert_bpm.open = false;
         self.insert_timesig.open = false;
         self.insert_pc.open = false;
+        self.edit_pc.open = false;
         self.humanize.close();
         self.overlap_remover.close();
         self.automation_picker.open = false;

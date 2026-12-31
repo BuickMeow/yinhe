@@ -580,6 +580,48 @@ fn sm24_sample(lo16: [u8; 2], hi8: u8) -> f32 {
     v as f32 / 8_388_607.0
 }
 
+/// 只读 `phdr` 枚举 SF2 预设，不解析区域/采样。
+pub(super) fn list_sf2_presets(
+    path: &std::path::Path,
+) -> Result<Vec<super::Sf2PresetInfo>, String> {
+    let mut file = File::open(path).map_err(|e| format!("无法打开 SF2 文件: {e}"))?;
+    let len = file
+        .metadata()
+        .map_err(|e| format!("读取 SF2 元数据失败: {e}"))?
+        .len();
+    if len < 12 {
+        return Err("SF2 文件过短".to_string());
+    }
+    let head = read_at(&mut file, 0, 12)?;
+    if &head[..4] != b"RIFF" || &head[8..12] != b"sfbk" {
+        return Err("不是有效的 SF2 (RIFF sfbk) 文件".to_string());
+    }
+    let mut chunks = Chunks::default();
+    scan_chunks(&mut file, 12, len, &mut chunks)?;
+    let (phdr_off, phdr_len) = chunks.phdr.ok_or_else(|| "SF2 缺少 phdr 块".to_string())?;
+    let phdr = read_at(&mut file, phdr_off, phdr_len)?;
+    let mut out = Vec::new();
+    for rec in phdr.as_chunks::<PHDR_SIZE>().0 {
+        if rec.starts_with(b"EOP") {
+            continue;
+        }
+        let preset = u16_at(rec, 20);
+        let bank = u16_at(rec, 22);
+        if preset > 127 {
+            continue;
+        }
+        let raw_name = &rec[..20];
+        let end = raw_name.iter().position(|&b| b == 0).unwrap_or(20);
+        let name = String::from_utf8_lossy(&raw_name[..end]).trim().to_string();
+        out.push(super::Sf2PresetInfo {
+            bank,
+            preset: preset as u8,
+            name,
+        });
+    }
+    Ok(out)
+}
+
 impl RawSf2 {
     pub(super) fn load(path: &std::path::Path) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|e| format!("SF2 open: {e}"))?;

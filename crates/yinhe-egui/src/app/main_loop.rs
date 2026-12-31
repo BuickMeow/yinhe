@@ -740,6 +740,8 @@ impl eframe::App for App {
 
         // 双击岛分割线/侧栏边缘重置默认布局的缓动先于占位计算。
         self.apply_layout_reset_animations(ui.ctx());
+        // 音源预设目录：后台枚举并发布到 UI 上下文（绘制阶段只读快照）。
+        self.sync_preset_catalogs(ui.ctx());
 
         // ── 左右栏布局占位（必须先于 dock）──
         // 侧栏优先级高于 dock：占满对应侧整条（快捷操作栏下沿→底栏上沿），
@@ -778,6 +780,7 @@ impl eframe::App for App {
         // 内容交互层（自动化面板等）登记的编辑器焦点在本帧渲染后生效，
         // 下一帧的键盘/原生菜单/工具栏命令按新目标路由。
         self.apply_pending_editor_focus(ui.ctx());
+        self.open_pc_edit_from_event_browser(ui.ctx());
         // 分层 Esc：若本帧没有活动手势被取消，则清除当前编辑器选区；
         // 手势取消、菜单/模态/文本三层已在各自入口消费 Esc。
         if crate::escape::finish_frame(ui.ctx()) {

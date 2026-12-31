@@ -52,6 +52,7 @@ mod right_panel;
 mod scaling;
 mod selection;
 mod shortcuts;
+mod soundfont_presets;
 #[cfg(test)]
 mod test_support;
 mod theme;

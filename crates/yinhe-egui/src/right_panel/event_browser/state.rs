@@ -53,11 +53,22 @@ impl EventFilter {
     }
 }
 
+/// 打开时间线 PC 编辑窗口的请求（由事件浏览器双击 PC 行发起）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcEditRequest {
+    pub track: u16,
+    pub tick: u32,
+    /// 同轨同 tick 第几条 PC（0 起，按列表顺序；区分重复事件身份）。
+    pub occurrence: u16,
+}
+
 #[derive(Default)]
 pub struct EventBrowserState {
     /// 当前显示的轨道；`None` = 全局（Conductor）事件。
     pub selected_track: Option<u16>,
     pub filter: EventFilter,
+    /// 待 App 处理的 PC 编辑请求（双击 PC 行写入，App 取出后清空）。
+    pub pc_edit_request: Option<PcEditRequest>,
     pub(super) fingerprint: Option<u64>,
     pub(super) last_main_track: Option<u16>,
     pub(super) track_initialized: bool,
