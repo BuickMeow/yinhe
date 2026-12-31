@@ -253,28 +253,37 @@ pub(crate) fn show_target_combo(
                 let has_selection =
                     !panel.anchor_sel_rects.is_empty() || panel.anchor_members.is_some();
                 // 有选中锚点时只改选中的；没有任何选中时改整条 lane。
-                let ticks: Vec<u32> = if has_selection {
-                    lane.events
-                        .iter()
-                        .filter(|e| panel.accepts_anchor(e))
-                        .map(|e| e.tick)
-                        .collect()
+                // 这里只需要数量与当前形状；不预先收集 tick 列表（菜单关闭时也
+                // 每帧执行，全量 Vec 纯属浪费，实际 tick 列表在选中形状后生成）。
+                let (anchor_count, current) = if has_selection {
+                    let mut count = 0usize;
+                    let mut first_shape = None;
+                    for e in &lane.events {
+                        if panel.accepts_anchor(e) {
+                            count += 1;
+                            if first_shape.is_none() {
+                                first_shape = Some(e.shape);
+                            }
+                        }
+                    }
+                    let shape = first_shape
+                        .or_else(|| lane.events.first().map(|e| e.shape))
+                        .unwrap_or_else(|| lane.target.default_shape());
+                    (count, shape)
                 } else {
-                    lane.events.iter().map(|e| e.tick).collect()
+                    let shape = lane
+                        .events
+                        .first()
+                        .map(|e| e.shape)
+                        .unwrap_or_else(|| lane.target.default_shape());
+                    (lane.events.len(), shape)
                 };
-                let current = lane
-                    .events
-                    .iter()
-                    .find(|e| panel.accepts_anchor(e))
-                    .or_else(|| lane.events.first())
-                    .map(|e| e.shape)
-                    .unwrap_or_else(|| lane.target.default_shape());
                 let step = t!("automation.step");
                 let linear = t!("automation.linear");
                 let selected_text = if has_selection {
-                    t!("automation.shape_selected", n = ticks.len()).to_string()
+                    t!("automation.shape_selected", n = anchor_count).to_string()
                 } else {
-                    t!("automation.shape_all", n = ticks.len()).to_string()
+                    t!("automation.shape_all", n = anchor_count).to_string()
                 };
                 let ctx = ui.ctx().clone();
                 let scale = |v: f32| crate::scaling::scaled_font(&ctx, v);
@@ -359,7 +368,16 @@ pub(crate) fn show_target_combo(
                         chosen
                     },
                 ) {
-                    applied = Some(ticks.iter().map(|&tick| (tick, shape)).collect());
+                    let ticks: Vec<(u32, SegmentShape)> = if has_selection {
+                        lane.events
+                            .iter()
+                            .filter(|e| panel.accepts_anchor(e))
+                            .map(|e| (e.tick, shape))
+                            .collect()
+                    } else {
+                        lane.events.iter().map(|e| (e.tick, shape)).collect()
+                    };
+                    applied = Some(ticks);
                 }
             }
             ui.add_space(4.0);
