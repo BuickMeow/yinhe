@@ -705,33 +705,25 @@ pub fn prepare_with_stats_and_wake(
     // 选区变化只重建本层（key 混入选区指纹），不重建整层未选中 marker。
     // 普通 lane 模式 Layer 1 = ghost 拖拽预览。
     let extra_rebuilt = if is_velocity {
+        let members_only =
+            selection.is_some_and(|s| s.has_explicit_members() && s.rects.is_empty());
         let selection_geometry =
             selection.is_some_and(|s| !s.rects.is_empty() || s.has_explicit_members());
-        let overlay_geom_key = if selection_geometry {
+        // 成员态选中集合就是基础层实例，叠加选中位即可，与视口几何无关。
+        let overlay_geom_key = if selection_geometry && !members_only {
             layer_cache_key(&[vh, wh])
         } else {
             0
         };
         let overlay_key = layer_cache_key(&[bars_key, selection_hash, overlay_geom_key]);
         if let Some(midi) = midi {
-            let members_only =
-                selection.is_some_and(|s| s.has_explicit_members() && s.rects.is_empty());
-            let fallback_markers = if members_only {
-                renderer.velocity_markers().to_vec()
+            if members_only {
+                renderer.upload_velocity_selected_overlay_from_base(layer_base, overlay_key)
             } else {
-                Vec::new()
-            };
-            renderer.upload_velocity_layer(layer_base + 1, overlay_key, |out| {
-                if let Some(sel) = selection {
-                    if sel.rects.is_empty() {
-                        out.extend(fallback_markers.iter().map(|m| {
-                            crate::vertex::VelocityBarInstance {
-                                // 保留合并线/仅圆点类型位，只叠加选中置顶层位。
-                                reserved: (m.reserved & !1) | 1,
-                                ..*m
-                            }
-                        }));
-                    } else {
+                renderer.upload_velocity_layer(layer_base + 1, overlay_key, |out| {
+                    if let Some(sel) = selection
+                        && !sel.rects.is_empty()
+                    {
                         velocity_bars::build_selected_velocity_bars(
                             out,
                             w,
@@ -741,8 +733,8 @@ pub fn prepare_with_stats_and_wake(
                             sel,
                         );
                     }
-                }
-            })
+                })
+            }
         } else {
             let _ = renderer.upload_velocity_layer(layer_base + 1, 0, |_| {});
             false
@@ -2681,5 +2673,303 @@ mod tests {
         );
         assert!(non_zero > 0, "共享数据键应画出可见力度像素");
         assert_eq!(far, 0, "空白区域不应有力度像素");
+    }
+
+    /// 成员态（显式成员、无矩形）力度选中层每帧 prepare 基准（ignored，release）。
+    #[test]
+    #[ignore]
+    fn members_only_overlay_prepare_bench() {
+        use std::sync::Arc;
+        use std::time::Instant;
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let count = std::env::var("YIN_AM_MEMBERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20_000usize);
+        let mut events = Vec::with_capacity(count);
+        for i in 0..count {
+            let tick = (i as u32 * 1100) / count as u32;
+            events.push(yinhe_core::NoteEvent {
+                id: 0,
+                start_tick: tick,
+                end_tick: tick + 60,
+                key: 60 + (i % 12) as u8,
+                velocity: 64,
+            });
+        }
+        let mut model = yinhe_core::YinModel {
+            tracks: vec![Arc::new(yinhe_core::TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![events]);
+        model.rebuild();
+        let mut sel = yinhe_core::Selection::default();
+        sel.set_members(1..=count as u32);
+        let view = velocity_test_view(0.2);
+        let visible = [true];
+        let key = velocity_key_for(17, &model, &visible);
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let mut stats = AutomationPrepStats::default();
+        let mut frame_ms = Vec::new();
+        let mut rebuilt_count = 0usize;
+        for frame in 0..8 {
+            let started = Instant::now();
+            let rebuilt = prepare_with_stats(
+                &mut renderer,
+                0,
+                240,
+                100,
+                &view,
+                &[],
+                Some(&model),
+                &visible,
+                &std::collections::HashSet::new(),
+                &[[0.8, 0.4, 0.2, 1.0]],
+                1.0,
+                3.0,
+                false,
+                crate::automation::ANCHOR_SCALE_DESKTOP,
+                127.0,
+                None,
+                0,
+                key,
+                AnchorSelection::None,
+                Some(&sel),
+                &[],
+                0,
+                &mut stats,
+            );
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            if frame >= 2 {
+                frame_ms.push(ms);
+            }
+            if frame > 0 && rebuilt {
+                rebuilt_count += 1;
+            }
+        }
+        frame_ms.sort_by(|a, b| a.total_cmp(b));
+        eprintln!(
+            "[wgpu_bench][members_only] notes={count} instances={} frame_med_ms={:.3} frame_max_ms={:.3} rebuilt_after_first={rebuilt_count}",
+            stats.instances,
+            frame_ms.get(frame_ms.len() / 2).copied().unwrap_or(0.0),
+            frame_ms.last().copied().unwrap_or(0.0),
+        );
+    }
+
+    /// 超出覆盖范围才重建并更新几何覆盖。
+    #[test]
+    fn raw_velocity_scroll_and_zoom_reuse_world_window_until_exit() {
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let model = velocity_test_model();
+        let visible = [true];
+        let mut views = velocity_test_view(0.2);
+        let key = velocity_key_for(17, &model, &visible);
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let mut stats = AutomationPrepStats::default();
+        let prep = |renderer: &mut InstanceRenderer,
+                    view: &AutomationPanelView,
+                    stats: &mut AutomationPrepStats| {
+            prepare_with_stats(
+                renderer,
+                0,
+                240,
+                100,
+                view,
+                &[],
+                Some(&model),
+                &visible,
+                &std::collections::HashSet::new(),
+                &[[0.8, 0.4, 0.2, 1.0]],
+                1.0,
+                3.0,
+                false,
+                crate::automation::ANCHOR_SCALE_DESKTOP,
+                127.0,
+                None,
+                0,
+                key,
+                AnchorSelection::None,
+                None,
+                &[],
+                0,
+                stats,
+            )
+        };
+        assert!(prep(&mut renderer, &views, &mut stats), "Raw 首帧构建");
+        let first = renderer.velocity_layer_geometry().expect("Raw 窗口几何");
+        assert!(first.raw_window && first.covers(0, 1100));
+        let first_instances = stats.instances;
+        assert!(first_instances > 0);
+
+        // 滚动：可见 [500,1600] 仍在窗口内 → 直接复用已上传实例。
+        views.base.scroll_x = 100.0;
+        assert!(
+            !prep(&mut renderer, &views, &mut stats),
+            "窗口内滚动不得重建"
+        );
+        assert_eq!(stats.instances, first_instances);
+        assert!(renderer.velocity_layer_is_current(
+            key,
+            &std::collections::HashSet::new(),
+            (500, 1600)
+        ));
+
+        // 缩放：ppu 变化但可见范围仍被窗口覆盖 → 只换 uniforms，不重建。
+        views.base.pixels_per_tick = 0.25;
+        views.base.scroll_x = 125.0;
+        assert!(
+            !prep(&mut renderer, &views, &mut stats),
+            "窗口内缩放不得重建"
+        );
+        assert_eq!(
+            renderer
+                .velocity_layer_geometry()
+                .map(|g| (g.tick_start, g.tick_end)),
+            Some((first.tick_start, first.tick_end))
+        );
+
+        // 滚出窗口 → 重建新窗口，几何覆盖随视口更新。
+        views.base.scroll_x = 5000.0;
+        assert!(prep(&mut renderer, &views, &mut stats), "滚出窗口应重建");
+        let moved = renderer.velocity_layer_geometry().expect("新窗口几何");
+        assert!(moved.raw_window);
+        assert!(moved.tick_start > first.tick_start || moved.tick_end > first.tick_end);
+        assert!(
+            renderer.velocity_layer_is_current(
+                key,
+                &std::collections::HashSet::new(),
+                (moved.tick_start, moved.tick_end)
+            ),
+            "新窗口应覆盖新视口"
+        );
+    }
+
+    /// 滚动不重建两层，滚出窗口后两层一起重建为新区间的选中集合。
+    #[test]
+    fn raw_velocity_selected_overlay_reuses_world_window_with_selection() {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, TrackData};
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let mut model = yinhe_core::YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        let events: Vec<NoteEvent> = (0..10u32)
+            .map(|i| NoteEvent {
+                id: 0,
+                start_tick: 100 + i * 500,
+                end_tick: 200 + i * 500,
+                key: 60,
+                velocity: 80,
+            })
+            .collect();
+        model.load_track_notes(vec![events]);
+        model.rebuild();
+        let mut sel = yinhe_core::Selection::default();
+        sel.add_rect_track(0, 6000, 60, 60, 0, 0);
+        let visible = [true];
+        let mut views = velocity_test_view(0.2);
+        let key = velocity_key_for(17, &model, &visible);
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let mut stats = AutomationPrepStats::default();
+        let prep = |renderer: &mut InstanceRenderer,
+                    view: &AutomationPanelView,
+                    stats: &mut AutomationPrepStats| {
+            prepare_with_stats(
+                renderer,
+                0,
+                240,
+                100,
+                view,
+                &[],
+                Some(&model),
+                &visible,
+                &std::collections::HashSet::new(),
+                &[[0.8, 0.4, 0.2, 1.0]],
+                1.0,
+                3.0,
+                false,
+                crate::automation::ANCHOR_SCALE_DESKTOP,
+                127.0,
+                None,
+                0,
+                key,
+                AnchorSelection::None,
+                Some(&sel),
+                &[],
+                0,
+                stats,
+            )
+        };
+        assert!(prep(&mut renderer, &views, &mut stats), "首帧构建底图");
+        let geometry = renderer.velocity_layer_geometry().expect("Raw 窗口几何");
+        assert_eq!((geometry.tick_start, geometry.tick_end), (0, 2200));
+        let selected = renderer.velocity_layer_upload_stats(1).expect("选中层统计");
+        let mut expected = Vec::new();
+        crate::automation::velocity_bars::build_selected_velocity_bars_in_range(
+            &mut expected,
+            &model,
+            &visible,
+            &sel,
+            0.0,
+            2200.0,
+        );
+        assert_eq!(
+            selected.instances,
+            expected.len(),
+            "选中层覆盖整个世界窗口而非仅当前可见范围"
+        );
+        assert!(selected.write_bytes > 0);
+
+        // 窗口内滚动：基础层与选中层都只改 uniforms，不重建、不写入。
+        views.base.scroll_x = 40.0;
+        assert!(!prep(&mut renderer, &views, &mut stats), "窗口内滚动不重建");
+        assert_eq!(
+            renderer
+                .velocity_layer_upload_stats(1)
+                .map(|s| s.write_bytes),
+            Some(0),
+            "选中层命中缓存不重写"
+        );
+
+        // 滚出窗口：基础层换到新区间，选中层同步重建为新窗口内的成员。
+        views.base.scroll_x = 600.0;
+        assert!(prep(&mut renderer, &views, &mut stats), "滚出窗口应重建");
+        let moved = renderer.velocity_layer_geometry().expect("新窗口几何");
+        assert_eq!((moved.tick_start, moved.tick_end), (2200, 4400));
+        let mut expected_moved = Vec::new();
+        crate::automation::velocity_bars::build_selected_velocity_bars_in_range(
+            &mut expected_moved,
+            &model,
+            &visible,
+            &sel,
+            2200.0,
+            4400.0,
+        );
+        let selected = renderer.velocity_layer_upload_stats(1).expect("选中层统计");
+        assert_eq!(selected.instances, expected_moved.len());
+        assert!(selected.write_bytes > 0);
+        assert!(
+            expected_moved.len() < expected.len(),
+            "新窗口成员少于首窗口"
+        );
     }
 }

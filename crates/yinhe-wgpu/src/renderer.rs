@@ -1254,6 +1254,46 @@ impl InstanceRenderer {
             .poll_with_wake(midi, track_visible, Some(request), wake)
     }
 
+    /// 成员态力度选中置顶层：复用基础层当前实例，只叠加选中位。
+    ///
+    /// 缓存键命中时直接返回 false，不读取/复制基础层实例；仅在选区变化或
+    /// 基础层重建后需要重传时拷贝一次，避免每帧 `.to_vec()` 克隆整份可见实例。
+    pub fn upload_velocity_selected_overlay_from_base(
+        &mut self,
+        layer_base: usize,
+        cache_key: u64,
+    ) -> bool {
+        let overlay_index = layer_base + 1;
+        self.ensure_layer(overlay_index, LayerKind::Velocity);
+        let Self {
+            layers,
+            device,
+            queue,
+            ..
+        } = self;
+        let (head, tail) = layers.split_at_mut(overlay_index);
+        let base = match &head[layer_base] {
+            AnyLayer::Velocity(slot) => slot.instances(),
+            _ => &[],
+        };
+        let AnyLayer::Velocity(slot) = &mut tail[0] else {
+            unreachable!()
+        };
+        let build = |out: &mut Vec<VelocityBarInstance>| {
+            out.extend(base.iter().map(|m| VelocityBarInstance {
+                // 保留合并线/仅圆点类型位，只叠加选中置顶层位。
+                reserved: (m.reserved & !1) | 1,
+                ..*m
+            }));
+        };
+        if cache_key == 0 {
+            slot.upload_force(device, queue, build);
+            true
+        } else {
+            slot.upload(device, queue, cache_key, build)
+        }
+    }
+
     /// 最近一帧力度基础层实例（按绘制顺序，末尾最上层），供命中测试。
     ///
     /// 直接借用 Layer 0 的 CPU 实例数组，不再额外保存一份克隆。
