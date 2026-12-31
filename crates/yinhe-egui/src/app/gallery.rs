@@ -244,6 +244,7 @@ fn desktop_gallery() {
                         crate::audio_settings::AudioSettings {
                             theme_base: base,
                             theme_config: None,
+                            theme_mode: yinhe_theme::ThemeMode::from_legacy_bg(base.bg),
                             locale: profile.locale.clone(),
                             ui_scale: profile.ui_scale,
                             profile: Profile::Daw,
@@ -714,4 +715,186 @@ fn collect_shapes_doc<S>(
         "bg": rgba(bg),
         "shapes": shapes,
     })
+}
+
+/// R2 验收：用真实 eframe/egui 渲染 AR 轨道面板，保存「三轨共享通道仅
+/// Lead 发声、CC-only 与休止轨为空、MIX 通道 post-fader 更低」的前台画面。
+///
+/// 数值取自 `yinhe-audio` 的真实场景回归
+/// `source_track_meters_isolate_shared_channel_tracks_and_mix_fader`
+/// （合成 SF2：source AR=(0.2352,0.2370)，MIX post-fader=(0.0181,0.0185)）。
+#[test]
+#[ignore = "单独运行，需要图形设备和系统字体"]
+fn desktop_ar_meter_capture() {
+    use eframe::egui;
+    use std::sync::Arc;
+    use yinhe_core::{ConductorData, NoteEvent, ProjectMeta, TrackData, YinModel};
+    use yinhe_editor_core::document::Document;
+
+    struct MeterPreview {
+        _app: App,
+        doc: Document,
+        meters: Vec<crate::widgets::meter::StereoMeter>,
+        master: crate::widgets::meter::StereoMeter,
+    }
+    impl eframe::App for MeterPreview {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, crate::theme::app_bg());
+            let doc = &self.doc;
+            let model = Arc::clone(&doc.data.model);
+            let n = doc.edit.track_cache.info.len();
+            let mut overrides = doc.edit.track_overrides.clone();
+            let mut selected = std::collections::HashSet::new();
+            let mut anchor = None;
+            let mut row_height = 48.0f32;
+            let mut scroll_y = 0.0f32;
+            let mut request_pianoroll = false;
+            let mut info_content = None;
+            let row_layout = yinhe_types::ArRowLayout::new(vec![0u32; n]);
+            let mut expanded = vec![false; n];
+            let mut am_sel = std::collections::HashSet::new();
+            let mut am_ms = std::collections::HashMap::new();
+            let mixer_lanes = vec![Vec::new(); n];
+            let _ = crate::arrange::track_panel::show(
+                ui,
+                &doc.edit.track_cache.info,
+                &doc.edit.track_visible,
+                &mut overrides,
+                &mut selected,
+                &mut anchor,
+                doc.edit.track_cache.conductor_idx,
+                &doc.edit.track_cache.colors,
+                &mut row_height,
+                &mut scroll_y,
+                &mut request_pianoroll,
+                &mut info_content,
+                &row_layout,
+                &model.tracks,
+                &model.conductor.tempo,
+                &mut expanded,
+                &mut am_sel,
+                &mut am_ms,
+                &self.meters,
+                &self.master,
+                &mixer_lanes,
+                Some(0.0),
+                true,
+            );
+        }
+    }
+
+    fn build_doc() -> Document {
+        let mut lead = TrackData::new(0, 0);
+        lead.name = "Lead".into();
+        let mut cc_only = TrackData::new(0, 0);
+        cc_only.name = "CC Only".into();
+        cc_only.automation_lanes = vec![yinhe_types::AutomationLane {
+            target: yinhe_types::AutomationTarget::CC { controller: 7 },
+            track: 1,
+            events: vec![yinhe_types::AutomationEvent {
+                id: 0,
+                tick: 0,
+                value: 100.0 / 127.0,
+                shape: yinhe_types::SegmentShape::Step,
+            }],
+        }];
+        let mut rest = TrackData::new(0, 0);
+        rest.name = "Rest".into();
+        let mut model = YinModel {
+            conductor: Arc::new(ConductorData::default()),
+            tracks: vec![Arc::new(lead), Arc::new(cc_only), Arc::new(rest)],
+            meta: ProjectMeta {
+                ppq: 480,
+                default_bpm: 120.0,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        model.load_track_notes(vec![
+            vec![NoteEvent {
+                id: 0,
+                start_tick: 0,
+                end_tick: 960 * 100,
+                key: 60,
+                velocity: 100,
+            }],
+            Vec::new(),
+            Vec::new(),
+        ]);
+        model.rebuild();
+        let mut doc = Document::from_model(
+            "meters.mid",
+            model,
+            yinhe_editor_core::QuantizePreset::Fraction(1, 4),
+            yinhe_editor_core::QuantizePreset::Fraction(1, 16),
+            Default::default(),
+            Default::default(),
+            None,
+        )
+        .expect("meter document");
+        doc.edit.track_selected.clear();
+        doc.sync_track_caches_with_conductor_color(crate::theme::conductor_color_f32());
+        doc
+    }
+
+    let out_dir = std::env::var_os("YINHE_RENEWAL_CAPTURE_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/ui-renewal-acceptance")
+        });
+    std::fs::create_dir_all(&out_dir).unwrap();
+    for (theme_name, base) in [
+        ("Dark", yinhe_theme::base::BaseColors::DARK),
+        ("Light", yinhe_theme::base::BaseColors::LIGHT),
+    ] {
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(360.0, 300.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(|cc| {
+                cc.egui_ctx.set_embed_viewports(false);
+                let app = App::with_settings(
+                    cc,
+                    crate::audio_settings::AudioSettings {
+                        theme_base: base,
+                        theme_config: None,
+                        theme_mode: yinhe_theme::ThemeMode::from_legacy_bg(base.bg),
+                        locale: "zh-CN".into(),
+                        ui_scale: 1.0,
+                        profile: Profile::Daw,
+                        ..Default::default()
+                    },
+                );
+                crate::theme::apply_to_ctx(&cc.egui_ctx);
+                // Conductor 行 + 三轨。AR 来源峰值只亮 Lead；CC-only/休止保持空。
+                let meters = vec![
+                    ((0.0, 0.0), (0.0, 0.0)),
+                    ((0.2352, 0.2370), (0.2352, 0.2370)),
+                    ((0.0, 0.0), (0.0, 0.0)),
+                    ((0.0, 0.0), (0.0, 0.0)),
+                ];
+                let master = ((0.0181, 0.0185), (0.0181, 0.0185));
+                MeterPreview {
+                    _app: app,
+                    doc: build_doc(),
+                    meters,
+                    master,
+                }
+            });
+        for _ in 0..4 {
+            harness.step();
+        }
+        let image = harness.render().unwrap();
+        let (w, h) = image.dimensions();
+        assert!(
+            image.pixels().any(|p| p != image.get_pixel(0, 0)),
+            "{theme_name} AR meter capture 空白"
+        );
+        let path = out_dir.join(format!("{theme_name}-AR-Meters.png"));
+        image.save(&path).unwrap();
+        eprintln!("[r2-capture] {theme_name} {w}x{h} -> {}", path.display());
+    }
 }
