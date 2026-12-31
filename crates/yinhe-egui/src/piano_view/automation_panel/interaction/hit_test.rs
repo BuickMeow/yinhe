@@ -76,7 +76,24 @@ pub(crate) fn hit_control_point_on_lane(
     let x_offset = f64::from(grid_area.min.x) - scroll_x;
     let hit_sq = ANCHOR_HIT_PX * ANCHOR_HIT_PX;
     let mut best: Option<ControlPointHit> = None;
-    for i in 1..lane.events.len() {
+    if lane.events.len() < 2 {
+        return None;
+    }
+    // 控制点 x 始终落在所在段两端 tick 的像素跨度内（P1.x∈[0,0.25]、
+    // P2.x∈[-0.25,0]），只需检查水平窗口相交的相邻事件段；事件按 tick
+    // 升序，用像素单调性二分定位候选段，避免遍历整条 lane。
+    let px = |tick: u32| (x_offset + f64::from(tick) * ppu) as f32;
+    let lo_x = mouse.x - ANCHOR_HIT_PX;
+    let hi_x = mouse.x + ANCHOR_HIT_PX;
+    let first_i = lane.events.partition_point(|e| px(e.tick) < lo_x).max(1);
+    let last_i = lane
+        .events
+        .partition_point(|e| px(e.tick) <= hi_x)
+        .min(lane.events.len() - 1);
+    if first_i > last_i {
+        return None;
+    }
+    for i in first_i..=last_i {
         let prev = &lane.events[i - 1];
         let cur = &lane.events[i];
         let SegmentShape::Curve { x1, y1, x2, y2 } = prev.shape else {
@@ -316,5 +333,127 @@ mod tests {
         let (v, shape) = line_value_and_shape(&linear, 50).unwrap();
         assert!((v - 0.5).abs() < 1e-6, "直线段中间取线性插值");
         assert!(shape.is_linear());
+    }
+
+    #[test]
+    fn control_point_hit_skips_non_crossing_segments_and_handles_span() {
+        use yinhe_types::AutomationPanelView;
+        let panel = AutomationPanelView {
+            panel_height: 100.0,
+            value_zoom: 1.0,
+            ..Default::default()
+        };
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1200.0, 100.0));
+        let panel_rect = grid;
+        let curve = SegmentShape::Curve {
+            x1: 0.1,
+            y1: 0.05,
+            x2: -0.1,
+            y2: -0.05,
+        };
+        // 单事件无段可命中。
+        let one = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 1,
+                tick: 0,
+                value: 0.25,
+                shape: curve,
+            }],
+        };
+        assert!(
+            hit_control_point_on_lane(
+                &one,
+                egui::pos2(40.0, 65.0),
+                1.0,
+                0.0,
+                grid,
+                panel_rect,
+                &panel,
+                1.0,
+            )
+            .is_none(),
+            "单事件 lane 无控制点"
+        );
+
+        // 第一段 0..100 的 Out 控制点在 (40,65)，后面远端段不参与。
+        let lane = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 0,
+                    value: 0.25,
+                    shape: curve,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 100,
+                    value: 0.75,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 3,
+                    tick: 10_000,
+                    value: 0.5,
+                    shape: curve,
+                },
+            ],
+        };
+        let hit = hit_control_point_on_lane(
+            &lane,
+            egui::pos2(40.0, 65.0),
+            1.0,
+            0.0,
+            grid,
+            panel_rect,
+            &panel,
+            1.0,
+        )
+        .expect("应命中第一段 Out 控制点");
+        assert_eq!(hit.prev_tick, 0);
+        assert_eq!(hit.which, CtrlEnd::Out);
+
+        // 跨越整个可见窗口的长段（端点都在鼠标窗口外）仍要命中：
+        // x1=0.25 → P1 与 P3 同 x = 100000；鼠标贴近该点。
+        let span_curve = SegmentShape::Curve {
+            x1: 0.25,
+            y1: 0.0,
+            x2: -0.25,
+            y2: 0.0,
+        };
+        let span = AutomationLane {
+            target: AutomationTarget::CC { controller: 7 },
+            track: 0,
+            events: vec![
+                AutomationEvent {
+                    id: 1,
+                    tick: 0,
+                    value: 0.25,
+                    shape: span_curve,
+                },
+                AutomationEvent {
+                    id: 2,
+                    tick: 100_000,
+                    value: 0.75,
+                    shape: SegmentShape::Step,
+                },
+            ],
+        };
+        let hit = hit_control_point_on_lane(
+            &span,
+            egui::pos2(100_000.0, 75.0),
+            1.0,
+            0.0,
+            grid,
+            panel_rect,
+            &panel,
+            1.0,
+        )
+        .expect("跨窗口长段也应参与控制点命中");
+        assert_eq!(hit.prev_tick, 0);
+        assert_eq!(hit.which, CtrlEnd::Out);
     }
 }

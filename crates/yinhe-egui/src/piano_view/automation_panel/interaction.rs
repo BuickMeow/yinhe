@@ -201,22 +201,32 @@ pub(crate) fn handle_automation_interaction(
         };
 
     let hit_anchor = lane.and_then(|l| {
-        let (_, snapped_tick, _) = mouse_info?;
-        l.events
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, e)| (e.tick as i64 - snapped_tick as i64).unsigned_abs())
-            .and_then(|(i, e)| {
-                let (p, _, _) = mouse_info?;
-                let ex = (f64::from(grid_area.min.x) + f64::from(e.tick) * ppu - scroll_x) as f32;
-                let ey = panel_rect.min.y + panel.value_to_y(e.value, max_val);
-                let dist = ((ex - p.x).powi(2) + (ey - p.y).powi(2)).sqrt();
-                if dist <= ANCHOR_HIT_PX {
-                    Some((i, e.tick))
-                } else {
-                    None
-                }
-            })
+        let (p, snapped_tick, _) = mouse_info?;
+        let events = &l.events;
+        // 事件按 tick 升序：最近 tick 只在 snapped 前后两个邻点中，
+        // 等距时保留原 min_by_key 的靠前（较小 tick）语义。
+        let next = events.partition_point(|e| e.tick <= snapped_tick);
+        let prev_tick = next.checked_sub(1).map(|i| events[i].tick);
+        let next_tick = events.get(next).map(|e| e.tick);
+        let target_tick = match (prev_tick, next_tick) {
+            (Some(a), Some(b)) => {
+                let da = i64::from(snapped_tick) - i64::from(a);
+                let db = i64::from(b) - i64::from(snapped_tick);
+                if da <= db { a } else { b }
+            }
+            (Some(t), None) | (None, Some(t)) => t,
+            (None, None) => return None,
+        };
+        let idx = events.partition_point(|e| e.tick < target_tick);
+        let e = events.get(idx)?;
+        let ex = (f64::from(grid_area.min.x) + f64::from(e.tick) * ppu - scroll_x) as f32;
+        let ey = panel_rect.min.y + panel.value_to_y(e.value, max_val);
+        let dist = ((ex - p.x).powi(2) + (ey - p.y).powi(2)).sqrt();
+        if dist <= ANCHOR_HIT_PX {
+            Some((idx, e.tick))
+        } else {
+            None
+        }
     });
 
     let hit_ctrl = if matches!(
