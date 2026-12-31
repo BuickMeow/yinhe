@@ -3030,4 +3030,111 @@ mod tests {
             "新窗口成员少于首窗口"
         );
     }
+
+    /// 选框范围不变但显式成员变化：选中层缓存键必须失效并上传新成员，
+    /// 不发生旧选区残留；成员恢复后再次重建。
+    #[test]
+    fn raw_velocity_selection_members_change_invalidates_with_same_rect() {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, TrackData};
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let mut model = yinhe_core::YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 200,
+                key: 60,
+                velocity: 80,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 500,
+                end_tick: 600,
+                key: 64,
+                velocity: 90,
+            },
+        ]]);
+        model.rebuild();
+        let ids: Vec<u32> = (60..=64u8)
+            .flat_map(|k| model.notes[k as usize].iter().map(|n| n.id))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let mut sel = yinhe_core::Selection::default();
+        sel.add_rect_track(0, 2000, 60, 64, 0, 0);
+        sel.set_members([ids[0]]);
+        let visible = [true];
+        let views = velocity_test_view(0.2);
+        let key = velocity_key_for(17, &model, &visible);
+        let mut renderer = InstanceRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let mut stats = AutomationPrepStats::default();
+        let prep = |renderer: &mut InstanceRenderer,
+                    sel: &yinhe_core::Selection,
+                    stats: &mut AutomationPrepStats| {
+            prepare_with_stats(
+                renderer,
+                0,
+                240,
+                100,
+                &views,
+                &[],
+                Some(&model),
+                &visible,
+                &std::collections::HashSet::new(),
+                &[[0.8, 0.4, 0.2, 1.0]],
+                1.0,
+                3.0,
+                false,
+                crate::automation::ANCHOR_SCALE_DESKTOP,
+                127.0,
+                None,
+                0,
+                key,
+                AnchorSelection::None,
+                Some(sel),
+                &[],
+                0,
+                stats,
+            )
+        };
+        assert!(prep(&mut renderer, &sel, &mut stats), "首帧构建两层");
+        let first = renderer.velocity_layer_upload_stats(1).expect("选中层统计");
+        assert!(first.write_bytes > 0);
+        let first_instances = first.instances;
+        assert!(first_instances > 0);
+
+        // 同一选框范围，成员换成第二个音符：必须失效重建，数量与状态一致。
+        sel.set_members([ids[1]]);
+        let rebuilt = prep(&mut renderer, &sel, &mut stats);
+        assert!(
+            rebuilt
+                || renderer
+                    .velocity_layer_upload_stats(1)
+                    .is_some_and(|s| s.write_bytes > 0),
+            "成员变化后选中层应重传"
+        );
+        let changed = renderer.velocity_layer_upload_stats(1).expect("选中层统计");
+        assert_eq!(
+            changed.instances, first_instances,
+            "单成员替换实例数仍为 1 组"
+        );
+        // 同一成员再次 prepare：缓存命中不重写。
+        let _ = prep(&mut renderer, &sel, &mut stats);
+        assert_eq!(
+            renderer
+                .velocity_layer_upload_stats(1)
+                .map(|s| s.write_bytes),
+            Some(0),
+            "成员未变时缓存命中"
+        );
+    }
 }

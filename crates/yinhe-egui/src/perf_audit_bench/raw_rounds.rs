@@ -18,6 +18,15 @@ fn p50(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
+fn percentile(mut v: Vec<f64>, q: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let idx = ((v.len() as f64 * q) as usize).min(v.len() - 1);
+    v[idx]
+}
+
 #[test]
 #[ignore = "Broken World MIDI 实际规模与加载耗时确认（release）"]
 fn broken_world_yin_scale_bench() {
@@ -1103,10 +1112,88 @@ fn edit_undo_scroll_bench() {
     let redo_cmd_ms = redo_t.elapsed().as_secs_f64() * 1000.0;
     eprintln!("[raw_rounds][edit_undo] case=redo command_ms={redo_cmd_ms:.3}");
     run_scroll("redo_immediate_scroll", &mut driver);
+
+    // 大规模选区编辑（最多 15000 音符，跨多键）与 Undo/Redo：确认仍走增量上传，
+    // 不因编辑规模回退全量上传。
+    let mut large_notes: Vec<(u8, yinhe_types::Note)> = Vec::new();
+    {
+        let model = &driver.doc.data.model;
+        for key in 36..=96u8 {
+            if large_notes.len() >= 15_000 {
+                break;
+            }
+            for n in model.notes[key as usize].range(tick_lo, tick_hi).take(300) {
+                large_notes.push((key, *n));
+                if large_notes.len() >= 15_000 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut large_sel = yinhe_core::Selection::default();
+    let mut large_by_key: HashMap<u8, (u32, u32)> = HashMap::new();
+    for &(key, n) in &large_notes {
+        let e = large_by_key
+            .entry(key)
+            .or_insert((n.start_tick, n.end_tick));
+        e.0 = e.0.min(n.start_tick);
+        e.1 = e.1.max(n.end_tick.saturating_add(1));
+    }
+    for (key, (lo, hi)) in &large_by_key {
+        large_sel.add_scan_rect((*lo, *hi, *key, *key, 0, u16::MAX));
+    }
+    large_sel.set_members(large_notes.iter().map(|(_, n)| n.id));
+    driver.doc.edit.selected = large_sel;
+    let before = driver.doc.capture_snapshot();
+    let t = Instant::now();
+    let action = driver.doc.adjust_selected_velocity(-7);
+    let committed = super::commit_bench_edit(&mut driver.doc, action, "raw-large-edit", before);
+    let command_ms = t.elapsed().as_secs_f64() * 1000.0;
+    assert!(committed, "大选区编辑应产生动作");
+    let u = crate::broken_world_bench::make_pr_uniforms(&scene.model, base_scroll, ppu, pr_w, pr_h);
+    let ft = Instant::now();
+    let sample = driver.frame(&u, false);
+    let frame_ms = ft.elapsed().as_secs_f64() * 1000.0;
+    crate::broken_world_bench::wait_gpu(&wgpu_state.device);
+    let (sf, sm, ok) = driver.settle_exact(&u, 600, true);
+    eprintln!(
+        "[raw_rounds][edit_undo] case=large_edit notes={} command_ms={command_ms:.3} frame_ms={frame_ms:.3} action={} fallback={} note_bytes={} copy_bytes={} settle_frames={sf} settle_ms={sm:.3} settle_ok={ok}",
+        large_notes.len(),
+        sample.upload.action_code(),
+        sample.upload.incremental_fallback,
+        sample.note_bytes,
+        sample.copy_bytes,
+    );
+    let ut = Instant::now();
+    let _ = super::bench_undo(&mut driver.doc);
+    let undo_ms = ut.elapsed().as_secs_f64() * 1000.0;
+    let sample = driver.frame(&u, false);
+    crate::broken_world_bench::wait_gpu(&wgpu_state.device);
+    let (sf, sm, ok) = driver.settle_exact(&u, 600, true);
+    eprintln!(
+        "[raw_rounds][edit_undo] case=large_edit_undo command_ms={undo_ms:.3} action={} fallback={} note_bytes={} copy_bytes={} settle_frames={sf} settle_ms={sm:.3} settle_ok={ok}",
+        sample.upload.action_code(),
+        sample.upload.incremental_fallback,
+        sample.note_bytes,
+        sample.copy_bytes,
+    );
+    let rt = Instant::now();
+    let _ = super::bench_redo(&mut driver.doc);
+    let redo_ms = rt.elapsed().as_secs_f64() * 1000.0;
+    let sample = driver.frame(&u, false);
+    crate::broken_world_bench::wait_gpu(&wgpu_state.device);
+    let (sf, sm, ok) = driver.settle_exact(&u, 600, true);
+    eprintln!(
+        "[raw_rounds][edit_undo] case=large_edit_redo command_ms={redo_ms:.3} action={} fallback={} note_bytes={} copy_bytes={} settle_frames={sf} settle_ms={sm:.3} settle_ok={ok}",
+        sample.upload.action_code(),
+        sample.upload.incremental_fallback,
+        sample.note_bytes,
+        sample.copy_bytes,
+    );
 }
 
 #[test]
-#[ignore = "Broken World 44M：PR + 力度 AM 的 GPU 绘制竞争与内容更新对照（release）"]
+#[ignore = "Broken World 44M：PR + 1/2/3/4 个力度 AM 的 GPU 绘制竞争与内容更新对照（release）"]
 fn gpu_contention_bench() {
     use std::collections::HashSet;
 
@@ -1148,7 +1235,6 @@ fn gpu_contention_bench() {
         value_zoom: 1.0,
         ..Default::default()
     };
-    // 供 PR 与 AM 共享的离屏目标（AM 每面板独立 renderer，仍共享同一设备队列）。
     let am_target = wgpu_state.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("am_contention_target"),
         size: wgpu::Extent3d {
@@ -1165,11 +1251,20 @@ fn gpu_contention_bench() {
     });
     let am_target_view = am_target.create_view(&Default::default());
 
-    for mode in ["pr_only", "pr_am1_nodraw", "pr_am1_draw", "pr_am2_draw"] {
+    for mode in [
+        "pr_only",
+        "pr_am1_nodraw",
+        "pr_am1_draw",
+        "pr_am2_draw",
+        "pr_am3_draw",
+        "pr_am4_draw",
+    ] {
         let am_count = match mode {
             "pr_only" => 0usize,
             "pr_am1_nodraw" | "pr_am1_draw" => 1,
-            _ => 2,
+            "pr_am2_draw" => 2,
+            "pr_am3_draw" => 3,
+            _ => 4,
         };
         let am_draw = mode.ends_with("_draw");
         let mut driver = super::BenchDriver::new_with_lod(
@@ -1248,9 +1343,11 @@ fn gpu_contention_bench() {
         let mut gpu_ms = Vec::new();
         let mut pr_ms = Vec::new();
         let mut am_prep_ms = Vec::new();
+        let mut am_encode_ms = Vec::new();
         let mut exact_frames = 0usize;
         let mut pr_uploads = 0u64;
         let mut am_rebuilds = 0usize;
+        let mut am_draws = 0usize;
         let mut am_upload_total = 0u64;
         let mut scroll_x = start_scroll;
         let state_before = driver.state.perf_snapshot();
@@ -1271,11 +1368,86 @@ fn gpu_contention_bench() {
                 exact_frames += 1;
             }
             pr_uploads += sample.note_bytes + sample.copy_bytes;
-            let mut am_total = 0.0f64;
+            let mut prep_total = 0.0f64;
+            let mut encode_total = 0.0f64;
             for renderer in am_renderers.iter_mut() {
                 let view = am_view(scroll_x);
                 let lanes: Vec<&AutomationLane> = Vec::new();
-                let at = Instant::now();
+                let pt = Instant::now();
+                let rebuilt = yinhe_wgpu::prepare_automation_with_stats_and_wake(
+                    renderer,
+                    0,
+                    panel_w as u32,
+                    panel_h as u32,
+                    &view,
+                    &lanes,
+                    Some(scene.model.as_ref()),
+                    &visible,
+                    &HashSet::new(),
+                    &track_colors,
+                    1.0,
+                    3.0,
+                    false,
+                    yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
+                    127.0,
+                    None,
+                    1,
+                    vel_key,
+                    AnchorSelection::None,
+                    None,
+                    &[],
+                    0,
+                    &mut am_stats,
+                    None,
+                );
+                prep_total += pt.elapsed().as_secs_f64() * 1000.0;
+                if rebuilt {
+                    am_rebuilds += 1;
+                }
+                if let Some(st) = renderer.velocity_layer_upload_stats(0) {
+                    am_upload_total += st.write_bytes;
+                }
+                // 面板视口每帧随 PR 滚动变化，等价于生产 panel.dirty=true；
+                // 仅在内容确有变化时绘制，未变化面板不重绘（见下方 idle 阶段）。
+                if am_draw {
+                    let et = Instant::now();
+                    let mut enc = wgpu_state
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                    renderer.draw(&mut enc, &am_target_view, panel_w as u32, panel_h as u32);
+                    wgpu_state.queue.submit([enc.finish()]);
+                    encode_total += et.elapsed().as_secs_f64() * 1000.0;
+                    am_draws += 1;
+                }
+            }
+            am_prep_ms.push(prep_total);
+            if am_draw {
+                am_encode_ms.push(encode_total);
+            }
+            cpu_ms.push(frame_started.elapsed().as_secs_f64() * 1000.0);
+            let gt = Instant::now();
+            crate::broken_world_bench::wait_gpu(&wgpu_state.device);
+            gpu_ms.push(gt.elapsed().as_secs_f64() * 1000.0);
+        }
+        let stop_u =
+            crate::broken_world_bench::make_pr_uniforms(&scene.model, scroll_x, ppu, pr_w, pr_h);
+        let settle_started = Instant::now();
+        let (settle_frames, settle_ms, settle_ok) = driver.settle_exact(&stop_u, 600, true);
+        let settle_wall = settle_started.elapsed().as_secs_f64() * 1000.0;
+
+        // 静止阶段：视口/内容未变化，AM 面板 prepare 命中缓存不得重绘或重传。
+        let idle_frames = 8usize;
+        let mut idle_am_rebuilds = 0usize;
+        let mut idle_am_draws = 0usize;
+        let mut idle_gpu_wait_ms = Vec::new();
+        let mut idle_cpu_ms = Vec::new();
+        let idle_state_before = driver.state.perf_snapshot();
+        for _ in 0..idle_frames {
+            let t = Instant::now();
+            let _ = driver.frame(&stop_u, false);
+            for renderer in am_renderers.iter_mut() {
+                let view = am_view(scroll_x);
+                let lanes: Vec<&AutomationLane> = Vec::new();
                 let rebuilt = yinhe_wgpu::prepare_automation_with_stats_and_wake(
                     renderer,
                     0,
@@ -1303,59 +1475,354 @@ fn gpu_contention_bench() {
                     None,
                 );
                 if rebuilt {
-                    am_rebuilds += 1;
+                    idle_am_rebuilds += 1;
                 }
-                if let Some(st) = renderer.velocity_layer_upload_stats(0) {
-                    am_upload_total += st.write_bytes;
+                // 生产 RenderContext::paint: content_changed = panel.dirty || gpu_dirty。
+                // 静止时两者均为 false → 不调用 draw。
+                if rebuilt {
+                    idle_am_draws += 1;
                 }
-                if am_draw {
-                    let mut enc = wgpu_state
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-                    renderer.draw(&mut enc, &am_target_view, panel_w as u32, panel_h as u32);
-                    wgpu_state.queue.submit([enc.finish()]);
-                }
-                am_total += at.elapsed().as_secs_f64() * 1000.0;
             }
-            am_prep_ms.push(am_total);
-            cpu_ms.push(frame_started.elapsed().as_secs_f64() * 1000.0);
-            // 每帧都等待队列清空：无 AM 绘制时即 PR 自身 GPU 耗时，
-            // 有 AM 绘制时包含 PR + 各面板在本帧提交的全部 GPU 工作。
+            idle_cpu_ms.push(t.elapsed().as_secs_f64() * 1000.0);
             let gt = Instant::now();
             crate::broken_world_bench::wait_gpu(&wgpu_state.device);
-            gpu_ms.push(gt.elapsed().as_secs_f64() * 1000.0);
+            idle_gpu_wait_ms.push(gt.elapsed().as_secs_f64() * 1000.0);
         }
-        let stop_u =
-            crate::broken_world_bench::make_pr_uniforms(&scene.model, scroll_x, ppu, pr_w, pr_h);
-        let settle_started = Instant::now();
-        let (settle_frames, settle_ms, settle_ok) = driver.settle_exact(&stop_u, 600, true);
-        let settle_wall = settle_started.elapsed().as_secs_f64() * 1000.0;
+        let idle_perf = driver.state.perf_snapshot();
         let state_after = driver.state.perf_snapshot();
-        let p95 = |mut v: Vec<f64>| -> f64 {
-            if v.is_empty() {
-                return 0.0;
-            }
-            v.sort_by(|a, b| a.total_cmp(b));
-            v[((v.len() as f64 * 0.95) as usize).min(v.len() - 1)]
-        };
         let max_of = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
         let am_instances = am_renderers
             .first()
             .map_or(0, |r| r.velocity_markers().len());
+        let am_bytes_total = am_instances as u64
+            * std::mem::size_of::<yinhe_wgpu::VelocityBarInstance>() as u64
+            * am_renderers.len() as u64;
         eprintln!(
-            "[raw_rounds][contention] mode={mode} am_panels={am_count} am_draw={am_draw} load_wall_ms={load_wall:.2} am_first_ms={am_first_ms:.3} frames={frames} cpu_med_ms={:.3} cpu_p95_ms={:.3} cpu_max_ms={:.3} pr_med_ms={:.3} am_prep_med_ms={:.3} am_prep_max_ms={:.3} gpu_wait_med_ms={:.3} gpu_wait_p95_ms={:.3} gpu_wait_max_ms={:.3} exact_frames={exact_frames} settle_frames={settle_frames} settle_ms={settle_ms:.3} settle_wall_ms={settle_wall:.3} settle_ok={settle_ok} tex_updates={} pr_upload_bytes={pr_uploads} am_instances={am_instances} am_rebuilds={am_rebuilds} am_upload_bytes={am_upload_total}",
+            "[raw_rounds][contention] mode={mode} am_panels={am_count} am_draw={am_draw} load_wall_ms={load_wall:.2} am_first_ms={am_first_ms:.3} frames={frames} cpu_med_ms={:.3} cpu_p95_ms={:.3} cpu_p99_ms={:.3} cpu_max_ms={:.3} pr_med_ms={:.3} am_prep_med_ms={:.3} am_prep_max_ms={:.3} am_encode_med_ms={:.3} am_encode_max_ms={:.3} gpu_wait_med_ms={:.3} gpu_wait_p95_ms={:.3} gpu_wait_p99_ms={:.3} gpu_wait_max_ms={:.3} exact_frames={exact_frames} settles={settle_frames} settle_ms={settle_ms:.3} settle_wall_ms={settle_wall:.3} settle_ok={settle_ok} tex_updates={} pr_upload_bytes={pr_uploads} am_instances={am_instances} am_layer_bytes={am_bytes_total} am_rebuilds={am_rebuilds} am_draws={am_draws} am_upload_bytes={am_upload_total} idle_frames={idle_frames} idle_cpu_med_ms={:.3} idle_gpu_wait_max_ms={:.3} idle_am_rebuilds={idle_am_rebuilds} idle_am_draws={idle_am_draws} idle_tex_updates={}",
             p50(cpu_ms.clone()),
-            p95(cpu_ms.clone()),
+            percentile(cpu_ms.clone(), 0.95),
+            percentile(cpu_ms.clone(), 0.99),
             max_of(&cpu_ms),
             p50(pr_ms.clone()),
             p50(am_prep_ms.clone()),
             max_of(&am_prep_ms),
+            p50(am_encode_ms.clone()),
+            max_of(&am_encode_ms),
             p50(gpu_ms.clone()),
-            p95(gpu_ms.clone()),
+            percentile(gpu_ms.clone(), 0.95),
+            percentile(gpu_ms.clone(), 0.99),
             max_of(&gpu_ms),
             state_after
                 .texture_updates
                 .saturating_sub(state_before.texture_updates),
+            p50(idle_cpu_ms),
+            max_of(&idle_gpu_wait_ms),
+            idle_perf
+                .texture_updates
+                .saturating_sub(idle_state_before.texture_updates),
+        );
+    }
+}
+
+#[test]
+#[ignore = "Broken World 44M：AM Raw 连续跨屏/反向/快速缩放/双面板跨屏边界基准（release）"]
+fn am_raw_boundary_bench() {
+    let scene = crate::broken_world_bench::load_scene();
+    let Some(wgpu_state) = crate::broken_world_bench::gpu_device() else {
+        eprintln!("[raw_rounds][am_boundary] no adapter; skipped");
+        return;
+    };
+    let model = Arc::clone(&scene.model);
+    let ppu = 0.15f64;
+    let panel_w = 1200usize;
+    let panel_h = 160usize;
+    let content_w = panel_w as f64 - f64::from(crate::broken_world_bench::PR_KW);
+    let start_scroll = (scene.center_tick * ppu - content_w * 0.5).max(0.0);
+    let visible = vec![true; model.tracks.len()];
+    let track_colors = crate::broken_world_bench::track_colors(&model);
+    let note_sig =
+        yinhe_core::note_geometry_signature(&model.note_revisions, Some(&model.region_revisions));
+    let vel_key = yinhe_wgpu::velocity_data_key(1, note_sig, yinhe_wgpu::hash_bools(&visible));
+    let make_view = |ppu: f64, scroll_x: f64| AutomationPanelView {
+        base: TimelineViewBase {
+            pixels_per_tick: ppu,
+            scroll_x,
+            scroll_y: 0.0,
+            left_panel_width: crate::broken_world_bench::PR_KW,
+            dirty: false,
+            track_panel_row_height: 40.0,
+            track_panel_scroll_y: 0.0,
+            follow_target: None,
+            follow_anim_start: 0.0,
+            follow_anim_elapsed: 0.0,
+        },
+        panel_height: panel_h as f32,
+        show_velocity: true,
+        selected_target: yinhe_types::AutomationTarget::CC { controller: 7 },
+        value_zoom: 1.0,
+        ..Default::default()
+    };
+    let new_renderer = || {
+        InstanceRenderer::new(
+            wgpu_state.device.clone(),
+            wgpu_state.queue.clone(),
+            wgpu_state.target_format,
+        )
+    };
+    let mut stats = AutomationPrepStats::default();
+    let run_prepared = |renderer: &mut InstanceRenderer,
+                        view: &AutomationPanelView,
+                        stats: &mut AutomationPrepStats|
+     -> (bool, f64, u64, bool) {
+        let t = Instant::now();
+        let rebuilt = yinhe_wgpu::prepare_automation_with_stats_and_wake(
+            renderer,
+            0,
+            panel_w as u32,
+            panel_h as u32,
+            view,
+            &[],
+            Some(model.as_ref()),
+            &visible,
+            &std::collections::HashSet::new(),
+            &track_colors,
+            1.0,
+            3.0,
+            false,
+            yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
+            127.0,
+            None,
+            1,
+            vel_key,
+            AnchorSelection::None,
+            None,
+            &[],
+            0,
+            stats,
+            None,
+        );
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let bytes = renderer
+            .velocity_layer_upload_stats(0)
+            .map_or(0, |s| s.write_bytes);
+        let (lo, hi) = view.base.visible_tick_range(panel_w as f32);
+        let lo_u = lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let hi_u = (hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32).max(lo_u.saturating_add(1));
+        let current = renderer.velocity_layer_is_current(
+            vel_key,
+            &std::collections::HashSet::new(),
+            (lo_u, hi_u),
+        );
+        (rebuilt, ms, bytes, current)
+    };
+
+    let mut run_phase = |label: &str,
+                         panels: usize,
+                         frames: usize,
+                         frame_view: &mut dyn FnMut(usize) -> AutomationPanelView,
+                         renderers: &mut Vec<InstanceRenderer>| {
+        let mut ms_all = Vec::new();
+        let mut rebuild_ms = Vec::new();
+        let mut rebuilds = 0usize;
+        let mut dual_rebuild_frames = 0usize;
+        let mut first_ms = 0.0f64;
+        let mut upload_bytes = 0u64;
+        let mut not_current_frames = 0usize;
+        let mut max_instances = 0usize;
+        for frame in 0..frames {
+            let view = frame_view(frame);
+            let t = Instant::now();
+            let mut rebuilt_n = 0usize;
+            let mut bytes = 0u64;
+            for (i, renderer) in renderers.iter_mut().enumerate() {
+                let (rebuilt, _, b, current) = run_prepared(renderer, &view, &mut stats);
+                if !current {
+                    not_current_frames += 1;
+                }
+                if rebuilt {
+                    rebuilt_n += 1;
+                }
+                if i == 0 {
+                    bytes += b;
+                }
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if frame == 0 {
+                first_ms = ms;
+            }
+            ms_all.push(ms);
+            upload_bytes += bytes;
+            if rebuilt_n > 0 {
+                rebuilds += rebuilt_n;
+                rebuild_ms.push(ms);
+            }
+            if rebuilt_n == panels && panels > 1 {
+                dual_rebuild_frames += 1;
+            }
+            max_instances = renderers[0].velocity_markers().len();
+        }
+        eprintln!(
+            "[raw_rounds][am_boundary] phase={label} panels={panels} frames={frames} ppu={:.4} first_ms={first_ms:.3} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} max_ms={:.3} rebuild_count={rebuilds} rebuild_med_ms={:.3} rebuild_max_ms={:.3} dual_rebuild_frames={dual_rebuild_frames} bytes={upload_bytes} instances={max_instances} not_current_frames={not_current_frames}",
+            frame_view(0).base.pixels_per_tick,
+            p50(ms_all.clone()),
+            percentile(ms_all.clone(), 0.95),
+            percentile(ms_all.clone(), 0.99),
+            ms_all.iter().copied().fold(0.0, f64::max),
+            p50(rebuild_ms.clone()),
+            rebuild_ms.iter().copied().fold(0.0, f64::max),
+        );
+    };
+
+    let span_px = content_w;
+    // 1) 单面板正向连续滚动跨 4+ 个屏幕。
+    let renderer = new_renderer();
+    let start = start_scroll;
+    let forward_step = span_px * 4.0 / 120.0; // 120 帧约跨 4 屏
+    run_phase(
+        "forward_single",
+        1,
+        120,
+        &mut |frame| make_view(ppu, start + forward_step * frame as f64),
+        &mut vec![renderer],
+    );
+    // 2) 单面板反向滚动跨回 4 屏。
+    let renderer = new_renderer();
+    let far = start + forward_step * 120.0;
+    run_phase(
+        "reverse_single",
+        1,
+        120,
+        &mut |frame| make_view(ppu, far - forward_step * frame as f64),
+        &mut vec![renderer],
+    );
+    // 3a) 单面板快速缩小：以画面中心为锚点，0.30→0.128 共 60 帧连续缩小，
+    // 可见跨度扩大到约 2.3 倍并多次超出已建窗口。
+    let center_tick = (start + content_w * 0.5) / ppu;
+    let zoom_out_factor = (0.128f64 / 0.30f64).powf(1.0 / 59.0);
+    let renderer = new_renderer();
+    run_phase(
+        "fast_zoom_out_single",
+        1,
+        60,
+        &mut |frame| {
+            let z = 0.30 * zoom_out_factor.powi(frame as i32);
+            let sx = (center_tick * z - content_w * 0.5).max(0.0);
+            make_view(z, sx)
+        },
+        &mut vec![renderer],
+    );
+    // 3b) 单面板快速缩放：每帧在 0.14~0.35 之间交替；若旧窗口仍覆盖新视口则
+    // 只换 uniforms 复用实例（不重建）。
+    let anchor_scroll = start;
+    let renderer = new_renderer();
+    run_phase(
+        "fast_zoom_alternating_single",
+        1,
+        40,
+        &mut |frame| {
+            let z = if frame % 2 == 0 { 0.14 } else { 0.35 };
+            // 以画面中心 tick 为锚点缩放
+            let sx = (center_tick * z - content_w * 0.5).max(0.0);
+            let _ = anchor_scroll;
+            make_view(z, sx)
+        },
+        &mut vec![renderer],
+    );
+    // 4) 双力度面板同帧跨屏正向 4 屏。
+    let r1 = new_renderer();
+    let r2 = new_renderer();
+    run_phase(
+        "dual_forward",
+        2,
+        120,
+        &mut |frame| make_view(ppu, start + forward_step * frame as f64),
+        &mut vec![r1, r2],
+    );
+}
+
+#[test]
+#[ignore = "Broken World 44M：AR 强制 Raw（无摘要）局部与全曲构建/上传基准（release）"]
+fn ar_forced_raw_bench() {
+    use std::collections::HashSet;
+    use yinhe_types::{ArrangementView, HiddenNotes};
+    let scene = crate::broken_world_bench::load_scene();
+    let Some(wgpu_state) = crate::broken_world_bench::gpu_device() else {
+        eprintln!("[raw_rounds][ar_raw] no adapter; skipped");
+        return;
+    };
+    let model = Arc::clone(&scene.model);
+    let w = scene.pr_w;
+    let h = scene.ar_h;
+    let lh = 24.0f32;
+    let left = 200.0f32;
+    let visible = vec![true; model.tracks.len()];
+    let colors = crate::broken_world_bench::track_colors(&model);
+    let keys: Vec<u8> = (0..=255u8).collect();
+    let hidden = HiddenNotes::default();
+    let ppu_full = ((f64::from(w) - f64::from(left)) / (model.tick_length as f64).max(1.0))
+        .min(scene.ppu * 0.8)
+        .max(0.00001);
+    for (label, ppu, scroll_x) in [
+        (
+            "local",
+            scene.ppu,
+            (scene.center_tick * scene.ppu - (f64::from(w) - f64::from(left)) * 0.5).max(0.0),
+        ),
+        ("full", ppu_full, 0.0),
+    ] {
+        let view = ArrangementView::with_base(TimelineViewBase {
+            pixels_per_tick: ppu,
+            scroll_x,
+            scroll_y: ((29.0 - 3.0) * lh as f64).max(0.0),
+            left_panel_width: left,
+            dirty: false,
+            track_panel_row_height: lh,
+            track_panel_scroll_y: 0.0,
+            follow_target: None,
+            follow_anim_start: 0.0,
+            follow_anim_elapsed: 0.0,
+        });
+        let (win_lo, win_hi) = yinhe_wgpu::plan_arr_window(&view, w);
+        let track_range = view.visible_track_range(h, model.tracks.len());
+        let merge_gap = (1.0 / ppu as f32).ceil() as u32;
+        let t = Instant::now();
+        let rows = yinhe_wgpu::build_arr_notes_culled_in_window_for_keys(
+            &keys,
+            &*model,
+            win_lo,
+            win_hi,
+            track_range,
+            &visible,
+            &hidden,
+            None,
+            merge_gap,
+        );
+        let build_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let mut notes = Vec::new();
+        for (_, mut row) in rows {
+            notes.append(&mut row);
+        }
+        let instances = notes.len();
+        let bytes = instances as u64 * std::mem::size_of::<yinhe_wgpu::NoteInstance>() as u64;
+        let mut renderer = InstanceRenderer::new(
+            wgpu_state.device.clone(),
+            wgpu_state.queue.clone(),
+            wgpu_state.target_format,
+        );
+        renderer.upload_track_colors(&colors);
+        renderer.upload_track_mask(&visible);
+        renderer.upload_track_selected(&HashSet::new());
+        let ut = Instant::now();
+        let ok = renderer.upload_owned_notes(0, 0xABCD_0000 + label.len() as u64, notes);
+        let upload_ms = ut.elapsed().as_secs_f64() * 1000.0;
+        let wt = Instant::now();
+        crate::broken_world_bench::wait_gpu(&wgpu_state.device);
+        let gpu_wait_ms = wt.elapsed().as_secs_f64() * 1000.0;
+        let write_bytes = renderer
+            .note_layer_upload_stats(0)
+            .map_or(0, |s| s.write_bytes);
+        eprintln!(
+            "[raw_rounds][ar_raw] phase={label} ppu={ppu:.6} win=({win_lo:.0},{win_hi:.0}) merge_gap={merge_gap} build_ms={build_ms:.2} instances={instances} bytes={bytes} upload_ok={ok} upload_ms={upload_ms:.3} gpu_wait_ms={gpu_wait_ms:.3} write_bytes={write_bytes}",
         );
     }
 }
