@@ -23,6 +23,9 @@ pub(crate) struct Sections {
     pub regions_error: Option<String>,
     /// 可选第 8 段：原始 SysEx 列表（version u32 + zstd(postcard)）。
     pub sysex: Option<Vec<u8>>,
+    /// 可选第 9 段：稀疏同 tick 秩序记录（version u32 + zstd(postcard)）。
+    /// 旧读取器读完第 8 段即停止，会忽略该尾部；新读取器据此恢复排序。
+    pub orders: Option<Vec<u8>>,
 }
 
 /// Pack header + sections into the final byte buffer.
@@ -35,6 +38,7 @@ pub(crate) fn pack(sections: Sections) -> Vec<u8> {
         sections.cover.as_ref(),
         sections.regions.as_ref(),
         sections.sysex.as_ref(),
+        sections.orders.as_ref(),
     ];
     let last_optional = tail.iter().rposition(|s| s.is_some());
     let tail_bytes: usize = match last_optional {
@@ -105,7 +109,8 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             .read_u32()
             .and_then(|len| cur.take(len as usize).map(|b| b.to_vec()))
         {
-            Ok(v) => Some(v),
+            Ok(v) if !v.is_empty() => Some(v),
+            Ok(_) => None,
             Err(e) => {
                 tracing::warn!("混音段损坏，忽略：{e}");
                 optional_damaged = true;
@@ -121,7 +126,8 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             .read_u32()
             .and_then(|len| cur.take(len as usize).map(|b| b.to_vec()))
         {
-            Ok(v) => Some(v),
+            Ok(v) if !v.is_empty() => Some(v),
+            Ok(_) => None,
             Err(e) => {
                 tracing::warn!("音频段损坏/被截断，忽略：{e}");
                 optional_damaged = true;
@@ -137,7 +143,8 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             .read_u32()
             .and_then(|len| cur.take(len as usize).map(|b| b.to_vec()))
         {
-            Ok(v) => Some(v),
+            Ok(v) if !v.is_empty() => Some(v),
+            Ok(_) => None,
             Err(e) => {
                 tracing::warn!("封面段损坏/被截断，忽略：{e}");
                 optional_damaged = true;
@@ -154,7 +161,8 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             .read_u32()
             .and_then(|len| cur.take(len as usize).map(|b| b.to_vec()))
         {
-            Ok(v) => Some(v),
+            Ok(v) if !v.is_empty() => Some(v),
+            Ok(_) => None,
             Err(e) => {
                 tracing::warn!("MIRINAE 区域段损坏/被截断：{e}");
                 regions_error = Some(format!("区域段损坏/被截断: {e}"));
@@ -187,6 +195,23 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
     } else {
         None
     };
+    // 可选第 9 段：稀疏同 tick 秩序记录。位于 SysEx 之后，损坏只忽略排序记录，
+    // 不污染工程本体与已读出的 SysEx。
+    let orders = if !optional_damaged && cur.pos < bytes.len() {
+        match cur
+            .read_u32()
+            .and_then(|len| cur.take(len as usize).map(|b| b.to_vec()))
+        {
+            Ok(v) if !v.is_empty() => Some(v),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!("秩序段损坏/被截断，忽略：{e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     Ok((
         version,
         Sections {
@@ -199,6 +224,7 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             regions,
             regions_error,
             sysex,
+            orders,
         },
     ))
 }
@@ -248,6 +274,7 @@ mod tests {
             regions: None,
             regions_error: None,
             sysex: None,
+            orders: None,
         })
     }
 
@@ -284,6 +311,7 @@ mod tests {
             regions: Some(vec![9, 9, 9]),
             regions_error: None,
             sysex: None,
+            orders: None,
         };
         let mut bytes = pack(sections);
         // 定位 cover 长度字段：header(6) + project len+data + mapping len+data + data len+data + mixer len(0) + audio len(0)。

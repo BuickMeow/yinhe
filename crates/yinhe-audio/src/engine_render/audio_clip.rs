@@ -233,6 +233,7 @@ mod tests {
             track_banks: vec![Vec::new()],
             clip_fades: vec![vec![(0.0, 0.0)]],
             channel_percussion: vec![None; yinhe_types::MIDI_CHANNEL_COUNT],
+            interleave_ticks: Vec::new(),
         };
         let mut mixer = MixerGraph::new(64);
         mixer.resize(layout.compacted_channels() as usize, 64, &[]);

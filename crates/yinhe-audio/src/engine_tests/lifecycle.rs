@@ -82,6 +82,7 @@ fn test_sorted_cc_ordering() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 80))),
+            order_rank: 0,
         },
         SortedCC {
             tick: 50,
@@ -90,6 +91,7 @@ fn test_sorted_cc_ordering() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 100))),
+            order_rank: 0,
         },
         SortedCC {
             tick: 200,
@@ -98,6 +100,7 @@ fn test_sorted_cc_ordering() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 60))),
+            order_rank: 0,
         },
     ];
     cc.sort_by_key(|e| e.tick);

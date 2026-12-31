@@ -5,6 +5,7 @@
 //! `notes / automation_lanes / program_change` into one event stream
 //! sorted by tick. RPN/NRPN lanes expand to their CC selector sequences.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,6 +15,7 @@ use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
 use rayon::prelude::*;
 
 use yinhe_core::SysexEvent;
+use yinhe_core::tick_order::{OrderAux, tick_order_at};
 use yinhe_core::{TrackData, YinModel};
 use yinhe_types::NoteSource;
 use yinhe_types::automation::{MidiBinding, binding_max, builtin_param};
@@ -140,6 +142,26 @@ impl ExportEvent<'_> {
             }
         }
     }
+}
+
+/// 轨道辅助事件 + 可选稀疏排序身份（仅 lane/PC 控制事件有）。
+struct AuxEntry<'a> {
+    tick: u32,
+    event: ExportEvent<'a>,
+    order: Option<OrderAux>,
+}
+
+fn push_aux_kind<'a>(
+    events: &mut Vec<AuxEntry<'a>>,
+    tick: u32,
+    kind: TrackEventKind<'a>,
+    order: Option<OrderAux>,
+) {
+    events.push(AuxEntry {
+        tick,
+        event: ExportEvent::Kind(kind),
+        order,
+    });
 }
 
 fn push_kind<'a>(events: &mut Vec<(u32, ExportEvent<'a>)>, tick: u32, kind: TrackEventKind<'a>) {
@@ -844,11 +866,22 @@ fn encode_note_track(
 ) -> Result<Vec<u8>, MidiError> {
     check_control(control)?;
     let ch = u4::new(channel & 0x0F);
-    let aux = build_aux_events(track, color_payload, sysex, opts, port, channel);
+    let mut aux = build_aux_events(track, color_payload, sysex, opts, port, channel);
 
     // NoteOn 按 start_tick 排序；同 start 时结束晚的在前，保证导出再导入时
     // LIFO 音符配对仍能恢复原音长/力度（同 tick 嵌套音符语义）。
     notes.par_sort_unstable_by_key(|n| (n.start_tick, std::cmp::Reverse(n.end_tick)));
+    // 有稀疏秩序记录的 tick：音符按 key 升序排列，与播放端逐 key 派发口径一致，
+    // 便于按 notes_before 在音符流中插入辅助事件。
+    if !track.tick_orders.is_empty() {
+        for order in &track.tick_orders {
+            let lo = notes.partition_point(|n| n.start_tick < order.tick);
+            let hi = notes.partition_point(|n| n.start_tick <= order.tick);
+            if hi > lo + 1 {
+                notes[lo..hi].sort_unstable_by_key(|n| (n.key, std::cmp::Reverse(n.end_tick)));
+            }
+        }
+    }
     check_control(control)?;
     let mut off_order: Vec<u32> = (0..notes.len() as u32).collect();
     off_order.par_sort_unstable_by_key(|&i| (notes[i as usize].end_tick, i));
@@ -882,18 +915,104 @@ fn encode_note_track(
         if let Some(&i) = off_order.get(off_pos) {
             tick = tick.min(notes[i as usize].end_tick);
         }
-        if let Some((t, _)) = aux.get(aux_pos) {
-            tick = tick.min(*t);
+        if let Some(e) = aux.get(aux_pos) {
+            tick = tick.min(e.tick);
         }
         if tick == u32::MAX {
             break;
         }
 
+        // 有稀疏秩序记录的 tick：按记录顺序交错辅助事件与音符。
+        if let Some(order) = tick_order_at(&track.tick_orders, tick) {
+            let aux_end = {
+                let mut end = aux_pos;
+                while aux.get(end).is_some_and(|e| e.tick == tick) {
+                    end += 1;
+                }
+                end
+            };
+            let mut groups: HashMap<OrderAux, Vec<ExportEvent>> = HashMap::new();
+            let wanted: HashSet<OrderAux> = order.aux.iter().map(|a| a.event).collect();
+            let mut static_events: Vec<ExportEvent> = Vec::new();
+            let mut extras: Vec<ExportEvent> = Vec::new();
+            for entry in &mut aux[aux_pos..aux_end] {
+                let ev = std::mem::replace(
+                    &mut entry.event,
+                    ExportEvent::Kind(TrackEventKind::Meta(MetaMessage::EndOfTrack)),
+                );
+                match entry.order {
+                    None => static_events.push(ev),
+                    Some(tok) if wanted.contains(&tok) => {
+                        groups.entry(tok).or_default().push(ev);
+                    }
+                    Some(_) => extras.push(ev),
+                }
+            }
+            aux_pos = aux_end;
+            // 非控制事件（SysEx/meta/歌词）与未记录控制保持先写；随后按记录顺序。
+            for ev in static_events.iter().chain(extras.iter()) {
+                ev.push_to(&mut buf, tick, opts.encoding);
+            }
+            let tick_on_start = on_pos;
+            let mut tick_on_end = on_pos;
+            while tick_on_end < notes.len() && notes[tick_on_end].start_tick == tick {
+                tick_on_end += 1;
+            }
+            let total_notes = (tick_on_end - tick_on_start) as u32;
+            let mut emitted = 0u32;
+            for item in &order.aux {
+                let target = item.notes_before.min(total_notes);
+                while emitted < target {
+                    let n = notes[tick_on_start + emitted as usize];
+                    emitted += 1;
+                    local_written += 1;
+                    buf.push_note_on(tick, ch, n.key, n.velocity);
+                    if local_written & 0xFFF == 0 {
+                        check_control(control)?;
+                    }
+                    if local_written - last_report >= PROGRESS_NOTE_INTERVAL {
+                        last_report = local_written;
+                        on_progress(local_written);
+                    }
+                }
+                if let Some(evs) = groups.remove(&item.event) {
+                    for ev in evs {
+                        ev.push_to(&mut buf, tick, opts.encoding);
+                    }
+                }
+            }
+            while emitted < total_notes {
+                let n = notes[tick_on_start + emitted as usize];
+                emitted += 1;
+                local_written += 1;
+                buf.push_note_on(tick, ch, n.key, n.velocity);
+                if local_written & 0xFFF == 0 {
+                    check_control(control)?;
+                }
+                if local_written - last_report >= PROGRESS_NOTE_INTERVAL {
+                    last_report = local_written;
+                    on_progress(local_written);
+                }
+            }
+            on_pos = tick_on_end;
+            // 同 tick NoteOff 仍在本 tick 音符之后写出（SMF 同 tick 顺序不影响音高，
+            // 原模型同 tick NoteOn/Off 的既有约束保持）。
+            while let Some(&i) = off_order.get(off_pos) {
+                let n = notes[i as usize];
+                if n.end_tick != tick {
+                    break;
+                }
+                off_pos += 1;
+                buf.push_note_on(tick, ch, n.key, 0);
+            }
+            continue;
+        }
+
         // 同 tick 的非音符事件（MidiPort/TrackName 之外的控制事件、Program Change、
         // CC/弯音等）必须先于音符写入：否则 tick 0 的 NoteOn 会落在 MidiPort meta
         // 之前，解析端按旧端口配对而丢失音符；Program Change/CC 也应在同刻起音前生效。
-        while aux.get(aux_pos).map(|e| e.0) == Some(tick) {
-            aux[aux_pos].1.push_to(&mut buf, tick, opts.encoding);
+        while aux.get(aux_pos).map(|e| e.tick) == Some(tick) {
+            aux[aux_pos].event.push_to(&mut buf, tick, opts.encoding);
             aux_pos += 1;
         }
 
@@ -1033,6 +1152,25 @@ fn build_conductor_events(model: &YinModel) -> Vec<(u32, ExportEvent<'_>)> {
 ///
 /// 这些事件通常远少于音符，可以直接在内存里排序；音符走
 /// [`write_note_track`] 的归并流。
+fn lane_order_aux(target: &AutomationTarget, ordinal: u16) -> Option<OrderAux> {
+    match target {
+        AutomationTarget::CC { controller } => Some(OrderAux::Cc {
+            controller: *controller,
+            ordinal,
+        }),
+        AutomationTarget::PitchBend => Some(OrderAux::PitchBend { ordinal }),
+        AutomationTarget::Rpn { parameter } => Some(OrderAux::Rpn {
+            parameter: *parameter,
+            ordinal,
+        }),
+        AutomationTarget::Nrpn { parameter } => Some(OrderAux::Nrpn {
+            parameter: *parameter,
+            ordinal,
+        }),
+        _ => None,
+    }
+}
+
 fn build_aux_events<'a>(
     track: &'a TrackData,
     color_payload: Option<&'a [u8]>,
@@ -1040,9 +1178,9 @@ fn build_aux_events<'a>(
     opts: &MidiExportOptions,
     port: u8,
     channel: u8,
-) -> Vec<(u32, ExportEvent<'a>)> {
+) -> Vec<AuxEntry<'a>> {
     let ch = u4::new(channel & 0x0F);
-    let mut events: Vec<(u32, ExportEvent<'a>)> = Vec::new();
+    let mut events: Vec<AuxEntry<'a>> = Vec::new();
 
     // SysEx 先写入：同 tick 排序稳定，排在 PC/lane 之前，保证音色映射/系统配置先生效。
     for sx in sysex {
@@ -1051,29 +1189,32 @@ fn build_aux_events<'a>(
         } else {
             TrackEventKind::SysEx(sx.data.as_slice())
         };
-        push_kind(&mut events, sx.tick, kind);
+        push_aux_kind(&mut events, sx.tick, kind, None);
     }
 
     // 端口/颜色/通道前缀 meta 先于同 tick 的控制与音符事件写入。
     if port != 0 {
-        push_kind(
+        push_aux_kind(
             &mut events,
             0,
             TrackEventKind::Meta(MetaMessage::MidiPort(midly::num::u7::new(port & 0x7F))),
+            None,
         );
     }
     if let Some(payload) = color_payload {
-        push_kind(
+        push_aux_kind(
             &mut events,
             0,
             TrackEventKind::Meta(MetaMessage::Unknown(0x0A, payload)),
+            None,
         );
     }
     if let Some(ch) = track.channel_prefix {
-        push_kind(
+        push_aux_kind(
             &mut events,
             0,
             TrackEventKind::Meta(MetaMessage::MidiChannel(midly::num::u4::new(ch & 0x0F))),
+            None,
         );
     }
 
@@ -1082,8 +1223,27 @@ fn build_aux_events<'a>(
             continue;
         }
         let n = lane.events.len();
+        let mut prev_tick: Option<u32> = None;
+        let mut tick_ordinal = 0u16;
         for (idx, ev) in lane.events.iter().enumerate() {
-            push_lane_event(&mut events, lane, ev.tick, ev.value, ch, opts.rpn_full);
+            let ordinal = if prev_tick == Some(ev.tick) {
+                tick_ordinal = tick_ordinal.saturating_add(1);
+                tick_ordinal
+            } else {
+                prev_tick = Some(ev.tick);
+                tick_ordinal = 0;
+                0
+            };
+            let order = lane_order_aux(&lane.target, ordinal);
+            push_lane_event(
+                &mut events,
+                lane,
+                ev.tick,
+                ev.value,
+                ch,
+                opts.rpn_full,
+                order,
+            );
             if opts.curve_interpolate && idx + 1 < n && !matches!(ev.shape, SegmentShape::Step) {
                 let next = &lane.events[idx + 1];
                 let tick1 = ev.tick;
@@ -1098,7 +1258,7 @@ fn build_aux_events<'a>(
                         let frac = (t - tick1) as f32 / span;
                         let f = ev.shape.interpolate(frac);
                         let v = v1 + (v2 - v1) * f;
-                        push_lane_event(&mut events, lane, t, v, ch, opts.rpn_full);
+                        push_lane_event(&mut events, lane, t, v, ch, opts.rpn_full, None);
                         t = t.saturating_add(density);
                     }
                 }
@@ -1106,9 +1266,20 @@ fn build_aux_events<'a>(
         }
     }
 
+    let mut prev_pc_tick: Option<u32> = None;
+    let mut pc_ordinal = 0u16;
     for ev in &track.program_change {
+        let ordinal = if prev_pc_tick == Some(ev.tick) {
+            pc_ordinal = pc_ordinal.saturating_add(1);
+            pc_ordinal
+        } else {
+            prev_pc_tick = Some(ev.tick);
+            pc_ordinal = 0;
+            0
+        };
+        let token = Some(OrderAux::ProgramChange { ordinal });
         if ev.bank_msb != 0xFF {
-            push_kind(
+            push_aux_kind(
                 &mut events,
                 ev.tick,
                 TrackEventKind::Midi {
@@ -1118,10 +1289,11 @@ fn build_aux_events<'a>(
                         value: u7::new(ev.bank_msb & 0x7F),
                     },
                 },
+                token,
             );
         }
         if ev.bank_lsb != 0xFF {
-            push_kind(
+            push_aux_kind(
                 &mut events,
                 ev.tick,
                 TrackEventKind::Midi {
@@ -1131,9 +1303,10 @@ fn build_aux_events<'a>(
                         value: u7::new(ev.bank_lsb & 0x7F),
                     },
                 },
+                token,
             );
         }
-        push_kind(
+        push_aux_kind(
             &mut events,
             ev.tick,
             TrackEventKind::Midi {
@@ -1142,20 +1315,22 @@ fn build_aux_events<'a>(
                     program: u7::new(ev.program & 0x7F),
                 },
             },
+            token,
         );
     }
 
     for ev in &track.lyrics {
-        events.push((
-            ev.tick,
-            ExportEvent::TextMeta {
+        events.push(AuxEntry {
+            tick: ev.tick,
+            event: ExportEvent::TextMeta {
                 type_byte: 0x05,
                 text: &ev.text,
             },
-        ));
+            order: None,
+        });
     }
 
-    events.sort_by_key(|e| e.0);
+    events.sort_by_key(|e| e.tick);
     events
 }
 
@@ -1165,13 +1340,14 @@ fn normalized_to_raw(value: f32, max: f32) -> u16 {
 }
 
 fn push_cc<'a>(
-    events: &mut Vec<(u32, ExportEvent<'a>)>,
+    events: &mut Vec<AuxEntry<'a>>,
     tick: u32,
     ch: u4,
     controller: u8,
     value: u8,
+    order: Option<OrderAux>,
 ) {
-    push_kind(
+    push_aux_kind(
         events,
         tick,
         TrackEventKind::Midi {
@@ -1181,33 +1357,37 @@ fn push_cc<'a>(
                 value: u7::new(value),
             },
         },
+        order,
     );
 }
 
 /// RPN/NRPN 数据输入序列：选择参数（CC101/100 或 CC99/98）+ CC6 高 7 位
 /// + 14-bit 时的 CC38 低 7 位。
+#[allow(clippy::too_many_arguments)]
 fn push_data_entry<'a>(
-    events: &mut Vec<(u32, ExportEvent<'a>)>,
+    events: &mut Vec<AuxEntry<'a>>,
     tick: u32,
     ch: u4,
     nrpn: bool,
     parameter: u16,
     value: f32,
     rpn_full: bool,
+    order: Option<OrderAux>,
 ) {
     let (ccs, n) = yinhe_types::automation::rpn_cc_sequence(parameter, value, nrpn, rpn_full);
     for &(controller, val) in &ccs[..n] {
-        push_cc(events, tick, ch, controller, val);
+        push_cc(events, tick, ch, controller, val, order);
     }
 }
 
 fn push_lane_event<'a>(
-    events: &mut Vec<(u32, ExportEvent<'a>)>,
+    events: &mut Vec<AuxEntry<'a>>,
     lane: &AutomationLane,
     tick: u32,
     value: f32,
     ch: u4,
     rpn_full: bool,
+    order: Option<OrderAux>,
 ) {
     match &lane.target {
         AutomationTarget::Param { device, id, .. } => {
@@ -1224,10 +1404,11 @@ fn push_lane_event<'a>(
                         ch,
                         controller,
                         normalized_to_raw(value, max) as u8,
+                        order,
                     );
                 }
                 MidiBinding::PitchBend => {
-                    push_kind(
+                    push_aux_kind(
                         events,
                         tick,
                         TrackEventKind::Midi {
@@ -1238,24 +1419,33 @@ fn push_lane_event<'a>(
                                 ))),
                             },
                         },
+                        order,
                     );
                 }
                 MidiBinding::Rpn(parameter) => {
-                    push_data_entry(events, tick, ch, false, parameter, value, rpn_full);
+                    push_data_entry(events, tick, ch, false, parameter, value, rpn_full, order);
                 }
             }
         }
         AutomationTarget::CC { controller } => {
+            if matches!(controller, 6 | 38) {
+                // 回放/导出防护：裸 CC6/38 前先发 RPN Null，避免沿用前一条
+                // NRPN/RPN 选择器被接收端当作 Data Entry（文件原始选择器另由
+                // 语义 lane / 秩序记录表达）。
+                push_cc(events, tick, ch, 101, 127, order);
+                push_cc(events, tick, ch, 100, 127, order);
+            }
             push_cc(
                 events,
                 tick,
                 ch,
                 *controller,
                 normalized_to_raw(value, 127.0) as u8,
+                order,
             );
         }
         AutomationTarget::PitchBend => {
-            push_kind(
+            push_aux_kind(
                 events,
                 tick,
                 TrackEventKind::Midi {
@@ -1264,13 +1454,14 @@ fn push_lane_event<'a>(
                         bend: PitchBend(midly::num::u14::new(normalized_to_raw(value, 16383.0))),
                     },
                 },
+                order,
             );
         }
         AutomationTarget::Rpn { parameter } => {
-            push_data_entry(events, tick, ch, false, *parameter, value, rpn_full);
+            push_data_entry(events, tick, ch, false, *parameter, value, rpn_full, order);
         }
         AutomationTarget::Nrpn { parameter } => {
-            push_data_entry(events, tick, ch, true, *parameter, value, rpn_full);
+            push_data_entry(events, tick, ch, true, *parameter, value, rpn_full, order);
         }
         AutomationTarget::Tempo
         | AutomationTarget::MixerGain { .. }

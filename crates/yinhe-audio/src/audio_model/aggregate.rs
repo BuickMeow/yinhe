@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use yinhe_core::YinModel;
+use yinhe_core::tick_order::OrderAux;
 use yinhe_types::AutomationTarget;
 use yinhe_types::automation::{MidiBinding, ParamDevice, SegmentShape, binding_max, builtin_param};
 
@@ -26,6 +27,11 @@ pub(crate) enum AggKey {
 
 /// 事件的聚合键（`None` = 不参与聚合，如 ProgramChange 原样发送）。
 pub(super) fn agg_key(cc: &SortedCC) -> Option<AggKey> {
+    // 通道默认乐器（track u16::MAX）在 tick0 先发，任何显式时间线事件必须覆盖它；
+    // 不能与轨内同 tick 的同号 CC 做取 max 聚合。
+    if cc.track == u16::MAX {
+        return None;
+    }
     // 插件参数事件：`event` 是占位（无 xsynth 语义），按 (uid, param_id) 聚合。
     if let Some(pp) = &cc.plugin_param {
         return Some(AggKey::PluginParam {
@@ -185,7 +191,20 @@ pub(crate) fn flatten_automation_to_cc_events_filtered(
             }
             let lane_idx_u16 = lane_idx as u16;
             let n = lane.events.len();
+            let mut prev_tick: Option<u32> = None;
+            let mut tick_ordinal = 0u16;
             for (i, e) in lane.events.iter().enumerate() {
+                let ordinal = if prev_tick == Some(e.tick) {
+                    tick_ordinal = tick_ordinal.saturating_add(1);
+                    tick_ordinal
+                } else {
+                    prev_tick = Some(e.tick);
+                    tick_ordinal = 0;
+                    0
+                };
+                let order_rank = lane_order_token(&lane.target, ordinal)
+                    .map_or(0, |tok| track_order_rank(track, e.tick, tok));
+                let before = cc_events.len();
                 // tick 域：事件时刻直接存模型的 tick（u32），不再转 sample。
                 emit_automation_event(
                     &lane.target,
@@ -196,6 +215,9 @@ pub(crate) fn flatten_automation_to_cc_events_filtered(
                     lane_idx_u16,
                     &mut cc_events,
                 );
+                if order_rank > 0 && cc_events.len() > before {
+                    cc_events[before].order_rank = order_rank;
+                }
 
                 // Linear/Curve 段：在当前事件与下一事件之间按 density 间隔展开中间事件
                 if i + 1 < n {
@@ -227,16 +249,39 @@ pub(crate) fn flatten_automation_to_cc_events_filtered(
             }
         }
 
+        let mut prev_pc_tick: Option<u32> = None;
+        let mut pc_ordinal = 0u16;
         for e in &track.program_change {
+            let ordinal = if prev_pc_tick == Some(e.tick) {
+                pc_ordinal = pc_ordinal.saturating_add(1);
+                pc_ordinal
+            } else {
+                prev_pc_tick = Some(e.tick);
+                pc_ordinal = 0;
+                0
+            };
+            let order_rank = track_order_rank(track, e.tick, OrderAux::ProgramChange { ordinal });
+            let before = cc_events.len();
             push_program_change(e, channel, track_idx_u16, &mut cc_events);
+            if order_rank > 0 {
+                for ev in &mut cc_events[before..] {
+                    ev.order_rank = order_rank;
+                }
+            }
         }
     }
 
     // 排序：同 tick 同 channel 下，RPN/参数类事件必须排在 PitchBendValue 之前。
     // 原因：xsynth 收到 PitchBendValue 时会按当前 PBS 立即计算弯音并作用于已响 voice，
     // 若 PBS 尚未更新，PB 会用旧 PBS 算出错误音高。见 commit 3490e02。
-    // sort_by_key 稳定，同 priority 仍按插入顺序。
-    cc_events.sort_by_key(|e| (e.tick, e.channel, dispatch_priority(&e.event)));
+    // 有稀疏秩序记录的事件按 (track, rank) 排；其余维持稳定 priority 顺序。
+    cc_events.sort_by_key(|e| {
+        if e.order_rank > 0 {
+            (e.tick, e.channel, 0u8, u32::from(e.track), e.order_rank)
+        } else {
+            (e.tick, e.channel, dispatch_priority(&e.event), 0u32, 0u32)
+        }
+    });
     // 去重限定在同一 lane：不同 lane 的同名同值事件必须各自保留，
     // 否则 dispatch 按 lane 查掩码时会把正常 lane 的事件误判成被旁通。
     cc_events.dedup_by(|a, b| {
@@ -247,6 +292,41 @@ pub(crate) fn flatten_automation_to_cc_events_filtered(
             && a.plugin_param == b.plugin_param
     });
     Arc::new(cc_events)
+}
+
+/// 自动化目标 → 稀疏秩序身份（仅纯 MIDI lane 有）。
+fn lane_order_token(target: &AutomationTarget, ordinal: u16) -> Option<OrderAux> {
+    match target {
+        AutomationTarget::CC { controller } => Some(OrderAux::Cc {
+            controller: *controller,
+            ordinal,
+        }),
+        AutomationTarget::PitchBend => Some(OrderAux::PitchBend { ordinal }),
+        AutomationTarget::Rpn { parameter } => Some(OrderAux::Rpn {
+            parameter: *parameter,
+            ordinal,
+        }),
+        AutomationTarget::Nrpn { parameter } => Some(OrderAux::Nrpn {
+            parameter: *parameter,
+            ordinal,
+        }),
+        _ => None,
+    }
+}
+
+/// 把该轨在该 tick 的稀疏记录 token 映射为 `SortedCC.order_rank`（1 起）。
+fn track_order_rank(track: &yinhe_core::TrackData, tick: u32, token: OrderAux) -> u32 {
+    if track.tick_orders.is_empty() {
+        return 0;
+    }
+    let Some(order) = track.tick_order_at(tick) else {
+        return 0;
+    };
+    order
+        .aux
+        .iter()
+        .position(|a| a.event == token)
+        .map_or(0, |i| i as u32 + 1)
 }
 
 /// Program Change 展开为 CC 事件序列（bank select + ProgramChange）。
@@ -266,6 +346,7 @@ pub(crate) fn push_program_change(
             track,
             lane: PC_LANE,
             plugin_param: None,
+            order_rank: 0,
             event: AudioEvent::Cc {
                 controller: 0,
                 value: f32::from(pc.bank_msb),
@@ -279,6 +360,7 @@ pub(crate) fn push_program_change(
             track,
             lane: PC_LANE,
             plugin_param: None,
+            order_rank: 0,
             event: AudioEvent::Cc {
                 controller: 32,
                 value: f32::from(pc.bank_lsb),
@@ -292,6 +374,7 @@ pub(crate) fn push_program_change(
         lane: PC_LANE,
         plugin_param: None,
         event: AudioEvent::ProgramChange(pc.program),
+        order_rank: 0,
     });
 }
 
@@ -366,6 +449,7 @@ fn emit_param_event(
                     param_id: *id,
                     value: value.clamp(0.0, 1.0),
                 }),
+                order_rank: 0,
             });
         }
         // 内置设备参数（XSynth）：按 MIDI 绑定还原为对应的原始整数事件。
@@ -474,6 +558,7 @@ fn push_event(
         lane,
         plugin_param: None,
         event,
+        order_rank: 0,
     });
 }
 

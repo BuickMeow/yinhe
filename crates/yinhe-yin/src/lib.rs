@@ -62,6 +62,7 @@ mod io;
 mod mapping;
 mod mirinae_section;
 mod mixer_section;
+mod order_section;
 mod progress;
 mod project_meta;
 mod sysex_section;

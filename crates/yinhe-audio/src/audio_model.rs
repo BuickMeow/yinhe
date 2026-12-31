@@ -787,6 +787,7 @@ mod tests {
             lane: 0,
             plugin_param: None,
             event,
+            order_rank: 0,
         }
     }
 
@@ -1101,6 +1102,7 @@ mod tests {
                 lane: 0,
                 plugin_param: pp(1, 2, 0.2),
                 event: placeholder(),
+                order_rank: 0,
             },
             SortedCC {
                 tick: 10,
@@ -1109,6 +1111,7 @@ mod tests {
                 lane: 0,
                 plugin_param: pp(1, 2, 0.9),
                 event: placeholder(),
+                order_rank: 0,
             },
             SortedCC {
                 tick: 10,
@@ -1117,6 +1120,7 @@ mod tests {
                 lane: 0,
                 plugin_param: pp(1, 3, 0.4),
                 event: placeholder(),
+                order_rank: 0,
             },
         ];
         let reps = aggregate_max_reps(&events, |_| true);

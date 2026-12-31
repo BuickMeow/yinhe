@@ -10,11 +10,13 @@
 //! MIDI-native targets (`PitchBend` / `Rpn` / `Nrpn` / `CC`); values are
 //! normalized 0..1 over each target's binding max.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rayon::prelude::*;
 
 use yinhe_core::SysexEvent;
+use yinhe_core::tick_order::{OrderAux, OrderedAux, TickOrder};
 use yinhe_core::{
     ArtistRef, ConductorData, NoteInput, NoteLoader, PcEvent, ProjectMeta, TrackData, TrackKind,
     YinModel,
@@ -722,15 +724,158 @@ struct RpnRawEvent {
     value: u8,
 }
 
-/// Per-channel pending Bank Select state.
+/// 可供折叠的 Bank Select 连续块（同一轨/通道/tick、CC0 在前、至多各一次）。
 ///
-/// CC 0 (Bank MSB) and CC 32 (Bank LSB) are buffered here and folded into
-/// the next ProgramChange on the same tick. If no PC follows, they are
-/// flushed to automation_lanes at the end of the track.
-#[derive(Default, Clone, Copy)]
+/// 只有紧邻 PC 之前、且能由 `PcEvent` 无损展开的块才折叠；其他 Bank 事件
+/// 立即冲入普通 CC lane，保持原 tick、归属与相对顺序。
 struct PendingBank {
-    msb: Option<(u8, u32)>, // (value, tick)
-    lsb: Option<(u8, u32)>, // (value, tick)
+    channel: u8,
+    tick: u32,
+    /// `(value, order_token_index)`
+    msb: Option<(u8, usize)>,
+    lsb: Option<(u8, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawOrderKind {
+    Pc,
+    Cc(u8),
+    Rpn(u16),
+    Nrpn(u16),
+    PitchBend,
+}
+
+impl RawOrderKind {
+    fn canonical_rank(self) -> (u8, u16) {
+        match self {
+            RawOrderKind::Cc(cc) => (1, u16::from(cc)),
+            RawOrderKind::PitchBend => (2, 0),
+            RawOrderKind::Rpn(p) => (3, p),
+            RawOrderKind::Nrpn(p) => (4, p),
+            // PC 排在 lane 之后，保持 PC 之间的原始相对顺序。
+            RawOrderKind::Pc => (5, 0),
+        }
+    }
+}
+
+struct RawOrderToken {
+    notes_before: u32,
+    kind: RawOrderKind,
+    removed: bool,
+}
+
+/// 单轨同 tick 秩序采集器：只在当前 tick 暂存轻量 token，tick 结束时仅对
+/// 偏离默认顺序的 tick 生成 [`TickOrder`]；不逐音符持久化序号。
+#[derive(Default)]
+struct OrderRecorder {
+    current_tick: Option<u32>,
+    note_count: u32,
+    tokens: Vec<RawOrderToken>,
+}
+
+impl OrderRecorder {
+    fn start_tick(&mut self, tick: u32) {
+        self.current_tick = Some(tick);
+        self.note_count = 0;
+        self.tokens.clear();
+    }
+
+    fn note_on(&mut self) {
+        self.note_count = self.note_count.saturating_add(1);
+    }
+
+    fn push_aux(&mut self, kind: RawOrderKind) -> usize {
+        let idx = self.tokens.len();
+        self.tokens.push(RawOrderToken {
+            notes_before: self.note_count,
+            kind,
+            removed: false,
+        });
+        idx
+    }
+
+    fn remove_token(&mut self, idx: usize) {
+        if let Some(tok) = self.tokens.get_mut(idx) {
+            tok.removed = true;
+        }
+    }
+
+    fn finish_tick(&mut self) -> Option<TickOrder> {
+        let tick = self.current_tick.take()?;
+        let tokens = std::mem::take(&mut self.tokens);
+        self.note_count = 0;
+        let live: Vec<&RawOrderToken> = tokens.iter().filter(|t| !t.removed).collect();
+        if live.is_empty() {
+            return None;
+        }
+        let mut cc_counts = [0u16; 128];
+        let mut pb_count = 0u16;
+        let mut pc_count = 0u16;
+        let mut rpn_counts: HashMap<u16, u16> = HashMap::new();
+        let mut nrpn_counts: HashMap<u16, u16> = HashMap::new();
+        let mut aux = Vec::with_capacity(live.len());
+        for tok in &live {
+            let event = match tok.kind {
+                RawOrderKind::Pc => {
+                    let ordinal = pc_count;
+                    pc_count = pc_count.saturating_add(1);
+                    OrderAux::ProgramChange { ordinal }
+                }
+                RawOrderKind::Cc(cc) => {
+                    let ordinal = cc_counts[usize::from(cc)];
+                    cc_counts[usize::from(cc)] = ordinal.saturating_add(1);
+                    OrderAux::Cc {
+                        controller: cc,
+                        ordinal,
+                    }
+                }
+                RawOrderKind::Rpn(p) => {
+                    let ordinal = *rpn_counts.entry(p).or_insert(0);
+                    *rpn_counts.get_mut(&p).unwrap() = ordinal.saturating_add(1);
+                    OrderAux::Rpn {
+                        parameter: p,
+                        ordinal,
+                    }
+                }
+                RawOrderKind::Nrpn(p) => {
+                    let ordinal = *nrpn_counts.entry(p).or_insert(0);
+                    *nrpn_counts.get_mut(&p).unwrap() = ordinal.saturating_add(1);
+                    OrderAux::Nrpn {
+                        parameter: p,
+                        ordinal,
+                    }
+                }
+                RawOrderKind::PitchBend => {
+                    let ordinal = pb_count;
+                    pb_count = pb_count.saturating_add(1);
+                    OrderAux::PitchBend { ordinal }
+                }
+            };
+            aux.push(OrderedAux {
+                notes_before: tok.notes_before,
+                event,
+            });
+        }
+        // 与默认规范比较：所有 aux 在 notes 之前，且 aux 顺序为 lane（目标排序）
+        // 之后接 PC（PC 相对顺序不变）。相同则无需记录。
+        let all_notes_zero = aux.iter().all(|a| a.notes_before == 0);
+        let mut canonical: Vec<RawOrderKind> = live
+            .iter()
+            .filter(|t| !matches!(t.kind, RawOrderKind::Pc))
+            .map(|t| t.kind)
+            .collect();
+        canonical.sort_by_key(|k| k.canonical_rank());
+        canonical.extend(
+            live.iter()
+                .filter(|t| matches!(t.kind, RawOrderKind::Pc))
+                .map(|t| t.kind),
+        );
+        let actual: Vec<RawOrderKind> = live.iter().map(|t| t.kind).collect();
+        if all_notes_zero && actual == canonical {
+            return None;
+        }
+        Some(TickOrder { tick, aux })
+    }
 }
 
 struct TrackParserSink<'a, F: FnMut(u64)> {
@@ -744,7 +889,9 @@ struct TrackParserSink<'a, F: FnMut(u64)> {
     first_global_channel: Option<u8>,
     has_midi_message: bool,
     rpn_cursor: usize,
-    pending_bank: [PendingBank; 16],
+    pending_bank: Option<PendingBank>,
+    order_tick: Option<u32>,
+    order: OrderRecorder,
     color_events: Vec<(u8, [f32; 4])>,
     auto_events: Vec<(AutomationTarget, AutomationEvent)>,
     sysex_events: Vec<SysexEvent>,
@@ -752,9 +899,68 @@ struct TrackParserSink<'a, F: FnMut(u64)> {
     active_count: usize,
 }
 
+impl<F: FnMut(u64)> TrackParserSink<'_, F> {
+    #[inline]
+    fn begin_tick(&mut self, tick: u32) {
+        if self.order_tick == Some(tick) {
+            return;
+        }
+        self.flush_pending_bank();
+        if let Some(order) = self.order.finish_tick() {
+            self.td.tick_orders.push(order);
+        }
+        self.order.start_tick(tick);
+        self.order_tick = Some(tick);
+    }
+
+    fn push_cc_lane(&mut self, cc: u8, val: u8, tick: u32) {
+        self.auto_events.push((
+            AutomationTarget::CC { controller: cc },
+            AutomationEvent {
+                tick,
+                value: val as f32 / 127.0,
+                ..Default::default()
+            },
+        ));
+    }
+
+    fn flush_bank_block(&mut self, block: PendingBank) {
+        if let Some((val, _)) = block.msb {
+            self.push_cc_lane(0, val, block.tick);
+        }
+        if let Some((val, _)) = block.lsb {
+            self.push_cc_lane(32, val, block.tick);
+        }
+    }
+
+    fn flush_pending_bank(&mut self) {
+        if let Some(block) = self.pending_bank.take() {
+            self.flush_bank_block(block);
+        }
+    }
+
+    fn finish_orders(&mut self) {
+        self.flush_pending_bank();
+        if let Some(order) = self.order.finish_tick() {
+            self.td.tick_orders.push(order);
+        }
+    }
+}
+
+fn order_kind_for_target(target: &AutomationTarget) -> Option<RawOrderKind> {
+    match target {
+        AutomationTarget::CC { controller } => Some(RawOrderKind::Cc(*controller)),
+        AutomationTarget::PitchBend => Some(RawOrderKind::PitchBend),
+        AutomationTarget::Rpn { parameter } => Some(RawOrderKind::Rpn(*parameter)),
+        AutomationTarget::Nrpn { parameter } => Some(RawOrderKind::Nrpn(*parameter)),
+        _ => None,
+    }
+}
+
 impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
     #[inline]
     fn sysex(&mut self, current_tick: u32, status: u8, data: &[u8]) {
+        self.begin_tick(current_tick);
         self.has_midi_message = true;
         self.sysex_events.push(SysexEvent {
             tick: current_tick,
@@ -766,6 +972,7 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
 
     #[inline]
     fn channel(&mut self, current_tick: u32, status: u8, data: [u8; 2]) {
+        self.begin_tick(current_tick);
         self.has_midi_message = true;
         let ch_raw = status & 0x0F;
         let global_ch = ((self.current_port & 0x0F) << 4) | (ch_raw & 0x0F);
@@ -774,9 +981,11 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
         }
         match status & 0xF0 {
             0x90 => {
+                self.flush_pending_bank();
                 let key = data[0];
                 let vel = data[1];
                 if vel > 0 {
+                    self.order.note_on();
                     self.pending_report += 1;
                     if self.pending_report >= PARSE_PROGRESS_NOTE_BATCH {
                         let batch = self.pending_report;
@@ -808,6 +1017,7 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
                 }
             }
             0x80 => {
+                self.flush_pending_bank();
                 if resolve_note_off(
                     data[0],
                     global_ch,
@@ -821,18 +1031,45 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
             0xB0 => {
                 let cc = data[0];
                 let val = data[1];
-                let ch_idx = ch_raw as usize;
+                if cc == 0 || cc == 32 {
+                    // 尝试扩展当前可折叠 Bank 块；不同通道/tick、重复或 CC32→CC0
+                    // 反序都会先把旧块冲成独立 CC，保持原位置与归属。
+                    let can_extend = self.pending_bank.as_ref().is_some_and(|block| {
+                        block.channel == ch_raw
+                            && block.tick == current_tick
+                            && if cc == 0 {
+                                block.msb.is_none() && block.lsb.is_none()
+                            } else {
+                                block.lsb.is_none()
+                            }
+                    });
+                    if !can_extend {
+                        self.flush_pending_bank();
+                    }
+                    let token = self.order.push_aux(RawOrderKind::Cc(cc));
+                    match self.pending_bank.as_mut() {
+                        Some(block) => {
+                            if cc == 0 {
+                                block.msb = Some((val, token));
+                            } else {
+                                block.lsb = Some((val, token));
+                            }
+                        }
+                        None => {
+                            self.pending_bank = Some(PendingBank {
+                                channel: ch_raw,
+                                tick: current_tick,
+                                msb: (cc == 0).then_some((val, token)),
+                                lsb: (cc == 32).then_some((val, token)),
+                            });
+                        }
+                    }
+                    return;
+                }
+                self.flush_pending_bank();
                 match cc {
                     // RPN/NRPN 选择器由预扫描状态机消费，不落普通 CC lane。
                     98..=101 => {}
-                    0 => {
-                        // Bank MSB: buffer for potential PC folding
-                        self.pending_bank[ch_idx].msb = Some((val, current_tick));
-                    }
-                    32 => {
-                        // Bank LSB: buffer for potential PC folding
-                        self.pending_bank[ch_idx].lsb = Some((val, current_tick));
-                    }
                     6 | 38 => {
                         let decision = self
                             .rpn_decisions
@@ -840,6 +1077,9 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
                             .and_then(|d| d.clone());
                         self.rpn_cursor += 1;
                         if let Some(decision) = decision {
+                            if let Some(kind) = order_kind_for_target(&decision.target) {
+                                self.order.push_aux(kind);
+                            }
                             upsert_automation_event(
                                 &mut self.auto_events,
                                 decision.target,
@@ -847,14 +1087,8 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
                                 decision.value,
                             );
                         } else {
-                            self.auto_events.push((
-                                AutomationTarget::CC { controller: cc },
-                                AutomationEvent {
-                                    tick: current_tick,
-                                    value: val as f32 / 127.0,
-                                    ..Default::default()
-                                },
-                            ));
+                            self.order.push_aux(RawOrderKind::Cc(cc));
+                            self.push_cc_lane(cc, val, current_tick);
                         }
                     }
                     _ => {
@@ -862,45 +1096,44 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
                         // insert 链上订阅的效果器（内置 DSP 模块经
                         // handled_ccs 接管），同时走常规路径透传乐器插件。
                         // "谁消费 CC"由运行时订阅决定，不按 CC 号转换身份。
-                        self.auto_events.push((
-                            AutomationTarget::CC { controller: cc },
-                            AutomationEvent {
-                                tick: current_tick,
-                                value: val as f32 / 127.0,
-                                ..Default::default()
-                            },
-                        ));
+                        self.order.push_aux(RawOrderKind::Cc(cc));
+                        self.push_cc_lane(cc, val, current_tick);
                     }
                 }
             }
             0xC0 => {
-                let ch_idx = ch_raw as usize;
-                let bank_msb_val = self.pending_bank[ch_idx].msb;
-                let bank_lsb_val = self.pending_bank[ch_idx].lsb;
-                let bank_msb = bank_msb_val
-                    .filter(|&(_, t)| t == current_tick)
-                    .map(|(v, _)| v)
-                    .unwrap_or(0xFF);
-                let bank_lsb = bank_lsb_val
-                    .filter(|&(_, t)| t == current_tick)
-                    .map(|(v, _)| v)
-                    .unwrap_or(0xFF);
+                let (bank_msb, bank_lsb) = match self.pending_bank.take() {
+                    Some(block) if block.channel == ch_raw && block.tick == current_tick => {
+                        // 可无歧义恢复的前置 Bank：取消独立 token，折叠进 PcEvent。
+                        if let Some((_, token)) = block.msb {
+                            self.order.remove_token(token);
+                        }
+                        if let Some((_, token)) = block.lsb {
+                            self.order.remove_token(token);
+                        }
+                        (
+                            block.msb.map_or(0xFF, |(v, _)| v),
+                            block.lsb.map_or(0xFF, |(v, _)| v),
+                        )
+                    }
+                    Some(block) => {
+                        self.flush_bank_block(block);
+                        (0xFF, 0xFF)
+                    }
+                    None => (0xFF, 0xFF),
+                };
                 self.td.program_change.push(PcEvent {
                     tick: current_tick,
                     program: data[0],
                     bank_msb,
                     bank_lsb,
                 });
-                // Clear pending bank values that were consumed (same tick)
-                if bank_msb_val.is_some_and(|(_, t)| t == current_tick) {
-                    self.pending_bank[ch_idx].msb = None;
-                }
-                if bank_lsb_val.is_some_and(|(_, t)| t == current_tick) {
-                    self.pending_bank[ch_idx].lsb = None;
-                }
+                self.order.push_aux(RawOrderKind::Pc);
             }
             0xE0 => {
+                self.flush_pending_bank();
                 let raw = (u16::from(data[1]) << 7) | u16::from(data[0]);
+                self.order.push_aux(RawOrderKind::PitchBend);
                 self.auto_events.push((
                     AutomationTarget::PitchBend,
                     AutomationEvent {
@@ -916,6 +1149,7 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
 
     #[inline]
     fn meta(&mut self, current_tick: u32, kind: u8, payload: &[u8]) {
+        self.begin_tick(current_tick);
         match kind {
             0x03 => {
                 if self.td.name.is_empty() {
@@ -968,7 +1202,9 @@ fn parse_track<F: FnMut(u64)>(
         first_global_channel: None,
         has_midi_message: false,
         rpn_cursor: 0,
-        pending_bank: [PendingBank::default(); 16],
+        pending_bank: None,
+        order_tick: None,
+        order: OrderRecorder::default(),
         color_events: Vec::new(),
         auto_events: Vec::new(),
         sysex_events: Vec::new(),
@@ -976,6 +1212,7 @@ fn parse_track<F: FnMut(u64)>(
         active_count: 0,
     };
     walk_track(track, &mut sink);
+    sink.finish_orders();
 
     if sink.pending_report > 0 {
         let batch = sink.pending_report;
@@ -1001,7 +1238,6 @@ fn parse_track<F: FnMut(u64)>(
         current_port,
         first_global_channel,
         has_midi_message,
-        pending_bank,
         color_events,
         mut auto_events,
         sysex_events,
@@ -1036,31 +1272,7 @@ fn parse_track<F: FnMut(u64)>(
         td.color = *color;
     }
 
-    // Flush pending bank values that were NOT consumed by a ProgramChange.
-    // These become plain CC events so nothing is lost.
-    for bank in pending_bank.iter() {
-        if let Some((val, tick)) = bank.msb {
-            auto_events.push((
-                AutomationTarget::CC { controller: 0 },
-                AutomationEvent {
-                    tick,
-                    value: val as f32 / 127.0,
-                    ..Default::default()
-                },
-            ));
-        }
-        if let Some((val, tick)) = bank.lsb {
-            auto_events.push((
-                AutomationTarget::CC { controller: 32 },
-                AutomationEvent {
-                    tick,
-                    value: val as f32 / 127.0,
-                    ..Default::default()
-                },
-            ));
-        }
-    }
-
+    // 未被 PC 折叠的 Bank 已在 tick 结束/事件交错时冲入普通 CC lane。
     // 音符在 NoteOn 时按事件顺序写入、NoteOff 回填结束 tick：轨内起点天然
     // 非降序，配对保持同音高 LIFO 语义；`NoteLoader` 最终按 key 统一按起
     // 点排序，因此这里无需再做一次整轨排序。

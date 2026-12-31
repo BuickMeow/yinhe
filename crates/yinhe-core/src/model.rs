@@ -415,6 +415,10 @@ pub struct TrackData {
     /// 和弦事件（非 SMF 标准，用 Text meta 存储）。per-track。
     #[serde(default)]
     pub chord: Vec<yinhe_types::ChordEvent>,
+    /// 稀疏同 tick 秩序记录（仅偏离默认规范的 tick 有值；不逐音符记序号）。
+    /// 不随 TrackData 的通用 serde 序列化；`.yin` 用可选第 9 段持久化。
+    #[serde(skip)]
+    pub tick_orders: Vec<crate::tick_order::TickOrder>,
 }
 
 /// 解析跨轨移动的落点：跳过不能承载该内容的轨道（Folder/Master/错误种类）。
@@ -530,7 +534,13 @@ impl TrackData {
             program_change: Vec::new(),
             lyrics: Vec::new(),
             chord: Vec::new(),
+            tick_orders: Vec::new(),
         }
+    }
+
+    /// 该轨在指定 tick 的稀疏秩序记录。
+    pub fn tick_order_at(&self, tick: u32) -> Option<&crate::tick_order::TickOrder> {
+        crate::tick_order::tick_order_at(&self.tick_orders, tick)
     }
 
     /// Global channel = port * 16 + channel (0..255).

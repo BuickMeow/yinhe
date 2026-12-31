@@ -262,6 +262,7 @@ fn save_yin_bytes_with_files_inner(
         .map(crate::cover_section::encode_cover_section);
     let regions = encode_mirinae_section(model, model.meta.compression_level)?;
     let sysex = crate::sysex_section::encode_sysex_section(model, model.meta.compression_level)?;
+    let orders = crate::order_section::encode_order_section(model, model.meta.compression_level)?;
     let bytes = pack(Sections {
         project_json,
         mapping_json,
@@ -272,6 +273,7 @@ fn save_yin_bytes_with_files_inner(
         regions,
         regions_error: None,
         sysex,
+        orders,
     });
     // 编码/压缩的临时缓冲已释放，把空闲页归还 OS（1.64 亿音符可降 RSS ~1GB）。
     yinhe_memtrace::purge_free_pages();
@@ -424,6 +426,7 @@ fn load_yin_bytes_inner(
             program_change: payload.program_change,
             lyrics: payload.lyrics,
             chord: payload.chord,
+            tick_orders: Vec::new(),
         };
         tracks.push(Arc::new(td));
     }
@@ -442,6 +445,13 @@ fn load_yin_bytes_inner(
     let mut synth_params = vec![yinhe_types::SynthParams::default(); 256];
     for entry in &mapping.synth_params {
         synth_params[entry.channel as usize] = entry.params;
+    }
+    // 可选第 9 段：按轨道 UUID 恢复稀疏同 tick 秩序记录。
+    if let Some(sec) = sections.orders.as_deref() {
+        match crate::order_section::decode_order_section(sec) {
+            Ok(payload) => crate::order_section::apply_order_section(&mut tracks, &payload),
+            Err(e) => tracing::warn!("秩序段无法读取，忽略：{e}"),
+        }
     }
     let mut model = YinModel {
         conductor: Arc::new(model_data.conductor),
@@ -634,6 +644,7 @@ mod tests {
             regions: None,
             regions_error: None,
             sysex: None,
+            orders: None,
         });
         let dir = std::env::temp_dir().join(format!(
             "yinhe-io-meta-{}-{:?}",

@@ -351,6 +351,7 @@ fn test_muted_track_cc_skipped_in_dispatch() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 40))),
+            order_rank: 0,
         },
         SortedCC {
             tick: 0,
@@ -359,6 +360,7 @@ fn test_muted_track_cc_skipped_in_dispatch() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 100))),
+            order_rank: 0,
         },
     ]);
     engine.playback.cc_cursor = 0;
@@ -405,6 +407,7 @@ fn test_unmute_chase_skip_excludes_events_missed_while_muted() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 40))),
+            order_rank: 0,
         },
         SortedCC {
             tick: 300,
@@ -413,6 +416,7 @@ fn test_unmute_chase_skip_excludes_events_missed_while_muted() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(1, 80))),
+            order_rank: 0,
         },
     ]);
 
@@ -636,6 +640,7 @@ fn test_chase_channel_states_incremental() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 100))),
+            order_rank: 0,
         },
         // ch1 的 CC7=50（不应影响 ch0）
         SortedCC {
@@ -645,6 +650,7 @@ fn test_chase_channel_states_incremental() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 50))),
+            order_rank: 0,
         },
         // ch0 的 CC10=80（pan）
         SortedCC {
@@ -654,6 +660,7 @@ fn test_chase_channel_states_incremental() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(10, 80))),
+            order_rank: 0,
         },
         // ch0 的 CC7=90（最新）
         SortedCC {
@@ -663,6 +670,7 @@ fn test_chase_channel_states_incremental() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 90))),
+            order_rank: 0,
         },
         // ch0 的 PBS=48（RPN0，非 DSP CC，走常规 apply）
         SortedCC {
@@ -675,6 +683,7 @@ fn test_chase_channel_states_incremental() {
                 parameter: 0,
                 value: (48u16 << 7) as f32 / 16383.0,
             },
+            order_rank: 0,
         },
         // 边界：tick == target 参与（预览无 dispatch 兜底，Bug 8 回归）
         SortedCC {
@@ -684,6 +693,7 @@ fn test_chase_channel_states_incremental() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 10))),
+            order_rank: 0,
         },
     ];
     // 同一 channel 三个升序目标：增量 chase 一次扫完
@@ -721,6 +731,7 @@ fn test_preview_chase_includes_jump_at_target_tick() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 0))),
+            order_rank: 0,
         },
         SortedCC {
             tick: 1920,
@@ -729,6 +740,7 @@ fn test_preview_chase_includes_jump_at_target_tick() {
             lane: 0,
             plugin_param: None,
             event: AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(7, 127))),
+            order_rank: 0,
         },
     ];
     let before = chase_channel_states(&jump, 0, &[1919]);

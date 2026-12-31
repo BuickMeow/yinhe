@@ -2,7 +2,8 @@
 
 use std::cmp::Reverse;
 
-use crate::audio_model::ChannelAudioEvent;
+use crate::audio_model::{ChannelAudioEvent, SortedCC};
+use yinhe_core::YinModel;
 use yinhe_mixer::PluginEvent;
 
 use crate::audio_model::ActiveNote;
@@ -58,6 +59,15 @@ macro_rules! route_cpu_event {
             }
         }
     }};
+}
+
+/// 有序 tick 预取出的已可听 NoteOn。
+#[derive(Clone, Copy)]
+struct DrainedNote {
+    key: u8,
+    velocity: u8,
+    end_tick: u32,
+    track: u16,
 }
 
 use super::{MidiMessages, event_to_midi, raw_cc};
@@ -291,6 +301,14 @@ impl AudioEngine {
     /// 三个函数的职责，KEY_COUNT 桶只扫描一次。所有比较都在 tick 域，无需转换。
     ///
     pub(crate) fn dispatch_and_find_next(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
+        if self
+            .playback
+            .model
+            .as_ref()
+            .is_some_and(|m| m.interleave_ticks.binary_search(&tick).is_ok())
+        {
+            return self.dispatch_ordered_interleave_tick(tick, block_end_tick);
+        }
         let mut next = self.dispatch_cc_until(tick, block_end_tick);
         if let Some(sx_tick) = self.dispatch_sysex_until(tick, block_end_tick) {
             next = Some(next.map_or(sx_tick, |t| t.min(sx_tick)));
@@ -299,6 +317,337 @@ impl AudioEngine {
             self.dispatch_note_offs(tick, block_end_tick, &mut next);
         }
         next
+    }
+
+    /// 单条控制事件派发（VST3/CLAP 插件、内置 DSP、CPU 后端共用同一路径）。
+    fn dispatch_single_cc(&mut self, cc: SortedCC) {
+        if let Some(pp) = cc.plugin_param {
+            // 插件参数自动化 → 按 uid 精确投给对应乐器实例（定向，不广播）。
+            let dense = self.channel_layout.dense_for(pp.channel as usize);
+            if dense != u32::MAX {
+                let time = self
+                    .tick_to_sample(cc.tick)
+                    .saturating_sub(self.block_start_sample) as u32;
+                if let Some(Some(src)) = self.plugins.instruments.get_mut(dense as usize)
+                    && let Some(p) = src.chain.iter_mut().find(|p| p.slot_id == pp.uid)
+                {
+                    p.params.push(PluginEvent::ParamValue {
+                        time,
+                        param_id: pp.param_id,
+                        value: f64::from(pp.value),
+                    });
+                }
+            }
+            return;
+        }
+        // 内置音源的通道处理段（CC7/10/11）；挂插件乐器的通道跳过。
+        if let Some((cc_num, cc_value)) = raw_cc(&cc.event) {
+            let dense = self.channel_layout.dense_for(cc.channel as usize);
+            if dense != u32::MAX
+                && (dense as usize) < self.channel_layout.midi_compacted() as usize
+                && self
+                    .plugins
+                    .instruments
+                    .get(dense as usize)
+                    .is_none_or(|s| s.is_none())
+                && yinhe_dsp::cc::DSP_CHANNEL_CCS.contains(&cc_num)
+                && let Some(chain) = self.mix.channel_dsp.get_mut(dense as usize)
+            {
+                chain.apply_cc(cc_num, cc_value);
+                self.playback
+                    .dispatched_skip
+                    .mark(&cc.event, cc.channel as usize);
+            }
+        }
+        if let Some(dense) = self.channel_plugin_dense(cc.channel as u8) {
+            // 该 MIDI 通道挂了插件 → CC/PB/RPN/PC 转原始 MIDI 字节喂实例。
+            let time = self
+                .tick_to_sample(cc.tick)
+                .saturating_sub(self.block_start_sample) as u32;
+            let mut midi = MidiMessages::default();
+            event_to_midi(&cc.event, cc.channel as u8, &mut midi);
+            if !midi.is_empty()
+                && let Some(Some(slot)) = self.plugins.instruments.get_mut(dense)
+            {
+                for data in midi.as_slice() {
+                    slot.events.push(PluginEvent::Midi { time, data: *data });
+                }
+                self.playback
+                    .dispatched_skip
+                    .mark(&cc.event, cc.channel as usize);
+            }
+        } else {
+            let dense = self.channel_layout.dense_for(cc.channel as usize);
+            if dense != u32::MAX {
+                route_cpu_event!(self, dense, cc.event);
+                self.playback
+                    .dispatched_skip
+                    .mark(&cc.event, cc.channel as usize);
+            }
+        }
+    }
+
+    /// 稀疏同 tick 秩序 tick 的派发：控制事件按 `order_rank` 排，两侧按
+    /// `notes_before` 把该轨 NoteOn 穿插到控制事件之间；其余 tick 走原路径。
+    fn dispatch_ordered_interleave_tick(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
+        use crate::audio_model::aggregate_max_reps;
+        let model = self.playback.yin_model.clone();
+        let model = model?;
+        let mut next: Option<u32> = None;
+
+        // 1) 控制事件：先消费 tick 之前的残留，再处理当前 tick。
+        let seg_start = self.playback.cc_cursor;
+        let seg_end = self
+            .playback
+            .cc_events
+            .partition_point(|cc| cc.tick <= tick);
+        if seg_end > seg_start {
+            let tick_start = seg_start
+                + self.playback.cc_events[seg_start..seg_end].partition_point(|cc| cc.tick < tick);
+            let filter = |cc: &SortedCC| {
+                let track_skipped = self
+                    .playback
+                    .skip_track
+                    .get(cc.track as usize)
+                    .copied()
+                    .unwrap_or(false);
+                let lane_skipped = self
+                    .playback
+                    .am_lane_skip
+                    .get(cc.track as usize)
+                    .and_then(|v| v.get(cc.lane as usize))
+                    .copied()
+                    .unwrap_or(false);
+                !track_skipped && !lane_skipped
+            };
+            let earlier: Vec<SortedCC> = if tick_start > seg_start {
+                let reps =
+                    aggregate_max_reps(&self.playback.cc_events[seg_start..tick_start], filter);
+                reps.iter()
+                    .map(|&i| self.playback.cc_events[seg_start + i])
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let ordered_reps =
+                aggregate_max_reps(&self.playback.cc_events[tick_start..seg_end], filter);
+            let ordered_ccs: Vec<SortedCC> = ordered_reps
+                .iter()
+                .map(|&i| self.playback.cc_events[tick_start + i])
+                .collect();
+            self.playback.cc_cursor = seg_end;
+            for cc in earlier {
+                self.dispatch_single_cc(cc);
+            }
+            // 2) 取出当前 tick 的全部可听 NoteOn（按 key 升序、每轨各自保序）。
+            let track_count = model.tracks.len();
+            let mut by_track: Vec<Vec<DrainedNote>> = vec![Vec::new(); track_count];
+            self.drain_notes_at_tick(&model, tick, block_end_tick, &mut next, &mut by_track);
+            let limit = self.synth.voice_budget.onset_limit().filter(|_| {
+                !self.export.export_mode
+                    && self.export.freeze_capture.is_none()
+                    && !self.synth.cpu_synth.has_keyswitches()
+            });
+            let mut emitted = vec![0usize; track_count];
+            for cc in ordered_ccs {
+                let ti = cc.track as usize;
+                if ti < track_count
+                    && cc.order_rank > 0
+                    && let Some(order) = model.tracks[ti].tick_order_at(tick)
+                    && let Some(item) = order.aux.get((cc.order_rank - 1) as usize)
+                {
+                    let target = (item.notes_before as usize).min(by_track[ti].len());
+                    while emitted[ti] < target {
+                        let n = by_track[ti][emitted[ti]];
+                        emitted[ti] += 1;
+                        self.dispatch_note_instance(
+                            tick,
+                            n.key,
+                            n.velocity,
+                            n.end_tick,
+                            n.track as usize,
+                            limit,
+                        );
+                    }
+                }
+                self.dispatch_single_cc(cc);
+            }
+            // 全部控制之后：剩余 NoteOn 按轨号升序（每轨内 key 序）。
+            for ti in 0..track_count {
+                while emitted[ti] < by_track[ti].len() {
+                    let n = by_track[ti][emitted[ti]];
+                    emitted[ti] += 1;
+                    self.dispatch_note_instance(
+                        tick,
+                        n.key,
+                        n.velocity,
+                        n.end_tick,
+                        n.track as usize,
+                        limit,
+                    );
+                }
+            }
+            if let Some(limit) = limit {
+                let mut batch = std::mem::take(&mut self.synth.onsets);
+                for note in batch.take_batch(limit) {
+                    self.start_cpu_note(note);
+                }
+                self.synth.onsets = batch;
+            }
+            let rejected = self.synth.onsets.take_rejected();
+            if rejected > 0 {
+                self.synth.cpu_synth.add_rejected_onsets(rejected);
+            }
+        }
+
+        // 3) SysEx（如该 tick 也有）；4) NoteOff 与下一块边界。
+        if let Some(sx_tick) = self.dispatch_sysex_until(tick, block_end_tick) {
+            next = Some(next.map_or(sx_tick, |t| t.min(sx_tick)));
+        }
+        self.dispatch_note_offs(tick, block_end_tick, &mut next);
+        if self.playback.cc_cursor < self.playback.cc_events.len() {
+            let cc_tick = self.playback.cc_events[self.playback.cc_cursor].tick;
+            if cc_tick < block_end_tick {
+                next = Some(next.map_or(cc_tick, |t| t.min(cc_tick)));
+            }
+        }
+        next
+    }
+
+    /// 取出当前 tick 的可听 NoteOn（不立即派发），保持每 key 升序与原有
+    /// 游标/下一边界推进；返回结果按轨道分组供秩序穿插。
+    fn drain_notes_at_tick(
+        &mut self,
+        model: &YinModel,
+        tick: u32,
+        block_end_tick: u32,
+        next: &mut Option<u32>,
+        by_track: &mut [Vec<DrainedNote>],
+    ) {
+        for key in 0..yinhe_types::KEY_COUNT {
+            let mut cursor = std::mem::take(&mut self.playback.note_cursor[key]);
+            while let Some((note, side)) = crate::playback_cursor::peek_merged(
+                model,
+                key as u8,
+                &mut cursor,
+                tick,
+                block_end_tick,
+            ) {
+                let audible =
+                    crate::prepare_model::audible_end(model, &note, self.synth.ignore_velocity);
+                if note.start_tick > tick {
+                    if audible.is_none() {
+                        if note.start_tick >= block_end_tick {
+                            break;
+                        }
+                        crate::playback_cursor::advance_merged(model, key as u8, &mut cursor, side);
+                        continue;
+                    }
+                    if note.start_tick < block_end_tick {
+                        *next = Some((*next).map_or(note.start_tick, |t| t.min(note.start_tick)));
+                    }
+                    break;
+                }
+                let Some(end_tick) = audible else {
+                    crate::playback_cursor::advance_merged(model, key as u8, &mut cursor, side);
+                    continue;
+                };
+                let track = note.track as usize;
+                if self
+                    .playback
+                    .model
+                    .as_ref()
+                    .and_then(|m| m.track_channel(track))
+                    .is_none()
+                {
+                    crate::playback_cursor::advance_merged(model, key as u8, &mut cursor, side);
+                    continue;
+                }
+                if track < by_track.len() {
+                    by_track[track].push(DrainedNote {
+                        key: key as u8,
+                        velocity: note.velocity,
+                        end_tick,
+                        track: note.track,
+                    });
+                }
+                crate::playback_cursor::advance_merged(model, key as u8, &mut cursor, side);
+            }
+            self.playback.note_cursor[key] = cursor;
+        }
+    }
+
+    /// 派发单个已取出的 NoteOn（与 `dispatch_note_ons` 同路由/插件/onset 语义）。
+    fn dispatch_note_instance(
+        &mut self,
+        start_tick: u32,
+        key: u8,
+        velocity: u8,
+        end_tick: u32,
+        track: usize,
+        limit: Option<usize>,
+    ) {
+        let Some(ch) = self
+            .playback
+            .model
+            .as_ref()
+            .and_then(|m| m.track_channel(track))
+        else {
+            return;
+        };
+        if self
+            .playback
+            .skip_track
+            .get(track)
+            .copied()
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let dense = self.channel_layout.dense_for(ch as usize);
+        if dense == u32::MAX {
+            return;
+        }
+        let own_lc_dense = self.channel_layout.track_lc_dense(track);
+        let plugin_dense = if own_lc_dense != u32::MAX {
+            own_lc_dense
+        } else {
+            dense
+        };
+        let has_plugin = self
+            .plugins
+            .instruments
+            .get(plugin_dense as usize)
+            .is_some_and(|s| s.is_some());
+        if has_plugin {
+            let time = self
+                .tick_to_sample(start_tick)
+                .saturating_sub(self.block_start_sample) as u32;
+            let clap_ch = ch & 0x0F;
+            if let Some(Some(slot)) = self.plugins.instruments.get_mut(plugin_dense as usize) {
+                slot.events.push(PluginEvent::NoteOn {
+                    time,
+                    channel: clap_ch,
+                    key,
+                    velocity: velocity as f64 / 127.0,
+                });
+                self.playback.active_notes.push(Reverse(ActiveNote {
+                    key,
+                    dense: plugin_dense,
+                    clap_channel: clap_ch,
+                    is_instrument: true,
+                    end_tick,
+                    track: track as u16,
+                }));
+            }
+        } else {
+            let note = Onset::new(velocity, end_tick, key, dense, track as u16);
+            if let Some(limit) = limit {
+                self.synth.onsets.push(note, limit);
+            } else {
+                self.start_cpu_note(note);
+            }
+        }
     }
 
     /// 按 tick 顺序消费 `<current` 段内游标处的 SysEx（`tick <= tick`），返回下一个
@@ -372,80 +721,7 @@ impl AudioEngine {
                 })
             };
             for &i in &reps {
-                let cc = &self.playback.cc_events[seg_start + i];
-                if let Some(pp) = cc.plugin_param {
-                    // 插件参数自动化 → 按 uid 精确投给对应乐器实例（定向，不广播）。
-                    let dense = self.channel_layout.dense_for(pp.channel as usize);
-                    if dense != u32::MAX {
-                        let time = self
-                            .tick_to_sample(cc.tick)
-                            .saturating_sub(self.block_start_sample)
-                            as u32;
-                        if let Some(Some(src)) = self.plugins.instruments.get_mut(dense as usize)
-                            && let Some(p) = src.chain.iter_mut().find(|p| p.slot_id == pp.uid)
-                        {
-                            p.params.push(PluginEvent::ParamValue {
-                                time,
-                                param_id: pp.param_id,
-                                value: f64::from(pp.value),
-                            });
-                        }
-                    }
-                } else {
-                    // 内置音源的通道处理段（CC7/10/11/71/74）；挂插件乐器的
-                    // 通道跳过（CC 透传插件，插件自己响应）。两层互斥：
-                    // CC 的消费者只有音源一侧，不存在广播/双发语义。
-                    if let Some((cc_num, cc_value)) = raw_cc(&cc.event) {
-                        let dense = self.channel_layout.dense_for(cc.channel as usize);
-                        if dense != u32::MAX
-                            && (dense as usize) < self.channel_layout.midi_compacted() as usize
-                            && self
-                                .plugins
-                                .instruments
-                                .get(dense as usize)
-                                .is_none_or(|s| s.is_none())
-                            && yinhe_dsp::cc::DSP_CHANNEL_CCS.contains(&cc_num)
-                            && let Some(chain) = self.mix.channel_dsp.get_mut(dense as usize)
-                        {
-                            chain.apply_cc(cc_num, cc_value);
-                            // 实际发送 → 打点（chase 应用时跳过，避免旧值覆盖新值）。
-                            self.playback
-                                .dispatched_skip
-                                .mark(&cc.event, cc.channel as usize);
-                        }
-                    }
-                    if let Some(dense) = self.channel_plugin_dense(cc.channel as u8) {
-                        // 该 MIDI 通道挂了插件 → CC/PB/RPN/PC 转原始 MIDI 字节喂实例；
-                        // 否则走 xsynth/yinhe。RPN/NRPN 在这里拆成标准 CC 序列
-                        // （MIDI 1.0 插件只认 CC，没有 RPN 报文类型）。
-                        // 先算 frame offset（只读），再取可变实例引用，避免整机借用冲突。
-                        let time = self
-                            .tick_to_sample(cc.tick)
-                            .saturating_sub(self.block_start_sample)
-                            as u32;
-                        let mut midi = MidiMessages::default();
-                        event_to_midi(&cc.event, cc.channel as u8, &mut midi);
-                        if !midi.is_empty()
-                            && let Some(Some(slot)) = self.plugins.instruments.get_mut(dense)
-                        {
-                            for data in midi.as_slice() {
-                                slot.events.push(PluginEvent::Midi { time, data: *data });
-                            }
-                            self.playback
-                                .dispatched_skip
-                                .mark(&cc.event, cc.channel as usize);
-                        }
-                    } else {
-                        let dense = self.channel_layout.dense_for(cc.channel as usize);
-                        if dense != u32::MAX {
-                            // 路由到当前 CPU 后端。
-                            route_cpu_event!(self, dense, cc.event);
-                            self.playback
-                                .dispatched_skip
-                                .mark(&cc.event, cc.channel as usize);
-                        }
-                    }
-                }
+                self.dispatch_single_cc(self.playback.cc_events[seg_start + i]);
             }
             self.playback.cc_cursor = seg_end;
         }

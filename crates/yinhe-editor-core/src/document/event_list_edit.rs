@@ -239,4 +239,158 @@ mod tests {
             .collect();
         assert_eq!(ticks, vec![0, 960]);
     }
+
+    #[test]
+    fn replace_pc_targets_same_tick_occurrence_and_roundtrips_undo() {
+        use yinhe_types::PcEvent;
+        let mut doc = Document::empty();
+        doc.insert_program_change_event_full(
+            0,
+            PcEvent {
+                tick: 0,
+                program: 1,
+                bank_msb: 0xFF,
+                bank_lsb: 0xFF,
+            },
+        );
+        doc.insert_program_change_event_full(
+            0,
+            PcEvent {
+                tick: 0,
+                program: 2,
+                bank_msb: 0xFF,
+                bank_lsb: 3,
+            },
+        );
+        let before: Vec<PcEvent> = doc.data.model.tracks[0].program_change.to_vec();
+        assert_eq!(before.len(), 2);
+        let target = PcEvent {
+            tick: 0,
+            program: 9,
+            bank_msb: 8,
+            bank_lsb: 3,
+        };
+        let changed = doc.event_list_edit_with_undo(
+            EventListTarget::ProgramChange { track: 0 },
+            "undo.edit_pc",
+            |d| {
+                assert!(d.replace_program_change_event(0, 0, 1, target));
+            },
+        );
+        assert!(changed);
+        assert_eq!(
+            doc.data.model.tracks[0].program_change,
+            vec![before[0], target],
+            "只改同 tick 第 2 条，旁观第 1 条不变"
+        );
+        assert!(doc.undo());
+        assert_eq!(doc.data.model.tracks[0].program_change, before);
+        assert!(doc.redo());
+        assert_eq!(
+            doc.data.model.tracks[0].program_change,
+            vec![before[0], target]
+        );
+        // 无变化不写历史。
+        let changed = doc.event_list_edit_with_undo(
+            EventListTarget::ProgramChange { track: 0 },
+            "undo.edit_pc",
+            |d| {
+                assert!(!d.replace_program_change_event(0, 0, 1, target));
+            },
+        );
+        assert!(!changed);
+    }
+
+    #[test]
+    fn pc_edits_keep_sparse_tick_order_tokens_consistent() {
+        use yinhe_core::{OrderAux, OrderedAux, TickOrder};
+        use yinhe_types::PcEvent;
+        let mut doc = Document::empty();
+        doc.insert_program_change_event_full(
+            0,
+            PcEvent {
+                tick: 0,
+                program: 1,
+                bank_msb: 0xFF,
+                bank_lsb: 0xFF,
+            },
+        );
+        {
+            let model = std::sync::Arc::make_mut(&mut doc.data.model);
+            let td = std::sync::Arc::make_mut(&mut model.tracks[0]);
+            td.tick_orders = vec![TickOrder {
+                tick: 0,
+                aux: vec![
+                    OrderedAux {
+                        notes_before: 0,
+                        event: OrderAux::Cc {
+                            controller: 0,
+                            ordinal: 0,
+                        },
+                    },
+                    OrderedAux {
+                        notes_before: 0,
+                        event: OrderAux::ProgramChange { ordinal: 0 },
+                    },
+                    OrderedAux {
+                        notes_before: 1,
+                        event: OrderAux::Cc {
+                            controller: 0,
+                            ordinal: 1,
+                        },
+                    },
+                ],
+            }];
+        }
+        doc.insert_program_change_event_full(
+            0,
+            PcEvent {
+                tick: 0,
+                program: 2,
+                bank_msb: 0xFF,
+                bank_lsb: 0xFF,
+            },
+        );
+        assert_eq!(
+            doc.data.model.tracks[0].tick_orders[0].aux.len(),
+            4,
+            "同 tick 新插入 PC 登记到已有秩序记录"
+        );
+        // 把第 2 条 PC 移到新 tick：旧 tick 的记录只去掉该 PC，新 tick 无记录时不凭空创建。
+        assert!(doc.replace_program_change_event(
+            0,
+            0,
+            1,
+            PcEvent {
+                tick: 50,
+                program: 3,
+                bank_msb: 0,
+                bank_lsb: 0,
+            },
+        ));
+        let order = &doc.data.model.tracks[0].tick_orders[0];
+        assert_eq!(
+            order
+                .aux
+                .iter()
+                .filter(|a| matches!(a.event, OrderAux::ProgramChange { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            doc.data.model.tracks[0]
+                .tick_orders
+                .iter()
+                .all(|o| o.tick != 50)
+        );
+        // 删除所有 tick0 PC 后记录里不再有 PC token。
+        let ticks: std::collections::HashSet<u32> = [0].into_iter().collect();
+        doc.delete_program_change_events(0, &ticks);
+        assert!(
+            doc.data.model.tracks[0].tick_orders[0]
+                .aux
+                .iter()
+                .all(|a| !matches!(a.event, OrderAux::ProgramChange { .. }))
+        );
+    }
 }

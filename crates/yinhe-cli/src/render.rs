@@ -1,6 +1,6 @@
 //! C 工单：无头离线 WAV 渲染（不依赖音频输出设备）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -266,6 +266,10 @@ struct Pending {
     sample: u64,
     priority: u8,
     order: u64,
+    /// 稀疏同 tick 秩序记录的组合排序键（0 = 默认顺序）。
+    /// 高 32 位 = 槽位（aux=notes_before*2，note=ordinal*2+1），低 32 位 = aux 序号。
+    order_key: u64,
+    order_track: u16,
     event: SynthEvent,
 }
 
@@ -282,6 +286,8 @@ fn push_control(
         sample,
         priority,
         order: *order,
+        order_key: 0,
+        order_track: 0,
         event: SynthEvent::Control {
             sample,
             channel,
@@ -289,6 +295,65 @@ fn push_control(
         },
     });
     *order += 1;
+}
+
+fn lane_order_aux(
+    target: &yinhe_types::AutomationTarget,
+    ordinal: u16,
+) -> Option<yinhe_core::OrderAux> {
+    match target {
+        yinhe_types::AutomationTarget::CC { controller } => Some(yinhe_core::OrderAux::Cc {
+            controller: *controller,
+            ordinal,
+        }),
+        yinhe_types::AutomationTarget::PitchBend => {
+            Some(yinhe_core::OrderAux::PitchBend { ordinal })
+        }
+        yinhe_types::AutomationTarget::Rpn { parameter } => Some(yinhe_core::OrderAux::Rpn {
+            parameter: *parameter,
+            ordinal,
+        }),
+        yinhe_types::AutomationTarget::Nrpn { parameter } => Some(yinhe_core::OrderAux::Nrpn {
+            parameter: *parameter,
+            ordinal,
+        }),
+        _ => None,
+    }
+}
+
+fn track_order_key(
+    track: &yinhe_core::TrackData,
+    tick: u32,
+    token: yinhe_core::OrderAux,
+) -> Option<(u32, u32)> {
+    if track.tick_orders.is_empty() {
+        return None;
+    }
+    let order = track.tick_order_at(tick)?;
+    order
+        .aux
+        .iter()
+        .position(|a| a.event == token)
+        .map(|i| (order.aux[i].notes_before, i as u32))
+}
+
+fn aux_order_key(notes_before: u32, aux_index: u32) -> u64 {
+    ((u64::from(notes_before) * 2) << 32 | u64::from(aux_index)) + 1
+}
+
+fn note_order_key(ordinal: u32) -> u64 {
+    ((u64::from(ordinal) * 2 + 1) << 32) + 1
+}
+
+fn set_pending_order_key(pending: &mut [Pending], track: u16, key: Option<(u32, u32)>) {
+    let Some((notes_before, aux_index)) = key else {
+        return;
+    };
+    let order_key = aux_order_key(notes_before, aux_index);
+    for p in pending {
+        p.order_key = order_key;
+        p.order_track = track;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -527,8 +592,21 @@ fn build_events(
         }
         for lane in &track.automation_lanes {
             let n = lane.events.len();
+            let mut prev_tick: Option<u32> = None;
+            let mut tick_ordinal = 0u16;
             for (i, ev) in lane.events.iter().enumerate() {
+                let ordinal = if prev_tick == Some(ev.tick) {
+                    tick_ordinal = tick_ordinal.saturating_add(1);
+                    tick_ordinal
+                } else {
+                    prev_tick = Some(ev.tick);
+                    tick_ordinal = 0;
+                    0
+                };
+                let order_key = lane_order_aux(&lane.target, ordinal)
+                    .and_then(|tok| track_order_key(track, ev.tick, tok));
                 if ev.tick < to_tick {
+                    let before = pending.len();
                     emit_target_events(
                         &mut pending,
                         &mut order,
@@ -541,6 +619,7 @@ fn build_events(
                         &mut unsupported,
                         &mut unsupported_targets,
                     );
+                    set_pending_order_key(&mut pending[before..], track_idx as u16, order_key);
                     control_events += 1;
                 }
                 if i + 1 < n
@@ -572,10 +651,26 @@ fn build_events(
                 }
             }
         }
+        let mut prev_pc_tick: Option<u32> = None;
+        let mut pc_ordinal = 0u16;
         for pc in &track.program_change {
+            let ordinal = if prev_pc_tick == Some(pc.tick) {
+                pc_ordinal = pc_ordinal.saturating_add(1);
+                pc_ordinal
+            } else {
+                prev_pc_tick = Some(pc.tick);
+                pc_ordinal = 0;
+                0
+            };
+            let order_key = track_order_key(
+                track,
+                pc.tick,
+                yinhe_core::OrderAux::ProgramChange { ordinal },
+            );
             if pc.tick >= to_tick {
                 continue;
             }
+            let before_pc = pending.len();
             let sample = tick_to_sample(pc.tick, model, sample_rate);
             if pc.bank_msb != 0xFF {
                 push_control(
@@ -608,10 +703,12 @@ fn build_events(
                 0,
             );
             control_events += 1;
+            set_pending_order_key(&mut pending[before_pc..], track_idx as u16, order_key);
         }
     }
 
     // 4) 音符事件
+    let mut note_ordinals: HashMap<(u16, u32), u32> = HashMap::new();
     for (key, bucket) in model.notes.iter().enumerate() {
         for n in bucket.iter() {
             if n.start_tick >= to_tick {
@@ -628,6 +725,14 @@ fn build_events(
             };
             if track.kind != yinhe_core::TrackKind::Midi {
                 continue;
+            }
+            let mut note_sort_key = 0u64;
+            if track.tick_order_at(n.start_tick).is_some() {
+                let ord = note_ordinals
+                    .entry((track_idx as u16, n.start_tick))
+                    .or_insert(0);
+                note_sort_key = note_order_key(*ord);
+                *ord = ord.saturating_add(1);
             }
             notes_considered += 1;
             if n.velocity <= ignore_velocity {
@@ -647,6 +752,8 @@ fn build_events(
                 sample: start_sample,
                 priority: 2,
                 order,
+                order_key: note_sort_key,
+                order_track: track_idx as u16,
                 event: SynthEvent::NoteOn {
                     sample: start_sample,
                     channel: ch,
@@ -748,7 +855,19 @@ fn build_events(
         }
     }
 
-    pending.sort_by_key(|p| (p.sample, p.priority, p.order));
+    pending.sort_by_key(|p| {
+        if p.order_key > 0 {
+            (
+                p.sample,
+                0u32,
+                u32::from(p.order_track),
+                p.order_key,
+                p.order,
+            )
+        } else {
+            (p.sample, u32::from(p.priority), 0, 0, p.order)
+        }
+    });
     let events = pending.into_iter().map(|p| p.event).collect();
     BuiltEvents {
         events,
@@ -1963,5 +2082,92 @@ mod sysex_event_tests {
             )),
             "mute 轨的 SysEx Rhythm Part 不得生效"
         );
+    }
+}
+
+#[cfg(test)]
+mod pc_order_events_tests {
+    use super::*;
+
+    fn vlq(mut v: u32) -> Vec<u8> {
+        let mut out = vec![(v & 0x7F) as u8];
+        v >>= 7;
+        while v > 0 {
+            out.push(((v & 0x7F) | 0x80) as u8);
+            v >>= 7;
+        }
+        out.reverse();
+        out
+    }
+
+    fn smf(events: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut last = 0u32;
+        for (tick, bytes) in events {
+            body.extend(vlq(*tick - last));
+            last = *tick;
+            body.extend_from_slice(bytes);
+        }
+        body.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+        let mut out = b"MThd".to_vec();
+        out.extend(6u32.to_be_bytes());
+        out.extend(1u16.to_be_bytes());
+        out.extend(1u16.to_be_bytes());
+        out.extend(480u16.to_be_bytes());
+        out.extend(b"MTrk");
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+        out
+    }
+
+    fn event_tags(built: &BuiltEvents) -> Vec<String> {
+        built
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                SynthEvent::Control {
+                    event: ControlEvent::Raw(cc, v),
+                    ..
+                } => Some(format!("cc{cc}={}", v.round() as u8)),
+                SynthEvent::Control {
+                    event: ControlEvent::ProgramChange(p),
+                    ..
+                } => Some(format!("pc{p}")),
+                SynthEvent::NoteOn { key, .. } => Some(format!("note{key}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cli_build_events_preserves_sparse_same_tick_order() {
+        let midi = smf(&[
+            (0, vec![0xB0, 32, 3]),
+            (0, vec![0xB0, 0, 8]),
+            (0, vec![0xC0, 5]),
+            (40, vec![0x90, 60, 100]),
+            (80, vec![0x80, 60, 0]),
+        ]);
+        let model = yinhe_midi::parse_bytes(&midi).expect("parse");
+        let built = build_events(&model, &[true, true], 48_000, 4800, 1, 1);
+        let tags = event_tags(&built);
+        let p32 = tags.iter().position(|t| t == "cc32=3").unwrap();
+        let p0 = tags.iter().position(|t| t == "cc0=8").unwrap();
+        let ppc = tags.iter().position(|t| t == "pc5").unwrap();
+        assert!(p32 < p0 && p0 < ppc, "反序 Bank 顺序丢失：{tags:?}");
+
+        let midi = smf(&[
+            (0, vec![0xC0, 1]),
+            (0, vec![0x90, 60, 100]),
+            (0, vec![0xC0, 2]),
+            (120, vec![0x80, 60, 0]),
+        ]);
+        let model = yinhe_midi::parse_bytes(&midi).expect("parse");
+        let built = build_events(&model, &[true, true], 48_000, 4800, 1, 1);
+        let tags = event_tags(&built);
+        let pc1 = tags.iter().position(|t| t == "pc1").unwrap();
+        let note = tags.iter().position(|t| t == "note60").unwrap();
+        let pc2 = tags.iter().position(|t| t == "pc2").unwrap();
+        assert!(pc1 < note && note < pc2, "PC/Note 交错顺序丢失：{tags:?}");
     }
 }

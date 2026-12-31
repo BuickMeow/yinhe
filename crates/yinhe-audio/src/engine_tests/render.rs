@@ -741,6 +741,7 @@ fn test_preview_chase_same_tick_takes_max() {
             controller: cc,
             value: f32::from(value),
         },
+        order_rank: 0,
     };
     let cc_events = vec![
         ev(10, 7, 40),

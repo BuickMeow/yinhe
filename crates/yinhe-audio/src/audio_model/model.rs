@@ -43,6 +43,10 @@ pub(crate) struct AudioModel {
     /// 这是界面上「鼓通道」开关的唯一去路——没有它，关鼓会被 GM 默认值
     /// 和 `bank == 128` 锁定语义吃掉（鼓通道改为旋律时声音不变）。
     pub channel_percussion: Vec<Option<bool>>,
+    /// 含显式 `notes_before > 0` 同 tick 秩序的特殊 tick（升序、稀疏）。
+    /// 只有这些 tick 需要在播放派发中把 NoteOn 插到控制事件之间；其他 tick
+    /// 保持“控制先、音符后”的快速路径。
+    pub interleave_ticks: Vec<u32>,
 }
 
 impl AudioModel {
@@ -97,11 +101,24 @@ impl AudioModel {
                     .map(|inst| inst.is_drum)
             })
             .collect();
+        let mut interleave_ticks: Vec<u32> = model
+            .tracks
+            .iter()
+            .flat_map(|t| {
+                t.tick_orders
+                    .iter()
+                    .filter(|o| o.aux.iter().any(|a| a.notes_before > 0))
+                    .map(|o| o.tick)
+            })
+            .collect();
+        interleave_ticks.sort_unstable();
+        interleave_ticks.dedup();
         Self {
             track_channels,
             track_banks,
             clip_fades,
             channel_percussion,
+            interleave_ticks,
         }
     }
 

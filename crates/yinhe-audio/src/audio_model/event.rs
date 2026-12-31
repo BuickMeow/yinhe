@@ -48,6 +48,7 @@ pub(crate) enum AudioEvent {
     Nrpn { parameter: u16, value: f32 },
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SortedCC {
     /// 事件时刻（tick 域，u32——模型 NoteEvent/AutomationEvent 的 tick 上限）。
     /// 音频内部统一 tick 域：dispatch/chase 比较不再需要 sample 转换。
@@ -64,6 +65,9 @@ pub(crate) struct SortedCC {
     /// 插件参数事件：`Some` 时 `event` 为占位（不影响 xsynth 路径），
     /// dispatch 走乐器通道的 `PluginEvent::ParamValue`。
     pub(crate) plugin_param: Option<PluginParamEvent>,
+    /// 稀疏同 tick 秩序记录中的序号（1 起；0 = 无显式顺序）。
+    /// 仅控制事件带此字段，不进入逐音符存储。
+    pub(crate) order_rank: u32,
 }
 
 /// 插件参数自动化事件（值域归一化 0..1）。

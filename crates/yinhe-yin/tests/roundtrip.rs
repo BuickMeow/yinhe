@@ -1488,3 +1488,61 @@ fn unknown_midi_param_lanes_roundtrip_with_typed_identity() {
         );
     }
 }
+
+#[test]
+fn tick_order_records_roundtrip_by_track_uuid() {
+    use yinhe_core::{OrderAux, OrderedAux, TickOrder};
+    let mut track = TrackData::new(0, 0);
+    track.name = "ordered".into();
+    track.tick_orders = vec![TickOrder {
+        tick: 0,
+        aux: vec![
+            OrderedAux {
+                notes_before: 0,
+                event: OrderAux::ProgramChange { ordinal: 0 },
+            },
+            OrderedAux {
+                notes_before: 1,
+                event: OrderAux::Cc {
+                    controller: 32,
+                    ordinal: 0,
+                },
+            },
+            OrderedAux {
+                notes_before: 1,
+                event: OrderAux::ProgramChange { ordinal: 1 },
+            },
+        ],
+    }];
+    let uuid = track.uuid.clone();
+    let model = YinModel {
+        tracks: vec![Arc::new(track)],
+        ..Default::default()
+    };
+    let loaded = load_yin_bytes(&save_yin_bytes(&model).unwrap()).unwrap();
+    assert_eq!(loaded.tracks.len(), 1);
+    assert_eq!(loaded.tracks[0].uuid, uuid);
+    assert_eq!(loaded.tracks[0].tick_orders, model.tracks[0].tick_orders);
+
+    // 模拟旧读取器只读前 8 段：截掉最后一段（第 9 段秩序段）仍可打开。
+    let bytes = save_yin_bytes(&model).unwrap();
+    let mut off = 6usize;
+    for _ in 0..3 {
+        let len = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
+        off += 4 + len;
+    }
+    let mut last_start = off;
+    while off + 4 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
+        if off + 4 + len > bytes.len() {
+            break;
+        }
+        last_start = off;
+        off += 4 + len;
+    }
+    assert!(last_start < bytes.len(), "应存在最后一个可选段");
+    let legacy = &bytes[..last_start];
+    let legacy_loaded = load_yin_bytes(legacy).expect("旧版布局仍可加载");
+    assert_eq!(legacy_loaded.tracks.len(), 1);
+    assert!(legacy_loaded.tracks[0].tick_orders.is_empty());
+}
