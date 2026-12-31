@@ -3,9 +3,8 @@
 //! 属于展示层：`yinhe-types::AutomationTarget` 只描述语义，文案在这里，
 //! 便于 i18n 与跨客户端（egui / flutter）共用。
 
-use yinhe_types::automation::{
-    AutomationTarget, MidiBinding, ParamDevice, builtin_param, cc_name, rpn_name,
-};
+use yinhe_types::automation::{AutomationTarget, MidiBinding, ParamDevice, builtin_param};
+use yinhe_types::{ParamKind, param_display_name};
 
 /// 给 `AutomationTarget` 提供 `display_name()`。
 pub trait AutomationTargetLabel {
@@ -31,23 +30,11 @@ impl AutomationTargetLabel for AutomationTarget {
                 },
             },
             AutomationTarget::CC { controller } => {
-                let name = cc_name(*controller);
-                if name.is_empty() {
-                    format!("CC {:03}", controller)
-                } else {
-                    format!("CC {:03} {}", controller, name)
-                }
+                param_display_name(ParamKind::Cc, u16::from(*controller))
             }
             AutomationTarget::PitchBend => "Pitch Bend".into(),
-            AutomationTarget::Rpn { parameter } => {
-                let name = rpn_name(*parameter);
-                if name.is_empty() {
-                    format!("RPN {:03}", parameter)
-                } else {
-                    format!("RPN {:03} {}", parameter, name)
-                }
-            }
-            AutomationTarget::Nrpn { parameter } => format!("NRPN {:03}", parameter),
+            AutomationTarget::Rpn { parameter } => param_display_name(ParamKind::Rpn, *parameter),
+            AutomationTarget::Nrpn { parameter } => param_display_name(ParamKind::Nrpn, *parameter),
             AutomationTarget::Tempo => "Tempo".into(),
             AutomationTarget::MixerGain { channel } => format!("Mixer Gain {:?}", channel),
             AutomationTarget::MixerPan { channel } => format!("Mixer Pan {:?}", channel),
@@ -132,8 +119,16 @@ mod tests {
             "RPN 000 PB Sensitivity"
         );
         assert_eq!(
+            AutomationTarget::Rpn { parameter: 160 }.display_name(),
+            "RPN 160 (MSB 1 LSB 32)"
+        );
+        assert_eq!(
             AutomationTarget::Nrpn { parameter: 1 }.display_name(),
             "NRPN 001"
+        );
+        assert_eq!(
+            AutomationTarget::Nrpn { parameter: 160 }.display_name(),
+            "NRPN 160 Filter Cutoff (MSB 1 LSB 32)"
         );
         assert_eq!(AutomationTarget::Tempo.display_name(), "Tempo");
         // 保持旧行为：混音节点用 Debug 形式。

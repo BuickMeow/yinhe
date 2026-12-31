@@ -1445,3 +1445,46 @@ fn folder_fields_roundtrip() {
     assert_eq!(loaded.tracks[3].folder_depth, 1);
     assert_eq!(loaded.tracks[0].kind, yinhe_core::TrackKind::Master);
 }
+
+#[test]
+fn unknown_midi_param_lanes_roundtrip_with_typed_identity() {
+    use yinhe_types::ParamKind;
+    let mut track = TrackData::new(0, 0);
+    track.name = "params".into();
+    let targets = [
+        AutomationTarget::from_midi_param(ParamKind::Cc, 7).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Rpn, 7).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Nrpn, 7).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Rpn, 160).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Nrpn, 160).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Nrpn, 12_345).unwrap(),
+    ];
+    track.automation_lanes = targets
+        .iter()
+        .enumerate()
+        .map(|(i, target)| AutomationLane {
+            target: target.clone(),
+            track: 0,
+            events: vec![AutomationEvent {
+                id: 0,
+                tick: i as u32 * 17,
+                value: 0.25,
+                shape: SegmentShape::Step,
+            }],
+        })
+        .collect();
+    let model = YinModel {
+        tracks: vec![Arc::new(track)],
+        ..Default::default()
+    };
+    let loaded = load_yin_bytes(&save_yin_bytes(&model).unwrap()).unwrap();
+    assert_eq!(loaded.tracks.len(), 1);
+    let lanes = &loaded.tracks[0].automation_lanes;
+    assert_eq!(lanes.len(), targets.len());
+    for (lane, target) in lanes.iter().zip(targets.iter()) {
+        assert_eq!(
+            &lane.target, target,
+            "未知/同号不同类型 target 必须原样保留"
+        );
+    }
+}

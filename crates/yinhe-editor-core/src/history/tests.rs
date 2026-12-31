@@ -516,6 +516,67 @@ fn automation_add_tempo_roundtrips() {
 }
 
 #[test]
+fn typed_param_lanes_keep_identity_and_roundtrip_undo_redo() {
+    use yinhe_types::ParamKind;
+    let mut doc = make_doc("params");
+    let targets = [
+        AutomationTarget::from_midi_param(ParamKind::Cc, 7).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Rpn, 7).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Nrpn, 7).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Rpn, 160).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Nrpn, 160).unwrap(),
+        AutomationTarget::from_midi_param(ParamKind::Nrpn, 12_345).unwrap(),
+    ];
+    for (i, a) in targets.iter().enumerate() {
+        for b in &targets[i + 1..] {
+            assert_ne!(a, b);
+        }
+    }
+    assert!(AutomationTarget::from_midi_param(ParamKind::Rpn, 16_383).is_none());
+    assert!(AutomationTarget::from_midi_param(ParamKind::Nrpn, 16_256).is_none());
+    let before = model_snapshot(&doc.data.model);
+    let snapshot = doc.capture_snapshot();
+    let edits: Vec<yinhe_types::AutomationEdit> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, target)| yinhe_types::AutomationEdit::Add {
+            track_idx: 0,
+            target: target.clone(),
+            tick: (i as u32) * 10,
+            value: 0.5,
+            shape: SegmentShape::Step,
+        })
+        .collect();
+    let actions = doc.apply_automation_edits(edits);
+    doc.push_automation_actions(actions, "add-params", snapshot);
+    assert_eq!(
+        doc.data.model.tracks[0].automation_lanes.len(),
+        targets.len()
+    );
+    for (lane, target) in doc.data.model.tracks[0]
+        .automation_lanes
+        .iter()
+        .zip(targets.iter())
+    {
+        assert_eq!(&lane.target, target);
+    }
+    assert!(doc.undo());
+    assert_eq!(model_snapshot(&doc.data.model), before);
+    assert!(doc.redo());
+    assert_eq!(
+        doc.data.model.tracks[0].automation_lanes.len(),
+        targets.len()
+    );
+    for (lane, target) in doc.data.model.tracks[0]
+        .automation_lanes
+        .iter()
+        .zip(targets.iter())
+    {
+        assert_eq!(&lane.target, target);
+    }
+}
+
+#[test]
 fn automation_add_lane_roundtrips() {
     let mut doc = make_doc_with_cc_lane();
     let target = AutomationTarget::CC { controller: 1 };

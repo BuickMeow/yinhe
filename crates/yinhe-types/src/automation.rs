@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::param_table::{ParamInfo, ParamKind, param_info};
+
 /// AR 自动化 lane 的静音试听状态。
 ///
 /// 只影响该 lane 自动化效果是否发送：`mute` 为真时不发送。
@@ -747,6 +749,39 @@ impl AutomationTarget {
         }
     }
 
+    /// 统一 MIDI 控制参数（CC/RPN/NRPN）→ 自动化目标。
+    ///
+    /// Null / 设备保留值不可创建，返回 `None`；未知但合法的编号保留原编号。
+    pub fn from_midi_param(kind: ParamKind, number: u16) -> Option<Self> {
+        let info = param_info(kind, number)?;
+        if !info.class.creatable() {
+            return None;
+        }
+        Some(match kind {
+            ParamKind::Cc => AutomationTarget::CC {
+                controller: number as u8,
+            },
+            ParamKind::Rpn => AutomationTarget::Rpn { parameter: number },
+            ParamKind::Nrpn => AutomationTarget::Nrpn { parameter: number },
+        })
+    }
+
+    /// MIDI 控制参数目标 → `(类别, 十进制编号)`；非 CC/RPN/NRPN 返回 `None`。
+    pub fn midi_param(&self) -> Option<(ParamKind, u16)> {
+        match self {
+            AutomationTarget::CC { controller } => Some((ParamKind::Cc, u16::from(*controller))),
+            AutomationTarget::Rpn { parameter } => Some((ParamKind::Rpn, *parameter)),
+            AutomationTarget::Nrpn { parameter } => Some((ParamKind::Nrpn, *parameter)),
+            _ => None,
+        }
+    }
+
+    /// MIDI 控制参数目标的统一元数据。
+    pub fn midi_param_info(&self) -> Option<ParamInfo> {
+        let (kind, number) = self.midi_param()?;
+        param_info(kind, number)
+    }
+
     /// 显示值上限：把归一化 value 换算回原始整数用；`None` = 原值显示
     /// （Tempo 是 BPM；第三方插件参数范围未知，按归一化显示）。
     pub fn display_max(&self) -> Option<f32> {
@@ -754,10 +789,21 @@ impl AutomationTarget {
             AutomationTarget::Param { device, id, .. } => {
                 builtin_param(device, *id).map(|p| binding_max(p.midi))
             }
-            AutomationTarget::CC { .. } => Some(127.0),
+            AutomationTarget::CC { controller } => Some(
+                param_info(ParamKind::Cc, u16::from(*controller))
+                    .map_or(127.0, |i| f32::from(i.value_max)),
+            ),
             AutomationTarget::PitchBend => Some(16383.0),
-            AutomationTarget::Rpn { parameter } => Some(rpn_max(*parameter)),
-            AutomationTarget::Nrpn { .. } => Some(16383.0),
+            AutomationTarget::Rpn { parameter } => Some(
+                param_info(ParamKind::Rpn, *parameter)
+                    .filter(|i| i.value_max > 0)
+                    .map_or(rpn_max(*parameter), |i| f32::from(i.value_max)),
+            ),
+            AutomationTarget::Nrpn { parameter } => Some(
+                param_info(ParamKind::Nrpn, *parameter)
+                    .filter(|i| i.value_max > 0)
+                    .map_or(16383.0, |i| f32::from(i.value_max)),
+            ),
             AutomationTarget::Tempo
             | AutomationTarget::MixerGain { .. }
             | AutomationTarget::MixerPan { .. }
@@ -800,15 +846,23 @@ impl AutomationTarget {
             AutomationTarget::Param { device, id, .. } => {
                 builtin_param(device, *id).map(|p| p.default).unwrap_or(0.0)
             }
-            AutomationTarget::CC {
-                controller: 10 | 71 | 72 | 73 | 74,
-            } => 64.0 / 127.0,
-            AutomationTarget::CC { .. } => 0.0,
+            AutomationTarget::CC { .. } => param_info_from_target(self).map_or(0.0, |i| {
+                if i.value_max > 0 {
+                    f32::from(i.default_raw) / f32::from(i.value_max)
+                } else {
+                    0.0
+                }
+            }),
             AutomationTarget::PitchBend => 0.5,
-            AutomationTarget::Rpn { parameter: 0 } => 256.0 / 16383.0,
-            AutomationTarget::Rpn { parameter: 1 } => 8192.0 / 16383.0,
-            AutomationTarget::Rpn { parameter: 2 } => 64.0 / 127.0,
-            AutomationTarget::Rpn { .. } | AutomationTarget::Nrpn { .. } => 0.0,
+            AutomationTarget::Rpn { .. } | AutomationTarget::Nrpn { .. } => {
+                param_info_from_target(self).map_or(0.0, |i| {
+                    if i.value_max > 0 {
+                        f32::from(i.default_raw) / f32::from(i.value_max)
+                    } else {
+                        0.0
+                    }
+                })
+            }
             AutomationTarget::Tempo => 120.0,
             AutomationTarget::MixerGain { .. } => 1.0,
             AutomationTarget::MixerPan { .. } => 0.5,
@@ -822,7 +876,11 @@ impl AutomationTarget {
             AutomationTarget::Param { device, id, .. } => {
                 builtin_param(device, *id).is_some_and(|p| p.center)
             }
-            AutomationTarget::CC { controller } => matches!(controller, 10 | 71 | 72 | 73 | 74),
+            AutomationTarget::CC { .. }
+            | AutomationTarget::Rpn { .. }
+            | AutomationTarget::Nrpn { .. } => {
+                param_info_from_target(self).is_some_and(|i| i.center_line)
+            }
             AutomationTarget::PitchBend => true,
             AutomationTarget::MixerPan { .. } => true,
             _ => false,
@@ -839,9 +897,15 @@ impl AutomationTarget {
                     SegmentShape::linear_curve()
                 }
             }
-            AutomationTarget::CC {
-                controller: 64..=68,
-            } => SegmentShape::Step,
+            AutomationTarget::CC { .. }
+            | AutomationTarget::Rpn { .. }
+            | AutomationTarget::Nrpn { .. } => {
+                if param_info_from_target(self).is_some_and(|i| i.default_step) {
+                    SegmentShape::Step
+                } else {
+                    SegmentShape::linear_curve()
+                }
+            }
             _ => SegmentShape::linear_curve(),
         }
     }
@@ -909,6 +973,11 @@ fn rpn_max(parameter: u16) -> f32 {
         2 => 127.0,
         _ => 16383.0,
     }
+}
+
+fn param_info_from_target(target: &AutomationTarget) -> Option<ParamInfo> {
+    let (kind, number) = target.midi_param()?;
+    param_info(kind, number)
 }
 
 /// 把语义化 RPN/NRPN 值拆成标准 MIDI CC 序列：
@@ -995,90 +1064,24 @@ pub fn migrate_v10_automation_target(
     }
 }
 
-/// 标准 RPN 名称（MIDI 规范 RPN 0/1/2）。未收录的返回空串。
+/// 标准 RPN 名称。未收录的返回空串（非标准编号的显示由统一参数表补编号）。
 pub fn rpn_name(parameter: u16) -> &'static str {
-    match parameter {
-        0 => "PB Sensitivity",
-        1 => "Fine Tune",
-        2 => "Coarse Tune",
-        _ => "",
-    }
+    param_info(ParamKind::Rpn, parameter)
+        .filter(|i| i.class == crate::param_table::ParamClass::Standard)
+        .map_or("", |i| i.name_en)
 }
 
-/// 标准 MIDI CC 名称（GM/GS 约定）。未定义（保留/空白）的返回空串，
-/// 显示时退化为纯 `CC nnn`。CC10 沿用应用内叫法 "Pan"。
+/// GM2 NRPN 别名名称。未收录的返回空串。
+pub fn nrpn_name(parameter: u16) -> &'static str {
+    param_info(ParamKind::Nrpn, parameter)
+        .filter(|i| i.class == crate::param_table::ParamClass::Standard)
+        .map_or("", |i| i.name_en)
+}
+
+/// 标准 MIDI CC 名称（GM/GS 约定），来自统一参数表。未定义（保留/空白）的
+/// 返回空串，显示时退化为纯 `CC nnn`。CC10 沿用应用内叫法 "Pan"。
 pub fn cc_name(cc: u8) -> &'static str {
-    match cc {
-        0 => "Bank Select MSB",
-        1 => "Modulation Wheel",
-        2 => "Breath Controller",
-        4 => "Foot Controller",
-        5 => "Portamento Time",
-        6 => "Data Entry MSB",
-        7 => "Volume",
-        8 => "Balance",
-        10 => "Pan",
-        11 => "Expression",
-        12 => "Effect Control 1",
-        13 => "Effect Control 2",
-        16 => "General Purpose 1",
-        17 => "General Purpose 2",
-        18 => "General Purpose 3",
-        19 => "General Purpose 4",
-        32 => "Bank Select LSB",
-        33 => "Modulation Wheel LSB",
-        34 => "Breath Controller LSB",
-        36 => "Foot Controller LSB",
-        37 => "Portamento Time LSB",
-        38 => "Data Entry LSB",
-        39 => "Volume LSB",
-        40 => "Balance LSB",
-        42 => "Pan LSB",
-        43 => "Expression LSB",
-        44 => "Effect Control 1 LSB",
-        45 => "Effect Control 2 LSB",
-        64 => "Sustain",
-        65 => "Portamento",
-        66 => "Sostenuto",
-        67 => "Soft Pedal",
-        68 => "Legato",
-        69 => "Hold 2",
-        70 => "Sound Controller 1",
-        71 => "Resonance",
-        72 => "Release",
-        73 => "Attack",
-        74 => "Cutoff",
-        75 => "Sound Controller 6",
-        76 => "Sound Controller 7",
-        77 => "Sound Controller 8",
-        78 => "Sound Controller 9",
-        79 => "Sound Controller 10",
-        80 => "General Purpose 5",
-        81 => "General Purpose 6",
-        82 => "General Purpose 7",
-        83 => "General Purpose 8",
-        84 => "Portamento Control",
-        91 => "Reverb",
-        92 => "Tremolo",
-        93 => "Chorus",
-        94 => "Detune",
-        95 => "Phaser",
-        96 => "Data Increment",
-        97 => "Data Decrement",
-        98 => "NRPN LSB",
-        99 => "NRPN MSB",
-        100 => "RPN LSB",
-        101 => "RPN MSB",
-        120 => "All Sound Off",
-        121 => "Reset All Controllers",
-        122 => "Local Control",
-        123 => "All Notes Off",
-        124 => "Omni Off",
-        125 => "Omni On",
-        126 => "Mono Mode On",
-        127 => "Poly Mode On",
-        _ => "",
-    }
+    param_info(ParamKind::Cc, u16::from(cc)).map_or("", |i| i.name_en)
 }
 
 /// A single automation event: a value at a point in time.

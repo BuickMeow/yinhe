@@ -18,6 +18,7 @@ mod note;
 pub mod note_bitset;
 pub mod note_bucket;
 pub mod palette;
+pub mod param_table;
 pub mod pc_event;
 pub mod piano_roll_view;
 pub mod pitch_layout;
@@ -68,6 +69,10 @@ pub use note_bucket::{
     NoteRangeIter,
 };
 pub use palette::TRACK_PALETTE;
+pub use param_table::{
+    ParamClass, ParamInfo, ParamKind, ParamNumberError, ParamScope, ParamSearchResult, ParamUnit,
+    known_params, param_display_name, param_info, parse_param_number, search_params, split_msb_lsb,
+};
 pub use pc_event::PcEvent;
 pub use piano_roll_view::{Orientation, PianoRollView};
 pub use pitch_layout::{
