@@ -9,6 +9,15 @@ use crate::channel::ChaseSkip;
 use crate::engine::AudioEngine;
 
 impl AudioEngine {
+    /// 安装模型 SysEx 时间线并重置播放游标与设备状态（后续由 seek_to/relocate 按位置重建）。
+    fn set_sysex_timeline(&mut self, events: &[yinhe_core::SysexEvent]) {
+        let mut sorted = events.to_vec();
+        sorted.sort_by_key(|e| (e.tick, e.track));
+        self.playback.sysex_events = Arc::new(sorted);
+        self.playback.sysex_cursor = 0;
+        self.playback.device_state = crate::midi_device::DeviceState::default();
+    }
+
     pub(crate) fn load_model(&mut self, model: &Arc<YinModel>) {
         let audio_model = AudioModel::from_model(model);
         self.setup_percussion(&audio_model);
@@ -21,6 +30,7 @@ impl AudioEngine {
         self.playback.chase_generation = self.playback.chase_generation.wrapping_add(1);
         self.playback.loop_chase = None;
         self.playback.cc_cursor = 0;
+        self.set_sysex_timeline(&model.sysex_events);
         self.playback.dispatched_skip = ChaseSkip::default();
         self.playback.active_notes.clear();
 
@@ -89,7 +99,9 @@ impl AudioEngine {
         // 用当前 AM M/S 旁通集重建 lane 跳过掩码（模型可能是新结构）。
         self.playback.am_lane_skip =
             crate::audio_model::build_am_lane_skip(&yin_model, &self.playback.am_ms);
+        let sx_clone = yin_model.sysex_events.clone();
         self.playback.yin_model = Some(yin_model);
+        self.set_sysex_timeline(&sx_clone);
         let model = self.playback.yin_model.clone();
         if let Some(model) = model {
             self.apply_all_synth_params(&model);

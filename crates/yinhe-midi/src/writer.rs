@@ -13,6 +13,7 @@ use midly::num::{u4, u7, u24};
 use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
 use rayon::prelude::*;
 
+use yinhe_core::SysexEvent;
 use yinhe_core::{TrackData, YinModel};
 use yinhe_types::NoteSource;
 use yinhe_types::automation::{MidiBinding, binding_max, builtin_param};
@@ -303,7 +304,12 @@ fn count_exported_tracks(included: &[bool]) -> usize {
 
 /// 单轨是否写出为内容轨：Folder/Audio 恒不写；启用空轨过滤时，
 /// 无音符、无自动化、无 Program Change、无歌词的空轨不写。
-fn track_is_exported(track: &TrackData, has_notes: bool, opts: &MidiExportOptions) -> bool {
+fn track_is_exported(
+    track: &TrackData,
+    has_notes: bool,
+    has_sysex: bool,
+    opts: &MidiExportOptions,
+) -> bool {
     if matches!(
         track.kind,
         yinhe_core::TrackKind::Folder | yinhe_core::TrackKind::Audio
@@ -311,6 +317,7 @@ fn track_is_exported(track: &TrackData, has_notes: bool, opts: &MidiExportOption
         return false;
     }
     !opts.strip_empty_tracks
+        || has_sysex
         || has_notes
         || !track.automation_lanes.is_empty()
         || !track.program_change.is_empty()
@@ -320,6 +327,7 @@ fn track_is_exported(track: &TrackData, has_notes: bool, opts: &MidiExportOption
 fn exported_tracks(
     model: &YinModel,
     per_track_notes: &[Vec<NoteRef>],
+    sysex_by_track: &[Vec<SysexEvent>],
     opts: &MidiExportOptions,
 ) -> Vec<bool> {
     model
@@ -330,7 +338,8 @@ fn exported_tracks(
             let has_notes = per_track_notes
                 .get(i)
                 .is_some_and(|notes| !notes.is_empty());
-            track_is_exported(t, has_notes, opts)
+            let has_sysex = sysex_by_track.get(i).is_some_and(|v| !v.is_empty());
+            track_is_exported(t, has_notes, has_sysex, opts)
         })
         .collect()
 }
@@ -338,6 +347,7 @@ fn exported_tracks(
 /// 写文件头前完成的导出准备：音符索引、去重、轨道过滤与轨数校验。
 struct PreparedExport {
     per_track_notes: Vec<Vec<NoteRef>>,
+    sysex_by_track: Vec<Vec<SysexEvent>>,
     included: Vec<bool>,
     ntrks: u16,
     notes_total: u64,
@@ -391,10 +401,19 @@ fn prepare_export(
         }
     }
 
-    let included = exported_tracks(model, &per_track_notes, opts);
+    let mut sysex_by_track: Vec<Vec<SysexEvent>> = vec![Vec::new(); total_tracks];
+    for sx in &model.sysex_events {
+        if let Some(slot) =
+            sysex_by_track.get_mut(usize::from(sx.track).min(total_tracks.saturating_sub(1)))
+        {
+            slot.push(sx.clone());
+        }
+    }
+    let included = exported_tracks(model, &per_track_notes, &sysex_by_track, opts);
     let ntrks = checked_ntrks(count_exported_tracks(&included))?;
     Ok(PreparedExport {
         per_track_notes,
+        sysex_by_track,
         included,
         ntrks,
         notes_total,
@@ -433,6 +452,7 @@ fn write_prepared<W: Write>(
 ) -> Result<(), MidiError> {
     let PreparedExport {
         mut per_track_notes,
+        sysex_by_track,
         included,
         ntrks,
         notes_total,
@@ -521,6 +541,7 @@ fn write_prepared<W: Write>(
                     &model.tracks[i],
                     &mut notes,
                     color_payloads[i].as_deref(),
+                    &sysex_by_track[i],
                     opts,
                     &mut written,
                     notes_total,
@@ -540,6 +561,7 @@ fn write_prepared<W: Write>(
             track: &'a TrackData,
             notes: Vec<NoteRef>,
             color_payload: Option<&'a [u8]>,
+            sysex: &'a [SysexEvent],
             port: u8,
             channel: u8,
         }
@@ -550,6 +572,7 @@ fn write_prepared<W: Write>(
                 track: &model.tracks[i],
                 notes: std::mem::take(&mut per_track_notes[i]),
                 color_payload: color_payloads[i].as_deref(),
+                sysex: &sysex_by_track[i],
                 port: export_channels[i].0,
                 channel: export_channels[i].1,
             })
@@ -563,6 +586,7 @@ fn write_prepared<W: Write>(
                     job.track,
                     &mut notes,
                     job.color_payload,
+                    job.sysex,
                     opts,
                     job.port,
                     job.channel,
@@ -755,6 +779,7 @@ fn write_note_track<W: Write>(
     track: &TrackData,
     notes: &mut [NoteRef],
     color_payload: Option<&[u8]>,
+    sysex: &[SysexEvent],
     opts: &MidiExportOptions,
     written: &mut u64,
     notes_total: u64,
@@ -777,6 +802,7 @@ fn write_note_track<W: Write>(
         track,
         notes,
         color_payload,
+        sysex,
         opts,
         port,
         channel,
@@ -809,6 +835,7 @@ fn encode_note_track(
     track: &TrackData,
     notes: &mut [NoteRef],
     color_payload: Option<&[u8]>,
+    sysex: &[SysexEvent],
     opts: &MidiExportOptions,
     port: u8,
     channel: u8,
@@ -817,7 +844,7 @@ fn encode_note_track(
 ) -> Result<Vec<u8>, MidiError> {
     check_control(control)?;
     let ch = u4::new(channel & 0x0F);
-    let aux = build_aux_events(track, color_payload, opts, port, channel);
+    let aux = build_aux_events(track, color_payload, sysex, opts, port, channel);
 
     // NoteOn 按 start_tick 排序；同 start 时结束晚的在前，保证导出再导入时
     // LIFO 音符配对仍能恢复原音长/力度（同 tick 嵌套音符语义）。
@@ -1009,12 +1036,23 @@ fn build_conductor_events(model: &YinModel) -> Vec<(u32, ExportEvent<'_>)> {
 fn build_aux_events<'a>(
     track: &'a TrackData,
     color_payload: Option<&'a [u8]>,
+    sysex: &'a [SysexEvent],
     opts: &MidiExportOptions,
     port: u8,
     channel: u8,
 ) -> Vec<(u32, ExportEvent<'a>)> {
     let ch = u4::new(channel & 0x0F);
     let mut events: Vec<(u32, ExportEvent<'a>)> = Vec::new();
+
+    // SysEx 先写入：同 tick 排序稳定，排在 PC/lane 之前，保证音色映射/系统配置先生效。
+    for sx in sysex {
+        let kind = if sx.status == 0xF7 {
+            TrackEventKind::Escape(sx.data.as_slice())
+        } else {
+            TrackEventKind::SysEx(sx.data.as_slice())
+        };
+        push_kind(&mut events, sx.tick, kind);
+    }
 
     // 端口/颜色/通道前缀 meta 先于同 tick 的控制与音符事件写入。
     if port != 0 {
@@ -1530,7 +1568,7 @@ mod tests {
 
         let mut folder = track(TrackKind::Folder);
         folder.automation_lanes.push(lane());
-        assert!(!track_is_exported(&folder, true, &opts));
+        assert!(!track_is_exported(&folder, true, false, &opts));
 
         let mut audio = track(TrackKind::Audio);
         audio.program_change.push(PcEvent {
@@ -1539,15 +1577,15 @@ mod tests {
             bank_msb: 0xFF,
             bank_lsb: 0xFF,
         });
-        assert!(!track_is_exported(&audio, true, &opts));
+        assert!(!track_is_exported(&audio, true, false, &opts));
 
         let empty_midi = track(TrackKind::Midi);
-        assert!(!track_is_exported(&empty_midi, false, &opts));
-        assert!(track_is_exported(&empty_midi, true, &opts));
+        assert!(!track_is_exported(&empty_midi, false, false, &opts));
+        assert!(track_is_exported(&empty_midi, true, false, &opts));
 
         let mut lane_midi = track(TrackKind::Midi);
         lane_midi.automation_lanes.push(lane());
-        assert!(track_is_exported(&lane_midi, false, &opts));
+        assert!(track_is_exported(&lane_midi, false, false, &opts));
 
         let mut pc_midi = track(TrackKind::Midi);
         pc_midi.program_change.push(PcEvent {
@@ -1556,28 +1594,28 @@ mod tests {
             bank_msb: 0xFF,
             bank_lsb: 0xFF,
         });
-        assert!(track_is_exported(&pc_midi, false, &opts));
+        assert!(track_is_exported(&pc_midi, false, false, &opts));
 
         let mut lyrics_midi = track(TrackKind::Midi);
         lyrics_midi.lyrics.push(LyricsEvent {
             tick: 0,
             text: "la".to_string(),
         });
-        assert!(track_is_exported(&lyrics_midi, false, &opts));
+        assert!(track_is_exported(&lyrics_midi, false, false, &opts));
 
         let empty_master = track(TrackKind::Master);
-        assert!(!track_is_exported(&empty_master, false, &opts));
-        assert!(track_is_exported(&empty_master, true, &opts));
+        assert!(!track_is_exported(&empty_master, false, false, &opts));
+        assert!(track_is_exported(&empty_master, true, false, &opts));
 
         let mut lane_master = track(TrackKind::Master);
         lane_master.automation_lanes.push(lane());
-        assert!(track_is_exported(&lane_master, false, &opts));
+        assert!(track_is_exported(&lane_master, false, false, &opts));
 
         let keep_empty = opts_keep_empty();
-        assert!(track_is_exported(&empty_midi, false, &keep_empty));
-        assert!(track_is_exported(&empty_master, false, &keep_empty));
-        assert!(!track_is_exported(&folder, true, &keep_empty));
-        assert!(!track_is_exported(&audio, true, &keep_empty));
+        assert!(track_is_exported(&empty_midi, false, false, &keep_empty));
+        assert!(track_is_exported(&empty_master, false, false, &keep_empty));
+        assert!(!track_is_exported(&folder, true, false, &keep_empty));
+        assert!(!track_is_exported(&audio, true, false, &keep_empty));
 
         let included: Vec<bool> = [
             &folder,
@@ -1590,7 +1628,7 @@ mod tests {
             &lane_master,
         ]
         .iter()
-        .map(|t| track_is_exported(t, false, &opts))
+        .map(|t| track_is_exported(t, false, false, &opts))
         .collect();
         assert_eq!(count_exported_tracks(&included), 4);
         assert_eq!(checked_ntrks(count_exported_tracks(&included)).unwrap(), 5);

@@ -22,6 +22,7 @@ mod instrument;
 mod live_queue;
 pub mod live_synth;
 mod live_timeline;
+mod midi_device;
 mod midi_live;
 pub(crate) mod midi_message;
 mod onsets;

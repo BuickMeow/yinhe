@@ -1,7 +1,7 @@
 //! Container framing: header + length-prefixed sections.
 //!
-//! 固定 3 段（project.json / mapping.json / data）+ 4 个可选段
-//! （mixer / audio / cover / regions，老文件没有，读取器按尾部剩余字节惰性识别）。
+//! 固定 3 段（project.json / mapping.json / data）+ 可选段按位置顺序识别
+//! （mixer / audio / cover / regions / sysex，老文件没有，按尾部剩余字节惰性识别）。
 
 use crate::error::YinError;
 use crate::{MAGIC, VERSION, version_readable};
@@ -21,6 +21,8 @@ pub(crate) struct Sections {
     pub regions: Option<Vec<u8>>,
     /// 区域段存在但被截断/无法读取的原因（与“没有区域段”严格区分）。
     pub regions_error: Option<String>,
+    /// 可选第 8 段：原始 SysEx 列表（version u32 + zstd(postcard)）。
+    pub sysex: Option<Vec<u8>>,
 }
 
 /// Pack header + sections into the final byte buffer.
@@ -32,6 +34,7 @@ pub(crate) fn pack(sections: Sections) -> Vec<u8> {
         sections.audio.as_ref(),
         sections.cover.as_ref(),
         sections.regions.as_ref(),
+        sections.sysex.as_ref(),
     ];
     let last_optional = tail.iter().rposition(|s| s.is_some());
     let tail_bytes: usize = match last_optional {
@@ -167,6 +170,23 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
         regions_error =
             Some("区域段之前的前序可选段损坏，无法确认 MIRINAE 区域数据完整性".to_string());
     }
+    // 可选第 8 段：SysEx。位于区域段之后，自身缺失或损坏不影响前序区域段的完整性判定；
+    // 旧版读取器读完前 7 段即返回，不会把多出的尾部当作错误或数据损坏。
+    let sysex = if !optional_damaged && cur.pos < bytes.len() {
+        match cur
+            .read_u32()
+            .and_then(|len| cur.take(len as usize).map(|b| b.to_vec()))
+        {
+            Ok(v) if !v.is_empty() => Some(v),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!("SysEx 段损坏/被截断，忽略：{e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     Ok((
         version,
         Sections {
@@ -178,6 +198,7 @@ pub(crate) fn unpack(bytes: &[u8]) -> Result<(u16, Sections), YinError> {
             cover,
             regions,
             regions_error,
+            sysex,
         },
     ))
 }
@@ -226,6 +247,7 @@ mod tests {
             cover: None,
             regions: None,
             regions_error: None,
+            sysex: None,
         })
     }
 
@@ -261,6 +283,7 @@ mod tests {
             cover: Some(vec![1, 2, 3]),
             regions: Some(vec![9, 9, 9]),
             regions_error: None,
+            sysex: None,
         };
         let mut bytes = pack(sections);
         // 定位 cover 长度字段：header(6) + project len+data + mapping len+data + data len+data + mixer len(0) + audio len(0)。

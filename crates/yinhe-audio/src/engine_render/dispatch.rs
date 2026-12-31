@@ -88,6 +88,9 @@ impl AudioEngine {
         if self.plugins.instruments.iter().any(|s| s.is_some()) {
             return false;
         }
+        if self.playback.sysex_cursor < self.playback.sysex_events.len() {
+            return false;
+        }
         let min_tick = self.playback.current_tick;
         if let Some(cc) = self.playback.cc_events.get(self.playback.cc_cursor)
             && (cc.tick < end_exclusive || cc.tick <= min_tick)
@@ -289,10 +292,46 @@ impl AudioEngine {
     ///
     pub(crate) fn dispatch_and_find_next(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
         let mut next = self.dispatch_cc_until(tick, block_end_tick);
+        if let Some(sx_tick) = self.dispatch_sysex_until(tick, block_end_tick) {
+            next = Some(next.map_or(sx_tick, |t| t.min(sx_tick)));
+        }
         if self.dispatch_note_ons(tick, block_end_tick, &mut next) {
             self.dispatch_note_offs(tick, block_end_tick, &mut next);
         }
         next
+    }
+
+    /// 按 tick 顺序消费 `<current` 段内游标处的 SysEx（`tick <= tick`），返回下一个
+    /// `< block_end_tick` 的 SysEx tick 作为分段边界。无 SysEx 的工程直接 O(1) 返回。
+    fn dispatch_sysex_until(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
+        if self.playback.sysex_events.is_empty() {
+            return None;
+        }
+        let seg_start = self.playback.sysex_cursor;
+        let seg_end = self
+            .playback
+            .sysex_events
+            .partition_point(|e| e.tick <= tick);
+        for e in &self.playback.sysex_events[seg_start..seg_end] {
+            if self
+                .playback
+                .skip_track
+                .get(usize::from(e.track))
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            self.playback.device_state.handle_sysex(&e.data);
+        }
+        self.playback.sysex_cursor = seg_end;
+        if self.playback.sysex_cursor < self.playback.sysex_events.len() {
+            let next_tick = self.playback.sysex_events[self.playback.sysex_cursor].tick;
+            if next_tick < block_end_tick {
+                return Some(next_tick);
+            }
+        }
+        None
     }
 
     /// CC / 插件参数事件：聚合后按轨道与 lane 旁通过滤，返回下一个 CC 边界。

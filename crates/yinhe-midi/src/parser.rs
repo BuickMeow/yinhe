@@ -14,6 +14,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
+use yinhe_core::SysexEvent;
 use yinhe_core::{
     ArtistRef, ConductorData, NoteInput, NoteLoader, PcEvent, ProjectMeta, TrackData, TrackKind,
     YinModel,
@@ -151,6 +152,7 @@ pub fn parse_bytes_with_encoding(
         // 顺序（起点天然非降序），不再做整轨排序。
         // 轨道统计槽位含预置的 0 号 Master；finish 会按最终轨数截断。
         let mut loader = NoteLoader::new(total_tracks + 1, 1, per_key_count);
+        let mut merged_sysex: Vec<SysexEvent> = Vec::new();
         let mut tracks: Vec<TrackData> = Vec::with_capacity(total_tracks + 1);
         // MIDI 解析保留的轨道都不带 Master 角色，最终轨序固定为 Master 在前、
         // 内容轨按原轨序从 1 开始。提前预置，入桶与 lane 直接使用最终轨号，
@@ -224,6 +226,7 @@ pub fn parse_bytes_with_encoding(
                 let ParsedTrack {
                     data: mut td,
                     notes,
+                    sysex_events,
                 } = parsed_track;
                 if td.name.is_empty() {
                     // tracks 已包含 0 号 Master，tracks.len() 恰好是当前内容轨的 1 起编号。
@@ -236,6 +239,10 @@ pub fn parse_bytes_with_encoding(
                 }
                 tracks.push(td);
                 kept_notes.push((track_idx, notes));
+                for mut sx in sysex_events {
+                    sx.track = track_idx;
+                    merged_sysex.push(sx);
+                }
             }
             let batch_feeds: Vec<(u16, &[NoteInput])> = kept_notes
                 .iter()
@@ -274,7 +281,9 @@ pub fn parse_bytes_with_encoding(
             ..ProjectMeta::default()
         };
 
+        merged_sysex.sort_by_key(|e| (e.tick, e.track));
         let mut model = YinModel {
+            sysex_events: merged_sysex,
             conductor: std::sync::Arc::new(conductor),
             tracks: tracks.into_iter().map(std::sync::Arc::new).collect(),
             meta,
@@ -691,6 +700,7 @@ type PitchStacks = Box<[Vec<u32>; 128]>;
 struct ParsedTrack {
     data: TrackData,
     notes: Vec<NoteInput>,
+    sysex_events: Vec<SysexEvent>,
 }
 
 /// 预解析阶段产生的一条 Data Entry 决策；`None` 表示该 CC6/38 不属于
@@ -737,11 +747,23 @@ struct TrackParserSink<'a, F: FnMut(u64)> {
     pending_bank: [PendingBank; 16],
     color_events: Vec<(u8, [f32; 4])>,
     auto_events: Vec<(AutomationTarget, AutomationEvent)>,
+    sysex_events: Vec<SysexEvent>,
     active_notes: [Option<PitchStacks>; 256],
     active_count: usize,
 }
 
 impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
+    #[inline]
+    fn sysex(&mut self, current_tick: u32, status: u8, data: &[u8]) {
+        self.has_midi_message = true;
+        self.sysex_events.push(SysexEvent {
+            tick: current_tick,
+            track: 0, // 由汇总循环改写为最终 model 轨号
+            status,
+            data: data.to_vec(),
+        });
+    }
+
     #[inline]
     fn channel(&mut self, current_tick: u32, status: u8, data: [u8; 2]) {
         self.has_midi_message = true;
@@ -949,6 +971,7 @@ fn parse_track<F: FnMut(u64)>(
         pending_bank: [PendingBank::default(); 16],
         color_events: Vec::new(),
         auto_events: Vec::new(),
+        sysex_events: Vec::new(),
         active_notes: std::array::from_fn(|_| None),
         active_count: 0,
     };
@@ -981,6 +1004,7 @@ fn parse_track<F: FnMut(u64)>(
         pending_bank,
         color_events,
         mut auto_events,
+        sysex_events,
         ..
     } = sink;
 
@@ -1048,7 +1072,11 @@ fn parse_track<F: FnMut(u64)>(
 
     td.automation_lanes = group_automation_events(auto_events, td.port, td.channel, track_idx);
 
-    Some(ParsedTrack { data: td, notes })
+    Some(ParsedTrack {
+        data: td,
+        notes,
+        sysex_events,
+    })
 }
 
 /// Group sorted (target, event) pairs into AutomationLane vecs.

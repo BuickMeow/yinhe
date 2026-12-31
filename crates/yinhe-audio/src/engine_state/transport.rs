@@ -221,6 +221,16 @@ impl AudioEngine {
             .playback
             .cc_events
             .partition_point(|cc| cc.tick < self.playback.current_tick);
+        self.playback.sysex_cursor = self
+            .playback
+            .sysex_events
+            .partition_point(|e| e.tick < self.playback.current_tick);
+        if !self.playback.sysex_events.is_empty() {
+            self.playback.device_state = crate::midi_device::DeviceState::default();
+            for e in &self.playback.sysex_events[..self.playback.sysex_cursor] {
+                self.playback.device_state.handle_sysex(&e.data);
+            }
+        }
         // 自 seek 点起重新打点：之前 dispatch 的控制器全部作废，chase 恢复全量生效
         //（跳过掩码为空，应用 chase 时不跳过任何控制器）。
         self.playback.dispatched_skip = ChaseSkip::default();

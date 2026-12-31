@@ -933,6 +933,9 @@ pub struct YinModel {
     /// 工程内嵌音频素材表（去重：一个素材可被多个片段引用）。
     /// `Arc` 共享，编辑模型时不做字节深拷贝。
     pub audio_sources: Vec<Arc<AudioSource>>,
+    /// 原始 SysEx 事件列表（稀疏按 `(tick, track)` 有序；不占用逐音符字段，
+    /// 持久化在 `.yin` 可选第 8 段）。
+    pub sysex_events: Vec<crate::SysexEvent>,
     /// 全局音频片段 id 发号器（0 保留为哨兵，实际从 1 开始）。
     pub next_audio_clip_id: u32,
 
@@ -992,6 +995,7 @@ impl Default for YinModel {
             next_note_id: 1,
             next_clip_id: 1,
             audio_sources: Vec::new(),
+            sysex_events: Vec::new(),
             next_audio_clip_id: 1,
             next_automation_id: 1,
             regions: BTreeMap::new(),

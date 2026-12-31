@@ -64,6 +64,7 @@ mod mirinae_section;
 mod mixer_section;
 mod progress;
 mod project_meta;
+mod sysex_section;
 
 pub use error::YinError;
 pub use io::{

@@ -183,6 +183,10 @@ fn unwrap_riff(data: &[u8]) -> Result<&[u8], SmfError> {
 
 /// 解码后的轨道事件接收器。只回调上层需要的通道消息与 meta。
 pub(crate) trait TrackSink {
+    /// SysEx 或 F7 续包：`data` 为 varlen 长度之后的原始字节（默认丢弃，由实现方决定保留）。
+    #[inline]
+    fn sysex(&mut self, _tick: u32, _status: u8, _data: &[u8]) {}
+
     /// `status` 为完整状态字节（含通道低 4 位）；单字节消息的 `data[1]` 为 0。
     fn channel(&mut self, tick: u32, status: u8, data: [u8; 2]);
 
@@ -262,7 +266,8 @@ pub(crate) fn walk_track(data: &[u8], sink: &mut impl TrackSink) {
             }
             0xF0 | 0xF7 => {
                 running_status = None;
-                let _ = read_varlen_slice(data, &mut pos);
+                let payload = read_varlen_slice(data, &mut pos);
+                sink.sysex(tick, status, payload);
             }
             // SMF 文件不允许 system common / real-time 事件，止于该事件前。
             _ => return,

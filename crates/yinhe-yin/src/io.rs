@@ -261,6 +261,7 @@ fn save_yin_bytes_with_files_inner(
         .as_ref()
         .map(crate::cover_section::encode_cover_section);
     let regions = encode_mirinae_section(model, model.meta.compression_level)?;
+    let sysex = crate::sysex_section::encode_sysex_section(model, model.meta.compression_level)?;
     let bytes = pack(Sections {
         project_json,
         mapping_json,
@@ -270,6 +271,7 @@ fn save_yin_bytes_with_files_inner(
         cover,
         regions,
         regions_error: None,
+        sysex,
     });
     // 编码/压缩的临时缓冲已释放，把空闲页归还 OS（1.64 亿音符可降 RSS ~1GB）。
     yinhe_memtrace::purge_free_pages();
@@ -466,6 +468,19 @@ fn load_yin_bytes_inner(
             language: project.language.clone(),
         },
         audio_sources,
+        sysex_events: sections
+            .sysex
+            .as_deref()
+            .and_then(
+                |sec| match crate::sysex_section::decode_sysex_section(sec) {
+                    Ok(events) => Some(events),
+                    Err(e) => {
+                        tracing::warn!("SysEx 段无法读取，忽略：{e}");
+                        None
+                    }
+                },
+            )
+            .unwrap_or_default(),
         ..Default::default()
     };
     // 流式加载：第一遍只解压 key 列统计每桶容量，第二遍 5 列同步解析直接
@@ -618,6 +633,7 @@ mod tests {
             cover: None,
             regions: None,
             regions_error: None,
+            sysex: None,
         });
         let dir = std::env::temp_dir().join(format!(
             "yinhe-io-meta-{}-{:?}",

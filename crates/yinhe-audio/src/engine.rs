@@ -105,6 +105,11 @@ pub(crate) struct PlaybackState {
     pub(crate) yin_model: Option<Arc<YinModel>>,
     /// `Arc` 共享给 worker 线程做 chase 计算。
     pub(crate) cc_events: Arc<Vec<SortedCC>>,
+    /// 按 `(tick, track)` 排序的原始 SysEx 时间线（稀疏；无 SysEx 工程为空 Vec）。
+    pub(crate) sysex_events: Arc<Vec<yinhe_core::SysexEvent>>,
+    pub(crate) sysex_cursor: usize,
+    /// 设备级模式状态（GM/GS/XG），随 SysEx 播放与 seek 重放同步更新。
+    pub(crate) device_state: crate::midi_device::DeviceState,
     pub(crate) cc_cursor: usize,
     /// 自最近一次 `seek_to` 以来实际发送的控制器打点。
     pub(crate) dispatched_skip: ChaseSkip,
@@ -316,6 +321,9 @@ impl AudioEngine {
                     }),
                     yin_model: None,
                     cc_events: Arc::new(Vec::new()),
+                    sysex_events: Arc::new(Vec::new()),
+                    sysex_cursor: 0,
+                    device_state: crate::midi_device::DeviceState::default(),
                     cc_cursor: 0,
                     dispatched_skip: ChaseSkip::default(),
                     active_notes: BinaryHeap::new(),
