@@ -668,13 +668,6 @@ impl CpuSynth {
         self.events.first().map(|e| e.sample())
     }
 
-    /// 读取通道的 RPN 选择器/Data Entry 原始 CC 足迹（chase 后恢复用）。
-    pub fn rpn_cc_footprint(&self, dense: u32) -> Option<[u8; 4]> {
-        self.channels
-            .get(dense as usize)
-            .map(|c| c.rpn_cc_footprint())
-    }
-
     /// 诊断/回归：读取某 dense 通道的当前控制状态。
     pub fn debug_channel_probe(&self, dense: u32) -> Option<crate::channel_state::ChannelProbe> {
         self.channels.get(dense as usize).map(|c| c.debug_probe())

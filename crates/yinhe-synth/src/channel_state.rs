@@ -4,6 +4,8 @@
 //! RPN/NRPN 只通过标准 MIDI CC 序列进入这里（101/100/99/98 + 6/38），
 //! 本模块内部再解析成弯音灵敏度/微调/粗调或 GM2 NRPN 别名。
 
+use yinhe_types::midi_interpret::{RpnCcOutcome, RpnDecoder, RpnMode, nrpn_alias_cc};
+
 use crate::events::ControlEvent;
 
 /// 合成器通道数上限（dense 通道槽位；两条渲染路径一致）。
@@ -49,76 +51,6 @@ impl ControlAction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RpnMode {
-    Rpn,
-    Nrpn,
-}
-
-/// 每通道的 RPN/NRPN 选择器与 Data Entry 状态（标准 CC101/100/99/98 + CC6/38）。
-#[derive(Clone, Copy, Debug, Default)]
-struct RpnSelector {
-    mode: Option<RpnMode>,
-    msb: Option<u8>,
-    lsb: Option<u8>,
-    data_msb: u8,
-    data_lsb: u8,
-}
-
-impl RpnSelector {
-    fn select(&mut self, mode: RpnMode, is_msb: bool, value: u8) {
-        if self.mode != Some(mode) {
-            *self = Self::default();
-            self.mode = Some(mode);
-        }
-        if is_msb {
-            self.msb = Some(value);
-        } else {
-            self.lsb = Some(value);
-        }
-        // 重新选参数后 Data Entry 高/低位从 0 开始。
-        self.data_msb = 0;
-        self.data_lsb = 0;
-        if self.msb == Some(127) && self.lsb == Some(127) {
-            *self = Self::default();
-        }
-    }
-
-    fn active_parameter(&self) -> Option<(RpnMode, u16)> {
-        let mode = self.mode?;
-        let msb = self.msb?;
-        let lsb = self.lsb?;
-        if msb == 127 && lsb == 127 {
-            return None;
-        }
-        Some((mode, (u16::from(msb) << 7) | u16::from(lsb)))
-    }
-
-    /// 消费一个 CC：选择器返回 None；有效 Data Entry 返回 `(mode, parameter)`。
-    fn handle_cc(&mut self, cc: u8, value: u8) -> Option<(RpnMode, u16)> {
-        match cc {
-            101 => self.select(RpnMode::Rpn, true, value),
-            100 => self.select(RpnMode::Rpn, false, value),
-            99 => self.select(RpnMode::Nrpn, true, value),
-            98 => self.select(RpnMode::Nrpn, false, value),
-            6 | 38 => {
-                let (mode, parameter) = self.active_parameter()?;
-                let seven_bit = matches!((mode, parameter), (RpnMode::Rpn, 2));
-                if cc == 6 {
-                    self.data_msb = value;
-                } else if seven_bit {
-                    return None;
-                } else {
-                    self.data_lsb = value;
-                }
-                return Some((mode, parameter));
-            }
-            _ => return None,
-        }
-        None
-    }
-}
-
 /// 单通道 MIDI 控制状态（仅音源层参数；音量/声像在 yinhe-dsp 通道处理段）。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ChannelState {
@@ -149,7 +81,7 @@ pub(crate) struct ChannelState {
     /// 工程级内置音源参数（默认 = 不改变音色库）。
     pub(crate) synth: yinhe_types::SynthParams,
     /// RPN/NRPN 选择器与 Data Entry 状态（CC101/100/99/98 + CC6/38）。
-    rpn_selector: RpnSelector,
+    rpn_selector: RpnDecoder,
     /// 渐变长度基准（CC79 重置时需要重建 ValueLerp）
     sample_rate: u32,
     /// CC73 attack 时长倍率（u8，None = 用 region 原始值）
@@ -190,7 +122,7 @@ impl ChannelState {
             vib_delay: 64,
             filter_dirty: false,
             synth: yinhe_types::SynthParams::default(),
-            rpn_selector: RpnSelector::default(),
+            rpn_selector: RpnDecoder::default(),
             sample_rate,
             env_attack: None,
             env_decay: None,
@@ -268,22 +200,25 @@ impl ChannelState {
                         // RPN/NRPN 选择器只更新状态，不触发额外 modulator 扫描。
                         self.rpn_selector.handle_cc(controller, vi);
                     }
-                    0x06 | 0x26 => {
-                        if let Some((mode, parameter)) = self.rpn_selector.handle_cc(controller, vi)
-                        {
+                    0x06 | 0x26 => match self.rpn_selector.handle_cc(controller, vi) {
+                        RpnCcOutcome::DataEntry {
+                            mode,
+                            parameter,
+                            data_msb,
+                            data_lsb,
+                            ..
+                        } => {
                             match mode {
                                 RpnMode::Rpn => match parameter {
                                     0 => {
-                                        let new = f32::from(self.rpn_selector.data_msb)
-                                            + f32::from(self.rpn_selector.data_lsb) / 100.0;
+                                        let new = f32::from(data_msb) + f32::from(data_lsb) / 100.0;
                                         if (self.pitch_bend_sensitivity - new).abs() > 1e-6 {
                                             self.pitch_bend_sensitivity = new;
                                             action.pitch_changed = true;
                                         }
                                     }
                                     1 => {
-                                        let raw = (u16::from(self.rpn_selector.data_msb) << 7)
-                                            | u16::from(self.rpn_selector.data_lsb);
+                                        let raw = (u16::from(data_msb) << 7) | u16::from(data_lsb);
                                         let new = (f32::from(raw) - 8192.0) / 8192.0 * 100.0;
                                         if (self.fine_tune - new).abs() > 1e-4 {
                                             self.fine_tune = new;
@@ -304,17 +239,19 @@ impl ChannelState {
                                         // GM2 NRPN 别名：按 MSB 作为 7-bit 值映射到对应 CC。
                                         let alias = self.process_control(ControlEvent::Raw(
                                             alias_cc,
-                                            f32::from(self.rpn_selector.data_msb),
+                                            f32::from(data_msb),
                                         ));
                                         action.merge(alias);
                                     }
                                 }
                             }
-                        } else {
-                            // 无有效 RPN/NRPN 选择：普通 CC6/38。
+                        }
+                        RpnCcOutcome::PlainCc { .. } => {
+                            // 无有效 RPN/NRPN 选择或 7-bit 参数下的 CC38：普通 CC。
                             action.changed_cc = Some(controller);
                         }
-                    }
+                        RpnCcOutcome::Selector => {}
+                    },
                     0x48 => {
                         self.env_release = Some(vi);
                         action.env_changed = true;
@@ -415,17 +352,6 @@ impl ChannelState {
         action
     }
 
-    /// RPN 线协议足迹：选择器（101/100）与 Data Entry（6/38）当前原始值。
-    /// 无有效选择器时用 MIDI RPN Null（127/127）语义标记，恢复后不会把
-    /// 后续裸 CC6/38 误解析为 Data Entry。
-    pub(crate) fn rpn_cc_footprint(&self) -> [u8; 4] {
-        if self.rpn_selector.mode.is_some() {
-            [self.cc[101], self.cc[100], self.cc[6], self.cc[38]]
-        } else {
-            [127, 127, self.cc[6], self.cc[38]]
-        }
-    }
-
     /// 加载音色库的 `<control> set_ccN=v`：写入通道初始 CC（含 bank LSB 与
     /// 滤波器 CC 的语义字段）。
     pub(crate) fn set_cc_default(&mut self, cc: u8, value: u8) {
@@ -507,21 +433,6 @@ pub(crate) fn env_curve_frames(
 /// CC99/98 = 01/08、01/09、01/0A → 颤音 CC76/77/78；
 /// 01/20、01/21 → 滤波 CC74/71；
 /// 01/63、01/64、01/66 → 包络 CC73/75/72。
-fn nrpn_alias_cc(parameter: u16) -> Option<u8> {
-    match parameter {
-        // (0x01 << 7) | 0x08 / 0x09 / 0x0A
-        0x0088 => Some(0x4C), // Vibrato Rate → CC76
-        0x0089 => Some(0x4D), // Vibrato Depth → CC77
-        0x008A => Some(0x4E), // Vibrato Delay → CC78
-        0x00A0 => Some(0x4A), // Filter Cutoff → CC74
-        0x00A1 => Some(0x47), // Filter Resonance → CC71
-        0x00E3 => Some(0x49), // EG Attack → CC73
-        0x00E4 => Some(0x4B), // EG Decay → CC75
-        0x00E6 => Some(0x48), // EG Release → CC72
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

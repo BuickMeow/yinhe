@@ -193,10 +193,14 @@ fn assert_probe_matches(
         (want.bank, want.bank_lsb),
         "{ctx}: bank"
     );
-    assert_eq!(
-        got.cc, want.cc,
-        "{ctx}: raw CC state (含 RPN 选择器/Data Entry)"
-    );
+    // 线协议暂存寄存器（Data Entry CC6/38 与选择器 CC98..101）允许因默认 RPN 不重发而不同：
+    // 调音参数已在上方按精确数值断言，裸 CC6/38 发送前也有 RPN Null 保护，不依赖这些暂存值。
+    for cc in 0..128usize {
+        if matches!(cc, 6 | 38 | 98..=101) {
+            continue;
+        }
+        assert_eq!(got.cc[cc], want.cc[cc], "{ctx}: cc{cc}");
+    }
 }
 
 fn assert_engines_match(got: &AudioEngine, want: &AudioEngine, ctx: &str) {
@@ -372,4 +376,112 @@ fn real_midi_bar124_chase_matches_continuous_playback() {
             }
         }
     }
+}
+
+/// RPN/NRPN 线协议解释统一后：同一串原始 CC 直接喂音源，与导入成 RPN lane 再
+/// 经 chase 快照恢复进音源，最终调音参数（PBS/Fine/Coarse）必须完全一致。
+#[test]
+fn raw_cc_direct_vs_lane_roundtrip_tuning_equivalence() {
+    fn vlq(mut v: u32) -> Vec<u8> {
+        let mut out = vec![(v & 0x7F) as u8];
+        v >>= 7;
+        while v > 0 {
+            out.push(((v & 0x7F) | 0x80) as u8);
+            v >>= 7;
+        }
+        out.reverse();
+        out
+    }
+    // (tick, cc, value) 序列：覆盖无选择器 CC6、RPN0 LSB、RPN2 7-bit 后 CC38、
+    // CC38 先于 CC6、Null 选择后的普通 CC6、NRPN 切换后回到 RPN0。
+    let seq: [(u32, u8, u8); 20] = [
+        (0, 6, 99),
+        (120, 101, 0),
+        (120, 100, 0),
+        (120, 6, 5),
+        (120, 38, 50),
+        (240, 101, 0),
+        (240, 100, 2),
+        (240, 6, 76),
+        (240, 38, 90),
+        (360, 101, 0),
+        (360, 100, 1),
+        (360, 38, 10),
+        (360, 6, 96),
+        (480, 101, 127),
+        (480, 100, 127),
+        (480, 6, 20),
+        (600, 99, 0),
+        (600, 98, 0),
+        (600, 6, 10),
+        (720, 101, 0),
+    ];
+    let mut seq_full: Vec<(u32, u8, u8)> = seq.to_vec();
+    seq_full.extend([(720, 100, 0), (720, 6, 24), (720, 38, 0)]);
+    // 再补一组原始 CC 以覆盖完整序列长度
+    let seq_final = seq_full;
+
+    let mut body = vec![0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20];
+    let mut last_tick = 0u32;
+    for &(tick, cc, val) in &seq_final {
+        body.extend(vlq(tick - last_tick));
+        body.extend([0xB0, cc, val]);
+        last_tick = tick;
+    }
+    body.extend([0x00, 0xFF, 0x2F, 0x00]);
+    let mut smf = b"MThd".to_vec();
+    smf.extend(6u32.to_be_bytes());
+    smf.extend(0u16.to_be_bytes());
+    smf.extend(1u16.to_be_bytes());
+    smf.extend(480u16.to_be_bytes());
+    smf.extend(b"MTrk");
+    smf.extend((body.len() as u32).to_be_bytes());
+    smf.extend(body);
+
+    // 路径 A：原始 CC 直播音源状态机。
+    let mut direct_synth = yinhe_synth::CpuSynth::new(SR);
+    let direct_ccs: Vec<yinhe_synth::ControlEvent> = seq_final
+        .iter()
+        .map(|&(_, cc, v)| yinhe_synth::ControlEvent::Raw(cc, f32::from(v)))
+        .collect();
+    direct_synth.apply_chase(0, &direct_ccs);
+    let direct = direct_synth.debug_channel_probe(0).expect("direct probe");
+
+    // 路径 B：导入成工程 lane，再经 chase 快照恢复到 AudioEngine 的音源。
+    let model = std::sync::Arc::new(yinhe_midi::parse_bytes(&smf).expect("parse synthetic smf"));
+    let layout = crate::spawn::channels_for_model(&model);
+    let dense = layout.dense_for(0);
+    let mut engine = AudioEngine::new(SR, layout);
+    engine.handle_command(AudioCommand::LoadModel {
+        model: std::sync::Arc::clone(&model),
+    });
+    let chase =
+        crate::spawn::compute_chase_states_for_test(&model, 800, &engine.playback.skip_track);
+    engine.apply_chase_result(&chase, &[]);
+    let via_lane = engine
+        .synth
+        .cpu_synth
+        .debug_channel_probe(dense)
+        .expect("lane probe");
+
+    assert!((direct.pitch_bend_sensitivity - 24.0).abs() < 1e-4);
+    assert!((direct.coarse_tune - 12.0).abs() < 1e-4);
+    assert!(
+        (via_lane.pitch_bend_sensitivity - direct.pitch_bend_sensitivity).abs() < 1e-4,
+        "lane chase PBS {} vs direct CC PBS {}",
+        via_lane.pitch_bend_sensitivity,
+        direct.pitch_bend_sensitivity
+    );
+    assert!(
+        (via_lane.coarse_tune - direct.coarse_tune).abs() < 1e-4,
+        "lane chase coarse {} vs direct coarse {}",
+        via_lane.coarse_tune,
+        direct.coarse_tune
+    );
+    assert!(
+        (via_lane.fine_tune - direct.fine_tune).abs() < 0.05,
+        "lane chase fine {} vs direct fine {}",
+        via_lane.fine_tune,
+        direct.fine_tune
+    );
 }

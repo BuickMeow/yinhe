@@ -18,7 +18,7 @@ use yinhe_core::{
     ArtistRef, ConductorData, NoteInput, NoteLoader, PcEvent, ProjectMeta, TrackData, TrackKind,
     YinModel,
 };
-use yinhe_types::automation::{MidiBinding, binding_max};
+use yinhe_types::midi_interpret::{RpnCcOutcome, RpnDecoder, RpnMode};
 use yinhe_types::{
     AutomationEvent, AutomationLane, AutomationTarget, KEY_COUNT, SegmentShape, TimeSigEvent,
 };
@@ -587,14 +587,37 @@ fn merge_conductor(scans: Vec<TrackScan>, track_count: usize) -> ConductorPass {
     // 跨轨时以轨顺序作为确定性先后）处理，跨轨同通道共享选择器状态。
     rpn_events.sort_by_key(|e| (e.tick, e.track_idx, e.seq));
     let mut rpn_decisions: Vec<Vec<Option<RpnDecision>>> = vec![Vec::new(); track_count];
-    let mut channel_rpn = [ChannelRpnState::default(); 256];
+    let mut channel_rpn = [RpnDecoder::default(); 256];
     for ev in rpn_events {
         let state = &mut channel_rpn[usize::from(ev.global_ch)];
-        match ev.cc {
-            98..=101 => apply_rpn_selector(state, ev.cc, ev.value),
-            6 | 38 => {
+        match state.handle_cc(ev.cc, ev.value) {
+            RpnCcOutcome::DataEntry {
+                mode,
+                parameter,
+                data_msb,
+                data_lsb,
+                ..
+            } => {
                 if let Some(decisions) = rpn_decisions.get_mut(ev.track_idx) {
-                    decisions.push(decode_data_entry(state, ev.cc, ev.value));
+                    let max = RpnDecoder::data_entry_max(mode, parameter);
+                    let raw = if max <= 127.0 {
+                        u16::from(data_msb)
+                    } else {
+                        (u16::from(data_msb) << 7) | u16::from(data_lsb)
+                    };
+                    let target = match mode {
+                        RpnMode::Rpn => AutomationTarget::Rpn { parameter },
+                        RpnMode::Nrpn => AutomationTarget::Nrpn { parameter },
+                    };
+                    decisions.push(Some(RpnDecision {
+                        target,
+                        value: raw as f32 / max,
+                    }));
+                }
+            }
+            RpnCcOutcome::PlainCc { controller, .. } if controller == 6 || controller == 38 => {
+                if let Some(decisions) = rpn_decisions.get_mut(ev.track_idx) {
+                    decisions.push(None);
                 }
             }
             _ => {}
@@ -670,55 +693,6 @@ struct ParsedTrack {
     notes: Vec<NoteInput>,
 }
 
-/// RPN/NRPN 选择器模式（MIDI 共用同一组 Data Entry 寄存器，后选者生效）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RpnMode {
-    Rpn,
-    Nrpn,
-}
-
-/// 每全局通道的 RPN/NRPN 状态机（含 Data Entry 高低位）。
-#[derive(Clone, Copy, Debug, Default)]
-struct ChannelRpnState {
-    mode: Option<RpnMode>,
-    msb: Option<u8>,
-    lsb: Option<u8>,
-    data_msb: u8,
-    data_lsb: u8,
-}
-
-impl ChannelRpnState {
-    fn select(&mut self, mode: RpnMode, is_msb: bool, value: u8) {
-        if self.mode != Some(mode) {
-            *self = Self::default();
-            self.mode = Some(mode);
-        }
-        if is_msb {
-            self.msb = Some(value);
-        } else {
-            self.lsb = Some(value);
-        }
-        // 重新选参数后 Data Entry 高/低位从 0 开始，避免沿用上一个参数的 LSB。
-        self.data_msb = 0;
-        self.data_lsb = 0;
-        // RPN/NRPN 127/127 为 null 选择：清除当前参数。
-        if self.msb == Some(127) && self.lsb == Some(127) {
-            *self = Self::default();
-        }
-    }
-
-    fn active_parameter(&self) -> Option<(RpnMode, u16)> {
-        let mode = self.mode?;
-        let msb = self.msb?;
-        let lsb = self.lsb?;
-        // RPN/NRPN 127/127 为 null 选择，表示取消当前参数。
-        if msb == 127 && lsb == 127 {
-            return None;
-        }
-        Some((mode, (u16::from(msb) << 7) | u16::from(lsb)))
-    }
-}
-
 /// 预解析阶段产生的一条 Data Entry 决策；`None` 表示该 CC6/38 不属于
 /// 有效 RPN/NRPN，parse_track 应落回普通 CC lane。
 #[derive(Clone, Debug)]
@@ -736,52 +710,6 @@ struct RpnRawEvent {
     global_ch: u8,
     cc: u8,
     value: u8,
-}
-
-fn apply_rpn_selector(state: &mut ChannelRpnState, cc: u8, value: u8) {
-    match cc {
-        101 => state.select(RpnMode::Rpn, true, value),
-        100 => state.select(RpnMode::Rpn, false, value),
-        99 => state.select(RpnMode::Nrpn, true, value),
-        98 => state.select(RpnMode::Nrpn, false, value),
-        _ => {}
-    }
-}
-
-fn data_entry_max(mode: RpnMode, parameter: u16) -> f32 {
-    match (mode, parameter) {
-        (RpnMode::Rpn, 2) => binding_max(MidiBinding::Rpn(2)),
-        _ => 16383.0,
-    }
-}
-
-/// 处理 CC6（Data Entry MSB）/ CC38（Data Entry LSB）：
-/// - RPN0 Pitch Bend Sensitivity：14-bit 原始值 `MSB 半音 << 7 | LSB 音分`；
-/// - RPN1 Fine Tune / NRPN / 其它 RPN：14-bit；
-/// - RPN2 Coarse Tune：7-bit，CC38 无低位语义返回 `None`（落回普通 CC38）。
-fn decode_data_entry(state: &mut ChannelRpnState, cc: u8, value: u8) -> Option<RpnDecision> {
-    let (mode, parameter) = state.active_parameter()?;
-    let max = data_entry_max(mode, parameter);
-    if cc == 6 {
-        state.data_msb = value;
-    } else if max > 127.0 {
-        state.data_lsb = value;
-    } else {
-        return None;
-    }
-    let raw = if max <= 127.0 {
-        u16::from(state.data_msb)
-    } else {
-        (u16::from(state.data_msb) << 7) | u16::from(state.data_lsb)
-    };
-    let target = match mode {
-        RpnMode::Rpn => AutomationTarget::Rpn { parameter },
-        RpnMode::Nrpn => AutomationTarget::Nrpn { parameter },
-    };
-    Some(RpnDecision {
-        target,
-        value: raw as f32 / max,
-    })
 }
 
 /// Per-channel pending Bank Select state.
@@ -1141,7 +1069,18 @@ fn group_automation_events(
         while i < events.len() && events[i].0 == target {
             i += 1;
         }
-        let lane_events: Vec<AutomationEvent> = events[start..i].iter().map(|(_, e)| *e).collect();
+        // 同 target 同 tick 按 MIDI「后写覆盖」只保留最后一条：避免 lane 内叠点，
+        // 保证 value_at 与实时播放读取同一事件，不再出现同 tick 多值二次分歧。
+        let mut lane_events: Vec<AutomationEvent> = Vec::with_capacity(i - start);
+        for (_, e) in &events[start..i] {
+            if let Some(last) = lane_events.last_mut()
+                && last.tick == e.tick
+            {
+                *last = *e;
+                continue;
+            }
+            lane_events.push(*e);
+        }
         lanes.push(AutomationLane {
             target,
             track: track_idx as u16,
@@ -1194,4 +1133,36 @@ fn resolve_note_off(
     };
     notes[idx as usize].end_tick = end_tick;
     true
+}
+
+#[cfg(test)]
+mod lane_dedup_tests {
+    #[test]
+    fn same_tick_cc_keeps_last_value_once() {
+        let body: Vec<u8> = vec![
+            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // tempo
+            0x00, 0xB0, 11, 62, // CC11=62
+            0x00, 0xB0, 11, 0, // 同 tick CC11=0（后写覆盖）
+            0x00, 0x90, 60, 100, // NoteOn 使轨道成为有效 MIDI 轨
+            0x60, 0x80, 60, 0, // delta 96 tick 后 NoteOff
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let mut smf = b"MThd".to_vec();
+        smf.extend(6u32.to_be_bytes());
+        smf.extend(0u16.to_be_bytes());
+        smf.extend(1u16.to_be_bytes());
+        smf.extend(480u16.to_be_bytes());
+        smf.extend(b"MTrk");
+        smf.extend((body.len() as u32).to_be_bytes());
+        smf.extend(body);
+        let model = crate::parse_bytes(&smf).expect("parse");
+        let lane = model
+            .tracks
+            .iter()
+            .flat_map(|t| t.automation_lanes.iter())
+            .find(|l| l.target == (yinhe_types::AutomationTarget::CC { controller: 11 }))
+            .expect("CC11 lane");
+        assert_eq!(lane.events.len(), 1, "同 tick 不得保留叠点");
+        assert!((lane.events[0].value - 0.0).abs() < 1e-6);
+    }
 }

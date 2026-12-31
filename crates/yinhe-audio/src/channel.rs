@@ -1,3 +1,5 @@
+use yinhe_types::midi_interpret::{RpnDecoder, RpnMode};
+
 use crate::audio_model::{ChannelAudioEvent, ControlEvent};
 
 use crate::audio_model::AudioEvent;
@@ -21,14 +23,6 @@ pub(crate) struct ChannelState {
     pub(crate) attack: u8,
     pub(crate) release: u8,
     pub(crate) pitch_bend: f32,
-    /// RPN MSB (CC 101). `None` if never selected.
-    pub(crate) rpn_msb: Option<u8>,
-    /// RPN LSB (CC 100). `None` if never selected.
-    pub(crate) rpn_lsb: Option<u8>,
-    /// Raw Data Entry MSB (CC 6).
-    pub(crate) data_entry_msb: u8,
-    /// Raw Data Entry LSB (CC 38).
-    pub(crate) data_entry_lsb: u8,
     /// Resolved Pitch Bend Sensitivity in semitones (RPN 0). Default 2.0.
     pub(crate) pitch_bend_sensitivity: f32,
     /// Resolved Fine Tune in cents (RPN 1). Default 0.0.
@@ -63,10 +57,6 @@ impl Default for ChannelState {
             attack: 0,
             release: 0,
             pitch_bend: 0.0,
-            rpn_msb: None,
-            rpn_lsb: None,
-            data_entry_msb: 2,
-            data_entry_lsb: 0,
             pitch_bend_sensitivity: 2.0,
             fine_tune: 0.0,
             coarse_tune: 0.0,
@@ -78,11 +68,6 @@ impl Default for ChannelState {
         }
     }
 }
-
-/// RPN 线协议涉及的原始 CC：选择器（101/100）与 Data Entry（6/38）。
-/// chase 重放语义 RPN 时会改动这些 CC，需要按实时 dispatch 状态跳过/恢复。
-pub(crate) const RPN_SELECTOR_CC_MASK: u128 =
-    (1u128 << 101) | (1u128 << 100) | (1u128 << 6) | (1u128 << 38);
 
 /// chase 应用时的跳过信息：seek 后已被实时事件 dispatch 过的控制器。
 ///
@@ -141,23 +126,12 @@ impl ChaseSkip {
             AudioEvent::PitchBend(_) => self.pitch_bend[channel] = true,
             AudioEvent::ProgramChange(_) => self.program[channel] = true,
             // 原生 RPN 0/1/2 与三个高层参数同语义（chase 跳过粒度一致）。
-            // 语义 RPN 在线协议上展开为 101/100/6/38，实时事件同样改动选择器与
-            // Data Entry 原始值，记录到 cc_mask 以供 chase 决定是否恢复选择器。
-            AudioEvent::Rpn { parameter, .. } => {
-                // 与 rpn_cc_sequence 一致：RPN2 是 7-bit，只发 101/100/6；
-                // 其余 14-bit 参数（含 RPN0/1）额外发 38。
-                let mut mask = (1u128 << 101) | (1u128 << 100) | (1u128 << 6);
-                if *parameter != 2 {
-                    mask |= 1u128 << 38;
-                }
-                self.cc_mask[channel] |= mask;
-                match parameter {
-                    0 => self.pbs[channel] = true,
-                    1 => self.fine_tune[channel] = true,
-                    2 => self.coarse_tune[channel] = true,
-                    _ => {}
-                }
-            }
+            AudioEvent::Rpn { parameter, .. } => match parameter {
+                0 => self.pbs[channel] = true,
+                1 => self.fine_tune[channel] = true,
+                2 => self.coarse_tune[channel] = true,
+                _ => {}
+            },
             AudioEvent::Nrpn { .. } => {}
         }
     }
@@ -180,16 +154,6 @@ impl ChannelState {
         }
     }
 
-    /// 原生 RPN（归一化 f32 0..=1）展开为标准 MIDI CC 序列后走同一套
-    /// `apply_cc` 路径：选择器（101/100）、Data Entry（6/38）、解析后的参数值
-    /// 与原始 CC 记录都与实际播放/音源后端完全一致（单一语义来源）。
-    fn apply_native_rpn(&mut self, parameter: u16, value: f32) {
-        let (ccs, n) = yinhe_types::automation::rpn_cc_sequence(parameter, value, false, true);
-        for &(cc, val) in &ccs[..n] {
-            self.apply_cc(cc, val);
-        }
-    }
-
     fn apply_channel_event(&mut self, event: &ChannelAudioEvent) {
         match event {
             ChannelAudioEvent::Control(ControlEvent::Raw(cc, val)) => self.apply_cc(*cc, *val),
@@ -199,7 +163,9 @@ impl ChannelState {
         }
     }
 
-    /// 应用一条 CC（号 + 已量化的 u8 值）：记录 cc_values 并更新语义字段。
+    /// 应用一条普通 CC（号 + 已量化的 u8 值）：只记录 CC 状态，不解析 RPN 选择器。
+    /// RPN 参数由 `apply` 的 `AudioEvent::Rpn` 分支直接更新（与 Plain CC6/38 状态
+    /// 解耦，chase 按 lane 查询应用的结果与 lane 遍历顺序无关）。
     fn apply_cc(&mut self, cc: u8, val: u8) {
         let cc_idx = cc as usize;
         if cc_idx < 128 {
@@ -207,18 +173,10 @@ impl ChannelState {
         }
         match cc {
             0 => self.bank_msb = val,
-            6 => {
-                self.data_entry_msb = val;
-                self.resolve_rpn();
-            }
             7 => self.volume = val,
             10 => self.pan = val,
             11 => self.expression = val,
             32 => self.bank_lsb = val,
-            38 => {
-                self.data_entry_lsb = val;
-                self.resolve_rpn();
-            }
             64 => self.sustain = val,
             72 => {
                 self.release = val;
@@ -228,36 +186,39 @@ impl ChannelState {
                 self.attack = val;
                 self.env_set = true;
             }
-            100 => self.rpn_lsb = Some(val),
-            101 => self.rpn_msb = Some(val),
             _ => {}
         }
     }
 
-    fn resolve_rpn(&mut self) {
-        let (Some(msb), Some(lsb)) = (self.rpn_msb, self.rpn_lsb) else {
-            return;
+    /// 原生 RPN（归一化 f32 0..=1）量化到 Data Entry 14-bit/7-bit 后更新调音参数。
+    /// 编码域与 `rpn_cc_sequence` 完全一致（RPN2 7-bit，RPN0/1 14-bit），不触碰
+    /// Plain CC 的原始 CC 记录。
+    fn apply_native_rpn(&mut self, parameter: u16, value: f32) {
+        let max = RpnDecoder::data_entry_max(RpnMode::Rpn, parameter);
+        let raw = (value.clamp(0.0, 1.0) * max).round() as u16;
+        let data_msb = if max <= 127.0 {
+            raw as u8
+        } else {
+            (raw >> 7) as u8
         };
-        if msb != 0 {
-            return;
+        let data_lsb = if max <= 127.0 { 0 } else { (raw & 0x7F) as u8 };
+        self.apply_rpn_param(parameter, data_msb, data_lsb);
+        match parameter {
+            0 => self.rpn0_value = f32::from(raw) / max,
+            1 => self.rpn1_value = f32::from(raw) / max,
+            2 => self.rpn2_value = f32::from(raw) / max,
+            _ => {}
         }
-        match lsb {
-            0 => {
-                self.pitch_bend_sensitivity =
-                    self.data_entry_msb as f32 + self.data_entry_lsb as f32 / 100.0;
-                self.rpn0_value = (((self.data_entry_msb as u16) << 7)
-                    | u16::from(self.data_entry_lsb)) as f32
-                    / 16383.0;
-            }
+    }
+
+    fn apply_rpn_param(&mut self, parameter: u16, data_msb: u8, data_lsb: u8) {
+        match parameter {
+            0 => self.pitch_bend_sensitivity = f32::from(data_msb) + f32::from(data_lsb) / 100.0,
             1 => {
-                let val = ((self.data_entry_msb as u16) << 7) + self.data_entry_lsb as u16;
-                self.fine_tune = (val as f32 - 8192.0) / 8192.0 * 100.0;
-                self.rpn1_value = (val as f32 / 16383.0).clamp(0.0, 1.0);
+                let raw = (u16::from(data_msb) << 7) | u16::from(data_lsb);
+                self.fine_tune = (f32::from(raw) - 8192.0) / 8192.0 * 100.0;
             }
-            2 => {
-                self.coarse_tune = self.data_entry_msb as f32 - 64.0;
-                self.rpn2_value = (self.data_entry_msb as f32 / 127.0).clamp(0.0, 1.0);
-            }
+            2 => self.coarse_tune = f32::from(data_msb) - 64.0,
             _ => {}
         }
     }
@@ -347,18 +308,6 @@ impl ChannelState {
         out
     }
 
-    /// 快照里的 RPN 线协议足迹（101/100/6/38 的原始 CC 值）；从未出现
-    /// CC101 时返回 None，避免向从未选过 RPN 的通道补发默认 0/0 选择器。
-    pub(crate) fn rpn_cc_footprint(&self) -> Option<[u8; 4]> {
-        self.rpn_msb?;
-        Some([
-            self.cc_values[101],
-            self.cc_values[100],
-            self.cc_values[6],
-            self.cc_values[38],
-        ])
-    }
-
     /// 通道级 DSP CC 的当前值（chase 回填给 yinhe-dsp 模块用）。
     pub(crate) fn dsp_cc_value(&self, cc: u8) -> u8 {
         match cc {
@@ -384,14 +333,8 @@ mod tests {
         assert_eq!(state.pan, 100);
         assert_eq!(state.cc_values[10], 100);
 
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(101, 0)));
-        assert_eq!(state.rpn_msb, Some(0));
-
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(100, 0)));
-        assert_eq!(state.rpn_lsb, Some(0));
-
         state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(6, 12)));
-        assert_eq!(state.data_entry_msb, 12);
+        assert_eq!(state.cc_values[6], 12);
 
         state.apply_channel_event(&ChannelAudioEvent::ProgramChange(42));
         assert_eq!(state.program, 42);
@@ -409,52 +352,52 @@ mod tests {
         assert_eq!(state.pan, 64);
         assert_eq!(state.expression, 127);
         assert_eq!(state.program, 0);
-        assert_eq!(state.data_entry_msb, 2);
         assert!(!state.env_set);
         assert!((state.pitch_bend).abs() < f32::EPSILON);
-        assert_eq!(state.rpn_msb, None);
-        assert_eq!(state.rpn_lsb, None);
         assert!((state.pitch_bend_sensitivity - 2.0).abs() < f32::EPSILON);
         assert!((state.fine_tune - 0.0).abs() < f32::EPSILON);
         assert!((state.coarse_tune - 0.0).abs() < f32::EPSILON);
     }
 
+    // 引擎 chase 快照只消费 lane 展平出的语义 RPN 事件；原始 CC 选择器解析由
+    // `yinhe_types::midi_interpret::RpnDecoder` 及其测试覆盖。
     #[test]
     fn test_rpn_pitch_bend_sensitivity() {
         let mut state = ChannelState::default();
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(101, 0)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(100, 0)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(6, 5)));
+        state.apply(&AudioEvent::Rpn {
+            parameter: 0,
+            value: 640.0 / 16_383.0,
+        });
         assert!((state.pitch_bend_sensitivity - 5.0).abs() < f32::EPSILON);
     }
 
     #[test]
     fn test_rpn_pitch_bend_sensitivity_with_lsb() {
         let mut state = ChannelState::default();
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(101, 0)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(100, 0)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(6, 2)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(38, 50)));
+        state.apply(&AudioEvent::Rpn {
+            parameter: 0,
+            value: 306.0 / 16_383.0, // (2 << 7) | 50
+        });
         assert!((state.pitch_bend_sensitivity - 2.5).abs() < f32::EPSILON);
     }
 
     #[test]
     fn test_rpn_fine_tune() {
         let mut state = ChannelState::default();
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(101, 0)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(100, 1)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(6, 64)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(38, 0)));
-        let expected = ((64u16 << 6) as f32 - 4096.0) / 4096.0 * 100.0;
-        assert!((state.fine_tune - expected).abs() < 0.01);
+        state.apply(&AudioEvent::Rpn {
+            parameter: 1,
+            value: 12_288.0 / 16_383.0,
+        });
+        assert!((state.fine_tune - 50.0).abs() < 1e-3);
     }
 
     #[test]
     fn test_rpn_coarse_tune() {
         let mut state = ChannelState::default();
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(101, 0)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(100, 2)));
-        state.apply_channel_event(&ChannelAudioEvent::Control(ControlEvent::Raw(6, 70)));
+        state.apply(&AudioEvent::Rpn {
+            parameter: 2,
+            value: 70.0 / 127.0,
+        });
         assert!((state.coarse_tune - 6.0).abs() < f32::EPSILON);
     }
 

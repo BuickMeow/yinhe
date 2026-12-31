@@ -10,6 +10,7 @@ mod hash;
 pub mod hidden_notes;
 mod log_zoom;
 pub mod metadata;
+pub mod midi_interpret;
 pub mod mirinae;
 mod mixer_node;
 mod mute_group;
@@ -47,6 +48,7 @@ pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
 pub use hash::*;
 pub use hidden_notes::{HiddenFilter, HiddenNoteEntry, HiddenNotes, HiddenNotesBuilder};
 pub use metadata::{ChordEvent, KeySigEvent, LyricsEvent, MarkerEvent, ScaleType, from_midi_sf_mi};
+pub use midi_interpret::{RpnCcOutcome, RpnDecoder, RpnMode, nrpn_alias_cc};
 pub use mirinae::{
     MIRINAE_GENERATOR_VERSION, MirinaeRegion, RegionGrid, RegionGridAlign, RegionId, RegionNote,
     VelocityGradient,
