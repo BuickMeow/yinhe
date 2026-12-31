@@ -1069,18 +1069,7 @@ fn group_automation_events(
         while i < events.len() && events[i].0 == target {
             i += 1;
         }
-        // 同 target 同 tick 按 MIDI「后写覆盖」只保留最后一条：避免 lane 内叠点，
-        // 保证 value_at 与实时播放读取同一事件，不再出现同 tick 多值二次分歧。
-        let mut lane_events: Vec<AutomationEvent> = Vec::with_capacity(i - start);
-        for (_, e) in &events[start..i] {
-            if let Some(last) = lane_events.last_mut()
-                && last.tick == e.tick
-            {
-                *last = *e;
-                continue;
-            }
-            lane_events.push(*e);
-        }
+        let lane_events: Vec<AutomationEvent> = events[start..i].iter().map(|(_, e)| *e).collect();
         lanes.push(AutomationLane {
             target,
             track: track_idx as u16,
@@ -1133,36 +1122,4 @@ fn resolve_note_off(
     };
     notes[idx as usize].end_tick = end_tick;
     true
-}
-
-#[cfg(test)]
-mod lane_dedup_tests {
-    #[test]
-    fn same_tick_cc_keeps_last_value_once() {
-        let body: Vec<u8> = vec![
-            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // tempo
-            0x00, 0xB0, 11, 62, // CC11=62
-            0x00, 0xB0, 11, 0, // 同 tick CC11=0（后写覆盖）
-            0x00, 0x90, 60, 100, // NoteOn 使轨道成为有效 MIDI 轨
-            0x60, 0x80, 60, 0, // delta 96 tick 后 NoteOff
-            0x00, 0xFF, 0x2F, 0x00,
-        ];
-        let mut smf = b"MThd".to_vec();
-        smf.extend(6u32.to_be_bytes());
-        smf.extend(0u16.to_be_bytes());
-        smf.extend(1u16.to_be_bytes());
-        smf.extend(480u16.to_be_bytes());
-        smf.extend(b"MTrk");
-        smf.extend((body.len() as u32).to_be_bytes());
-        smf.extend(body);
-        let model = crate::parse_bytes(&smf).expect("parse");
-        let lane = model
-            .tracks
-            .iter()
-            .flat_map(|t| t.automation_lanes.iter())
-            .find(|l| l.target == (yinhe_types::AutomationTarget::CC { controller: 11 }))
-            .expect("CC11 lane");
-        assert_eq!(lane.events.len(), 1, "同 tick 不得保留叠点");
-        assert!((lane.events[0].value - 0.0).abs() < 1e-6);
-    }
 }
