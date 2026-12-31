@@ -739,6 +739,8 @@ mod m5_midi_state;
 mod perf;
 #[path = "engine_tests/profile.rs"]
 mod profile;
+#[path = "engine_tests/r4_state_solo.rs"]
+mod r4_state_solo;
 #[path = "engine_tests/render.rs"]
 mod render;
 #[path = "engine_tests/synth_audit.rs"]

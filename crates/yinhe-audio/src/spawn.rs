@@ -21,7 +21,7 @@ use yinhe_mixer::{
 };
 use yinhe_types::Interpolation;
 
-use crate::audio_model::{PreparedModel, SortedCC};
+use crate::audio_model::PreparedModel;
 use crate::audio_renderer::{RendererSharedState, spawn_renderer};
 use crate::audio_ring::AudioRing;
 use crate::channel::ChannelState;

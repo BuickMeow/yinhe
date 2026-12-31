@@ -247,7 +247,20 @@ impl ChannelState {
             AudioEvent::Rpn { parameter, value } => self.apply_native_rpn(*parameter, *value),
             // NRPN：保留最后写入值（未知参数不虚构音源效果，但可随 chase/旁通恢复）。
             AudioEvent::Nrpn { parameter, value } => {
-                if let Some(slot) = self.nrpn_values.iter_mut().find(|(p, _)| *p == *parameter) {
+                // GM2 NRPN 别名（如 1:32 → CC74）与普通 CC 控制同一有效目标：
+                // 状态按实际作用目标归并，后写覆盖前写；模型仍保留原始 NRPN lane身份。
+                if let Some(cc) = yinhe_types::midi_interpret::nrpn_alias_cc(*parameter) {
+                    let max = RpnDecoder::data_entry_max(RpnMode::Nrpn, *parameter);
+                    let raw = (value.clamp(0.0, 1.0) * max).round() as u16;
+                    let msb = if max <= 127.0 {
+                        raw as u8
+                    } else {
+                        (raw >> 7) as u8
+                    };
+                    self.apply_cc(cc, msb);
+                } else if let Some(slot) =
+                    self.nrpn_values.iter_mut().find(|(p, _)| *p == *parameter)
+                {
                     slot.1 = *value;
                 } else {
                     self.nrpn_values.push((*parameter, *value));
@@ -546,14 +559,9 @@ impl ChannelState {
                 out.push(AudioEvent::Nrpn { parameter, value });
             }
         }
-        for &(parameter, _) in &old.nrpn_values {
-            if !new.nrpn_values.iter().any(|(p, _)| *p == parameter) {
-                out.push(AudioEvent::Nrpn {
-                    parameter,
-                    value: 0.0,
-                });
-            }
-        }
+        // 未知 NRPN 没有统一默认音源效果；消失时不再盲目发 0 覆盖仍在生效的
+        // 同目标 CC/插件状态（别名已在上方归并到实际 CC 目标恢复默认值）。
+        let _ = &old.nrpn_values;
         out
     }
 

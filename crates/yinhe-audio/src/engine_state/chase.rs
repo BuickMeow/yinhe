@@ -168,6 +168,7 @@ impl AudioEngine {
             return;
         };
         let mut affected: Vec<u16> = Vec::new();
+        let mut sysex_port_changed = false;
         for (i, track) in model.tracks.iter().enumerate() {
             let track_changed = old_skip_track.get(i).copied().unwrap_or(false)
                 != new_skip_track.get(i).copied().unwrap_or(false);
@@ -179,6 +180,18 @@ impl AudioEngine {
                 let ch = u16::from(ch);
                 if !affected.contains(&ch) {
                     affected.push(ch);
+                }
+            }
+            // 纯 SysEx/Setup 轨可能没有指向通道，但它的端口重置/GS Bank/Program
+            // 影响该端口全部 16 个通道；按端口重算，不误伤其他端口。
+            if track_changed && model.sysex_events.iter().any(|e| e.track == i as u16) {
+                sysex_port_changed = true;
+                let base = u16::from(track.port) * 16;
+                for c in 0..16u16 {
+                    let ch = base.saturating_add(c);
+                    if ch < 256 && !affected.contains(&ch) {
+                        affected.push(ch);
+                    }
                 }
             }
         }
@@ -214,6 +227,34 @@ impl AudioEngine {
             }
             self.playback.dispatched_skip.clear_channel(ch_idx);
         }
+        // 设备状态按端口重算（Setup 轨被静音/恢复时）：只改受影响端口的
+        // Rhythm Map/模式，并即时重设该端口鼓组模式；不触碰其他端口。
+        if sysex_port_changed {
+            let new_device =
+                crate::midi_device::replay_device_state_at(&model, tick, new_skip_track);
+            let old_map = self.playback.device_state.rhythm_map;
+            let mut changed: Vec<(u8, bool)> = Vec::new();
+            for g in 0..256usize {
+                if old_map[g] != new_device.rhythm_map[g] {
+                    changed.push((g as u8, new_device.rhythm_map[g] != 0));
+                }
+            }
+            self.playback.device_state = new_device;
+            let sample = self.playback.sample_position;
+            for (g, on) in changed {
+                let dense = self.channel_layout.dense_for(usize::from(g));
+                if dense != u32::MAX {
+                    self.synth
+                        .cpu_synth
+                        .send_event(yinhe_synth::SynthEvent::Control {
+                            sample,
+                            channel: dense as u8,
+                            event: yinhe_synth::ControlEvent::PercussionMode(on),
+                        });
+                }
+            }
+        }
+
         // 插件参数自动化 lane 同步恢复：新来源值变化/新增时立即下发；
         // 被旁通且无剩余来源的插件参数没有宿主基值，保持插件当前值
         // （与异步 chase 原本行为一致）。

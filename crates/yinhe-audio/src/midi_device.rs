@@ -62,6 +62,33 @@ pub(crate) fn build_sysex_timeline(model: &YinModel) -> std::sync::Arc<Vec<PlayS
     std::sync::Arc::new(sorted)
 }
 
+/// 重放 [0, tick] 前缀的设备 SysEx，计算跳过指定手动静音轨后的设备状态。
+/// 供旁通/取消旁通 Setup 轨时按端口重算设备模式与 Rhythm Map，不扫描全曲音符。
+pub(crate) fn replay_device_state_at(
+    model: &yinhe_core::YinModel,
+    tick: u32,
+    skip_track: &[bool],
+) -> DeviceState {
+    let mut order: Vec<usize> = (0..model.sysex_events.len())
+        .filter(|&i| model.sysex_events[i].tick <= tick)
+        .collect();
+    order.sort_by_key(|&i| {
+        let e = &model.sysex_events[i];
+        (e.tick, e.track, i)
+    });
+    let mut state = DeviceState::default();
+    for i in order {
+        let e = &model.sysex_events[i];
+        let ti = usize::from(e.track);
+        if skip_track.get(ti).copied().unwrap_or(false) {
+            continue;
+        }
+        let port = model.tracks.get(ti).map(|t| t.port).unwrap_or(0);
+        state.handle_sysex_event(port, e.status, &e.data);
+    }
+    state
+}
+
 impl AudioEngine {
     /// 将 `DeviceState` 当前 Rhythm Part 表同步应用到所有有 dense 映射的全局通道。
     /// 用于 seek 重放前缀后一次性落状态（避免逐条重放历史动作）。

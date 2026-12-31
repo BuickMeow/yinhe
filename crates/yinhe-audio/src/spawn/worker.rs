@@ -357,10 +357,22 @@ pub(crate) fn compute_chase_states_masked(
     MASKED_CHASE_COMPUTES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(feature = "tracy")]
     let _span = tracy_client::span!("Audio::ComputeChaseStates");
-    use crate::audio_model::{emit_automation_event, push_program_change};
+    use crate::audio_model::{
+        AudioEvent, SortedCC, emit_automation_event, order_sort_key, push_program_change,
+    };
+    use yinhe_core::tick_order::{CANONICAL_NOTE, CANONICAL_SYSEX, OrderAux, canonical_key};
 
-    // 每通道收集目标位置生效事件（tick 排序后顺序 apply，多 track 同 channel 自动合并）。
-    let mut events: [Vec<SortedCC>; 256] = std::array::from_fn(|_| Vec::new());
+    // 状态事件排序键与播放事件流共用 order_sort_key；末位 seq 保证同键保持
+    // 文件/模型内插入顺序（组合 PC 的 CC0/CC32/PC、同一 SysEx 产生的多条效果）。
+    type StateOrder = (u32, u32, u8, u32, u64, u8, u32);
+    struct StateEvent {
+        order: StateOrder,
+        channel: usize,
+        event: AudioEvent,
+    }
+    let mut state_events: Vec<StateEvent> = Vec::new();
+    let mut seq = 0u32;
+
     let mut channel_present = [false; 256];
     let mut channel_filter = [false; 256];
     if let Some(list) = channels {
@@ -385,9 +397,9 @@ pub(crate) fn compute_chase_states_masked(
         }
         channel_present[ch] = true;
         if skip_mask.get(track_idx).copied().unwrap_or(false) {
-            continue; // mute 轨道不参与 chase
+            continue; // 手动静音轨不参与控制状态时间线
         }
-        let out = &mut events[ch];
+        let mut tmp: Vec<SortedCC> = Vec::new();
         for (lane_idx, lane) in track.automation_lanes.iter().enumerate() {
             if midi_only && !lane.target.is_midi_native() {
                 continue;
@@ -413,7 +425,7 @@ pub(crate) fn compute_chase_states_masked(
                 continue;
             }
             if let Some((value, tick)) = lane.value_at(target_tick) {
-                let before = out.len();
+                tmp.clear();
                 emit_automation_event(
                     &lane.target,
                     value,
@@ -421,9 +433,9 @@ pub(crate) fn compute_chase_states_masked(
                     ch as u32,
                     track_idx as u16,
                     lane_idx as u16,
-                    out,
+                    &mut tmp,
                 );
-                if out.len() > before {
+                if !tmp.is_empty() {
                     // 与 flatten 共用同一排序键：同一 tick 多次写入按稀疏
                     // 秩序记录保持文件/模型顺序。
                     let group_end = lane.events.partition_point(|e| e.tick <= tick);
@@ -437,23 +449,157 @@ pub(crate) fn compute_chase_states_masked(
                     } else {
                         0
                     };
-                    for ev in &mut out[before..] {
+                    for ev in &mut tmp {
                         ev.order_rank = order_rank;
+                    }
+                    for cc in tmp.drain(..) {
+                        let key = order_sort_key(&cc);
+                        state_events.push(StateEvent {
+                            order: (key.0, key.1, key.2, key.3, key.4, key.5, seq),
+                            channel: ch,
+                            event: cc.event,
+                        });
+                        seq = seq.wrapping_add(1);
                     }
                 }
             }
         }
+        let mut prev_pc_tick: Option<u32> = None;
+        let mut pc_ordinal = 0u16;
         for pc in &track.program_change {
-            if pc.tick <= target_tick {
-                push_program_change(pc, ch as u32, track_idx as u16, out);
+            let ordinal = if prev_pc_tick == Some(pc.tick) {
+                pc_ordinal = pc_ordinal.saturating_add(1);
+                pc_ordinal
+            } else {
+                prev_pc_tick = Some(pc.tick);
+                pc_ordinal = 0;
+                0
+            };
+            if pc.tick > target_tick {
+                continue;
+            }
+            tmp.clear();
+            push_program_change(pc, ch as u32, track_idx as u16, &mut tmp);
+            let order_rank = crate::audio_model::track_order_rank(
+                track,
+                pc.tick,
+                OrderAux::ProgramChange { ordinal },
+            );
+            for ev in &mut tmp {
+                ev.order_rank = order_rank;
+            }
+            for cc in tmp.drain(..) {
+                let key = order_sort_key(&cc);
+                state_events.push(StateEvent {
+                    order: (key.0, key.1, key.2, key.3, key.4, key.5, seq),
+                    channel: ch,
+                    event: cc.event,
+                });
+                seq = seq.wrapping_add(1);
+            }
+        }
+    }
+
+    // SysEx 设备语义进入同一状态时间线：按 tick/源轨/轨内顺序重放，只跳过
+    // 手动静音轨；端口重置、GS Part Bank/Program 与普通控制共用排序键。
+    {
+        let mut order: Vec<usize> = (0..model.sysex_events.len())
+            .filter(|&i| model.sysex_events[i].tick <= target_tick)
+            .collect();
+        order.sort_by_key(|&i| {
+            let e = &model.sysex_events[i];
+            (e.tick, e.track, i)
+        });
+        let mut device = crate::midi_device::DeviceState::default();
+        let mut ordinals: std::collections::HashMap<(u16, u32), u16> =
+            std::collections::HashMap::new();
+        for i in order {
+            let e = &model.sysex_events[i];
+            let ti = usize::from(e.track);
+            if skip_mask.get(ti).copied().unwrap_or(false) {
+                continue;
+            }
+            let ord = ordinals.entry((e.track, e.tick)).or_insert(0);
+            let ordinal = *ord;
+            *ord = ord.saturating_add(1);
+            let track = model.tracks.get(ti);
+            let port = track.map(|t| t.port).unwrap_or(0);
+            let order_rank = track.map_or(0, |t| {
+                crate::audio_model::track_order_rank(t, e.tick, OrderAux::SysEx { ordinal })
+            });
+            let track_key = u32::from(e.track) + 1;
+            let (phase, rank_part, canonical) = if order_rank > 0 {
+                (0u8, order_rank, 0u64)
+            } else {
+                // 无秩序 tick 的默认规范：SysEx 先于通道控制；有序 tick 上
+                // 新增/未登记 SysEx 与实时派发一致排在未登记控制之后。
+                let has_order = track.is_some_and(|t| {
+                    !t.tick_orders.is_empty() && t.tick_order_at(e.tick).is_some()
+                });
+                let kind = if has_order {
+                    CANONICAL_NOTE
+                } else {
+                    CANONICAL_SYSEX
+                };
+                (1u8, 0u32, canonical_key(kind, 0))
+            };
+            let key = (e.tick, track_key, phase, rank_part, canonical, 0u8);
+            let effects = device.handle_sysex_event(port, e.status, &e.data);
+            for eff in effects {
+                match eff {
+                    crate::midi_device::DeviceEffect::Percussion { .. } => {}
+                    crate::midi_device::DeviceEffect::ChannelCc { channel, cc, value } => {
+                        let ch = usize::from(channel);
+                        if ch >= 256 || !channel_filter[ch] {
+                            continue;
+                        }
+                        channel_present[ch] = true;
+                        let event = if cc == 0xFF {
+                            AudioEvent::ProgramChange(value)
+                        } else {
+                            AudioEvent::Cc {
+                                controller: cc,
+                                value: f32::from(value),
+                            }
+                        };
+                        state_events.push(StateEvent {
+                            order: (key.0, key.1, key.2, key.3, key.4, key.5, seq),
+                            channel: ch,
+                            event,
+                        });
+                        seq = seq.wrapping_add(1);
+                    }
+                    crate::midi_device::DeviceEffect::ResetControllers { port_mask } => {
+                        for p in 0..16usize {
+                            if port_mask & (1u16 << p) == 0 {
+                                continue;
+                            }
+                            for c in 0..16usize {
+                                let g = p * 16 + c;
+                                if g >= 256 || !channel_filter[g] {
+                                    continue;
+                                }
+                                state_events.push(StateEvent {
+                                    order: (key.0, key.1, key.2, key.3, key.4, key.5, seq),
+                                    channel: g,
+                                    event: AudioEvent::Cc {
+                                        controller: 121,
+                                        value: 0.0,
+                                    },
+                                });
+                                seq = seq.wrapping_add(1);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     // 通道默认乐器（channel_instruments）是 tick 0 的基础音色来源：
     // 时间线 PC 叠加在其后；旁通最后一个时间线 PC 来源时恢复到该默认 Bank/PC。
-    for (ch, evs) in events.iter_mut().enumerate() {
-        if !channel_present[ch] {
+    for (ch, present) in channel_present.iter().enumerate() {
+        if !*present {
             continue;
         }
         let Some(inst) = model.channel_instruments.get(ch).and_then(|i| i.as_ref()) else {
@@ -467,29 +613,29 @@ pub(crate) fn compute_chase_states_masked(
         };
         let mut base = Vec::new();
         push_program_change(&pc, ch as u32, u16::MAX, &mut base);
-        if !base.is_empty() {
-            let existing = std::mem::take(evs);
-            base.extend(existing);
-            *evs = base;
+        for cc in base {
+            let key = order_sort_key(&cc);
+            state_events.push(StateEvent {
+                order: (key.0, key.1, key.2, key.3, key.4, key.5, seq),
+                channel: ch,
+                event: cc.event,
+            });
+            seq = seq.wrapping_add(1);
         }
     }
 
+    // 与播放事件流共用排序键，逐条按顺序应用（不取 max、不去重）。
+    state_events.sort_by_key(|e| e.order);
     let mut states: Box<[Option<ChannelState>; 256]> = Box::new(std::array::from_fn(|_| None));
-    for (ch, mut evs) in events.into_iter().enumerate() {
-        if evs.is_empty() {
-            if channel_present[ch] {
-                // 有音轨但当前没有有效来源：有效状态为初始默认值。
-                states[ch] = Some(ChannelState::default());
-            }
-            continue;
+    for ch in 0..256usize {
+        if channel_present[ch] {
+            states[ch] = Some(ChannelState::default());
         }
-        // 与播放事件流共用排序键，逐条按顺序应用（不取 max、不去重）。
-        evs.sort_by_key(crate::audio_model::order_sort_key);
-        let mut state = ChannelState::default();
-        for ev in &evs {
+    }
+    for ev in &state_events {
+        if let Some(state) = states[ev.channel].as_mut() {
             state.apply(&ev.event);
         }
-        states[ch] = Some(state);
     }
 
     // 插件参数：同 (通道, uid, 参数) 最后写入生效（保持首次出现顺序）。
