@@ -23,7 +23,7 @@
 | M2 可逆 Yinhe PC 与通道默认乐器 | Bank 独立保留与稀疏顺序；通道默认乐器/时间线 PC 共用音色速查；冲突音符按真实身份归属 | `50e09100f`、`3ab528d2e`、`ee0ffd40e`、`d8a8ec2dc` | 见 M2 记录；guard `--base af41041e8` | 见 M2 记录 | 通过（真实硬件未测） | `target/guard/run-1798695139-99758/`、`target/ui-gallery/m2/` | Android/iOS、真实硬件 MIDI、条件 SFZ 样本 | M3 |
 | M3 原始数值与可解释单位 | 原值旁显示同源 dB/声像/开关/音高/时间参照；无可靠映射只显示原值 | `6d81d1d17` | 见 M3 记录 | 见 M3 记录 | 通过 | 见 M3 记录 | Android/iOS、真实听感 | M4 |
 | M4 BASSMIDI 对照与 Attack | 对齐 CC72/73/75 时长曲线与活跃 Voice 阶段语义；CC123+踏板；逐项给出 BASSMIDI 对照 | `248aad512`、`0c25e786d` | m4_cases / bassmidi_ref / m4_analyze；synth 回归 | 94 用例 ×3 引擎 | 通过（部分控制器确认差异） | `docs/2026-12/synth-audit/m4-result.json`、`target/m4-audit` | 真机听感、Android/iOS；Release/Decay 形状与部分调制/效果算法 | M5 |
-| M5 控制器编辑、设备状态与往返 | P0 旁通即时恢复已完成；控制器/设备/往返进行中 | P0 见下方 | 见下方 | 见下方 | 进行中 | 见 M5 记录 | Android/iOS、插件参数基值 | 进行中 |
+| M5 控制器编辑、设备状态与往返 | RPN/NRPN/CC96/97/CC121 设备状态、顺序与往返、AM 编辑、复音预算交错音符、旁通同步恢复与性能验证 | `15515a334`、`9ac9b5793`、`184d6089c` | 见 M5 记录；guard `--base 5e4c4336e` | 见 M5 记录 | 通过（真实硬件/移动端未测；M4 既有差异单列） | `target/guard/run-1798700718-52862/`、`target/m5-perf/` | Android/iOS、真实硬件/插件、插件参数基值 | M6 |
 | M6 SysEx 事件列表与原始编辑 | - | - | - | - | 未开始 | - | - | - |
 
 ## M1 详细记录
@@ -194,3 +194,46 @@
 
 - Android/iOS 未实机验证（共享音频引擎已改变，移动端未改 UI）。
 - 第三方插件参数自动化 lane 在无剩余来源时的宿主侧基值回落没有可用的音频侧默认值来源，本次仅完整恢复 MIDI 通道控制状态与插件 MIDI 桥；插件参数 chase 的既有 seek/loop 行为未改动。
+
+### M5 控制器编辑、设备状态与往返（本次完成）
+
+提交：`15515a334`（P0 旁通即时恢复）、`9ac9b5793`（M4 结论修正）、`184d6089c`（设备状态/顺序/往返/性能），以及本验收记录提交。M5 STAGE_BASE=`5e4c4336e`。
+
+#### 完成行为
+
+- **RPN/NRPN 设备状态**：复用 `yinhe-types::midi_interpret::RpnDecoder`，按 `(端口<<4)|通道` 全局通道隔离、跨轨共享选择器并保留事件来源轨；未知 NRPN 保留为语义 `Nrpn` lane（可编辑/保存/导出），音源层不虚构未知参数效果。
+- **CC96/97 步进依据**：RPN0/1 按 Data Entry 14-bit 原始整数 `(MSB<<7)|LSB` ±1 并钳位（不环绕）；RPN2 与已知 GM2 NRPN 别名按 7-bit MSB ±1、LSB 归零；未知/未选择参数保留原始 CC96/97 事件（导出/插件出口/合成器入口前补 RPN Null 防护，原始文件内容不被改写为伪选择器）。
+- **重置**：CC121 清空 RPN/NRPN 选择器与数据暂存；合成器/音频 chase 状态重置控制器并保留 Volume（CC7）、Bank（CC0/CC32）与 Program；通道 DSP 的 Pan/Expression 复位默认、保留 Volume；裸 CC121 后裸 CC6 落回普通 CC lane。
+- **控制器顺序**：删除 `aggregate_max_reps` 同 tick 取 max/去重，改为 `ordered_reps` 逐条顺序派发；flatten 不再去重；worker chase 使用与 flatten 相同的稀疏秩序排序键，插件参数同 tick 最后写入生效；`AutomationLane::value_at` 同 tick 取最后一条（不再取 max）；AM 编辑（Add/upsert/move/batch/NodeAdd/AR merge）统一后写覆盖、缺失源整批拒绝、恒等或同值/同形状无变化不 bump revision/不写历史，覆盖保留原 shape/id。
+- **旁通与瞬时命令**：chase 快照纳入 `channel_instruments` 基础 Bank/PC（旁通最后时间线 PC 恢复默认乐器）；CC96/97/120/121/123 不进入持续 chase/旁通恢复（非零数据字节也不会重放）；旁通同步恢复插件参数并修补 `loop_chase`（含插件参数）；renderer `SkipTracks`/`SetAmMs` 移除旁通后的重复全量异步 chase 请求。
+- **复音预算与交错音符**：`onset_limit` 生效时，有序 tick 先按预算全局选出保留 Onset，再按原遍历顺序把选中的 NoteOn 插回对应 PC/CC 之间；不再等全部 PC 后统一起音导致所有音符用最终 Program。
+- **往返**：SMF 导入 → 编辑 → `.yin` 保存重开 → SMF 导出重读；覆盖 PB Range 24/36/48/96/127 与 127+非零 LSB、RPN1/2、未知 NRPN、相邻参数、双端口同通道、跨轨共享状态、同 tick 多次写入、Null 后裸 CC6、CC121、CC96/97、同 tick Bank/PC/NoteOn 交错顺序。
+- **AM 编辑入口**：插入/拖动移动/数值修改/复制/剪切/粘贴/重复/删除/取消/撤销重做沿用既有快捷键、菜单、工具条与共享目标判定；锚点 popup 取消/空目标/切文档不写历史，拖拽预览不写历史、松手一次移动/一次历史；`apply_automation_edits(Add/NodeAdd)` 走 upsert 防止同 tick 重复锚点。
+
+#### 用户补充核查（M5 收尾前）
+
+1. **通道默认乐器恢复**：`compute_chase_states_masked` 将 `channel_instruments` 作为 tick 0 基础来源纳入快照；测试 `bypass_last_timeline_pc_restores_channel_default_instrument` 验证默认 Bank 3/2 Program 40、时间线 PC 56 Bank 5/1 在旁通后恢复 40/3/2、取消旁通恢复 56/5/1。
+2. **瞬时命令不重放**：`is_persistent_channel_cc` 排除 CC96/97/120/121/123；`bypass_with_nonzero_historical_channel_mode_cc_does_not_kill_sustained_note`（非零 CC120=5/CC123=7 历史事件 + 持续音符）与 `historical_all_notes_or_sound_off_do_not_kill_sustained_note_on_chase`（seek + 延迟 chase）验证不误杀；`transient_channel_commands_never_become_chase_or_bypass_state` 验证显式旧位也不会恢复。
+3. **同轨同 tick 跨 PC 顺序**：`same_tick_bank_pc_interleave_preserves_order_in_playback_chase_and_export` 用真实 SMF `CC0=8→PC40→NoteOn72→CC0=1→PC41→NoteOn60` 验证插件桥实际 MIDI 顺序、内置探针最终 Bank1/PC41、chase 与导出重读；`same_tick_interleaved_bank_pc_order_survives_yin_and_smf_roundtrip` 验证 `.yin` 保存重开与 SMF 导出重读仍保持 6 条消息顺序；不再跨 PC 吞掉 Bank1。
+4. **复音预算交错预设**：`onset_budget_interleaved_notes_use_their_own_program_from_real_presets` 用自构造双 preset SF2（program40 近静音、program41 375Hz 正弦）在 `onset_limit=64` 下实际渲染 2 个交错音符：仅 program41 的 key60 出声，RMS 与单音参考一致（旧缺陷两者都用 PC41 时约 ×√2）；`pitch_bend_range_values_produce_actual_expected_pitch_without_24_clamp` 以固定 +6 半音小比例实际渲染验证 24/36/48/96/127/127+50/127+127 的频率均符合预期，无 24 半音截断。
+5. **旁通性能（release + Tracy）**：
+   - 场景：128 轨 × 8 lane（1024 lane，524,288 个自动化事件），开启循环，反复整轨 M/S 与单 lane M/S。
+   - release 同步耗时（Apple M5，48kHz，探针 `m5_bypass_dense_automation_perf_probe`）：修改前 200 次 track_m_s p50 0.338ms/p99 0.518ms；修改后 5000 次 track_m_s p50 0.263ms/p95 0.314ms/p99 0.378ms/max 1.979ms，lane_m_s p50 0.282ms/p95 0.332ms/p99 0.380ms/max 2.326ms；低于 10.67ms 音频块预算，未观察到持续音频线程卡顿（个别 ~2ms 峰为系统调度；Tracy 记录均值 ≈267µs）。
+   - 计算量：每次旁通音频线程仍需 old/new 或 old/new/loop 共 3 次受影响通道状态计算（Tracy `Audio::ComputeChaseStates` counts=23737 / 7912 toggles ≈3，mean≈89µs；`Audio::BypassRestore` mean≈267µs）；原 renderer 另外每次请求当前 tick + 循环两次全量异步 chase（每次整 256 通道计算约 0.09–0.10ms），已消除重复计算，同步差量覆盖 MIDI/插件参数/loop_chase。
+   - 证据：`target/m5-perf/m5-bypass-baseline.{tracy,csv}`、`m5-bypass-final.{tracy,csv}` 及对应 perf 日志。
+
+#### 检查结果
+
+- `cargo test -p yinhe-types --lib`：246 通过；`yinhe-dsp --lib`：18 通过；`yinhe-synth --lib`：126 通过。
+- `cargo test -p yinhe-midi`：98 通过/1 ignored（其中新增 `m5_controllers` 5 项）；`cargo test -p yinhe-yin`：65 通过；`cargo test -p yinhe-editor-core`：659 通过/1 ignored（新增 `m5_controller_roundtrip` 2 项）；`cargo test -p yinhe-audio --lib`：288 通过/29 ignored（`m5_bypass_state` 12、`m5_midi_state` 4，含 ignored 性能探针）。
+- `cargo test -p yinhe-egui --bin yinhe-egui automation`：75 通过；`anchor_popup`：4 通过；`actions::`：35 通过。
+- `cargo clippy -p yinhe-types -p yinhe-dsp -p yinhe-synth -p yinhe-midi -p yinhe-audio -p yinhe-editor-core --all-targets`：无 warning。
+- `cargo xtask bench quick` / `cargo xtask bench edit`：全部 `ok=true`/`workload_ok=true`（1M 音符解析 5.5ms、导出 8.8ms）。
+- M5 阶段 guard：`cargo xtask guard --plan --base 5e4c4336e` 后执行；首次运行 `egui-progressive` 条件项 `queued_gpu_work_before_batch_does_not_contaminate_budget` 在并发负载下 GPU 时间戳读回 0 失败（单测重跑通过，属既有 GPU 时序抖动，非本轮改动）；完整重跑通过，报告 `target/guard/run-1798700718-52862/`（条件 `synth-sfz-samples` 缺 `YINHE_TEST_SFZ` 记未测；其余通过）。
+- M5 quality：`cargo xtask quality --base 5e4c4336e` 通过，日志 `/private/var/folders/.../m5-quality.log`；生产代码净变化详见 quality 表（新增测试为主，核心 App/Document/InstanceRenderer/ProgressiveState 直接字段未增加）。
+
+#### 边界与未覆盖
+
+- Android/iOS 未实机验证（共享层变化已通过移动端单测/集成测试，未改移动 UI）；真实外接 MIDI 硬件、第三方插件未测。
+- 最后一个插件参数自动化来源被旁通时，音频引擎没有宿主基值来源，保持插件当前值（与修改前异步 chase 一致）；有剩余插件参数来源时同步恢复。
+- M4 已确认差异（Halo Pad 65/72 约 62ms 与 127 约 725ms、Release/Decay 形状、CC77、CC71/74 绝对差异、CC91/93 效果发送、CC64+123 尾音形状）继续保留为后续可执行任务。
