@@ -377,7 +377,9 @@ pub(crate) fn text_area(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     enabled: bool,
 ) -> Response {
-    let w = width * tokens.factor;
+    // 槽位可能比固定设计宽度窄（窄窗/缩放/长文案列），控件宽度不得超过当前可用区，
+    // 否则右对齐槽位里的文本域会越出 SlotCells 并压到标签列。
+    let w = (width * tokens.factor).min(ui.available_width().max(1.0));
     let h = height * tokens.factor;
     let radius = tokens.px(8.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
@@ -487,7 +489,8 @@ fn text_field_impl(
     let radius = tokens.px(8.0);
     let pad_x = tokens.px(if compact_text { 10.0 } else { 11.0 });
     let text_h = tokens.px(18.0);
-    let w = width * tokens.factor;
+    // 与 text_area 相同：固定设计宽度在槽位内被可用宽度收口，避免越界。
+    let w = (width * tokens.factor).min(ui.available_width().max(1.0));
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
     let te_id = ui.scope_id().with(&id_salt);
     let focused = enabled && ui.memory(|m| m.has_focus(te_id));

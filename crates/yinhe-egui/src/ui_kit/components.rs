@@ -934,6 +934,67 @@ mod tests {
         );
     }
 
+    /// 窄槽位下固定设计宽度的文本控件不得越出 settings_row 右侧槽位（150% 缩放
+    /// ProjectSettings 回归：text_area 220 宽放进 202 宽槽位会向左压住标签列）。
+    #[test]
+    fn narrow_settings_row_shrinks_fixed_width_text_controls_inside_slot() {
+        #[derive(Default)]
+        struct State {
+            text: String,
+            area_w: f32,
+            field_w: f32,
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size(egui::vec2(300.0, 300.0))
+            .build_ui_state(
+                move |ui, st: &mut State| {
+                    let tokens = Tokens::new(ui.ctx(), true);
+                    settings_row_sized(ui, &tokens, "描述", "", true, 60.0, |ui| {
+                        let r = controls::text_area(
+                            ui,
+                            &tokens,
+                            &mut st.text,
+                            220.0,
+                            60.0,
+                            "",
+                            "narrow_area",
+                            true,
+                        );
+                        st.area_w = r.rect.width();
+                    });
+                    settings_row(ui, &tokens, "名称", "", false, |ui| {
+                        let r = controls::text_field(
+                            ui,
+                            &tokens,
+                            &mut st.text,
+                            220.0,
+                            "",
+                            "narrow_field",
+                            true,
+                        );
+                        st.field_w = r.rect.width();
+                    });
+                },
+                State::default(),
+            );
+        harness.run();
+        let tokens = Tokens::new(&harness.ctx, true);
+        // settings_row_sized：width=300, pad=28, inner=272, reserve=min(280, 272*0.65)
+        let reserve = tokens.px(280.0).min((300.0 - tokens.px(28.0)) * 0.65);
+        assert!(
+            harness.state().area_w <= reserve + 0.5,
+            "text_area 宽 {} 应被槽位宽 {reserve} 收口",
+            harness.state().area_w
+        );
+        assert!(
+            harness.state().field_w <= reserve + 0.5,
+            "text_field 宽 {} 应被槽位宽 {reserve} 收口",
+            harness.state().field_w
+        );
+    }
+
     /// 断言保持有效：标准 32 高 `settings_row` 里放 60 高控件仍须触发槽位越界断言，
     /// 证明高度契约没有被放宽、健康检查仍在。
     #[test]
