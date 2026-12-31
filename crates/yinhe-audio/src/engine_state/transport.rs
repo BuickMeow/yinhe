@@ -70,6 +70,8 @@ impl AudioEngine {
         new_control: &[bool],
         new_notes: &[bool],
     ) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::ApplyTrackMasks");
         let control_changed = old_control != new_control;
         let notes_changed = old_notes != new_notes;
         if !control_changed && !notes_changed {
@@ -172,6 +174,8 @@ impl AudioEngine {
     }
 
     fn relocate(&mut self, sample: u64, mode: RelocateMode) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::Seek");
         let is_seek = matches!(mode, RelocateMode::Seek);
         let is_loop = matches!(mode, RelocateMode::Loop);
         let is_stop = matches!(mode, RelocateMode::Stop);

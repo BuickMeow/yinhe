@@ -241,6 +241,8 @@ impl AudioEngine {
         // sample_to_tick 向下取整。派发区间必须包含最后一个实际采样点，
         // 否则块尾不足一 tick 的事件会推迟到下一块，短块甚至完全不派发。
         let end_exclusive = self.sample_to_tick(block_end_sample - 1).saturating_add(1);
+        #[cfg(feature = "tracy")]
+        let _dispatch_span = tracy_client::span!("Audio::Dispatch");
         if !self.try_dispatch_cpu_span(block_start_sample, block_end_sample, end_exclusive) {
             let mut sample = block_start_sample;
             let mut tick = self.playback.current_tick;
@@ -264,6 +266,8 @@ impl AudioEngine {
                 tick = next_tick;
             }
         }
+        #[cfg(feature = "tracy")]
+        drop(_dispatch_span);
         self.render_cpu_segment(offset, frames);
 
         // 乐器插件：把本 span 累积的事件喂给各自实例，输出写进对应乐器 dense 通道。

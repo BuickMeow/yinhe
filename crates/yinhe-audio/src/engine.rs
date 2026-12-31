@@ -476,6 +476,8 @@ impl AudioEngine {
     /// 混合返回时不伪造逐轨峰值。MIX 通道表仍读混音台 post-fader/post-pan。
     /// 未播放或当前被静音/独奏隔离（skip_track）的轨 → 0。
     pub(crate) fn publish_track_levels(&self) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::TrackMeters");
         let Ok(mut g) = self.meter.track_levels.lock() else {
             return;
         };

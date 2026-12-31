@@ -745,6 +745,10 @@ mod r4_state_solo;
 mod r5_drum;
 #[path = "engine_tests/render.rs"]
 mod render;
+#[path = "engine_tests/renewal_perf.rs"]
+mod renewal_perf;
+#[path = "engine_tests/renewal_perf_solo.rs"]
+mod renewal_perf_solo;
 #[path = "engine_tests/synth_audit.rs"]
 mod synth_audit;
 #[path = "engine_tests/sysex_playback.rs"]
