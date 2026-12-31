@@ -20,8 +20,8 @@
 |---|---|---|---|---|---:|---|---|---|---|
 | 基线 | 开工状态、三首样本摘要与 release 基线 | 无（BASE） | `cargo build --release -p yinhe-cli`；`yinhe-cli summary` ×3；桌面图册 | 3 样本 + 88 图 | 通过 | `target/ui-gallery/base/`、临时基线目录 | 移动端未构建 | M1 |
 | M1 统一参数表与新建入口 | AM 下拉与添加自动化弹窗均可输入编号/MSB:LSB、中英文检索、创建已知/未知 CC/RPN/NRPN；Null/保留值不可创建；lane 标题可辨认；键盘确认/取消 | `99a24f668`、`9fbda7499` | 见下方 M1 记录 | 见下方 | 通过（UI 旧图对照：基线图册已生成，新版图册已复核） | `target/ui-gallery/m1/`、`target/guard/` | 其他语言名称仅英文回退；移动端 UI 未改 | M2 |
-| M2 可逆 Yinhe PC 与通道默认乐器 | - | - | - | - | 进行中 | - | - | 实施中 |
-| M3 原始数值与可解释单位 | - | - | - | - | 未开始 | - | - | - |
+| M2 可逆 Yinhe PC 与通道默认乐器 | Bank 独立保留与稀疏顺序；通道默认乐器/时间线 PC 共用音色速查；冲突音符按真实身份归属 | `50e09100f`、`3ab528d2e`、`ee0ffd40e`、`d8a8ec2dc` | 见 M2 记录；guard `--base af41041e8` | 见 M2 记录 | 通过（真实硬件未测） | `target/guard/run-1798695139-99758/`、`target/ui-gallery/m2/` | Android/iOS、真实硬件 MIDI、条件 SFZ 样本 | M3 |
+| M3 原始数值与可解释单位 | 原值旁显示同源 dB/声像/开关/音高/时间参照；无可靠映射只显示原值 | `6d81d1d17` | 见 M3 记录 | 见 M3 记录 | 通过 | 见 M3 记录 | Android/iOS、真实听感 | M4 |
 | M4 BASSMIDI 对照与 Attack | - | - | - | - | 未开始 | - | - | - |
 | M5 控制器编辑、设备状态与往返 | - | - | - | - | 未开始 | - | - | - |
 | M6 SysEx 事件列表与原始编辑 | - | - | - | - | 未开始 | - | - | - |
@@ -60,4 +60,53 @@
 
 ## M2 详细记录
 
-（实施后补齐）
+阶段起点（STAGE_BASE）：`af41041e8`（M1 文档提交）。
+
+### 完成行为
+
+- Bank Select 仅折叠紧邻 PC 前、同轨/通道/tick、至多各一次且顺序 CC0→CC32 的块；跨 tick、CC32 只有/显式零、反序、重复、PC 之后与交错 Bank 保留独立 CC lane 与原位置。
+- 新增 `yinhe-core::tick_order` 稀疏同 tick 秩序：默认规范不写记录；仅控制事件偏离默认顺序的 tick 记录 `aux`，当控制事件夹在多个 NoteOn 之间时再稀疏记录该 tick 的全局 note id 顺序（不增加逐音符字段）。
+- `.yin` 可选第 9 段按轨道 UUID 持久化 `tick_orders`，无记录不写段；旧 `.yin` 无第 9 段可打开。`parser → writer / audio / CLI` 共用 `resolve_tick_order`，删除/移走音符保留原槽位，后续 PC 不前移。
+- 通道默认乐器与时间线 PC 共用 `widgets::pc_selector`（Bank MSB/LSB/Program 直接输入 + 名称/编号搜索），默认乐器按端口/通道共享，修改默认值不写 tick 0 事件、不改已有 PC；保留鼓组开关与跟随 MIDI。
+- 预设目录后台只读 SF2 `phdr` 枚举（MSGS.sf2 236 预设），GM 表明确标为参考；缺音源/未知 Bank/同名预设/插件保留数字，切换音源只刷新展示不改数据。
+- 事件浏览器 PC 行显示 Bank，双击按 `(track, tick, occurrence)` 身份编辑并接入 undo/redo；插入 PC 支持 Bank 缺省（0xFF）与显式零区分；编辑 PC 同步维护秩序 token。
+- 追加修复（用户报告的 M2 音符身份错误）：同 track/tick 降序音高、同键不同力度、重复音符及删除/移动/撤销重做/保存重开/MIDI 导出/实际播放均按 note id 保留归属；播放稀疏路径复用 `OrderedTickScratch`，避免音频线程逐冲突 tick 分配 Vec。
+
+### 检查结果
+
+- `cargo test -p yinhe-midi --test pc_bank_order`：12 通过（跨 tick、CC32/显式零/缺省、反序、重复 Bank、双 PC 夹 Note、降序/同键不同力度/重复音符删除、未配对 NoteOn、端口隔离）。
+- `cargo test -p yinhe-midi`：全部通过（含 `rpn_nrpn_selector_mutual_exclusion_and_null_clear` 回归修复）；`cargo test -p yinhe-yin`：全部通过（37 集成 + 28 单元，含 tick_orders 保存重开与旧布局截断）。
+- `cargo test -p yinhe-audio --lib m2_pc_order`：10 通过（跨 tick Bank、反序、插件桥消息顺序、实际 NoteOn→Program 归属、删除重复音符、共享通道/端口隔离、chase 状态、默认乐器不写模型、scratch 复用）。
+- `cargo test -p yinhe-editor-core --test order_note_identity`：2 通过（删除、时间/音高移动、撤销重做、.yin 保存重开、MIDI 导出归属）；`cargo test -p yinhe-editor-core --lib` 与 `cargo test -p yinhe-cli` 全部通过。
+- `cargo test -p yinhe-egui --bin yinhe-egui pc_selector / soundfont_presets / info_panel::channels / i18n_tests`：均通过；`YINHE_TEST_SF2=本机 MSGS.sf2` 真实枚举用例通过。
+- 桌面图册 `YINHE_GALLERY_OUT=target/ui-gallery/m2`：图册用例通过；已复核 `Light-Panel-Channel.png` 与 `Light-Dialog-InsertPc.png`。
+- `cargo xtask bench quick`：100 万音符全绿（导出中位 9.3ms / 解析 7.2ms）。
+- 阶段 guard：`cargo xtask guard --base af41041e8`（隔离 worktree，报告复制至 `target/guard/run-1798695139-99758/`）总体通过；`synth-sfz-samples` 条件项未测（缺 `YINHE_TEST_SFZ`）；此前 `architecture-audit` 的 `widgets→right_panel` 禁用边已修复并复测通过。
+- `cargo xtask quality --base 253a5167...`（隔离 worktree，覆盖 M1–M3 提交，日志 `/private/var/folders/.../m1m3-quality.log`）：退出码 0，核心字段与长文件扫描通过。
+
+### 未覆盖
+
+- 真实硬件 MIDI 设备、Android/iOS UI 未测试。
+- 同 tick 重复同号 CC 的播放聚合仍沿用既有策略，归 M5 处理。
+
+## M3 详细记录
+
+阶段起点（STAGE_BASE）：`af41041e8`（含 M2 提交）。
+
+### 完成行为
+
+- 新增 `yinhe-types::midi_value`：增益 `channel_gain((vol/127)*(expr/127))^2`、`pan_gains_norm`、包络 `env_curve_seconds/frames` 与全部显示格式化；`yinhe-dsp::ChannelGain/ChannelPan` 与 `yinhe-synth::env_curve_frames` 改为直接复用同源纯函数。
+- 显示先按消息位宽量化到原始整数：CC7/11 显示单控制器 dB（零值 −∞ dB），组合增益函数单独提供；CC10 显示左右位置；CC64 显示 ON/OFF；RPN0 半音+音分、RPN1 音分、RPN2 半音；CC72/73/75 显示当前曲线可证明增量或倍率，已知原始时长时可给总时长（CC73=80 增量 234.375ms，原始 0ms→234.375ms，原始 100ms→334.375ms）。
+- 拖动/悬浮浮层、锚点 popup、锚点信息面板与事件浏览器共用 `format_target_value`；未知参数与 CC91 等只显示原值；原值始终保留在拖动/输入框，单位只作显示，不反算写回。
+
+### 检查结果
+
+- `cargo test -p yinhe-types --lib`：243 通过（其中 `midi_value` 4 项覆盖零/中心/极值/未知只显示原值/1000 次重复无漂移/增量与倍率/原始起音 0 vs 100ms）。
+- `cargo test -p yinhe-dsp --lib`：18 通过；`cargo test -p yinhe-synth --lib`：119 通过（DSP/合成器与显示共用公式）。
+- `cargo test -p yinhe-egui --bin yinhe-egui tooltip_lines`：2 通过（含 CC7/CC73/CC91 浮层文案）；`anchor_popup`：4 通过（输入/取消/Esc/旁观看护/单位显示）；`automation_panel`：60 通过；`event_browser`：12 通过；`track_panel_routes_automation_anchor_to_anchor_editor`：1 通过。
+- `cargo clippy -p yinhe-types -p yinhe-dsp -p yinhe-synth -p yinhe-egui --all-targets`：无 warning。
+
+### 未覆盖
+
+- 切换音源不改数据由 M2 预设目录回归与纯函数无状态设计保证，未另建真实多音源切换手动录屏。
+- Android/iOS 未验证；实际听感在 M4 统一对照。
