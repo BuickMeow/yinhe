@@ -1255,14 +1255,27 @@ impl AutomationLane {
         let e = &events[idx - 1];
         if idx < events.len() {
             let next = &events[idx];
-            if !matches!(e.shape, SegmentShape::Step) {
+            if !matches!(e.shape, SegmentShape::Step) && next.tick > target {
                 // 曲线段内：插值真实值（事件 tick 用 target，排序时位于本段生效点）
                 let frac = (target - e.tick) as f32 / (next.tick - e.tick) as f32;
                 let v = e.value + (next.value - e.value) * e.shape.interpolate(frac);
                 return Some((v, target));
             }
         }
-        Some((e.value, e.tick))
+        // 同 tick 多事件的代表值与播放端 aggregate_max_reps 一致：
+        // PitchBend 与 RPN1/2 取最后到达，其余（CC/RPN0 等）取 max。
+        let group_start = events[..idx].partition_point(|x| x.tick < e.tick);
+        let group = &events[group_start..idx];
+        let last_wins = matches!(
+            self.target,
+            AutomationTarget::PitchBend | AutomationTarget::Rpn { parameter: 1 | 2 }
+        );
+        let value = if last_wins {
+            group.last().map_or(e.value, |ev| ev.value)
+        } else {
+            group.iter().map(|ev| ev.value).fold(f32::MIN, f32::max)
+        };
+        Some((value, e.tick))
     }
 }
 
@@ -2002,5 +2015,43 @@ mod easing_presets_tests {
             name: "cutoff".into(),
         };
         assert_eq!(plugin.format_display_value(0.25), "0.25");
+    }
+}
+
+#[cfg(test)]
+mod value_at_same_tick_tests {
+    use super::*;
+
+    fn lane(target: AutomationTarget, vals: &[(u32, f32)]) -> AutomationLane {
+        AutomationLane {
+            target,
+            track: 0,
+            events: vals
+                .iter()
+                .map(|&(tick, value)| AutomationEvent {
+                    id: 0,
+                    tick,
+                    value,
+                    shape: SegmentShape::Step,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn same_tick_cc_value_at_uses_max_like_live_aggregate() {
+        let l = lane(
+            AutomationTarget::CC { controller: 11 },
+            &[(480, 62.0 / 127.0), (480, 0.0)],
+        );
+        // 实时 aggregate_max_reps 对 CC 取 max=62：播放与 chase 都必须看到 62/127。
+        assert!((l.value_at(480).unwrap().0 - 62.0 / 127.0).abs() < 1e-6);
+        assert!((l.value_at(600).unwrap().0 - 62.0 / 127.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn same_tick_pitch_bend_value_at_keeps_last_write() {
+        let l = lane(AutomationTarget::PitchBend, &[(480, 0.8), (480, 0.2)]);
+        assert!((l.value_at(480).unwrap().0 - 0.2).abs() < 1e-6);
     }
 }

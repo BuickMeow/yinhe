@@ -7599,6 +7599,7 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "yinhe-core",
+ "yinhe-dsp",
  "yinhe-flp",
  "yinhe-midi",
  "yinhe-mixer",

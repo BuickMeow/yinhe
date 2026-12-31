@@ -106,6 +106,15 @@ fn sample_frames(h: &RawSampleHeader) -> u32 {
     h.end - h.start
 }
 
+/// 是否为「CC10 → pan」调制器：声像由通道 DSP 单点处理，音源层跳过以免双算。
+pub(super) fn is_cc10_pan_mod(m: &Modulator) -> bool {
+    m.dest as usize == GEN_PAN && (is_cc10_source(&m.src1) || is_cc10_source(&m.src2))
+}
+
+fn is_cc10_source(src: &ModSource) -> bool {
+    src.is_cc && src.index == 10
+}
+
 /// 生成运行期数据：只保留需要每 voice 求值的值（ModEnv/LFO/发送/调制器）。
 fn build_runtime(
     region: &RawRegion,
@@ -114,11 +123,20 @@ fn build_runtime(
     has_lfo_mod: bool,
 ) -> Sf2Runtime {
     let tc = |i: usize| g[i];
+    // CC10（声像）由通道 DSP（ChannelPan）统一处理；过滤掉源为 CC10、目标为 pan 的
+    // SF2 调制器，避免与通道声像双重叠加（MSGS.sf2 等库自带 biCC10→pan amt=1000）。
+    // 音色自身静态 pan（base_pan）与非 CC10 来源的 pan 调制器（如 LFO→pan）保持原样。
+    let mods: Vec<Modulator> = region
+        .mods
+        .iter()
+        .copied()
+        .filter(|m| !is_cc10_pan_mod(m))
+        .collect();
     let mut cc_mask = 0u128;
     let mut uses_key_pressure = false;
     let mut uses_channel_pressure = false;
     let mut uses_pitch_wheel = false;
-    for m in &region.mods {
+    for m in &mods {
         if !m.is_runtime() {
             continue;
         }
@@ -135,7 +153,7 @@ fn build_runtime(
         }
     }
     Sf2Runtime {
-        mods: region.mods.clone().into_boxed_slice(),
+        mods: mods.into_boxed_slice(),
         key_fixed: g[GEN_KEYNUM] as i16,
         vel_fixed: g[GEN_VELOCITY] as i16,
         mod_env: [
@@ -458,5 +476,50 @@ mod tests {
         assert_eq!(l.loop_start, 100);
         assert_eq!(l.loop_end, 400);
         assert_eq!(l.loop_mode, LoopMode::LoopContinuous);
+    }
+    #[test]
+    fn cc10_pan_modulator_filtered_but_other_pan_sources_kept() {
+        let cc10 = ModSource {
+            kind: SourceKind::None,
+            is_cc: true,
+            index: 10,
+            negative: false,
+            bipolar: true,
+            curve: Curve::Linear,
+        };
+        let lfo = ModSource {
+            kind: SourceKind::None,
+            is_cc: false,
+            index: 0,
+            negative: false,
+            bipolar: false,
+            curve: Curve::Linear,
+        };
+        let mut m = Modulator {
+            src1: cc10,
+            src2: ModSource {
+                kind: SourceKind::None,
+                is_cc: false,
+                index: 0,
+                negative: false,
+                bipolar: false,
+                curve: Curve::Linear,
+            },
+            dest: GEN_PAN as u8,
+            amount: 1000.0,
+            absolute: false,
+        };
+        assert!(is_cc10_pan_mod(&m), "CC10→pan 调制器必须由通道 DSP 接管");
+        m.dest = GEN_ATTENUATION as u8;
+        assert!(
+            !is_cc10_pan_mod(&m),
+            "CC10 对其它目标（如衰减）的调制不能被误删"
+        );
+        m.dest = GEN_PAN as u8;
+        m.src1 = lfo;
+        assert!(!is_cc10_pan_mod(&m), "非 CC10 来源的 pan 调制器不受影响");
+        let mut m2 = m;
+        m2.src2 = cc10;
+        assert!(is_cc10_pan_mod(&m2), "src2 为 CC10 的 pan 调制同样过滤");
     }
 }

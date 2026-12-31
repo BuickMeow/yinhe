@@ -11,6 +11,7 @@ use std::time::Duration;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde_json::{Value, json};
 use yinhe_core::YinModel;
+use yinhe_dsp::cc::chain::ChannelDspChain;
 use yinhe_mixer::{ChannelSend, InsertRef, MixerNode, MixerParams};
 use yinhe_synth::{ControlEvent, CpuSynth, SynthEvent};
 use yinhe_types::automation::{MidiBinding, builtin_param};
@@ -77,11 +78,92 @@ fn write_stereo_sample(
     Ok(())
 }
 
-/// 捕获区间所有帧（预滚丢弃 from 之前），把每个帧的交错前样本交给 emit。
+/// 通道 CC7/10/11 的离线处理段：与主引擎 `DSP_CHANNEL_CCS` 路由一致，
+/// 这些 CC 不下发音源，而在音源输出后按采样点精确驱动 Gain→Pan 链。
+struct ChannelCcStage {
+    chains: Vec<ChannelDspChain>,
+    ccs: Vec<Vec<(u64, u8, f32)>>,
+    cursors: Vec<usize>,
+}
+
+impl ChannelCcStage {
+    fn new(events: &[SynthEvent], channel_count: usize, sample_rate: u32) -> Self {
+        let mut ccs: Vec<Vec<(u64, u8, f32)>> = vec![Vec::new(); channel_count];
+        for ev in events {
+            if let SynthEvent::Control {
+                sample,
+                channel,
+                event: ControlEvent::Raw(cc, v),
+            } = ev
+                && matches!(cc, 7 | 10 | 11)
+                && let Some(slot) = ccs.get_mut(usize::from(*channel))
+            {
+                slot.push((*sample, *cc, *v));
+            }
+        }
+        let chains = (0..channel_count)
+            .map(|_| ChannelDspChain::new(sample_rate))
+            .collect();
+        let cursors = vec![0usize; channel_count];
+        Self {
+            chains,
+            ccs,
+            cursors,
+        }
+    }
+
+    fn process_block(&mut self, buffers: &mut [yinhe_mixer::ChannelBuffers], sample_start: u64) {
+        let block_end = sample_start + BLOCK_FRAMES as u64;
+        for (((chain, buf), events), cursor) in self
+            .chains
+            .iter_mut()
+            .zip(buffers.iter_mut())
+            .zip(self.ccs.iter())
+            .zip(self.cursors.iter_mut())
+        {
+            // 落在块起点之前（含 seek 预滚区间）的事件先按序落定。
+            while *cursor < events.len() && events[*cursor].0 < sample_start {
+                let (_, cc, v) = events[*cursor];
+                chain.apply_cc(cc, v);
+                *cursor += 1;
+            }
+            if *cursor >= events.len() || events[*cursor].0 >= block_end {
+                chain.process(
+                    &mut buf.left[..BLOCK_FRAMES],
+                    &mut buf.right[..BLOCK_FRAMES],
+                );
+                continue;
+            }
+            let mut pos = 0usize;
+            while *cursor < events.len() {
+                let (s, cc, v) = events[*cursor];
+                if s >= block_end {
+                    break;
+                }
+                let off = s.saturating_sub(sample_start) as usize;
+                if off > pos {
+                    chain.process(&mut buf.left[pos..off], &mut buf.right[pos..off]);
+                    pos = off;
+                }
+                chain.apply_cc(cc, v);
+                *cursor += 1;
+            }
+            if pos < BLOCK_FRAMES {
+                chain.process(
+                    &mut buf.left[pos..BLOCK_FRAMES],
+                    &mut buf.right[pos..BLOCK_FRAMES],
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
+/// 捕获区间所有帧（预滚丢弃 from 之前），把每个帧的交错前样本交给 emit。
 fn render_capture(
     synth: &mut CpuSynth,
     buffers: &mut [yinhe_mixer::ChannelBuffers],
+    cc_stage: &mut ChannelCcStage,
     capture_end: u64,
     from_sample: u64,
     cancel: &dyn Fn() -> bool,
@@ -96,6 +178,7 @@ fn render_capture(
         }
         let sample_start = synth.sample_position();
         synth.render_range(buffers, 0, BLOCK_FRAMES);
+        cc_stage.process_block(buffers, sample_start);
         let block_end = sample_start + BLOCK_FRAMES as u64;
         if block_end <= from_sample || sample_start >= capture_end {
             continue;
@@ -1221,7 +1304,18 @@ fn render_impl(
     if is_cancelled() {
         return Err(cancel_error());
     }
-    synth.load_events(built.events.clone());
+    let synth_events: Vec<SynthEvent> = built
+        .events
+        .iter()
+        .filter(|ev| {
+            !matches!(
+                ev,
+                SynthEvent::Control { event: ControlEvent::Raw(cc, _), .. } if matches!(cc, 7 | 10 | 11)
+            )
+        })
+        .cloned()
+        .collect();
+    synth.load_events(synth_events);
 
     // 渲染到临时 WAV；全曲预滚（从 tick 0 开始），丢弃 from 之前的帧。
     let from_sample = tick_to_sample(from_tick, model, opts.sample_rate);
@@ -1287,6 +1381,7 @@ fn render_impl(
         full_scale_samples: 0,
         normalization_gain: 1.0,
     };
+    let mut cc_stage = ChannelCcStage::new(&built.events, buffer_count, opts.sample_rate);
 
     if !opts.normalize {
         let mut writer = match WavWriter::create(tmp, spec) {
@@ -1302,6 +1397,7 @@ fn render_impl(
         let render_result = render_capture(
             &mut synth,
             &mut buffers,
+            &mut cc_stage,
             capture_end,
             from_sample,
             &is_cancelled,
@@ -1363,6 +1459,7 @@ fn render_impl(
         let render_result = render_capture(
             &mut synth,
             &mut buffers,
+            &mut cc_stage,
             capture_end,
             from_sample,
             &is_cancelled,

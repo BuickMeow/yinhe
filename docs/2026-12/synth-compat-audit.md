@@ -82,3 +82,22 @@ python3 docs/2026-12/synth-audit/analyze.py
 - **保留**：工程内 RPN lane 存储（可编辑）与面向外部乐器/插件出口的 CC 转换；上一轮统一的 `ChaseSkip` 与 chase 恢复语义。
 - **集中解释**：新增一个独立的 MIDI 设备/通道语义状态机（承载 GM/GS/XG 模式、GS Rhythm Part、System Reset、RPN/NRPN 线协议选择器状态、SysEx 产生的设备控制意图）。它的职责是**把原始 MIDI 线协议事件（CC 流、RPN CC 序列、SysEx）解释成统一的通道/系统控制效果**，替代现在散落在 `parser.rs` RPN 预扫描、引擎 `ChannelState` RPN 逻辑、`yinhe-synth` `RpnSelector` 中的多套互不相同的线协议解释。
 - **分层边界**：设备状态机不进入逐音符/Voice 数据结构（保持每音符 0 字节协议开销）；编辑器/播放/离线渲染共用同一份状态迁移规则。
+
+## 7. 阶段 2–5 修复闭环与复测结果（2026-12-31）
+
+> 上文第 3 节表格保留阶段 1 基线快照作为对照；本节记录后续各阶段的修复与复测证据。
+> 修正一处基线描述：原曲 tick 120 的 `7f 7f 04...` 经核对厂商字节并非 Yamaha XG 官方帧（官方 XG System On 为 `43 1n 4C 00 00 7E 00`），本曲真实模式序列为 GM On（tick 0）→ GS Reset（tick 60）→ GS Part 配置（tick 124~184）。该条非官方帧已字节级无损保留在工程中，但不触发 XG 模式切换。
+
+| 基线条目 | 状态 | 修复方式与复测结果 |
+| --- | --- | --- |
+| D1 SysEx 导入全丢 | 已修复（阶段 3，`5eda24c8f`） | 导入/工程模型/`.yin` 尾部可选第 8 段/MIDI 导出/播放游标全链路打通；未知厂商与 `F7` 续包逐字节往返一致；旧版读取器读含第 8 段工程忽略尾段仍可打开 |
+| D2 GS Rhythm Part / CH11 鼓组（含 D10 Reset） | 已修复（阶段 4，`9d2a2c845`） | `DeviceState` 实现官方 GM/GS/XG Reset 与 GS `40 1x` Part（Rhythm `15H`、Bank MSB/LSB、Program）解释；GS `x` 到 MIDI 通道映射按 Roland 规范（`0→CH10`，`1..9→CH1..9`，`A..F→CH11..16`）；seek 按 SysEx 前缀重放重建。MSGS.sf2 实测 CH11 的 Program 16（Power）/25（TR-808）/56（SFX）PCM 与 CH10 标准鼓组（bank 128）逐样本一致（`max_diff < 1e-3`），与 Bank 0 旋律明显不同；原曲 19 条 SysEx 全导入且 CH11 声明后 bank=128、声明前 bank=0 |
+| D8 鼓变奏 bank 120..127 回退丢 preset | 已修复（阶段 4，`9d2a2c845`） | 回退顺序改为先 `(128, preset)` 再 `(128, 0)`，附单测 |
+| RPN 多套解释器与裸 CC6 选择器串扰 | 已修复（阶段 2，`c924e1828`） | `yinhe-types` 唯一 `RpnDecoder` 供导入器与音源共用；chase 快照只消费语义 RPN 事件、与裸 CC 状态解耦；裸 CC6/38 出口前补 RPN Null 防残留选择器误食；原始 CC 直播 vs lane chase 往返调音等价回归通过。注：曾加的同 tick 去重在 `791f3b06d` 回滚以保留往返计数设计 |
+| D3（表中声像条目）CC10 双重声像 | 已修复（阶段 5） | `Sf2Runtime` 构建时剔除源为 CC10、目标为 `GEN_PAN` 的调制器并清理对应 `cc_mask`（音色静态 pan 与非 CC10 的 pan 调制如 LFO→pan 保留），CC10 声像唯一归 `ChannelPan`。复测 `pan_curve` L/R 差由修复前 `[+107.3, +31.0, +1.64, -27.0, -106.5] dB` 变为 `[+107.7, +9.32, +1.64, -6.14, -105.9] dB`：中心 1.64 dB 来自 MSGS 采样自身 L/R 能量不对称，pan=32 相对中心恰为单级等功率步进 +7.58 dB |
+| D4 `yinhe-cli render` CC7/11/10 失效 | 已修复（阶段 5） | `ChannelDspChain` 提升至 `yinhe-dsp::cc::chain` 供主引擎与 CLI 共用；CLI 按 `DSP_CHANNEL_CCS` 把 CC7/10/11 分流到通道 Gain→Pan 链按采样点精确处理，不再混入裸 `CpuSynth` 缓冲直接求和。端到端测试验证 CC7=64 相对 127 衰减约 `-11.9 dB`（与主引擎一致）、CC10=127 左声道接近静音 |
+| D5（表中同 tick CC 条目）播放取 max 与 chase 取末值不一致 | 已对齐（阶段 5） | `AutomationLane::value_at` 在目标生效 tick 的同 tick 事件组上按 `aggregate_max_reps` 同一规则选代表值（PitchBend 与 RPN1/2 取末值，CC/RPN0 等取 max），保留 lane 原始多事件以维持导入/导出往返计数。补单测验证 `[62,0]` 在 `value_at` 下返回 62 与实时聚合一致。注意：对原曲 3 处 `[大值, 0]` 而言，播放本来就取 max 发出大值，本次统一的是「chase 与连续播放一致」这一核心不变量 |
+| 同 tick PC 先于 NoteOn | 保留现状（有边界说明） | 原曲 5,548 处同 tick PC+NoteOn 全部是 PC 在 NoteOn 前（0 处交错/颠倒），现有 PC 优先顺序与原曲一致；极少数 MIDI 手写在 NoteOn 后才写 PC 的字节流在导入 lane 模型后统一按 PC 先生效，作为 lane 化模型的既定语义边界保留 |
+| CC123 与踏板保持的包络细节 | 未改（记录剩余差距） | CC123 期间踏板保持与非踏板 voice 释放逻辑已存在；差异在 MSGS 音色松踏板后的释放曲线衰减斜率（`after_pedal` 窗口 FluidSynth 残留 -55.6 dB、Yinhe 更低），属音源包络曲线细节而非 chase/SysEx 状态问题，本阶段不做未充分验证的包络公式改动 |
+
+阶段 5 变更涉及依赖边：`yinhe-cli` 新增对叶子 crate `yinhe-dsp` 的依赖（`yinhe-dsp` 仅依赖 `yinhe-mixer`，不构成循环）。
