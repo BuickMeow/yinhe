@@ -17,7 +17,6 @@ pub(crate) use selection::*;
 
 use super::constants::ANCHOR_HIT_PX;
 use super::types::AutomationEditCtx;
-use super::value::panel_max_val;
 use crate::panel_state::{InfoContent, RightTab};
 use crate::tool::Tool;
 use eframe::egui;
@@ -112,6 +111,7 @@ pub(crate) fn handle_automation_interaction(
     panel: &AutomationPanelView,
     automation_lanes: &[AutomationLane],
     tempo_lane: Option<&AutomationLane>,
+    max_val: f32,
     track_idx: u16,
     node: Option<ChannelId>,
     ctx: &AutomationEditCtx<'_>,
@@ -134,11 +134,6 @@ pub(crate) fn handle_automation_interaction(
     if target == AutomationTarget::Tempo && tempo_lane.is_none() {
         return (edits, None, None, None, None, None, None);
     }
-    let max_val = match tempo_lane {
-        Some(tl) => panel_max_val(panel, tl),
-        // AR 非 Tempo 子行不传 tempo_lane：非 Tempo 值空间统一归一化 0..1。
-        None => 1.0,
-    };
     if max_val == 0.0 {
         return (edits, None, None, None, None, None, None);
     }

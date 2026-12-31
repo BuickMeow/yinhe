@@ -26,6 +26,8 @@ pub(crate) struct ArrangeData<'a> {
     pub tracks: &'a [std::sync::Arc<yinhe_core::TrackData>],
     /// Conductor 的 Tempo lane（展开后的 Tempo 子行）。
     pub tempo_lane: &'a yinhe_types::AutomationLane,
+    /// 本帧 Tempo lane 最大值（交互/渲染/折叠预览共用，避免重复全表扫描）。
+    pub tempo_max_val: f32,
     /// 每轨 LC / 音频 LC 节点的 automation（与 Track 索引对齐）。
     pub track_mixer_lanes: &'a [Vec<(yinhe_types::ChannelId, Vec<yinhe_types::AutomationLane>)>],
     pub conductor_track_idx: Option<u16>,

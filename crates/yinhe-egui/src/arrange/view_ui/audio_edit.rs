@@ -714,6 +714,7 @@ mod tests {
                 num_tracks: self.tracks.len(),
                 tracks: &self.tracks,
                 tempo_lane: &self.tempo_lane,
+                tempo_max_val: crate::arrange::am_lanes::lane_max_val(&self.tempo_lane),
                 track_mixer_lanes: &[],
                 conductor_track_idx: None,
                 tempo_map: &self.tempo_map,

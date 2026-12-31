@@ -944,6 +944,7 @@ mod tests {
                 num_tracks: 2,
                 tracks: &model.tracks,
                 tempo_lane: &fixture.tempo_lane,
+                tempo_max_val: crate::arrange::am_lanes::lane_max_val(&fixture.tempo_lane),
                 track_mixer_lanes: &[],
                 conductor_track_idx: None,
                 tempo_map: &fixture.tempo_map,

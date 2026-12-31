@@ -17,6 +17,7 @@ pub(crate) fn dispatch_edit_interaction(
     grid_area: egui::Rect,
     panel_rect: egui::Rect,
     panel: &mut AutomationPanelView,
+    max_val: f32,
     automation_lanes: &[AutomationLane],
     tempo_lane: &AutomationLane,
     midi: Option<&dyn yinhe_types::NoteSource>,
@@ -127,6 +128,7 @@ pub(crate) fn dispatch_edit_interaction(
                         panel,
                         automation_lanes,
                         Some(tempo_lane),
+                        max_val,
                         0,
                         None,
                         ctx,
@@ -155,6 +157,7 @@ pub(crate) fn dispatch_edit_interaction(
                     panel,
                     automation_lanes,
                     Some(tempo_lane),
+                    max_val,
                     track,
                     None,
                     ctx,
@@ -180,8 +183,8 @@ pub(crate) fn dispatch_edit_interaction(
         } else {
             ctx.active_track.unwrap_or(0)
         };
-        let max_val = if panel.selected_target == AutomationTarget::Tempo {
-            super::value::panel_max_val(panel, tempo_lane)
+        let menu_max_val = if panel.selected_target == AutomationTarget::Tempo {
+            max_val
         } else {
             1.0
         };
@@ -198,7 +201,7 @@ pub(crate) fn dispatch_edit_interaction(
                 panel,
                 grid_area,
                 panel_rect,
-                max_val,
+                menu_max_val,
                 track_idx,
                 ctx.quantize,
                 ctx.ppq,

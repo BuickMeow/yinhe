@@ -937,6 +937,7 @@ fn draw_arrangement_view<'a>(
             num_tracks,
             tracks: &model.tracks,
             tempo_lane: &model.conductor.tempo,
+            tempo_max_val: crate::arrange::am_lanes::lane_max_val(&model.conductor.tempo),
             track_mixer_lanes,
             conductor_track_idx: doc.edit.track_cache.conductor_idx,
             tempo_map: &model.tempo_map,

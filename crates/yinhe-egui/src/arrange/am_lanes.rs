@@ -322,6 +322,8 @@ pub(crate) struct AmLanesIo<'a> {
     /// 每轨 LC / 音频 LC 节点的 automation（与 Track 索引对齐）。
     pub track_mixer_lanes: &'a [Vec<(yinhe_types::ChannelId, Vec<AutomationLane>)>],
     pub tempo_lane: &'a AutomationLane,
+    /// 本帧 Tempo lane 最大值（只算一次，交互与 ghost 共用）。
+    pub tempo_max_val: f32,
     pub track_colors: &'a [[f32; 4]],
     pub selected: &'a mut yinhe_core::Selection,
     pub info_content: &'a mut Option<InfoContent>,
@@ -396,6 +398,25 @@ pub(crate) fn interact_all(
             (Some(_), None) => continue,
         };
 
+        let row_lane = match (r.node, r.sub) {
+            (Some(node), Some(sub)) => io
+                .track_mixer_lanes
+                .iter()
+                .flat_map(|lanes| lanes.iter())
+                .find(|(id, _)| *id == node)
+                .and_then(|(_, lanes)| lanes.get(sub)),
+            (None, Some(sub)) => io
+                .tracks
+                .get(r.track)
+                .and_then(|t| t.automation_lanes.get(sub)),
+            (None, None) => Some(io.tempo_lane),
+            (Some(_), None) => None,
+        };
+        let row_max_val = match (r.node, r.sub) {
+            (None, None) => io.tempo_max_val,
+            _ => row_lane.map(lane_max_val).unwrap_or(1.0),
+        };
+
         let y_top = (f64::from(r.y_top) - scroll_y) as f32; // 纹理坐标
         let sy = rect.min.y + y_top; // 屏幕坐标
         let lane_rect = egui::Rect::from_min_max(
@@ -442,6 +463,7 @@ pub(crate) fn interact_all(
                 lview,
                 lanes,
                 tempo_lane,
+                row_max_val,
                 r.track as u16,
                 r.node,
                 am_ctx,
@@ -506,28 +528,7 @@ pub(crate) fn interact_all(
 
         if let Some(g) = ghost {
             // ghost 只携带相对源 lane 的 patch，渲染时按 y_offset 取当前视口重建。
-            let max_val = match (r.node, r.sub) {
-                (Some(node), Some(sub)) => {
-                    let lanes = io
-                        .track_mixer_lanes
-                        .iter()
-                        .flat_map(|lanes| lanes.iter())
-                        .find(|(id, _)| *id == node)
-                        .map(|(_, lanes)| lanes.as_slice());
-                    lanes
-                        .and_then(|lanes| lanes.get(sub))
-                        .map(lane_max_val)
-                        .unwrap_or(1.0)
-                }
-                (None, Some(sub)) => io
-                    .tracks
-                    .get(r.track)
-                    .and_then(|t| t.automation_lanes.get(sub))
-                    .map(lane_max_val)
-                    .unwrap_or(1.0),
-                _ => lane_max_val(io.tempo_lane),
-            };
-            out.ghost = Some((g, y_top, r.height, max_val));
+            out.ghost = Some((g, y_top, r.height, row_max_val));
         }
 
         // tooltip：拖拽中显示 drag_info，否则 hover 超时显示 hover_info（与 PR 一致）。
@@ -604,6 +605,7 @@ mod tests {
                         track: 0,
                         events: vec![],
                     },
+                    tempo_max_val: 1.0,
                     track_colors: &[[0.8, 0.8, 0.8, 1.0]],
                     selected: &mut selected,
                     info_content: &mut info,

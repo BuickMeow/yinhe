@@ -560,7 +560,7 @@ pub(crate) fn collect_folded_previews<'a>(
                 lane: data.tempo_lane,
                 y_top,
                 height: lh,
-                max_val: crate::arrange::am_lanes::lane_max_val(data.tempo_lane),
+                max_val: data.tempo_max_val,
                 selection: yinhe_types::AnchorSelection::None,
                 skip_ticks: &[],
                 show_anchors: false,
@@ -660,7 +660,11 @@ pub(crate) fn prepare_automation(
             // 世界坐标：y_top 为布局音乐坐标，shader 统一减 uniforms.scroll_y。
             y_top: r.y_top,
             height: r.height,
-            max_val: crate::arrange::am_lanes::lane_max_val(lane),
+            max_val: if lane.target == yinhe_types::AutomationTarget::Tempo {
+                data.tempo_max_val
+            } else {
+                crate::arrange::am_lanes::lane_max_val(lane)
+            },
             selection,
             skip_ticks: &[],
             show_anchors,
@@ -741,6 +745,7 @@ mod tests {
             num_tracks,
             tracks: &model.tracks,
             tempo_lane: &model.conductor.tempo,
+            tempo_max_val: crate::arrange::am_lanes::lane_max_val(&model.conductor.tempo),
             track_mixer_lanes: &[],
             conductor_track_idx: doc.edit.track_cache.conductor_idx,
             tempo_map: &model.tempo_map,
