@@ -751,5 +751,7 @@ mod synth_audit;
 mod sysex_playback;
 #[path = "engine_tests/template.rs"]
 mod template;
+#[path = "engine_tests/tick_causality.rs"]
+mod tick_causality;
 #[path = "engine_tests/track_meter.rs"]
 mod track_meter;
