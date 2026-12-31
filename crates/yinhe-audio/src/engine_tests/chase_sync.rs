@@ -316,9 +316,8 @@ fn chase_unmute_restores_automation_state() {
 #[ignore = "需要本地 MIDI 文件"]
 fn real_midi_bar124_chase_matches_continuous_playback() {
     let path = "/Users/jieneng/Downloads/BotB 60184 Kot and A64 - ~ GENERAL SERUM ~.mid";
-    let Ok(parsed) = yinhe_midi::parse_path(path) else {
-        return;
-    };
+    let parsed = yinhe_midi::parse_path(path)
+        .unwrap_or_else(|e| panic!("缺少或无法解析 GENERAL SERUM 样本 {path}: {e}"));
     let model = Arc::new(parsed);
     let layout = crate::spawn::channels_for_model(&model);
     let mut continuous = AudioEngine::new(SR, layout.clone());

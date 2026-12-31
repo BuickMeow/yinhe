@@ -152,13 +152,13 @@ fn channel_default_override_wins_before_device_timeline_and_reset_overwrites() {
 }
 
 #[test]
+#[ignore = "需要本地 GENERAL SERUM MIDI 文件"]
 fn general_serum_ch10_ch11_timeline_views_and_seek_banks() {
     let path = std::env::var("YINHE_TEST_GENERAL_SERUM").unwrap_or_else(|_| {
         "/Users/jieneng/Downloads/BotB 60184 Kot and A64 - ~ GENERAL SERUM ~.mid".into()
     });
-    let Ok(model) = yinhe_midi::parse_path(&path) else {
-        return;
-    };
+    let model = yinhe_midi::parse_path(&path)
+        .unwrap_or_else(|e| panic!("缺少或无法解析 GENERAL SERUM 样本 {path}: {e}"));
     let ch10 = 9u8; // port0 CH10
     let ch11 = 10u8; // port0 CH11
     let v10_159 = model.channel_drum_view(ch10, 159);

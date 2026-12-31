@@ -455,9 +455,8 @@ fn general_serum_real_file_ch11_rhythm_part_restored() {
     let path = std::env::var("YINHE_TEST_GENERAL_SERUM").unwrap_or_else(|_| {
         "/Users/jieneng/Downloads/BotB 60184 Kot and A64 - ~ GENERAL SERUM ~.mid".into()
     });
-    let Ok(parsed) = yinhe_midi::parse_path(&path) else {
-        return;
-    };
+    let parsed = yinhe_midi::parse_path(&path)
+        .unwrap_or_else(|e| panic!("缺少或无法解析 GENERAL SERUM 样本 {path}: {e}"));
     let model = Arc::new(parsed);
     assert_eq!(model.sysex_events.len(), 19, "原曲 19 条 SysEx 应全部导入");
     let layout = crate::spawn::channels_for_model(&model);
@@ -777,9 +776,8 @@ fn boxi_floating_real_file_dual_port_sysex_isolated() {
     let path = std::env::var("YINHE_TEST_BOXI_MIDI").unwrap_or_else(|_| {
         "/Users/jieneng/Downloads/波隙漂浮（MIDI）/JINGYAN&灵社幻声 - 波隙漂浮.mid".into()
     });
-    let Ok(model) = yinhe_midi::parse_path(&path) else {
-        return;
-    };
+    let model = yinhe_midi::parse_path(&path)
+        .unwrap_or_else(|e| panic!("缺少或无法解析波隙漂浮样本 {path}: {e}"));
     assert_eq!(model.sysex_events.len(), 6, "原曲 6 条 SysEx 全部保留");
     let ports: Vec<u8> = model
         .sysex_events
@@ -824,9 +822,8 @@ fn boxi_floating_real_file_dual_port_sysex_isolated() {
 fn cyberhexad_real_file_setup_precedes_tick0_channel_controls() {
     let path = std::env::var("YINHE_TEST_CYBERHEXAD_MIDI")
         .unwrap_or_else(|_| "/Users/jieneng/Music/MIDIs/Cyberhexad.mid".into());
-    let Ok(model) = yinhe_midi::parse_path(&path) else {
-        return;
-    };
+    let model = yinhe_midi::parse_path(&path)
+        .unwrap_or_else(|e| panic!("缺少或无法解析 Cyberhexad 样本 {path}: {e}"));
     assert_eq!(model.tracks.len(), 41, "Master 承载源轨 0 + 40 条内容轨");
     assert_eq!(model.sysex_events.len(), 6);
     let model = Arc::new(model);
@@ -838,7 +835,7 @@ fn cyberhexad_real_file_setup_precedes_tick0_channel_controls() {
     engine.handle_command(AudioCommand::Play { from_sample: 0 });
     let mut out = vec![0.0f32; 512 * 2];
     engine.render(&mut out);
-    for global in [7usize, 10] {
+    for (global, cc91_expected) in [(7usize, 0u8), (10, 40)] {
         let dense = engine.channel_layout.dense_for(global);
         let probe = engine
             .synth
@@ -847,8 +844,48 @@ fn cyberhexad_real_file_setup_precedes_tick0_channel_controls() {
             .expect("probe");
         assert_eq!(probe.cc[74], 80, "ch{global} tick0 CC74=80 应保留");
         assert_eq!(probe.cc[72], 0, "ch{global} tick0 CC72=0 应保留");
-        assert!(probe.cc_set & (1u128 << 74) != 0);
-        assert!(probe.cc_set & (1u128 << 72) != 0);
+        assert_eq!(probe.cc[71], 64, "ch{global} CC71=64");
+        assert_eq!(probe.cc[73], 64, "ch{global} CC73=64");
+        assert_eq!(probe.cc[75], 64, "ch{global} CC75=64");
+        assert_eq!(probe.cc[7], 100, "ch{global} CC7=100");
+        assert_eq!(probe.cc[10], 64, "ch{global} CC10=64");
+        assert_eq!(probe.cc[11], 127, "ch{global} CC11=127");
+        assert_eq!(probe.cc[91], cc91_expected, "ch{global} CC91 源值");
+        assert_eq!(probe.cc[93], 0, "ch{global} CC93=0");
+        assert_eq!(probe.cc[94], 0, "ch{global} CC94=0");
+        assert!(
+            (probe.pitch_bend_sensitivity - 12.0).abs() < 1e-4,
+            "ch{global} tick0 RPN0=12 应保留：{}",
+            probe.pitch_bend_sensitivity
+        );
+        assert!(
+            probe.pitch_bend > 0.99,
+            "ch{global} tick0 PB=max 应保留：{}",
+            probe.pitch_bend
+        );
+        assert_eq!(probe.program, 0, "ch{global} program 0");
+        assert_eq!(probe.bank, 0, "ch{global} bank 0");
+        for cc in [7u32, 10, 11, 71, 72, 73, 74, 75, 76, 77, 78, 91, 93, 94] {
+            assert!(
+                probe.cc_set & (1u128 << cc) != 0,
+                "ch{global} CC{cc} 应记录为显式设置"
+            );
+        }
+        eprintln!(
+            "[cyberhexad-tick0] ch={global} cc7={} cc10={} cc11={} cc71={} cc72={} cc73={} cc74={} cc75={} cc91={} pbs={} pb={:.4} program={}",
+            probe.cc[7],
+            probe.cc[10],
+            probe.cc[11],
+            probe.cc[71],
+            probe.cc[72],
+            probe.cc[73],
+            probe.cc[74],
+            probe.cc[75],
+            probe.cc[91],
+            probe.pitch_bend_sensitivity,
+            probe.pitch_bend,
+            probe.program
+        );
     }
 }
 
