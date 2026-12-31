@@ -127,5 +127,93 @@ GPU 竞争基准（44M 真实工程，ppu=0.15，每帧提交 PR 与各力度面
 ### 验收与未验证项
 
 - 自动化：`cargo test -p yinhe-egui --bin yinhe-egui automation_panel::` 65 passed / 3 ignored；`arrange::scheduler::tests` 20 passed；`app::layout::sel_hint` 4 passed；`cargo test -p yinhe-wgpu --lib automation::` 67 passed / 4 ignored；`arrangement::` 19 passed；`cargo test -p yinhe-editor-core --lib sel_hint::tests` 3 passed / 1 ignored；`cargo clippy -p yinhe-egui -p yinhe-wgpu -p yinhe-editor-core --all-targets` 无警告；`cargo fmt --check` 通过。
-- 完整验收结果（guard/quality/bench quick/release app）在本节末尾提交后补充；真实桌面前台 FPS、触控板手感、Tracy GUI 人工会话、Android/iOS 未验证。
+- 完整验收结果见下方「追加核实与最终验收」；真实桌面前台 FPS、触控板手感、Tracy GUI 人工会话、Android/iOS 未验证。
 - 下一轮优先：1) AM Raw 换窗/首帧 33ms/面板重建（`emit_velocity_layers` 的 HashMap 分组/排序/合并）或语义实例+uniform 位移；2) 双 AM 面板 GPU 全层重绘（滚动仅换 uniforms 时避免整层重绘/复用纹理或按需绘制）；3) PR 首次全量 196ms 同步分段（跨帧分片上传）与隐藏后再暴露路径。Ghost uniform 架构仍建议先只做 AM 力度试点。
+
+## 追加核实与最终验收（2026-01-01）
+
+代码范围 `3cefed186..0b655bbe3`（9 个性能/测试提交 + 1 个文档提交），新增核实基准提交 `0b655bbe3`。以下均为 Apple M5 / release / 无头 GPU 实测或源码核对，前台桌面前提未验证。
+
+### 1. AM Raw 世界坐标窗口跨屏重建
+
+真实 Broken World 44M，单面板/双面板 1200×160，ppu=0.15，Raw，无摘要快照；`am_raw_boundary_bench`（`Yinhe 0.1.0 Build 4488` 同源代码）：
+
+| 阶段 | 帧数 | 重建次数 | 帧 P50 | 帧 P95 | 帧 P99 | 最长帧 | 重建帧中位/最长 | 每面板上传 | 逐帧几何未覆盖 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 正向跨 4 屏 | 120 | 6 | 0.087ms | 39.074ms | 41.868ms | 43.425ms | 41.640 / 43.425ms | 61.6MB | 0 |
+| 反向跨 4 屏 | 120 | 5 | 0.086ms | 0.155ms | 40.520ms | 42.219ms | 38.620 / 42.219ms | 51.8MB | 0 |
+| 快速缩小 0.30→0.128（60 帧） | 60 | 3 | 0.088ms | 17.213ms | 33.456ms | 33.456ms | 31.494 / 33.456ms | 20.8MB | 0 |
+| 缩放交替 0.14↔0.35 | 40 | 1 | 0.087ms | 0.102ms | 41.060ms | 41.060ms | 41.060 / 41.060ms | 10.2MB | 0 |
+| 双力度面板同帧正向跨 4 屏 | 120 | 12（6 帧双重建） | 0.185ms | 76.077ms | 88.834ms | 95.071ms | 88.056 / 95.071ms | 每面板 61.6MB | 0 |
+
+- **线程**：33–44ms 发生在 **UI 主线程**同步调用链 `show_panels → render_panel_content → prepare_automation_with_stats_and_wake → build_velocity_bars_in_range`。`into_par_iter` 的按 key 音符收集借用 rayon 工作线程，但随后的 `emit_velocity_layers`（HashMap 分组、区间合并、跨轨遮挡、排序）与 `LayerSlot` 上传写入均在调用线程（UI）完成；没有后台构建线程或分帧机制。
+- **周期性 UI 阻塞**：每滚动约一个内容宽度（~1120px）触发一次；单面板 38–44ms，双面板同帧 76–95ms，快速缩小 3 帧 31–33ms；属于明显周期性 UI 阻塞，列为**高优先级剩余问题**（本次未发现可简单删除的冗余；记录下一轮方案：拆解 `emit_velocity_layers` 分组/排序、同参数多面板共享构建结果或相邻窗口后台预取，不启动大架构重构）。
+- **首次正确内容/空白/旧帧**：因重建是同步的，换窗帧的帧耗时就是首次正确内容延迟；每帧 `velocity_layer_is_current` 均为真（`not_current_frames=0`），生产 `panel.dirty` 在同一帧重绘，无空白或旧层停滞；实际桌面呈现与帧节奏未做前台上屏验证。
+
+### 2. 双 AM 的 GPU 等待与 PR+1/2/3/4 AM 对照
+
+`gpu_contention_bench`（44M，ppu=0.15，面板 1200×160，625,590 实例/面板）每帧顺序执行：PR 帧（含上传检查/渐进编码提交）→ 各面板 `prepare`（CPU/上传）→ 各面板编码 `renderer.draw` 并 `queue.submit` → 测试对共享设备调用 `device.poll(wait_indefinitely)`。计时范围：
+
+- `am_prep_med/max`：AM CPU 准备（含 GPU buffer 写入），不含 draw 编码；
+- `am_encode_med/max`：AM `create_command_encoder + draw(全层 625,590 实例) + queue.submit` CPU 时间；
+- `gpu_wait_*`：**离屏测试的队列清空等待**，包含 PR 渐进/剔除/绘制 GPU 执行 + 所有 AM 面板离屏整层绘制 + 当帧 AM 层 GPU 拷贝；**不含** CPU 准备/编码，**不含** egui 最终合成与窗口呈现。生产 `RenderContext::submit_commands` 只 `queue.submit` 异步提交，`poll_device` 使用非阻塞 `Poll`；因此该等待不是生产 UI 线程的 CPU 同步阻塞，而是 GPU 工作量度量。若每帧 GPU 总量超过 16.7ms，UI 仍会响应，但画面延迟/掉帧。
+
+两次重复运行范围（含重建帧；此前 12.3ms 中位/15.3ms P95 落在 am2 范围）：
+
+| 模式 | CPU 帧中位（PR+AM） | AM 准备中位/换窗 max | AM 编码中位 | GPU 等待中位 | GPU 等待 P95 | 首帧打开 |
+|---|---:|---:|---:|---:|---:|---:|
+| PR 单独 | 0.26–0.58ms | — | — | 1.21–2.28ms | 2.99–4.86ms | — |
+| PR+AM×1（仅准备不绘制） | 0.35–0.83ms（AM .08–.15） | 35–57ms | — | 1.18–1.24ms | 2.95–4.79ms | 42–46ms |
+| PR+AM×1 绘制 | 0.46–0.61ms（AM .09–.12，编码 .03） | 36–49ms | 0.026–0.034ms | 5.70–7.14ms | 8.4–9.3ms | 42–63ms |
+| PR+AM×2 绘制 | 0.61–0.87ms（AM .18–.25，编码 .05–.07） | 68–97ms | 0.051–0.071ms | 10.34–15.41ms | 12.2–36.4ms | 103ms |
+| PR+AM×3 绘制 | 0.74–0.89ms（AM .27–.35，编码 .08） | 105–140ms | 0.075–0.085ms | 13.49–15.26ms | 15.2–31.5ms | 145ms |
+| PR+AM×4 绘制 | 1.20–1.53ms（AM .49–.61，编码 .13–.17） | 204–290ms | 0.133–0.171ms | 17.70–25.35ms | 24.5–46.8ms | 177ms |
+
+- 单 AM 面板仅准备数据几乎不增加 GPU（与 PR 单独相近）；完整绘制在稠密 62.5 万圆点场景每面板增加约 4.5–5.5ms GPU。2 面板 GPU 已接近/超过 60Hz 预算（叠加 egui 合成）；3/4 面板明确超预算。
+- 未变化面板：静止 8 帧阶段 `idle_am_rebuilds=0`、`idle_am_draws=0`、`idle_tex_updates=0`、GPU 等待 ≤0.003ms；每帧仅 CPU 0.07/0.15/0.24/0.48ms（1/2/3/4 面板）检查缓存与 uniforms，无重传/重绘。滚动时所有可见 AM 面板随 PR `scroll_x` 变化（`panel.dirty=true`），会整层重绘——这是当前 GPU 成本来源。
+
+### 3. PR 全量上传的触发范围（源码核对 + 基准）
+
+44M / 533,333,328B GPU cull 首次全量仍为 **约 140–197ms 同步 UI 线程**（一次实测分解 196.56ms = 等待 worker 3.93 + 写入 118.81 + 8 次 flush 同步等待 70.30）。触发条件：
+
+| 场景 | 是否触发全量 | 发生在 | 依据 |
+|---|---|---|---|
+| 首次打开/导入/替换加载 | 是 | 加载阶段（cull 未就绪） | `plan_upload` `!cull_was_ready`；`poll.rs` 加载替换 `invalidate_cull_state` |
+| 切换文档 / 关闭当前文档 / 激活其它标签 | 是（整层重建新文档） | 用户已可编辑之后 | `document_switch.rs` / `app.rs` `invalidate_cull_state`→`clear_cull`+重置 `upload_sync` |
+| PPQ 重缩放 | 是 | 编辑之后 | `rescale_state.rs` `invalidate_cull_state` |
+| 渲染设置 LOD 由关→开 | 是 | 编辑之后 | `InstanceRenderer::set_lod_enabled(true)` 注释“关闭期间没有维护摘要；重新开启时强制全量上传重建”，调用 `clear_cull()` |
+| 渲染设置 LOD 开→关 | 否（释放摘要显存，不重传） | — | `clear_summaries()` |
+| 主题/颜色/灰化/USE_GPU_CULL/普通显隐 | 否 | — | 仅更新样式/mask/局部 key 或摘要；注：关闭 GPU cull 期间编辑会清空增量日志，再开启后回退 `DirtyKeys` 按键重建（非 Full，但多键时同步耗时可能接近全量） |
+| PR⇄AR 切换 / 重新显示 PR | 否 | — | 渲染器与 cull/sync 状态保留；同文档同版本命中 Skip 或增量 |
+| 正常编辑 / Undo / Redo（含 200 音符与 15,000 音符/±7 力度） | 否 | — | 实测首帧 `action=Incremental(4)`、`fallback=false`；15k 编辑命令 4.2ms、首帧 3.2ms、undo/redo 命令 5.7ms，均无全量 |
+| GPU 上传失败（显存预算/摘要调用失败等） | 是（回退） | 编辑之后（罕见） | `gpu_upload.rs` `full_fallback()`/`full_upload` |
+
+默认设置 `use_gpu_cull=false` 走 CPU `render_thread` 路径，不走上述 GPU cull 全量上传；本节 140–197ms 数字针对开启 GPU cull 的路径。
+
+### 4. AR 摘要路径、LOD 开关与 Raw 对照
+
+- 本轮 PR 基准明确 `lod_enabled=false`（关闭 LOD，Raw）。**AR 不读取该设置**：`settings.lod_enabled` 只传入 PR `piano_view/gpu.rs`；AR `arr_note_build_params` 在隐藏集合为空时无条件按 `select_summary_level(ppu)` 选择摘要档，隐藏集合非空时 `summary_block=0` 强制 Raw。因此前述 AR“正常路径”数据是 AR 自动摘要路径，不能冒充 LOD 关时的 Raw；本轮补充了强制 Raw 基准 `ar_forced_raw_bench`：
+
+| AR 视角（44M） | 正常摘要路径（已实测） | 强制 Raw（`summary_block=None`，实测） |
+|---|---|---|
+| 局部 ppu 0.069，预取窗 (1680796,1727485) | 225,128 实例；worker 2.6–2.8ms，UI 1.6–2.4ms；写 2.70MB/0.4–0.48ms | `merge_gap=15`：225,128 实例；构建 2.29ms；写 2.70MB，上传 0.294ms |
+| 全曲 ppu 0.000532，窗 (0,4058880) | 130,854 实例；worker 26.5–28.5ms，UI 0.04–0.43ms；写 1.57MB | `merge_gap=1880`：149,641 实例；构建 34.72ms；写 1.80MB，上传 0.250ms；GPU 等待 0.005ms（已空闲） |
+
+- **精度关系**：摘要路径按 `(key, track, block_ticks)`（块宽使 `block_ticks*ppu ≤ 2px`，16–4096 tick，极低 ppu 自动放大有效块保证上界）输出块内 `[min_start, max_end]` 与最大力度的包络段 → 是有损像素级聚合 LOD，不是无损几何合并。Raw 路径按同 key/track 合并间隙 ≤ `ceil(1/ppu)`（约 ≤1px）的相邻音符并取最大力度 → 也是像素级几何合并，非严格逐音符无损，但比摘要细（≤1px vs ≤2px 块聚合）。两者均无“自动降级到旧帧/降分辨率纹理”；AR 即使在设置中关闭 LOD 仍自动使用摘要，属于当前实现的开关覆盖缺口，建议下一轮把 LOD 设置传入 AR 或将 AR 摘要开关与 PR 统一；本次未擅自修改行为。
+
+### 新增机制复核
+
+- **缓存/独立状态**：世界坐标窗口没有新增缓存容器或索引；复用既有 `VelocityGeometry {data_identity,tick_start,tick_end}` 增加 `raw_window` 布尔，窗口每帧由可见 tick 跨度确定性计算并在满足覆盖时沿用；实例仍在既有 `LayerSlot` CPU/GPU 缓冲内。选框提示不引入缓存，纯函数读取既有 `Selection` 位图计数与模型 `bucket_track_stats`/`track_note_count`。
+- **失效**：Raw 窗口复用要求 `raw_window && data_identity == velocity_data_identity && geometry.covers(可见区间)`；`velocity_data_key` 含 doc_id、音符修订签名（含区域）与轨道显隐，`bars_key` 另含轨道色、选中轨、选区 hash、摘要世代等；任何编辑/撤销（音符修订变化）或检查/换窗都会重建。选中层 key 再混入 `selection_hash` 与视口几何键。
+- **同选框成员变化**：`Selection::state_hash` 覆盖 rects/key_filter/filter/materialized_rects/members 位图 hash/member_scan_rect/region_members；新增测试 `raw_velocity_selection_members_change_invalidates_with_same_rect` 证明同一矩形仅换成员会重传新选中层且再次命中缓存。
+- **Undo/Redo**：撤销/重做恢复音符与区域修订，`velocity_data_key` 改变 → 旧 Raw 窗口 `data_identity` 不匹配，不命中缓存；选区随快照恢复，`selection_hash` 改变重建选中层。现有 undo/redo 连续性与本轮的 15k 编辑 Undo/Redo 基准均无旧内容残留或全量回退。
+- **切换文档**：`render_panel_content` 每帧 `sync_document(doc_id)`，文档变化时清空力度摘要/层与几何身份；`velocity_data_key` 含 doc_id，旧窗口不会跨文档命中。既有 `velocity_panel_document_switch_clears_old_doc_preview` 回归覆盖。
+- **多面板重复持有**：每 AM 面板仍各自持有独立 `InstanceRenderer` 与纹理（既有架构），实例数组按面板重复；Raw 窗口使每面板基础层实例约为可见量 2 倍：单面板基准峰值 625,590–703,011 实例 = 10.0–11.2MB 实例数组（CPU scratch + GPU buffer 各一份，另有选中层时为选中成员量）；4 面板实测层实例合计 40MB（不含 GPU 副本/临时构建数组）。未新增跨面板共享缓存；共享底层实例可作为下一轮优化。
+- **旧实现清理**：删除成员态 `fallback_markers` 每帧 `to_vec` 路径；Raw/Summary 分别使用 `build_velocity_bars_in_range`/`build_velocity_bars` 与 `build_selected_velocity_bars_in_range`/`build_selected_velocity_bars`，无重复旧路径残留；`summarize_selected` 仍为通用选框统计回退与其它调用方保留；`visit_selected_velocity_notes` 仍服务拖动 Ghost，不保留无用分支。
+
+### 最终验收结果
+
+- `cargo xtask guard --base 3cefed186`（独立干净 worktree，代码提交 `0b655bbe3`）：**通过**；含 fmt、clippy、architecture、editor-history、egui-automation 65 通过、wgpu-am 68 通过、egui-arrange 56、egui-progressive 115、bench-quick 16 用例全部通过（12 个 Undo/Redo 用例 `stats_rescan_notes=0`）；报告 `target/guard/run-1798738603-14156`。
+- `cargo xtask quality --base 3cefed186`：通过（核心 App/Document/InstanceRenderer/ProgressiveState 字段数不变；源码行数 +3336 主要来自新增 ignored 基准与回归测试）。
+- `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`，**Yinhe 0.1.0 Build 4488 (0b655bbe3)**。
+- 定向单测：`automation_panel::` 65 passed/3 ignored；`arrange::scheduler::tests` 20 passed；`wgpu automation::` 68 passed/4 ignored；`arrangement::` 19 passed；`sel_hint::tests` 3 passed/1 ignored；`raw_velocity_*` 3 passed。未覆盖：真实桌面前台 FPS/触控板、Tracy GUI 人工会话、Android/iOS。
