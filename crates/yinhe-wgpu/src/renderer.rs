@@ -181,6 +181,9 @@ pub struct InstanceRenderer {
     velocity_selection_hash: u64,
     /// 当前 Layer 0 力度实例覆盖的数据身份与 tick 范围。
     velocity_layer_geometry: Option<VelocityGeometry>,
+    /// 全量流式上传上一批提交是否仍在 GPU 执行；下一批提交前再等待，
+    /// 让 GPU 拷贝与主线程写入下一批重叠，同时限制在途批次。
+    cull_stream_flush_inflight: bool,
     upload_stats: GpuUploadStats,
     last_draw_calls: u32,
     last_draw_entries: u32,
@@ -317,6 +320,7 @@ impl InstanceRenderer {
                 velocity_summary: VelocitySummaryManager::new(),
                 automation_curves: AutomationCurveManager::default(),
                 velocity_layer_geometry: None,
+                cull_stream_flush_inflight: false,
                 velocity_selection_hash: 0,
                 upload_stats: GpuUploadStats::default(),
                 last_draw_calls: 0,
@@ -1058,6 +1062,10 @@ impl InstanceRenderer {
 
     /// 开始一次按 key 流式上传：先释放旧原始/摘要资源，避免新旧两份并存。
     pub fn begin_streaming_cull_upload(&mut self) {
+        if self.cull_stream_flush_inflight {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            self.cull_stream_flush_inflight = false;
+        }
         self.clear_cull();
     }
 
@@ -1115,12 +1123,16 @@ impl InstanceRenderer {
         ok
     }
 
-    /// 提交并等待本轮流式上传已写数据真正上屏可用，限制在途 staging。
+    /// 提交本轮流式上传已写数据；上一批仍在 GPU 拷贝时先等待再提交下一批，
+    /// 让主线程写下一批与 GPU 拷贝上一批重叠，同时把在途 staging 限制在一批。
     pub fn flush_cull_stream_writes(&mut self) {
-        self.queue_submit([]);
-        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+        if self.cull_stream_flush_inflight
+            && let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely())
+        {
             tracing::error!("[cull] 流式上传等待 GPU 失败：{e}");
         }
+        self.queue_submit([]);
+        self.cull_stream_flush_inflight = true;
     }
 
     /// Whether GPU compute cull is ready (all notes have been uploaded).
@@ -1332,6 +1344,10 @@ impl InstanceRenderer {
     /// Call when the active document changes (close / switch / new project) so
     /// note buffers from the previous document don't leak into the next render.
     pub fn clear_cull(&mut self) {
+        if self.cull_stream_flush_inflight {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            self.cull_stream_flush_inflight = false;
+        }
         self.cull.clear_cull();
         self.velocity_summary.clear();
         self.velocity_layer_geometry = None;
