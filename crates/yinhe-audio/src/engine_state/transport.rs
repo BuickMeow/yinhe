@@ -56,21 +56,37 @@ impl AudioEngine {
     /// 应用新的轨道 skip 掩码，按 diff 即时处理：新 mute 的轨立即停音，
     /// 新 unmute 的轨立即重启跨点音符。`self.playback.skip_track` 同步更新为 `new`。
     pub(crate) fn apply_skip_mask(&mut self, old: &[bool], new: &[bool]) {
+        let old_lane_skip = self.playback.am_lane_skip.clone();
         self.playback.skip_track = new.to_vec();
         let n = old.len().max(new.len());
         for i in 0..n {
             let was = old.get(i).copied().unwrap_or(false);
             let is = new.get(i).copied().unwrap_or(false);
-            if was == is {
-                continue;
-            }
-            if is {
-                // 新 mute：立即停掉该轨在响音符。
+            if is && !was {
+                // 新 mute：先停掉该轨在响音符，再恢复控制器状态。
                 self.kill_track_notes(i as u16);
-            } else {
-                // 新 unmute：立即重启该轨跨点音符。
+            }
+        }
+        let new_lane_skip = self.playback.am_lane_skip.clone();
+        self.restore_after_bypass(old, new, &old_lane_skip, &new_lane_skip);
+        // 新 unmute：控制器先恢复到当前 tick 的有效状态，再重启跨点音符，
+        // 避免插件在带旧旁通值的情况下起音。
+        for i in 0..n {
+            let was = old.get(i).copied().unwrap_or(false);
+            let is = new.get(i).copied().unwrap_or(false);
+            if was && !is {
                 self.restart_track_crossing_notes(i as u16);
             }
+        }
+        self.bump_bypass_generation();
+    }
+
+    /// 旁通掩码变化后作废旧异步 chase 结果；同步修补过的 loop_chase
+    /// 继承新代次，循环回绕可立即使用新状态。
+    pub(crate) fn bump_bypass_generation(&mut self) {
+        self.playback.chase_generation = self.playback.chase_generation.wrapping_add(1);
+        if let Some(loop_chase) = self.playback.loop_chase.as_mut() {
+            loop_chase.generation = self.playback.chase_generation;
         }
     }
 

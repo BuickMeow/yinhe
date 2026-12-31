@@ -23,7 +23,7 @@
 | M2 可逆 Yinhe PC 与通道默认乐器 | Bank 独立保留与稀疏顺序；通道默认乐器/时间线 PC 共用音色速查；冲突音符按真实身份归属 | `50e09100f`、`3ab528d2e`、`ee0ffd40e`、`d8a8ec2dc` | 见 M2 记录；guard `--base af41041e8` | 见 M2 记录 | 通过（真实硬件未测） | `target/guard/run-1798695139-99758/`、`target/ui-gallery/m2/` | Android/iOS、真实硬件 MIDI、条件 SFZ 样本 | M3 |
 | M3 原始数值与可解释单位 | 原值旁显示同源 dB/声像/开关/音高/时间参照；无可靠映射只显示原值 | `6d81d1d17` | 见 M3 记录 | 见 M3 记录 | 通过 | 见 M3 记录 | Android/iOS、真实听感 | M4 |
 | M4 BASSMIDI 对照与 Attack | 对齐 CC72/73/75 时长曲线与活跃 Voice 阶段语义；CC123+踏板；逐项给出 BASSMIDI 对照 | `248aad512`、`0c25e786d` | m4_cases / bassmidi_ref / m4_analyze；synth 回归 | 94 用例 ×3 引擎 | 通过（部分控制器确认差异） | `docs/2026-12/synth-audit/m4-result.json`、`target/m4-audit` | 真机听感、Android/iOS；Release/Decay 形状与部分调制/效果算法 | M5 |
-| M5 控制器编辑、设备状态与往返 | - | - | - | - | 未开始 | - | - | - |
+| M5 控制器编辑、设备状态与往返 | P0 旁通即时恢复已完成；控制器/设备/往返进行中 | P0 见下方 | 见下方 | 见下方 | 进行中 | 见 M5 记录 | Android/iOS、插件参数基值 | 进行中 |
 | M6 SysEx 事件列表与原始编辑 | - | - | - | - | 未开始 | - | - | - |
 
 ## M1 详细记录
@@ -146,3 +146,41 @@
 - `cargo test -p yinhe-types --lib` / `yinhe-dsp` / `yinhe-synth` / `yinhe-egui` 相关用例与 clippy 全部通过。
 - BASSMIDI/FluidSynth/Yinhe 各 94 用例均渲染有效非静音音频（静音仅显式 CC7/11=0 用例），`bassmidi_ref.py` 校验 WAV 格式、有限样本与非静音。
 - 对照结果：35 项 case 级 matched；22 项 diff 全部归入上述确认差异（Release/Decay 形状、Halo Pad 基线、CC77、FX 发送、CC64 尾音形状），无未解释的 Attack 曲线差异。
+- 阶段 guard（隔离 worktree，M4 STAGE_BASE `535dd5f97`）：`cargo xtask guard --base 535dd5f97` 通过，报告在隔离 target `guard/run-1798697054-17626`（已随阶段收尾复制至 `target/guard/`）。
+
+## M5 详细记录
+
+阶段起点（STAGE_BASE）：`5e4c4336e`（M4 验收文档提交）。
+
+### P0 播放中轨道与自动化旁通状态恢复
+
+现象：
+
+- 播放中旁通后落入的轨道或单条 AM lane 后，通道控制保持被旁通来源的最后值：A 轨 CC11=100、B 轨 CC11=20 时旁通 B 仍为 20；仅 B 有 CC11=0 时旁通后未恢复默认 127；A 轨显式 CC1=0 因旧出口 `val != 0` 过滤无法恢复。
+- PB/RPN/PC/Bank/踏板/未知 NRPN 及插件 MIDI 桥同样不随旁通或取消旁通立即恢复；暂停中切换无效；循环回绕仍使用旧 `loop_chase`；旧异步 chase 结果可能覆盖切换后的新状态。修复前探针已确认 A/B CC11、显式零与 skip 阻塞失败。
+
+根因：
+
+- 音频 `ChannelState` 不区分“未触碰”与“显式写入 0/默认值”，`events_to_send` 无法重放显式零值/默认值。
+- `apply_skip_mask` / `apply_set_am_ms` 只更新掩码并异步请求 chase；chase 按新掩码重算时受旧 `dispatched_skip` 阻塞，且没有基于当前 tick 的旧/新有效状态差量同步恢复。
+- 旁通切换没有统一推进 chase 代次与修补 `loop_chase`；`ChaseSkip` 未记录已派发的 NRPN 参数。
+
+修复：
+
+- 音频 `ChannelState` 增加 `cc_set`、`program_set`、`pitch_bend_set`、`rpn_set` 与 NRPN 最后值；`events_to_send` 支持显式零值/默认值，越过 `skipped` 标记；`sanitize_for_preview` 保留显式 CC64=0。
+- 新增 `ChannelState::bypass_restore_events`：按旧/新 chase 状态差量生成最小恢复事件，移除来源恢复有效初始值（CC7/11=127、CC10/CC71..78=64、CC91=40、其余 0；PB 回中、PB Range 默认 2、RPN1 中心、RPN2 中心、PC/Bank 归零），两侧均未知的参数不触碰。
+- `compute_chase_states_masked` 只重算受影响全局通道（端口位+通道位）；`restore_after_bypass` 统一同步恢复并只清理受影响通道的 `dispatched_skip`，保留其他通道保护；`apply_skip_mask` 先停 mute 轨音符、恢复控制后再重启 unmute 轨跨点音符。`apply_chase_result` / 实时 dispatch / 旁通恢复共用 `apply_control_events_to_channel` 路由（插件 MIDI 桥、内置 DSP CC7/10/11、CPU 音源）。
+- `apply_skip_mask` 与 `set_am_ms` 统一推进 `chase_generation` 并同步修补 `loop_chase.generation` / 受影响通道状态；renderer 与 `handle_command` 不再重复维护代次。`ChaseSkip` 改为 `Clone` 并稀疏记录已派发 NRPN 参数，`clear_channel` 只清对应通道。
+
+验证：
+
+- `cargo test -p yinhe-audio --lib m5_bypass_state`：10 通过，覆盖 A/B 顺序来源、显式零与默认值、整轨/单 lane 旁通、取消旁通与快速切换、PB/RPN0/1/2/PC/Bank/踏板、插件桥与 NRPN、暂停/循环回绕、双端口隔离、无关 CC 不被重置、在响音符不重触发、其他通道 skip 保留、旧代次与晚到 chase 不覆盖新事件。
+- `cargo test -p yinhe-audio --lib nrpn_chase_skip_granularity_and_clear_channel`：1 通过。
+- `cargo test -p yinhe-audio --lib`：281 通过、0 失败、28 ignored（需要本地 MIDI 的既有 ignored 用例）。
+- `cargo clippy -p yinhe-audio --all-targets`：无 warning。
+- `cargo xtask bench quick`：100 万音符全部 `ok=true`/`workload_ok=true`（导出中位 8.96ms、解析 6.93ms）。
+
+未覆盖：
+
+- Android/iOS 未实机验证（共享音频引擎已改变，移动端未改 UI）。
+- 第三方插件参数自动化 lane 在无剩余来源时的宿主侧基值回落没有可用的音频侧默认值来源，本次仅完整恢复 MIDI 通道控制状态与插件 MIDI 桥；插件参数 chase 的既有 seek/loop 行为未改动。

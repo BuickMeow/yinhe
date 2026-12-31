@@ -11,7 +11,7 @@ use crate::audio_model::AudioEvent;
 ///   - Pitch bend sensitivity 2 semitones
 ///   - Sustain 0 (damper off)
 ///   - Attack/Release are `None` in xsynth → only sent when MIDI file sets them
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct ChannelState {
     pub(crate) bank_msb: u8,
     pub(crate) bank_lsb: u8,
@@ -39,7 +39,15 @@ pub(crate) struct ChannelState {
     pub(crate) env_set: bool,
     /// Generic CC values for all 128 controllers.
     /// Used to chase CC numbers not covered by the specific fields above.
+    /// `cc_set` 区分“从未设置（未知/默认）”与“显式写入了 0”。
     pub(crate) cc_values: [u8; 128],
+    pub(crate) cc_set: u128,
+    pub(crate) program_set: bool,
+    pub(crate) pitch_bend_set: bool,
+    /// RPN 0/1/2 是否被显式写入（bit0/1/2）。
+    pub(crate) rpn_set: u8,
+    /// 未知/通用 NRPN 参数最后写入值（归一化 0..1），保持写入更新顺序。
+    pub(crate) nrpn_values: Vec<(u16, f32)>,
 }
 
 impl Default for ChannelState {
@@ -65,7 +73,39 @@ impl Default for ChannelState {
             rpn2_value: 64.0 / 127.0,
             env_set: false,
             cc_values: [0; 128],
+            cc_set: 0,
+            program_set: false,
+            pitch_bend_set: false,
+            rpn_set: 0,
+            nrpn_values: Vec::new(),
         }
+    }
+}
+
+impl ChannelState {
+    /// 无剩余自动化来源时控制器恢复到的有效初始值（GM 默认 / 引擎初值）。
+    pub(crate) fn default_cc_value(cc: u8) -> u8 {
+        match cc {
+            7 | 11 => 127,
+            10 => 64,
+            71..=78 => 64,
+            91 => 40,
+            _ => 0,
+        }
+    }
+
+    fn rpn_default_value(parameter: u16) -> f32 {
+        match parameter {
+            0 => 256.0 / 16383.0,
+            1 => 8192.0 / 16383.0,
+            2 => 64.0 / 127.0,
+            _ => 0.0,
+        }
+    }
+
+    fn rpn_raw(parameter: u16, value: f32) -> u16 {
+        let max = if parameter == 2 { 127.0 } else { 16383.0 };
+        (value.clamp(0.0, 1.0) * max).round() as u16
     }
 }
 
@@ -75,7 +115,7 @@ impl Default for ChannelState {
 /// 事件（包括 seek 点同 sample 的事件）。若整体覆盖，这些新值会被打回
 /// seek 前的旧值（从中间小节开始播放时 PBS/PitchBend 被覆盖的根因），
 /// 因此这些控制器必须跳过，只补齐尚未被实时事件覆盖的状态。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct ChaseSkip {
     /// 每 channel 128 bit：bit cc = 该 Raw CC 已被 dispatch。
     pub(crate) cc_mask: [u128; 256],
@@ -89,6 +129,9 @@ pub(crate) struct ChaseSkip {
     pub(crate) coarse_tune: [bool; 256],
     /// ProgramChange 已被 dispatch。
     pub(crate) program: [bool; 256],
+    /// 已 dispatch 的 NRPN (channel, parameter)；数量通常为 0，用稀疏表避免
+    /// 每个通道 16384 bit 的固定开销。
+    pub(crate) nrpn_dispatched: Vec<(u16, u16)>,
 }
 
 // [T; 256] 不实现 Default（标准库只覆盖 N<=32），手写。
@@ -101,11 +144,34 @@ impl Default for ChaseSkip {
             fine_tune: [false; 256],
             coarse_tune: [false; 256],
             program: [false; 256],
+            nrpn_dispatched: Vec::new(),
         }
     }
 }
 
 impl ChaseSkip {
+    /// 清空指定通道自 seek 以来已派发的标记（旁通/掩码变化时只清理受影响
+    /// 通道，后续新事件仍会重新打点，旧异步 chase 结果由 generation 丢弃）。
+    pub(crate) fn clear_channel(&mut self, channel: usize) {
+        if channel >= 256 {
+            return;
+        }
+        self.cc_mask[channel] = 0;
+        self.pitch_bend[channel] = false;
+        self.pbs[channel] = false;
+        self.fine_tune[channel] = false;
+        self.coarse_tune[channel] = false;
+        self.program[channel] = false;
+        self.nrpn_dispatched
+            .retain(|&(ch, _)| usize::from(ch) != channel);
+    }
+
+    pub(crate) fn nrpn_dispatched(&self, channel: usize, parameter: u16) -> bool {
+        self.nrpn_dispatched
+            .iter()
+            .any(|&(ch, p)| usize::from(ch) == channel && p == parameter)
+    }
+
     /// 标记一个已 dispatch 的事件，chase 应用时跳过对应控制器。
     pub(crate) fn mark(&mut self, event: &AudioEvent, channel: usize) {
         match event {
@@ -132,8 +198,26 @@ impl ChaseSkip {
                 2 => self.coarse_tune[channel] = true,
                 _ => {}
             },
-            AudioEvent::Nrpn { .. } => {}
+            AudioEvent::Nrpn { parameter, .. } => {
+                let ch = channel as u16;
+                if !self
+                    .nrpn_dispatched
+                    .iter()
+                    .any(|&(c, p)| c == ch && p == *parameter)
+                {
+                    self.nrpn_dispatched.push((ch, *parameter));
+                }
+            }
         }
+    }
+}
+
+fn skip_bit_rpn(parameter: u16, channel: usize, skip: &ChaseSkip) -> bool {
+    match parameter {
+        0 => skip.pbs[channel],
+        1 => skip.fine_tune[channel],
+        2 => skip.coarse_tune[channel],
+        _ => false,
     }
 }
 
@@ -146,19 +230,37 @@ impl ChannelState {
             AudioEvent::Cc { controller, value } => {
                 self.apply_cc(*controller, value.round().clamp(0.0, 127.0) as u8);
             }
-            AudioEvent::PitchBend(v) => self.pitch_bend = *v,
-            AudioEvent::ProgramChange(p) => self.program = *p,
+            AudioEvent::PitchBend(v) => {
+                self.pitch_bend = *v;
+                self.pitch_bend_set = true;
+            }
+            AudioEvent::ProgramChange(p) => {
+                self.program = *p;
+                self.program_set = true;
+            }
             AudioEvent::Rpn { parameter, value } => self.apply_native_rpn(*parameter, *value),
-            // NRPN：协议已是一等事件，当前无内部参数语义（留待扩展参数）。
-            AudioEvent::Nrpn { .. } => {}
+            // NRPN：保留最后写入值（未知参数不虚构音源效果，但可随 chase/旁通恢复）。
+            AudioEvent::Nrpn { parameter, value } => {
+                if let Some(slot) = self.nrpn_values.iter_mut().find(|(p, _)| *p == *parameter) {
+                    slot.1 = *value;
+                } else {
+                    self.nrpn_values.push((*parameter, *value));
+                }
+            }
         }
     }
 
     fn apply_channel_event(&mut self, event: &ChannelAudioEvent) {
         match event {
             ChannelAudioEvent::Control(ControlEvent::Raw(cc, val)) => self.apply_cc(*cc, *val),
-            ChannelAudioEvent::Control(ControlEvent::PitchBendValue(v)) => self.pitch_bend = *v,
-            ChannelAudioEvent::ProgramChange(p) => self.program = *p,
+            ChannelAudioEvent::Control(ControlEvent::PitchBendValue(v)) => {
+                self.pitch_bend = *v;
+                self.pitch_bend_set = true;
+            }
+            ChannelAudioEvent::ProgramChange(p) => {
+                self.program = *p;
+                self.program_set = true;
+            }
             _ => {}
         }
     }
@@ -170,6 +272,7 @@ impl ChannelState {
         let cc_idx = cc as usize;
         if cc_idx < 128 {
             self.cc_values[cc_idx] = val;
+            self.cc_set |= 1u128 << cc;
         }
         match cc {
             0 => self.bank_msb = val,
@@ -194,6 +297,9 @@ impl ChannelState {
     /// 编码域与 `rpn_cc_sequence` 完全一致（RPN2 7-bit，RPN0/1 14-bit），不触碰
     /// Plain CC 的原始 CC 记录。
     fn apply_native_rpn(&mut self, parameter: u16, value: f32) {
+        if parameter <= 2 {
+            self.rpn_set |= 1u8 << parameter;
+        }
         let max = RpnDecoder::data_entry_max(RpnMode::Rpn, parameter);
         let raw = (value.clamp(0.0, 1.0) * max).round() as u16;
         let data_msb = if max <= 127.0 {
@@ -228,80 +334,182 @@ impl ChannelState {
     pub(crate) fn sanitize_for_preview(&mut self) {
         self.sustain = 0;
         self.cc_values[64] = 0;
+        // 试听必须显式发 CC64=0（保留 known 标记，不能被“未设置不发送”过滤）。
+        self.cc_set |= 1u128 << 64;
     }
 
     /// 计算 chase 应用时要发送的事件列表；`skip` 中标记的控制器跳过。
     /// 独立为纯函数，便于单元测试直接观察跳过行为。
     pub(crate) fn events_to_send(&self, channel: usize, skip: &ChaseSkip) -> Vec<AudioEvent> {
         let mut out = Vec::with_capacity(24);
+        let skipped_cc = |cc: u8| skip.cc_mask[channel] & (1u128 << cc) != 0;
         let mut push_raw = |cc: u8, val: u8| {
-            if skip.cc_mask[channel] & (1u128 << cc) == 0 {
+            if !skipped_cc(cc) {
                 out.push(AudioEvent::Cc {
                     controller: cc,
                     value: f32::from(val),
                 });
             }
         };
-        push_raw(0, self.bank_msb);
-        push_raw(32, self.bank_lsb);
-        push_raw(64, self.sustain);
-        if self.env_set {
+        let cc_known = |cc: u8| self.cc_set & (1u128 << cc) != 0;
+        // 只发送显式已知或非默认值：未知 CC 不应在 seek/旁通时被批量写 0。
+        if cc_known(0) || self.bank_msb != 0 {
+            push_raw(0, self.bank_msb);
+        }
+        if cc_known(32) || self.bank_lsb != 0 {
+            push_raw(32, self.bank_lsb);
+        }
+        if cc_known(64) || self.sustain != 0 {
+            push_raw(64, self.sustain);
+        }
+        if cc_known(73) || (self.env_set && self.attack != 0) {
             push_raw(73, self.attack);
+        }
+        if cc_known(72) || (self.env_set && self.release != 0) {
             push_raw(72, self.release);
         }
-        // CC7/10/11 的增益/声像由 yinhe-dsp 通道段处理，但音源层也要拿到
-        // 实时值（SF2 文件 modulator 的来源、SFZ `xfin/xfout` 门控），所以
-        // 这里仍作为普通 CC 重放；CC71/74 只走音源层。
-        // DSP 侧的回填见 `AudioEngine::apply_chase_result`。
-        if !skip.program[channel] {
+        if (self.program_set || self.program != 0) && !skip.program[channel] {
             out.push(AudioEvent::ProgramChange(self.program));
         }
-        // RPN 0/1/2：以原生事件重放（按后端适配），原始 14-bit 值无损。
-        // 与后端默认值等价的参数不发送：避免无谓的 RPN 选择器/Data Entry
-        // 改写（连续播放里从未发过事件的参数不会改变选择器状态）。
-        let rpn_raw = |parameter: u16, value: f32| -> u16 {
-            let max = if parameter == 2 { 127.0 } else { 16383.0 };
-            (value.clamp(0.0, 1.0) * max).round() as u16
-        };
-        if !skip.pbs[channel] && rpn_raw(0, self.rpn0_value) != 256 {
-            out.push(AudioEvent::Rpn {
-                parameter: 0,
-                value: self.rpn0_value,
-            });
+        // RPN 0/1/2：只有显式写入或非默认值才重放；显式写入默认值也要重放。
+        for parameter in 0u16..=2 {
+            if skip_bit_rpn(parameter, channel, skip) {
+                continue;
+            }
+            let value = match parameter {
+                0 => self.rpn0_value,
+                1 => self.rpn1_value,
+                _ => self.rpn2_value,
+            };
+            let set = self.rpn_set & (1u8 << parameter) != 0;
+            if set
+                || Self::rpn_raw(parameter, value)
+                    != Self::rpn_raw(parameter, Self::rpn_default_value(parameter))
+            {
+                out.push(AudioEvent::Rpn { parameter, value });
+            }
         }
-        if !skip.fine_tune[channel] && rpn_raw(1, self.rpn1_value) != 8192 {
-            out.push(AudioEvent::Rpn {
-                parameter: 1,
-                value: self.rpn1_value,
-            });
-        }
-        if !skip.coarse_tune[channel] && rpn_raw(2, self.rpn2_value) != 64 {
-            out.push(AudioEvent::Rpn {
-                parameter: 2,
-                value: self.rpn2_value,
-            });
-        }
-        if !skip.pitch_bend[channel] {
+        if !skip.pitch_bend[channel] && (self.pitch_bend_set || self.pitch_bend != 0.0) {
             out.push(AudioEvent::PitchBend(self.pitch_bend));
         }
-
-        // 通用 CC：发送未被特定字段覆盖、未被 dispatch 覆盖且非 0 的控制器。
-        // CCs already sent: 0, 32, 64, 72, 73。
-        // CC7/10/11 不在排除列表：音源层需要它们做 modulator 来源/门控。
-        // RPN-related CCs (100, 101, 6, 38) are carried by the native RPN
-        // events above (never replayed as raw CC).
-        const ALREADY_SENT: [u8; 7] = [0, 6, 32, 38, 64, 72, 73];
+        for &(parameter, value) in &self.nrpn_values {
+            if !skip.nrpn_dispatched(channel, parameter) {
+                out.push(AudioEvent::Nrpn { parameter, value });
+            }
+        }
+        // 通用 CC：显式已知（含 0）或非 0 才发送；RPN 选择器 CC 由语义 RPN 负责。
+        const HANDLED_EXPLICIT: [u8; 5] = [0, 32, 64, 72, 73];
         for cc in 0u8..128u8 {
             let val = self.cc_values[cc as usize];
-            if val != 0
-                && !ALREADY_SENT.contains(&cc)
-                && cc != 100
-                && cc != 101
-                && skip.cc_mask[channel] & (1u128 << cc) == 0
+            if !cc_known(cc) && val == 0 {
+                continue;
+            }
+            if HANDLED_EXPLICIT.contains(&cc)
+                || cc == 100
+                || cc == 101
+                || cc == 98
+                || cc == 99
+                || skipped_cc(cc)
             {
+                continue;
+            }
+            out.push(AudioEvent::Cc {
+                controller: cc,
+                value: f32::from(val),
+            });
+        }
+        out
+    }
+
+    /// 旁通变化时 old -> new 的最小恢复事件集：
+    /// - 仍在的来源：新值或新出现的值；
+    /// - 已失效的来源（old 已知、new 未知）：显式恢复有效初始值；
+    /// - 两侧未知的参数完全不触碰（不粗暴全通道 Reset）。
+    pub(crate) fn bypass_restore_events(
+        old: Option<&ChannelState>,
+        new: Option<&ChannelState>,
+    ) -> Vec<AudioEvent> {
+        let default_state = ChannelState::default();
+        let old = old.unwrap_or(&default_state);
+        let new = new.unwrap_or(&default_state);
+        let mut out = Vec::new();
+        for cc in 0u8..128u8 {
+            let bit = 1u128 << cc;
+            let old_known = old.cc_set & bit != 0;
+            let new_known = new.cc_set & bit != 0;
+            if new_known {
+                if !old_known || old.cc_values[cc as usize] != new.cc_values[cc as usize] {
+                    out.push(AudioEvent::Cc {
+                        controller: cc,
+                        value: f32::from(new.cc_values[cc as usize]),
+                    });
+                }
+            } else if old_known {
                 out.push(AudioEvent::Cc {
                     controller: cc,
-                    value: f32::from(val),
+                    value: f32::from(Self::default_cc_value(cc)),
+                });
+            }
+        }
+        if new.program_set {
+            if !old.program_set || old.program != new.program {
+                out.push(AudioEvent::ProgramChange(new.program));
+            }
+        } else if old.program_set {
+            out.push(AudioEvent::ProgramChange(0));
+        }
+        if new.pitch_bend_set {
+            if !old.pitch_bend_set || (old.pitch_bend - new.pitch_bend).abs() > 1e-6 {
+                out.push(AudioEvent::PitchBend(new.pitch_bend));
+            }
+        } else if old.pitch_bend_set {
+            out.push(AudioEvent::PitchBend(0.0));
+        }
+        for parameter in 0u16..=2 {
+            let mask = 1u8 << parameter;
+            let old_value = match parameter {
+                0 => old.rpn0_value,
+                1 => old.rpn1_value,
+                _ => old.rpn2_value,
+            };
+            let new_value = match parameter {
+                0 => new.rpn0_value,
+                1 => new.rpn1_value,
+                _ => new.rpn2_value,
+            };
+            let old_known = old.rpn_set & mask != 0;
+            let new_known = new.rpn_set & mask != 0;
+            if new_known {
+                if !old_known
+                    || Self::rpn_raw(parameter, old_value) != Self::rpn_raw(parameter, new_value)
+                {
+                    out.push(AudioEvent::Rpn {
+                        parameter,
+                        value: new_value,
+                    });
+                }
+            } else if old_known {
+                out.push(AudioEvent::Rpn {
+                    parameter,
+                    value: Self::rpn_default_value(parameter),
+                });
+            }
+        }
+        for &(parameter, value) in &new.nrpn_values {
+            let old_value = old
+                .nrpn_values
+                .iter()
+                .find(|(p, _)| *p == parameter)
+                .map(|&(_, v)| v);
+            if old_value.is_none_or(|ov| (ov - value).abs() > 1e-6) {
+                out.push(AudioEvent::Nrpn { parameter, value });
+            }
+        }
+        for &(parameter, _) in &old.nrpn_values {
+            if !new.nrpn_values.iter().any(|(p, _)| *p == parameter) {
+                out.push(AudioEvent::Nrpn {
+                    parameter,
+                    value: 0.0,
                 });
             }
         }
@@ -427,6 +635,8 @@ mod tests {
             volume: 100,
             pitch_bend_sensitivity: 48.0,
             pitch_bend: 0.5,
+            program: 5,
+            program_set: true,
             ..Default::default()
         };
         state.cc_values[91] = 80; // 通用 CC（reverb），不走专门字段
@@ -459,7 +669,7 @@ mod tests {
         assert!(!has_raw_cc(1));
         assert!(!has_raw_cc(91));
         // CC7 被实时 dispatch 覆盖时，chase 也不能把旧值打回去。
-        let mut skip7 = skip;
+        let mut skip7 = skip.clone();
         skip7.cc_mask[0] |= 1u128 << 7;
         let events7 = state.events_to_send(0, &skip7);
         assert!(
@@ -489,6 +699,42 @@ mod tests {
                 value: 64.0
             }
         )));
+    }
+
+    #[test]
+    fn nrpn_chase_skip_granularity_and_clear_channel() {
+        let state = ChannelState {
+            nrpn_values: vec![(0x1234, 0.25), (0x5678, 0.75)],
+            ..Default::default()
+        };
+        let mut skip = ChaseSkip::default();
+        skip.mark(
+            &AudioEvent::Nrpn {
+                parameter: 0x1234,
+                value: 0.5,
+            },
+            3,
+        );
+        let events = state.events_to_send(3, &skip);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AudioEvent::Nrpn { parameter, .. } if *parameter == 0x1234)),
+            "已 dispatch 的 NRPN 参数应被 chase 跳过"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AudioEvent::Nrpn { parameter, .. } if *parameter == 0x5678)),
+            "其他 NRPN 参数仍需补齐"
+        );
+        skip.clear_channel(3);
+        let events = state.events_to_send(3, &skip);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AudioEvent::Nrpn { parameter, .. } if *parameter == 0x1234))
+        );
     }
 
     /// RPN 0/1/2 chase 以归一化 f32 无损重放（不经过整数往返）。

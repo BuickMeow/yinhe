@@ -729,6 +729,8 @@ mod dispatch;
 mod lifecycle;
 #[path = "engine_tests/m2_pc_order.rs"]
 mod m2_pc_order;
+#[path = "engine_tests/m5_bypass_state.rs"]
+mod m5_bypass_state;
 #[path = "engine_tests/perf.rs"]
 mod perf;
 #[path = "engine_tests/profile.rs"]

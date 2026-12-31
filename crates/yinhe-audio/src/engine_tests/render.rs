@@ -692,9 +692,11 @@ fn test_chase_same_tick_same_target_takes_max() {
     assert_eq!(states[0].as_ref().map(|s| s.volume), Some(100));
     let states = crate::spawn::compute_chase_states_for_test(&model, 200, &[false, true]);
     assert_eq!(states[0].as_ref().map(|s| s.volume), Some(40));
-    // 两条都 mute → 无状态（chase 应用时不触碰通道）。
+    // 两条都 mute → 仍有该通道音轨，有效状态为默认值。
     let states = crate::spawn::compute_chase_states_for_test(&model, 200, &[true, true]);
-    assert!(states[0].is_none());
+    let st = states[0].as_ref().expect("无剩余来源时返回默认状态");
+    assert_eq!(st.volume, 127);
+    assert_eq!(st.cc_set, 0, "默认状态不虚构已知 CC");
 
     // AM 静音旁通：mute track0 的 CC7 lane → 取 track1 = 100。
     let mut am_ms = crate::spawn::AmMuteMap::new();
@@ -710,7 +712,7 @@ fn test_chase_same_tick_same_target_takes_max() {
     );
     assert_eq!(states[0].as_ref().map(|s| s.volume), Some(100));
 
-    // 两条 lane 都 mute → 无状态。
+    // 两条 lane 都 mute → 返回默认状态（cc_set=0 不伪造已知值）。
     am_ms.insert(
         (1u16, cc_target(7)),
         yinhe_types::AmMuteState { mute: true },
@@ -721,7 +723,9 @@ fn test_chase_same_tick_same_target_takes_max() {
         &[false, false],
         &am_ms,
     );
-    assert!(states[0].is_none(), "全部旁通则整组不发（无状态）");
+    let st = states[0].as_ref().expect("全部旁通时返回默认状态");
+    assert_eq!(st.volume, 127);
+    assert_eq!(st.cc_set, 0);
 }
 
 /// 需求：预览 chase 与播放一致——同 tick 同通道同目标取 max；不同语义键

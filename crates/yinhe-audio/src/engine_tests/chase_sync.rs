@@ -279,7 +279,9 @@ fn chase_unmute_restores_automation_state() {
         seek.current_tick(),
         &seek.playback.skip_track,
     );
-    assert!(muted[0].is_none(), "整轨 mute 时该通道无 chase 状态");
+    let muted_state = muted[0].as_ref().expect("整轨 mute 时通道有效状态为默认值");
+    assert_eq!(muted_state.volume, 127, "无剩余来源时恢复默认音量");
+    assert_eq!(muted_state.expression, 127, "无剩余来源时恢复默认表情");
     seek.apply_chase_result(&muted, &[]);
 
     // unmute：与 renderer 的 apply_skip_tracks 同路径，再发一次 chase。

@@ -43,6 +43,7 @@ pub(crate) use command::{AmMuteMap, ChasePurpose, WorkerCmd, WorkerResult};
 pub(crate) use device::negotiate_sample_rate_in;
 pub(crate) use device::{negotiate_buffer_size, negotiate_sample_rate, select_output_device};
 pub(crate) use handle::MixerMeters;
+pub(crate) use worker::compute_chase_states_masked;
 pub(crate) use worker::spawn_worker;
 #[cfg(test)]
 pub(crate) use worker::{

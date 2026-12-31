@@ -624,16 +624,14 @@ impl AudioEngine {
                 // `SetSoundFonts` 的异步结果路径登记。
             }
             AudioCommand::SkipTracks { skip } => {
-                self.playback.skip_track = skip;
+                let old = self.playback.skip_track.clone();
+                if old != skip {
+                    self.apply_skip_mask(&old, &skip);
+                }
             }
             AudioCommand::SetAmMs { am_ms } => {
-                // renderer 在命令层已处理（更新掩码 + 异步 chase）；
-                // 这里兜底同步本字段，保证直接 handle_command（如测试/未来直连）语义一致。
-                self.playback.am_ms = am_ms;
-                if let Some(model) = self.playback.yin_model.clone() {
-                    self.playback.am_lane_skip =
-                        crate::audio_model::build_am_lane_skip(&model, &self.playback.am_ms);
-                }
+                // 直接 handle_command（测试/未来直连）也同步恢复受影响通道。
+                self.set_am_ms(am_ms);
             }
             AudioCommand::SetPolyphony { limits } => {
                 self.set_polyphony(limits);

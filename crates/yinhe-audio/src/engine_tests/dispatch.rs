@@ -1312,7 +1312,7 @@ fn test_chase_query_matches_flattened_scan() {
     for target in [200u32, 480, 768, 1000, 1536, 2000] {
         // 旧式：flatten 事件流从曲首累计（density=1 的离散近似）
         let cc = crate::audio_model::flatten_automation_to_cc_events(&model, 1);
-        let mut old = [crate::channel::ChannelState::default(); 256];
+        let mut old: [_; 256] = std::array::from_fn(|_| crate::channel::ChannelState::default());
         for e in cc.iter() {
             if e.tick > target {
                 break;

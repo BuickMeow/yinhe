@@ -399,31 +399,24 @@ impl AudioRenderer {
 
     pub(super) fn apply_skip_tracks(&mut self, skip: Vec<bool>) {
         let old = self.engine.playback.skip_track.clone();
+        if old == skip {
+            return;
+        }
+        // apply_skip_mask 内部同步恢复受影响通道/控制器、清理对应
+        // dispatched_skip，并作废旧异步 chase（保留新事件打点）。
         self.engine.apply_skip_mask(&old, &skip);
-        // mute/solo 状态变了：旧 skip mask 的异步 chase 结果必须作废
-        //（递增 generation），否则快速连续切换时旧结果可能晚到并
-        // 覆盖新状态——GPU 路径的通道状态依赖 chase 恢复，影响更大。
-        self.engine.playback.chase_generation =
-            self.engine.playback.chase_generation.wrapping_add(1);
-        // mute 状态变了，chase 结果需要更新：unmute 的轨道的 CC 需要恢复，
-        // mute 的轨道的 CC 不再参与。
         if self.engine.model_loaded() {
             self.request_chase(self.engine.current_tick());
             self.request_loop_chase();
         }
     }
 
-    /// 应用 AM lane M/S 试听旁通集：只换动态掩码 + 异步 chase，
+    /// 应用 AM lane M/S 试听旁通集：同步恢复受影响通道 + 异步刷新缓存，
     /// 不重建模型、不 seek（与 SkipTracks 同机制）。
     pub(super) fn apply_set_am_ms(&mut self, am_ms: Arc<AmMuteMap>) {
-        self.engine.playback.am_ms = am_ms;
-        if let Some(model) = self.engine.playback.yin_model.clone() {
-            self.engine.playback.am_lane_skip =
-                crate::audio_model::build_am_lane_skip(&model, &self.engine.playback.am_ms);
+        if !self.engine.set_am_ms(am_ms) {
+            return;
         }
-        // 掩码变了：旧 chase 结果作废，重算 channel state。
-        self.engine.playback.chase_generation =
-            self.engine.playback.chase_generation.wrapping_add(1);
         if self.engine.model_loaded() {
             self.request_chase(self.engine.current_tick());
             self.request_loop_chase();

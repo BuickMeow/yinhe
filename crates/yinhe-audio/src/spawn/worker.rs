@@ -333,30 +333,63 @@ pub(crate) fn compute_chase_states(
     am_ms: &crate::spawn::AmMuteMap,
     midi_only: bool,
 ) -> ChaseOutcome {
+    let lane_skip = crate::audio_model::build_am_lane_skip(model, am_ms);
+    compute_chase_states_masked(model, target_tick, skip_mask, &lane_skip, midi_only, None)
+}
+
+/// 掩码/旁通恢复用：只计算 `channels` 指定的全局通道（含端口位），
+/// 上下文已由调用方给出 `skip_mask` 与预构建 `am_lane_skip`。
+/// 某通道在模型中有音轨但当前所有来源被旁通/无事件时返回 `Some(default)`，
+/// 以便调用方按“无剩余来源恢复有效初始值”处理，而不是保持旧状态。
+pub(crate) fn compute_chase_states_masked(
+    model: &YinModel,
+    target_tick: u32,
+    skip_mask: &[bool],
+    am_lane_skip: &[Vec<bool>],
+    midi_only: bool,
+    channels: Option<&[u16]>,
+) -> ChaseOutcome {
     use crate::audio_model::{emit_automation_event, push_program_change};
 
     // 每通道收集目标位置生效事件（tick 排序后顺序 apply，多 track 同 channel 自动合并）。
     let mut events: [Vec<SortedCC>; 256] = std::array::from_fn(|_| Vec::new());
+    let mut channel_present = [false; 256];
+    let mut channel_filter = [false; 256];
+    if let Some(list) = channels {
+        for &ch in list {
+            if (ch as usize) < 256 {
+                channel_filter[ch as usize] = true;
+            }
+        }
+    } else {
+        channel_filter.fill(true);
+    }
     // 插件参数 chase：目标位置生效的 (乐器通道, 乐器 uid, param_id, 归一化值)。
     let mut plugin_params: Vec<(u8, u64, u32, f32)> = Vec::new();
 
     for (track_idx, track) in model.tracks.iter().enumerate() {
-        if skip_mask.get(track_idx).copied().unwrap_or(false) {
-            continue; // mute 轨道不参与 chase
-        }
         let Some(ch) = track.midi_target_channel() else {
             continue;
         };
         let ch = ch as usize;
-        if ch >= 256 {
+        if ch >= 256 || !channel_filter[ch] {
             continue;
+        }
+        channel_present[ch] = true;
+        if skip_mask.get(track_idx).copied().unwrap_or(false) {
+            continue; // mute 轨道不参与 chase
         }
         let out = &mut events[ch];
         for (lane_idx, lane) in track.automation_lanes.iter().enumerate() {
             if midi_only && !lane.target.is_midi_native() {
                 continue;
             }
-            if crate::audio_model::automation_lane_skipped(am_ms, track_idx as u16, lane) {
+            if am_lane_skip
+                .get(track_idx)
+                .and_then(|lanes| lanes.get(lane_idx))
+                .copied()
+                .unwrap_or(false)
+            {
                 continue;
             }
             // 第三方乐器插件参数：不进 MIDI 通道状态（占位事件会污染 CC0），单独收集。
@@ -393,8 +426,10 @@ pub(crate) fn compute_chase_states(
     let mut states: Box<[Option<ChannelState>; 256]> = Box::new(std::array::from_fn(|_| None));
     for (ch, mut evs) in events.into_iter().enumerate() {
         if evs.is_empty() {
-            // 无事件：不触碰该通道（chase 应用时跳过），
-            // 避免把 mute 轨的通道控制器重置回默认值。
+            if channel_present[ch] {
+                // 有音轨但当前没有有效来源：有效状态为初始默认值。
+                states[ch] = Some(ChannelState::default());
+            }
             continue;
         }
         // 与播放事件流一致：同 tick 参数类（RPN/CC/PC）先于 PitchBendValue；

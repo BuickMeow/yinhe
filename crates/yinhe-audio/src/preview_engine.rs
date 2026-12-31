@@ -45,7 +45,7 @@ pub(crate) fn chase_channel_states(
         }) {
             state.apply(&seg[i].event);
         }
-        states.push(state);
+        states.push(state.clone());
     }
     states
 }

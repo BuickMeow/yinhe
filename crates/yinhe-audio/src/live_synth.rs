@@ -245,7 +245,7 @@ impl LiveSynthCore {
             self.synth.set_synth_params(ch, params);
         }
 
-        let mut init = *state;
+        let mut init = state.clone();
         // 实时直通从“无踏板”开始：物理踏板后续会显式发送 CC64。
         init.sanitize_for_preview();
         let mut events: Vec<ControlEvent> = Vec::new();
