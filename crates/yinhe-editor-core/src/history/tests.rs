@@ -1293,12 +1293,24 @@ fn track_mute_undo_redo_restores_overrides() {
     let mut doc = make_doc("a");
     doc.edit.track_overrides = vec![TrackOverride::default(), TrackOverride::default()];
     let before = vec![
-        TrackOverride { muted: false },
-        TrackOverride { muted: false },
+        TrackOverride {
+            muted: false,
+            solo: false,
+        },
+        TrackOverride {
+            muted: false,
+            solo: false,
+        },
     ];
     let after = vec![
-        TrackOverride { muted: false },
-        TrackOverride { muted: true },
+        TrackOverride {
+            muted: false,
+            solo: false,
+        },
+        TrackOverride {
+            muted: true,
+            solo: false,
+        },
     ];
     doc.edit.track_overrides = after.clone();
 

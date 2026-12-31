@@ -69,13 +69,7 @@ impl AudioEngine {
             return;
         };
         let ch = ch as usize;
-        if self
-            .playback
-            .skip_track
-            .get(track)
-            .copied()
-            .unwrap_or(false)
-        {
+        if self.note_track_skipped(track) {
             return;
         }
         if let Some(dense) = self.channel_plugin_dense(ch as u8) {

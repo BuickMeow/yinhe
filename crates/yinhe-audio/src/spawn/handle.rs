@@ -1,4 +1,5 @@
 use super::*;
+use crate::spawn::TrackMasks;
 
 pub(crate) struct MixerMeters {
     /// 各 dense 通道的读数端。
@@ -90,7 +91,7 @@ pub struct AudioHandle {
     /// 音频完全就绪（模型 + 音色库 + 采样上传 + 管线预热）。
     pub(crate) audio_ready: Arc<AtomicBool>,
     /// latest-wins：轨道 mute/solo 掩码必达（命令通道满合并时不丢最新值）。
-    pub(crate) pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
+    pub(crate) pending_skip: Arc<Mutex<Option<TrackMasks>>>,
     /// latest-wins：AM lane M/S 试听旁通集必达。
     pub(crate) pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     /// 混音台电平表读数端。
@@ -141,7 +142,13 @@ impl AudioHandle {
     /// latest-wins：轨道 mute/solo 掩码必达。命令通道满合并时 `SkipTracks`
     /// 命令可能被丢弃，本槽保证 renderer 每轮总能拿到**最新**掩码。
     pub fn set_skip_tracks(&self, skip: Vec<bool>) {
-        *self.pending_skip.lock().unwrap_or_else(|e| e.into_inner()) = Some(skip);
+        *self.pending_skip.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(TrackMasks::legacy(skip));
+    }
+
+    /// latest-wins：分离的控制跳过与音符隔离掩码。
+    pub fn set_track_masks(&self, masks: TrackMasks) {
+        *self.pending_skip.lock().unwrap_or_else(|e| e.into_inner()) = Some(masks);
     }
 
     /// latest-wins：AM lane M/S 旁通集必达（见 [`Self::set_skip_tracks`]）。
@@ -348,9 +355,14 @@ impl CpalAudioHandle {
         self.handle.set_am_ms(am_ms);
     }
 
-    /// 轨道 mute/solo 掩码（latest-wins 槽，见 [`Self::set_am_ms`]）。
+    /// 轨道 mute/solo 兼容掩码（控制与音符同时跳过，latest-wins 槽）。
     pub fn set_skip_tracks(&self, skip: Vec<bool>) {
         self.handle.set_skip_tracks(skip);
+    }
+
+    /// 分离的手动静音（控制）与独奏隔离（音符）掩码（latest-wins 槽）。
+    pub fn set_track_masks(&self, masks: TrackMasks) {
+        self.handle.set_track_masks(masks);
     }
 
     /// Notify the audio thread that only notes have changed (no automation, no

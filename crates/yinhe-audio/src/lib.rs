@@ -67,7 +67,7 @@ pub use soft_synth_probe::{
 };
 pub use spawn::{
     AudioCommand, AudioHandle, CpalAudioHandle, InsertTarget, PreviewNoteParams, PreviewSession,
-    channels_for_model, discover_sample_rates, list_input_devices, list_output_devices,
+    TrackMasks, channels_for_model, discover_sample_rates, list_input_devices, list_output_devices,
     spawn_cpal_audio, spawn_cpal_audio_with_wake,
 };
 /// 音频片段有效淡入/淡出（纯片段几何逻辑，实现在 `yinhe-core` 的 `AudioClip` 旁）。

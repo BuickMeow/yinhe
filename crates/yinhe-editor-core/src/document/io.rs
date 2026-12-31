@@ -43,7 +43,10 @@ impl Document {
                 track_overrides: model
                     .tracks
                     .iter()
-                    .map(|t| TrackOverride { muted: t.muted })
+                    .map(|t| TrackOverride {
+                        muted: t.muted,
+                        solo: false,
+                    })
                     .collect(),
                 track_cache: TrackCache {
                     info: track_info_cache,
@@ -185,7 +188,10 @@ impl Document {
                 .model
                 .tracks
                 .iter()
-                .map(|t| TrackOverride { muted: t.muted })
+                .map(|t| TrackOverride {
+                    muted: t.muted,
+                    solo: false,
+                })
                 .collect();
 
             let quantize_arrange_last = if quantize_arrange == QuantizePreset::Off {

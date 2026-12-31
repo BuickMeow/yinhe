@@ -155,13 +155,7 @@ impl AudioEngine {
         let mut track_dense = std::mem::take(&mut self.playback.dispatch_track_dense);
         track_dense.clear();
         for track in 0..track_count {
-            let dense = if self
-                .playback
-                .skip_track
-                .get(track)
-                .copied()
-                .unwrap_or(false)
-            {
+            let dense = if self.note_track_skipped(track) {
                 u32::MAX
             } else {
                 self.playback
@@ -841,13 +835,7 @@ impl AudioEngine {
             .model
             .as_ref()
             .and_then(|m| m.track_channel(track))?;
-        if self
-            .playback
-            .skip_track
-            .get(track)
-            .copied()
-            .unwrap_or(false)
-        {
+        if self.note_track_skipped(track) {
             return None;
         }
         let dense = self.channel_layout.dense_for(ch as usize);
@@ -888,13 +876,7 @@ impl AudioEngine {
         else {
             return;
         };
-        if self
-            .playback
-            .skip_track
-            .get(track)
-            .copied()
-            .unwrap_or(false)
-        {
+        if self.note_track_skipped(track) {
             return;
         }
         let dense = self.channel_layout.dense_for(ch as usize);

@@ -408,8 +408,11 @@ pub(super) fn draw_track_row(
         }
 
         if !is_conductor && !is_folder {
-            // 听感圆点：右下角，亮 = 发声，灭 = 静音。
+            // 听感圆点：亮 = 该轨当前发声（未被手动静音且未被其他轨独奏隔离）。
             let muted = track_overrides.get(idx).is_some_and(|o| o.muted);
+            let any_solo = track_overrides.iter().any(|o| o.solo);
+            let solo = track_overrides.get(idx).is_some_and(|o| o.solo);
+            let audible = if any_solo { solo } else { !muted };
 
             // 每轨电平表（L/R 双条、向上、dB 刻度；仅播放时非零）。
             let (meter_rect, dot_rect) = meter_and_dot_rects(row_rect);
@@ -423,7 +426,7 @@ pub(super) fn draw_track_row(
             let resp = crate::widgets::audibility::sound(
                 ui,
                 dot_rect,
-                !muted,
+                audible,
                 egui::Id::unique(("track_audible", idx)),
             );
             crate::widgets::hint::hover(ui.ctx(), &resp, t!("hint.arrange.track_mute"));

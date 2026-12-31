@@ -43,10 +43,12 @@ pub mod sysex_edit;
 pub mod track_meta_edit;
 pub mod track_ops;
 
-/// Per-track mutable override（听感只有静音位，独奏是组内批量静音操作）。
+/// Per-track mutable override：`muted` 是用户手动静音意图（控制与音符均停），
+/// `solo` 是独立独奏标记（只隔离其他轨音符，不改变控制时间线，不覆写 muted）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackOverride {
     pub muted: bool,
+    pub solo: bool,
 }
 
 mod automation_undo;

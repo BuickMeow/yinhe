@@ -53,32 +53,58 @@ impl AudioEngine {
         self.restart_crossing_instrument_notes();
     }
 
-    /// 应用新的轨道 skip 掩码，按 diff 即时处理：新 mute 的轨立即停音，
-    /// 新 unmute 的轨立即重启跨点音符。`self.playback.skip_track` 同步更新为 `new`。
+    /// 兼容旧入口：同一份掩码同时作用于控制与音符。
+    #[cfg(test)]
     pub(crate) fn apply_skip_mask(&mut self, old: &[bool], new: &[bool]) {
+        self.apply_track_masks(old, old, new, new);
+    }
+
+    /// 应用分离的轨道控制掩码与音符/音频掩码：
+    /// - 控制掩码变化：按差量恢复受影响通道/插件控制状态，推进 chase 代次；
+    /// - 音符隔离变化：新隔离轨立即停音，新放开轨等控制恢复后重启跨点音符；
+    /// - 独奏只改音符掩码，不触碰其他轨仍在执行的控制时间线。
+    pub(crate) fn apply_track_masks(
+        &mut self,
+        old_control: &[bool],
+        old_notes: &[bool],
+        new_control: &[bool],
+        new_notes: &[bool],
+    ) {
+        let control_changed = old_control != new_control;
+        let notes_changed = old_notes != new_notes;
+        if !control_changed && !notes_changed {
+            return;
+        }
         let old_lane_skip = self.playback.am_lane_skip.clone();
-        self.playback.skip_track = new.to_vec();
-        let n = old.len().max(new.len());
-        for i in 0..n {
-            let was = old.get(i).copied().unwrap_or(false);
-            let is = new.get(i).copied().unwrap_or(false);
-            if is && !was {
-                // 新 mute：先停掉该轨在响音符，再恢复控制器状态。
-                self.kill_track_notes(i as u16);
+        self.playback.skip_track = new_control.to_vec();
+        self.playback.skip_notes = new_notes.to_vec();
+        let n = old_notes.len().max(new_notes.len());
+        if notes_changed {
+            for i in 0..n {
+                let was = old_notes.get(i).copied().unwrap_or(false);
+                let is = new_notes.get(i).copied().unwrap_or(false);
+                if is && !was {
+                    self.kill_track_notes(i as u16);
+                }
             }
         }
-        let new_lane_skip = self.playback.am_lane_skip.clone();
-        self.restore_after_bypass(old, new, &old_lane_skip, &new_lane_skip);
-        // 新 unmute：控制器先恢复到当前 tick 的有效状态，再重启跨点音符，
-        // 避免插件在带旧旁通值的情况下起音。
-        for i in 0..n {
-            let was = old.get(i).copied().unwrap_or(false);
-            let is = new.get(i).copied().unwrap_or(false);
-            if was && !is {
-                self.restart_track_crossing_notes(i as u16);
+        if control_changed {
+            let new_lane_skip = self.playback.am_lane_skip.clone();
+            self.restore_after_bypass(old_control, new_control, &old_lane_skip, &new_lane_skip);
+        }
+        if notes_changed {
+            // 新放开：控制状态已先恢复，再重启跨点音符，避免插件的旧旁通值起音。
+            for i in 0..n {
+                let was = old_notes.get(i).copied().unwrap_or(false);
+                let is = new_notes.get(i).copied().unwrap_or(false);
+                if was && !is {
+                    self.restart_track_crossing_notes(i as u16);
+                }
             }
         }
-        self.bump_bypass_generation();
+        if control_changed {
+            self.bump_bypass_generation();
+        }
     }
 
     /// 旁通掩码变化后作废旧异步 chase 结果；同步修补过的 loop_chase

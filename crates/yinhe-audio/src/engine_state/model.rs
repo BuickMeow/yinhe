@@ -50,6 +50,7 @@ impl AudioEngine {
             .iter()
             .map(|t| t.kind == yinhe_core::TrackKind::Audio && t.audio_clips.is_empty())
             .collect();
+        self.playback.skip_notes = self.playback.skip_track.clone();
 
         self.playback.note_cursor =
             core::array::from_fn(|_| crate::playback_cursor::PlaybackNoteCursor::default());

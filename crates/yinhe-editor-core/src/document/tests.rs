@@ -26,19 +26,35 @@ fn skip_mask_follows_mute_bit_only() {
 }
 
 #[test]
-fn solo_track_group_is_exclusive_and_cancels_to_all_audible() {
+fn solo_track_is_independent_from_manual_mute_and_control_skip() {
     let mut doc = Document::empty();
-    assert!(doc.solo_track(1));
-    assert!(!doc.edit.track_overrides[1].muted, "被独奏轨应发声");
-    assert!(doc.edit.track_overrides[2].muted, "其他音轨应静音");
-    // 唯一发声轨再次右键 → 全组解除静音（恢复全部发声）。
-    assert!(doc.solo_track(1));
-    assert!(doc.edit.track_overrides.iter().all(|o| !o.muted));
-    // 目标已静音 → 直接独占为唯一发声。
     doc.edit.track_overrides[3].muted = true;
+    let manual_muted = doc.compute_control_skip_mask();
+    assert!(doc.solo_track(1));
+    assert!(doc.edit.track_overrides[1].solo, "被独奏轨 solo=true");
+    assert!(!doc.edit.track_overrides[1].muted, "独奏不写回手动静音");
+    assert!(doc.edit.track_overrides[3].muted, "其他轨手动静音意图保留");
+    assert_eq!(
+        doc.compute_control_skip_mask(),
+        manual_muted,
+        "独奏不排除任何轨的控制时间线"
+    );
+    let notes = doc.compute_note_skip_mask();
+    assert!(!notes[1], "独奏轨发声");
+    assert!(notes[2] && notes[3], "非独奏轨音符隔离，包含原手动静音轨");
+    // 唯一独奏再次右键 → 取消全部独奏，恢复原手动静音组合。
+    assert!(doc.solo_track(1));
+    assert!(doc.edit.track_overrides.iter().all(|o| !o.solo));
+    assert!(doc.edit.track_overrides[3].muted, "退出独奏恢复手动静音");
+    let notes = doc.compute_note_skip_mask();
+    assert!(!notes[1] && !notes[2] && notes[3]);
+    // 被手动静音的轨独奏：独奏期间可听，退出后仍静音。
     assert!(doc.solo_track(3));
-    assert!(!doc.edit.track_overrides[3].muted);
-    assert!(doc.edit.track_overrides[1].muted);
+    assert!(!doc.compute_note_skip_mask()[3]);
+    assert!(doc.edit.track_overrides[3].muted);
+    assert!(doc.solo_track(3));
+    assert!(doc.compute_note_skip_mask()[3]);
+    assert!(doc.edit.track_overrides[3].muted);
 }
 
 #[test]

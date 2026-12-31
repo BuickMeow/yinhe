@@ -15,7 +15,7 @@ use crate::audio_ring::AudioRingProducer;
 use crate::diagnostics::VoiceDiagnosticsShared;
 use crate::engine::AudioEngine;
 use crate::live_timeline::{LiveClockProducer, LiveOutputClockShared};
-use crate::spawn::{AmMuteMap, AudioCommand, WorkerCmd, WorkerResult};
+use crate::spawn::{AmMuteMap, AudioCommand, TrackMasks, WorkerCmd, WorkerResult};
 
 mod commands;
 mod export;
@@ -242,7 +242,7 @@ struct AudioRenderer {
     consumer_position: Arc<AtomicU64>,
     /// latest-wins 槽：轨道 mute/solo 掩码（UI 写，每轮消费最新值——
     /// 命令通道满合并时 `SkipTracks` 命令可能被丢，本槽保证必达）。
-    pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
+    pending_skip: Arc<Mutex<Option<TrackMasks>>>,
     /// latest-wins 槽：AM lane M/S 试听旁通集（见 `pending_skip`）。
     pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     /// 预览激活时的 ring 目标（帧数）：≥ cpal 回调帧数，避免回调欠载静音卡顿。
@@ -287,7 +287,7 @@ impl AudioRenderer {
         prepared_rx: Receiver<WorkerResult>,
         shutdown: Arc<AtomicBool>,
         consumer_position: Arc<AtomicU64>,
-        pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
+        pending_skip: Arc<Mutex<Option<TrackMasks>>>,
         pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
         // cpal 回调每次请求的帧数（预览时 ring 目标下限，避免回调欠载静音）。
         callback_frames: usize,
@@ -728,7 +728,7 @@ pub(crate) fn spawn_renderer(
     prepared_rx: Receiver<WorkerResult>,
     shutdown: Arc<AtomicBool>,
     consumer_position: Arc<AtomicU64>,
-    pending_skip: Arc<Mutex<Option<Vec<bool>>>>,
+    pending_skip: Arc<Mutex<Option<TrackMasks>>>,
     pending_am_ms: Arc<Mutex<Option<Arc<AmMuteMap>>>>,
     // cpal 回调每次请求的帧数（预览时 ring 目标下限）。
     callback_frames: usize,

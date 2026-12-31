@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crossbeam_channel::TryRecvError;
 
-use crate::spawn::{AmMuteMap, AudioCommand, WorkerCmd};
+use crate::spawn::{AmMuteMap, AudioCommand, TrackMasks, WorkerCmd};
 
 use super::{AudioRenderer, merge_transport_batch, play_log};
 
@@ -92,8 +92,8 @@ impl AudioRenderer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some(skip) = pending_skip {
-            self.apply_skip_tracks(skip);
+        if let Some(masks) = pending_skip {
+            self.apply_track_masks(masks);
             did_work = true;
         }
         let pending_am_ms = self
@@ -357,7 +357,10 @@ impl AudioRenderer {
                 }
             }
             AudioCommand::SkipTracks { skip } => {
-                self.apply_skip_tracks(skip);
+                self.apply_track_masks(TrackMasks::legacy(skip));
+            }
+            AudioCommand::SetTrackMasks { masks } => {
+                self.apply_track_masks(masks);
             }
             AudioCommand::SetAmMs { am_ms } => {
                 self.apply_set_am_ms(am_ms);
@@ -397,15 +400,24 @@ impl AudioRenderer {
         }
     }
 
-    pub(super) fn apply_skip_tracks(&mut self, skip: Vec<bool>) {
-        let old = self.engine.playback.skip_track.clone();
-        if old == skip {
+    pub(super) fn apply_track_masks(&mut self, masks: crate::spawn::TrackMasks) {
+        let old_control = self.engine.playback.skip_track.clone();
+        let old_notes = if self.engine.playback.skip_notes.is_empty() {
+            old_control.clone()
+        } else {
+            self.engine.playback.skip_notes.clone()
+        };
+        if old_control == masks.control_skip && old_notes == masks.note_skip {
             return;
         }
-        // 同步恢复受影响通道/控制器与插件参数、清理对应 dispatched_skip、
-        // 修补 loop_chase 并作废旧异步 chase。无需再请求一次全量异步 chase：
-        // 同步差量已覆盖所有受影响来源，重复全量计算只会浪费 worker/CPU。
-        self.engine.apply_skip_mask(&old, &skip);
+        // 控制掩码变化才重算/恢复控制状态；音符隔离变化只停/重启对应轨音符，
+        // 不触碰其他轨仍在执行的控制时间线。
+        self.engine.apply_track_masks(
+            &old_control,
+            &old_notes,
+            &masks.control_skip,
+            &masks.note_skip,
+        );
     }
 
     /// 应用 AM lane M/S 试听旁通集：同步差量恢复 + 修补 loop_chase，

@@ -826,15 +826,33 @@ mod tests {
         );
         let overrides = &h.state().doc.edit.track_overrides;
         let tracks = &h.state().doc.data.model.tracks;
-        assert!(!overrides[1].muted, "独奏目标轨应保持发声");
+        assert!(overrides[1].solo, "独奏目标轨应标记 solo");
+        assert!(!overrides[1].muted, "独奏不写回手动静音");
         assert!(
             tracks.iter().enumerate().skip(2).all(|(i, tr)| matches!(
                 tr.kind,
                 yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
-            ) || overrides[i].muted),
-            "其余普通音轨应被静音"
+            ) || !overrides[i].solo),
+            "其余普通音轨应取消 solo"
         );
-        assert!(!overrides[0].muted, "Master 轨不参与独奏静音组，保持原状态");
+        let note_skip = h.state().doc.compute_note_skip_mask();
+        assert!(!note_skip[1], "独奏轨音符可听");
+        assert!(
+            tracks.iter().enumerate().skip(2).all(|(i, tr)| matches!(
+                tr.kind,
+                yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
+            ) || note_skip[i]),
+            "其余普通音轨音符应隔离"
+        );
+        assert!(
+            h.state()
+                .doc
+                .compute_control_skip_mask()
+                .iter()
+                .all(|&skip| !skip),
+            "独奏不跳过控制时间线"
+        );
+        assert!(!overrides[0].solo, "Master 轨不参与独奏组");
         assert!(h.state().doc.history.can_undo(), "独奏应产生 undo 条目");
     }
 }

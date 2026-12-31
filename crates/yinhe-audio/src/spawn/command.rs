@@ -8,6 +8,23 @@ pub type PreviewSession = u64;
 pub type AmMuteMap =
     std::collections::HashMap<(u16, yinhe_types::AutomationTarget), yinhe_types::AmMuteState>;
 
+/// 轨道掩码：`control_skip` 排除控制/SysEx 来源（用户手动静音），
+/// `note_skip` 隔离音符/音频发声（手动静音 + 独奏隔离），二者分开求值。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackMasks {
+    pub control_skip: Vec<bool>,
+    pub note_skip: Vec<bool>,
+}
+
+impl TrackMasks {
+    pub fn legacy(skip: Vec<bool>) -> Self {
+        Self {
+            control_skip: skip.clone(),
+            note_skip: skip,
+        }
+    }
+}
+
 pub enum AudioCommand {
     Play {
         from_sample: u64,
@@ -58,6 +75,10 @@ pub enum AudioCommand {
     /// `skip[i] == true` means track i is hidden (not audible).
     SkipTracks {
         skip: Vec<bool>,
+    },
+    /// 分离的轨道控制/音符掩码（手动静音 vs 独奏音符隔离）。
+    SetTrackMasks {
+        masks: TrackMasks,
     },
     /// AR 自动化 lane 的 M/S 试听旁通集：只更新 dispatch 动态掩码 + 异步 chase，
     /// 不重建模型、不 seek（与 SkipTracks 同机制）。
@@ -240,6 +261,7 @@ impl AudioCommand {
             AudioCommand::SetSoundFonts { .. } => ("SetSoundFonts", true),
             AudioCommand::SetSynthParams { .. } => ("SetSynthParams", false),
             AudioCommand::SkipTracks { .. } => ("SkipTracks", false),
+            AudioCommand::SetTrackMasks { .. } => ("SetTrackMasks", false),
             AudioCommand::SetAmMs { .. } => ("SetAmMs", false),
             AudioCommand::SetPolyphony { .. } => ("SetPolyphony", true),
             AudioCommand::SetIgnoreVelocity { .. } => ("SetIgnoreVelocity", true),

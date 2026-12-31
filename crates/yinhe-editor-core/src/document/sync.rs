@@ -139,15 +139,29 @@ impl Document {
         changed
     }
 
-    /// 合并静音位为音频引擎用的 skip mask（true = 跳过该轨）。
-    ///
-    /// 音频引擎读此 mask 过滤音符和自动化事件。
-    pub fn compute_skip_mask(&self) -> Vec<bool> {
+    /// 控制来源跳过掩码（true = 该轨 CC/PC/SysEx/自动化进入时间线）：
+    /// 只由用户手动静音决定；独奏不排除其他轨的控制时间线。
+    pub fn compute_control_skip_mask(&self) -> Vec<bool> {
         self.edit
             .track_overrides
             .iter()
             .map(|ov| ov.muted)
             .collect()
+    }
+
+    /// 音符/音频发声跳过掩码：独奏时隔离非独奏轨；无独奏时等同手动静音。
+    pub fn compute_note_skip_mask(&self) -> Vec<bool> {
+        let any_solo = self.edit.track_overrides.iter().any(|ov| ov.solo);
+        self.edit
+            .track_overrides
+            .iter()
+            .map(|ov| if any_solo { !ov.solo } else { ov.muted })
+            .collect()
+    }
+
+    /// 兼容入口：返回最终音符/音频可听跳过掩码（旧调用方不再用于控制过滤）。
+    pub fn compute_skip_mask(&self) -> Vec<bool> {
+        self.compute_note_skip_mask()
     }
 
     /// 保存前把运行时静音状态写回 model.tracks，
@@ -192,20 +206,35 @@ pub fn solo_track_overrides(
     tracks: &[Arc<yinhe_core::TrackData>],
     target: usize,
 ) -> bool {
-    yinhe_types::solo_mute_group(
-        overrides,
-        target,
-        |i, _| {
-            tracks.get(i).is_some_and(|t| {
-                !matches!(
-                    t.kind,
-                    yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
-                )
-            })
-        },
-        |o| o.muted,
-        |o, muted| o.muted = muted,
-    )
+    let is_member = |i: usize| {
+        tracks.get(i).is_some_and(|t| {
+            !matches!(
+                t.kind,
+                yinhe_core::TrackKind::Master | yinhe_core::TrackKind::Folder
+            )
+        })
+    };
+    if target >= overrides.len() || !is_member(target) {
+        return false;
+    }
+    let other_solo = overrides
+        .iter()
+        .enumerate()
+        .any(|(i, o)| i != target && is_member(i) && o.solo);
+    // 目标已是唯一独奏 → 取消全部独奏；否则目标成为唯一独奏。
+    let cancel = overrides[target].solo && !other_solo;
+    let mut changed = false;
+    for (i, ov) in overrides.iter_mut().enumerate() {
+        if !is_member(i) {
+            continue;
+        }
+        let want = !cancel && i == target;
+        if ov.solo != want {
+            ov.solo = want;
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]

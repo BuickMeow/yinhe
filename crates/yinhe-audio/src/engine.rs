@@ -118,7 +118,10 @@ pub(crate) struct PlaybackState {
     pub(crate) ended_notes: Vec<ActiveNote>,
     /// 采样级聚合模型（音频轨、插件参数事件等）。
     pub(crate) model: Option<AudioModel>,
+    /// 控制/SysEx 来源跳过掩码（用户手动静音；独奏不改动它）。
     pub(crate) skip_track: Vec<bool>,
+    /// 音符/音频发声跳过掩码（手动静音 + 独奏隔离）；空 = 跟随 skip_track。
+    pub(crate) skip_notes: Vec<bool>,
     /// span 派发用：每轨本次 span 的 dense 输出通道（u32::MAX = 跳过），
     /// 每次 `try_dispatch_cpu_span` 重算，避免逐 NoteOn 重复路由查询。
     pub(crate) dispatch_track_dense: Vec<u32>,
@@ -334,6 +337,7 @@ impl AudioEngine {
                     ended_notes: Vec::new(),
                     model: None,
                     skip_track: Vec::new(),
+                    skip_notes: Vec::new(),
                     dispatch_track_dense: Vec::new(),
                     am_ms: Arc::new(crate::spawn::AmMuteMap::new()),
                     am_lane_skip: Vec::new(),
@@ -363,6 +367,28 @@ impl AudioEngine {
                 midi_live: Default::default(),
             }
         })
+    }
+
+    /// 该轨当前是否跳过控制/SysEx 来源（手动静音）。
+    pub(crate) fn control_track_skipped(&self, track: usize) -> bool {
+        self.playback
+            .skip_track
+            .get(track)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// 该轨当前是否跳过音符/音频发声（手动静音或独奏隔离）。
+    pub(crate) fn note_track_skipped(&self, track: usize) -> bool {
+        if self.playback.skip_notes.is_empty() {
+            self.control_track_skipped(track)
+        } else {
+            self.playback
+                .skip_notes
+                .get(track)
+                .copied()
+                .unwrap_or(false)
+        }
     }
 
     pub(crate) fn sample_position(&self) -> u64 {
@@ -468,7 +494,7 @@ impl AudioEngine {
             .as_ref()
             .map(|m| m.tracks.as_slice());
         for (i, slot) in g.iter_mut().enumerate() {
-            if self.playback.skip_track.get(i).copied().unwrap_or(false) {
+            if self.note_track_skipped(i) {
                 *slot = (0.0, 0.0);
                 continue;
             }
@@ -630,9 +656,23 @@ impl AudioEngine {
             }
             AudioCommand::SkipTracks { skip } => {
                 let old = self.playback.skip_track.clone();
-                if old != skip {
-                    self.apply_skip_mask(&old, &skip);
+                if old != skip || !self.playback.skip_notes.is_empty() {
+                    self.apply_track_masks(&old, &old, &skip, &skip);
                 }
+            }
+            AudioCommand::SetTrackMasks { masks } => {
+                let old_control = self.playback.skip_track.clone();
+                let old_notes = if self.playback.skip_notes.is_empty() {
+                    old_control.clone()
+                } else {
+                    self.playback.skip_notes.clone()
+                };
+                self.apply_track_masks(
+                    &old_control,
+                    &old_notes,
+                    &masks.control_skip,
+                    &masks.note_skip,
+                );
             }
             AudioCommand::SetAmMs { am_ms } => {
                 // 直接 handle_command（测试/未来直连）也同步恢复受影响通道。

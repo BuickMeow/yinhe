@@ -500,7 +500,11 @@ impl AudioEngine {
             sources: &self.plugins.audio_sources,
             mixer: &mut self.mix.mixer,
             layout: &self.channel_layout,
-            skip_track: &self.playback.skip_track,
+            skip_track: if self.playback.skip_notes.is_empty() {
+                &self.playback.skip_track
+            } else {
+                &self.playback.skip_notes
+            },
             sample_rate: self.sample_rate as f64,
             track_peaks: &mut self.meter.audio_track_peaks,
         };

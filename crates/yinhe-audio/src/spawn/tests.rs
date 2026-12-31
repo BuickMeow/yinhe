@@ -120,6 +120,13 @@ fn command_meta_classifies_every_variant() {
             false,
         ),
         (
+            AudioCommand::SetTrackMasks {
+                masks: crate::spawn::TrackMasks::default(),
+            },
+            "SetTrackMasks",
+            false,
+        ),
+        (
             AudioCommand::SetAmMs {
                 am_ms: Arc::new(AmMuteMap::new()),
             },
