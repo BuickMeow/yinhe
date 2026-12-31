@@ -10,14 +10,48 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 默认规范顺序的类别编号（数值越小越先；同一类别按参数号、再按原出现顺序）：
+/// 原始 SysEx → CC（控制器号）→ RPN（参数号）→ NRPN（参数号）→ PC → PB。
+/// 解析器、实时派发与离线 CLI 共用这张表，避免三处各自排序。
+pub const CANONICAL_SYSEX: u8 = 0;
+pub const CANONICAL_CC: u8 = 1;
+pub const CANONICAL_RPN: u8 = 2;
+pub const CANONICAL_NRPN: u8 = 3;
+pub const CANONICAL_PC: u8 = 4;
+pub const CANONICAL_PITCH_BEND: u8 = 5;
+pub const CANONICAL_PLUGIN_PARAM: u8 = 6;
+pub const CANONICAL_NOTE: u8 = 7;
+
+/// 规范顺序组合键：高 32 位类别、低 32 位参数号。
+pub fn canonical_key(kind: u8, param: u32) -> u64 {
+    (u64::from(kind) << 32) | u64::from(param)
+}
+
 /// 需要排序的辅助事件身份（同 tick 同类型内 occurrence 序号，按模型顺序）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OrderAux {
-    ProgramChange { ordinal: u16 },
-    Cc { controller: u8, ordinal: u16 },
-    Rpn { parameter: u16, ordinal: u16 },
-    Nrpn { parameter: u16, ordinal: u16 },
-    PitchBend { ordinal: u16 },
+    ProgramChange {
+        ordinal: u16,
+    },
+    Cc {
+        controller: u8,
+        ordinal: u16,
+    },
+    Rpn {
+        parameter: u16,
+        ordinal: u16,
+    },
+    Nrpn {
+        parameter: u16,
+        ordinal: u16,
+    },
+    PitchBend {
+        ordinal: u16,
+    },
+    /// 原始 SysEx/F7 Escape（同轨同 tick 内的出现序号）。
+    SysEx {
+        ordinal: u16,
+    },
 }
 
 /// 一条带“此前已有多少 NoteOn”的辅助事件。
@@ -212,6 +246,7 @@ pub fn describe_aux(aux: OrderAux) -> String {
         OrderAux::Rpn { parameter, ordinal } => format!("RPN{parameter}#{ordinal}"),
         OrderAux::Nrpn { parameter, ordinal } => format!("NRPN{parameter}#{ordinal}"),
         OrderAux::PitchBend { ordinal } => format!("PB#{ordinal}"),
+        OrderAux::SysEx { ordinal } => format!("SysEx#{ordinal}"),
     }
 }
 

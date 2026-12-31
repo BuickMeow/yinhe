@@ -410,6 +410,8 @@ pub struct ChannelProbe {
     pub bank: u8,
     pub bank_lsb: u8,
     pub cc: [u8; 128],
+    /// 显式写过（cc_set）的位图：区分显式 0/默认与未写过。
+    pub cc_set: u128,
 }
 
 impl ChannelState {
@@ -424,6 +426,7 @@ impl ChannelState {
             bank: self.bank,
             bank_lsb: self.bank_lsb,
             cc: self.cc,
+            cc_set: self.cc_set,
         }
     }
 }

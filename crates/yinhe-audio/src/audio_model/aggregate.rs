@@ -23,14 +23,61 @@ where
         .collect()
 }
 
-/// 播放/查询快照共用的排序键：有稀疏秩序记录的事件按 (track, rank) 排；
-/// 其余按稳定 priority 顺序（同 tick 同通道 RPN/参数类先于 PB），相同键
-/// 保持原事件流/轨内顺序，不做折叠。
-pub(crate) fn order_sort_key(e: &SortedCC) -> (u32, u32, u8, u32, u32) {
-    if e.order_rank > 0 {
-        (e.tick, e.channel, 0u8, u32::from(e.track), e.order_rank)
+/// 同一音轨同 tick 的默认规范顺序键（与解析器 TickOrder canonical 对应）：
+/// CC(按控制器号) → PitchBend → RPN → NRPN → PC；其余（插件参数等）随后。
+/// 返回 (类别, 参数号, 事件内序)。
+pub(crate) fn canonical_event_key(e: &SortedCC) -> (u8, u32, u8) {
+    use yinhe_core::tick_order::{
+        CANONICAL_CC, CANONICAL_NRPN, CANONICAL_PC, CANONICAL_PITCH_BEND, CANONICAL_PLUGIN_PARAM,
+        CANONICAL_RPN,
+    };
+    if e.plugin_param.is_some() {
+        return (CANONICAL_PLUGIN_PARAM, 0, 0);
+    }
+    // 组合 Yinhe PC 展开的 Bank MSB/LSB + Program 归为同一 PC 组（内部顺序由
+    // 插入次序保持），不能按普通 CC 号排到独立 CC 之前。
+    if e.lane == PC_LANE {
+        return (CANONICAL_PC, 0, 0);
+    }
+    match e.event {
+        AudioEvent::Cc { controller, .. } => (CANONICAL_CC, u32::from(controller), 0),
+        AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(cc, _))) => {
+            (CANONICAL_CC, u32::from(cc), 0)
+        }
+        AudioEvent::Rpn { parameter, .. } => (CANONICAL_RPN, u32::from(parameter), 0),
+        AudioEvent::Nrpn { parameter, .. } => (CANONICAL_NRPN, u32::from(parameter), 0),
+        AudioEvent::ProgramChange(_) | AudioEvent::Channel(ChannelAudioEvent::ProgramChange(_)) => {
+            (CANONICAL_PC, 0, 0)
+        }
+        AudioEvent::PitchBend(_)
+        | AudioEvent::Channel(ChannelAudioEvent::Control(
+            ControlEvent::PitchBendValue(_) | ControlEvent::PitchBend(_),
+        )) => (CANONICAL_PITCH_BEND, 0, 0),
+        _ => (CANONICAL_PLUGIN_PARAM, 0, 0),
+    }
+}
+
+/// 播放/查询快照共用的排序键：先按 source track（通道默认伪轨 u16::MAX 最先），
+/// 轨内同 tick 有稀疏秩序记录时按记录位置，否则按 canonical_event_key；
+/// 相同键保持原事件流顺序（组合 PC 的 Bank MSB/LSB/Program 不被拆散）。
+pub(crate) fn order_sort_key(e: &SortedCC) -> (u32, u32, u8, u32, u64, u8) {
+    let track_key = if e.track == u16::MAX {
+        0u32
     } else {
-        (e.tick, e.channel, dispatch_priority(&e.event), 0u32, 0u32)
+        u32::from(e.track) + 1
+    };
+    if e.order_rank > 0 {
+        (e.tick, track_key, 0u8, e.order_rank, 0u64, 0u8)
+    } else {
+        let (kind, param, inner) = canonical_event_key(e);
+        (
+            e.tick,
+            track_key,
+            1u8,
+            0u32,
+            yinhe_core::tick_order::canonical_key(kind, param),
+            inner,
+        )
     }
 }
 
@@ -267,17 +314,6 @@ pub(crate) fn push_program_change(
         event: AudioEvent::ProgramChange(pc.program),
         order_rank: 0,
     });
-}
-
-/// 同 tick 同 channel 内的分发优先级：0 = 参数/控制类（RPN、CC、PC），
-/// 1 = PitchBend。数值小的先发，保证 PBS/FineTune/CoarseTune 等 RPN
-/// 参数在 PB 使用它们之前就位。
-pub(crate) fn dispatch_priority(event: &AudioEvent) -> u8 {
-    match event {
-        AudioEvent::PitchBend(_) => 1,
-        AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::PitchBendValue(_))) => 1,
-        _ => 0,
-    }
 }
 
 /// 将单个 automation 值转换成 XSynth 事件并推入 `out`。

@@ -76,38 +76,30 @@ impl Onsets {
     pub fn take_rejected(&mut self) -> u64 {
         std::mem::take(&mut self.rejected)
     }
-
-    pub fn take_batch(&mut self, limit: usize) -> impl Iterator<Item = Onset> + '_ {
-        if self.serial > limit {
-            self.trim(limit);
-            self.notes.sort_unstable_by_key(|n| n.order.0);
-        }
-        self.serial = 0;
-        self.notes.drain(..)
-    }
 }
 
 #[test]
 fn burst_keeps_late_accent_and_long_note_in_source_order() {
     let mut batch = Onsets::default();
-    for key in 0..100 {
-        batch.push(
-            Onset::new(
-                if key == 99 { 120 } else { 2 },
-                if key == 77 { 500 } else { 1 },
-                key,
-                0,
-                1,
-            ),
-            3,
+    let mut notes = Vec::new();
+    for key in 0..100u8 {
+        let note = Onset::new(
+            if key == 99 { 120 } else { 2 },
+            if key == 77 { 500 } else { 1 },
+            key,
+            0,
+            1,
         );
+        let serial = batch.push_tracked(note, 3);
+        assert_eq!(serial, key as usize);
+        notes.push(note);
     }
-    assert_eq!(
-        batch.take_batch(3).map(|n| n.key).collect::<Vec<_>>(),
-        [0, 77, 99]
-    );
-    batch.push(Onset::new(1, 1, 55, 0, 1), 3);
-    assert_eq!(batch.take_batch(3).next().map(|n| n.velocity), Some(1));
+    let selected = batch.take_selected_serials(3);
+    let keys: Vec<u8> = selected.iter().map(|&s| notes[s].key).collect();
+    assert_eq!(keys, [0, 77, 99]);
+    let serial = batch.push_tracked(Onset::new(1, 1, 55, 0, 1), 3);
+    assert_eq!(serial, 0);
+    assert_eq!(batch.take_selected_serials(3), [0]);
 }
 
 #[test]
@@ -145,10 +137,13 @@ fn bench_onset_selection() {
             let t = std::time::Instant::now();
             let mut checksum = 0u64;
             for notes in groups.values() {
+                let mut serial_notes = Vec::with_capacity(notes.len());
                 for &note in notes {
-                    batch.push(note, limit);
+                    batch.push_tracked(note, limit);
+                    serial_notes.push(note);
                 }
-                for item in batch.take_batch(limit) {
+                for serial in batch.take_selected_serials(limit) {
+                    let item = serial_notes[serial];
                     checksum = checksum.wrapping_mul(137).wrapping_add(
                         item.velocity as u64
                             + 256 * item.key as u64
@@ -180,16 +175,16 @@ fn rejected_count_matches_dropped_onsets_across_trim_paths() {
     for key in 0..100u8 {
         batch.push(Onset::new(key, 1, key, 0, 1), 3);
     }
-    // push 阶段的 2x 触发裁剪 + take_batch 的最终裁剪，总拒绝数必须等于
+    // push 阶段的 2x 触发裁剪 + 最终选择的裁剪，总拒绝数必须等于
     // 输入 100 - 最终保留 3，且只统计一次。
-    let kept = batch.take_batch(3).count();
+    let kept = batch.take_selected_serials(3).len();
     assert_eq!(kept, 3);
     assert_eq!(batch.take_rejected(), 97);
     assert_eq!(batch.take_rejected(), 0, "取走后必须清零");
     for key in 0..5u8 {
         batch.push(Onset::new(key, 1, key, 0, 1), 2);
     }
-    assert_eq!(batch.take_batch(2).count(), 2);
+    assert_eq!(batch.take_selected_serials(2).len(), 2);
     assert_eq!(batch.take_rejected(), 3);
 }
 
@@ -210,8 +205,9 @@ fn streaming_selection_matches_full_stable_ranking() {
             }
             all.sort_unstable_by(|a, b| b.cmp(a));
             all.truncate(limit);
-            all.sort_unstable_by_key(|n| n.order.0);
-            assert!(batch.take_batch(limit).eq(all));
+            let mut expected: Vec<usize> = all.iter().map(|n| n.order.0).collect();
+            expected.sort_unstable();
+            assert_eq!(batch.take_selected_serials(limit), expected);
         }
     }
 }

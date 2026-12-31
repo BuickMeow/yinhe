@@ -13,7 +13,7 @@ use yinhe_core::{TickOrder, YinModel};
 use crate::codec::{deserialize_postcard, encode_versioned_section, serialize_postcard};
 use crate::error::YinError;
 
-const ORDER_SECTION_VERSION: u32 = 1;
+const ORDER_SECTION_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TrackOrderPayload {
@@ -54,7 +54,8 @@ pub(crate) fn decode_order_section(section: &[u8]) -> Result<Vec<TrackOrderPaylo
             .try_into()
             .map_err(|_| "秩序段版本头无效".to_string())?,
     );
-    if version != ORDER_SECTION_VERSION {
+    // v1（M6 前）不含 SysEx token，postcard 枚举前缀兼容；v2 增加 SysEx token。
+    if !(1..=ORDER_SECTION_VERSION).contains(&version) {
         return Err(format!(
             "秩序段版本 {version} 不受支持（当前 {ORDER_SECTION_VERSION}）"
         ));
@@ -122,5 +123,55 @@ mod tests {
         let mut tracks = vec![std::sync::Arc::new(other)];
         apply_order_section(&mut tracks, &decoded);
         assert!(tracks[0].tick_orders.is_empty());
+    }
+
+    #[test]
+    fn order_section_decodes_v1_and_roundtrips_sysex_token_v2() {
+        let old = vec![TrackOrderPayload {
+            uuid: "u1".into(),
+            orders: vec![TickOrder {
+                tick: 5,
+                aux: vec![yinhe_core::OrderedAux {
+                    notes_before: 0,
+                    event: yinhe_core::OrderAux::Cc {
+                        controller: 74,
+                        ordinal: 0,
+                    },
+                }],
+                notes: Vec::new(),
+            }],
+        }];
+        let raw = serialize_postcard(&old).unwrap();
+        let v1 = encode_versioned_section(1, &raw, 1).unwrap();
+        assert_eq!(decode_order_section(&v1).unwrap(), old);
+
+        let mut model = YinModel::default();
+        let mut track = yinhe_core::TrackData::new(0, 0);
+        track.uuid = "u2".into();
+        track.tick_orders = vec![TickOrder {
+            tick: 0,
+            aux: vec![
+                yinhe_core::OrderedAux {
+                    notes_before: 0,
+                    event: yinhe_core::OrderAux::Cc {
+                        controller: 74,
+                        ordinal: 0,
+                    },
+                },
+                yinhe_core::OrderedAux {
+                    notes_before: 0,
+                    event: yinhe_core::OrderAux::SysEx { ordinal: 0 },
+                },
+            ],
+            notes: Vec::new(),
+        }];
+        model.tracks = vec![std::sync::Arc::new(track)];
+        let v2 = encode_order_section(&model, 1).unwrap().unwrap();
+        assert_eq!(
+            u32::from_le_bytes(v2[..4].try_into().unwrap()),
+            ORDER_SECTION_VERSION
+        );
+        let back = decode_order_section(&v2).unwrap();
+        assert_eq!(back[0].orders, model.tracks[0].tick_orders);
     }
 }

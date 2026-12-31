@@ -68,7 +68,7 @@ fn sysex_playback_cursor_seek_and_mute() {
         "tick<240 应只消费 1 条 SysEx"
     );
     assert_eq!(
-        engine.playback.device_state.mode,
+        engine.playback.device_state.mode(0),
         crate::midi_device::DeviceMode::Gm
     );
 
@@ -79,7 +79,7 @@ fn sysex_playback_cursor_seek_and_mute() {
     }
     assert_eq!(engine.playback.sysex_cursor, 2);
     assert_eq!(
-        engine.playback.device_state.mode,
+        engine.playback.device_state.mode(0),
         crate::midi_device::DeviceMode::Gs
     );
 
@@ -91,7 +91,7 @@ fn sysex_playback_cursor_seek_and_mute() {
         "seek 后游标对齐到 tick<120 前缀"
     );
     assert_eq!(
-        engine.playback.device_state.mode,
+        engine.playback.device_state.mode(0),
         crate::midi_device::DeviceMode::Gm,
         "seek 重放不得携带 seek 后的 GS Reset 状态"
     );
@@ -100,7 +100,7 @@ fn sysex_playback_cursor_seek_and_mute() {
     engine.seek_to(engine.tick_to_sample(500));
     assert_eq!(engine.playback.sysex_cursor, 3);
     assert_eq!(
-        engine.playback.device_state.mode,
+        engine.playback.device_state.mode(0),
         crate::midi_device::DeviceMode::Gs
     );
     engine.render(&mut out);
@@ -118,7 +118,7 @@ fn sysex_playback_cursor_seek_and_mute() {
         "播放到 tick 300 时游标推进前 2 条（内容因 mute 跳过）"
     );
     assert_eq!(
-        engine.playback.device_state.mode,
+        engine.playback.device_state.mode(0),
         crate::midi_device::DeviceMode::Gm,
         "mute 轨的 GS Reset 不应生效"
     );
@@ -691,7 +691,7 @@ fn sysex_status_edit_reload_replay_and_dual_port_isolation() {
     engine.seek_to(engine.tick_to_sample(150));
     assert_eq!(engine.playback.sysex_cursor, 4);
     assert_eq!(
-        engine.playback.device_state.mode,
+        engine.playback.device_state.mode(0),
         crate::midi_device::DeviceMode::Gm,
         "F7 Escape 载荷不得触发 XG System On"
     );
@@ -796,7 +796,11 @@ fn boxi_floating_real_file_dual_port_sysex_isolated() {
     engine.seek_to(engine.tick_to_sample(1));
     assert_eq!(engine.playback.sysex_cursor, 6);
     assert_eq!(
-        engine.playback.device_state.mode,
+        engine.playback.device_state.mode(0),
+        crate::midi_device::DeviceMode::Gs
+    );
+    assert_eq!(
+        engine.playback.device_state.mode(1),
         crate::midi_device::DeviceMode::Gs
     );
     for port in [0usize, 1] {
@@ -809,6 +813,191 @@ fn boxi_floating_real_file_dual_port_sysex_isolated() {
                     "端口 {port} 通道 {ch} 不应被另一端口污染"
                 );
             }
+        }
+    }
+}
+
+/// 本地样本：Cyberhexad 的 Setup 轨（源轨 1/23）先于源轨 11/15 的通道控制，
+/// 播放到 tick 0 后两通道应保留源文件晚写的 CC74=80 与 CC72=0。
+#[test]
+#[ignore = "需要本地 Cyberhexad MIDI 文件"]
+fn cyberhexad_real_file_setup_precedes_tick0_channel_controls() {
+    let path = std::env::var("YINHE_TEST_CYBERHEXAD_MIDI")
+        .unwrap_or_else(|_| "/Users/jieneng/Music/MIDIs/Cyberhexad.mid".into());
+    let Ok(model) = yinhe_midi::parse_path(&path) else {
+        return;
+    };
+    assert_eq!(model.tracks.len(), 41, "Master 承载源轨 0 + 40 条内容轨");
+    assert_eq!(model.sysex_events.len(), 6);
+    let model = Arc::new(model);
+    let layout = crate::spawn::channels_for_model(&model);
+    let mut engine = AudioEngine::new(48_000, layout);
+    engine.handle_command(AudioCommand::LoadModel {
+        model: Arc::clone(&model),
+    });
+    engine.handle_command(AudioCommand::Play { from_sample: 0 });
+    let mut out = vec![0.0f32; 512 * 2];
+    engine.render(&mut out);
+    for global in [7usize, 10] {
+        let dense = engine.channel_layout.dense_for(global);
+        let probe = engine
+            .synth
+            .cpu_synth
+            .debug_channel_probe(dense)
+            .expect("probe");
+        assert_eq!(probe.cc[74], 80, "ch{global} tick0 CC74=80 应保留");
+        assert_eq!(probe.cc[72], 0, "ch{global} tick0 CC72=0 应保留");
+        assert!(probe.cc_set & (1u128 << 74) != 0);
+        assert!(probe.cc_set & (1u128 << 72) != 0);
+    }
+}
+
+/// R3 最小反例：Setup SysEx 与 CC74/CC72 同 tick 时按源轨顺序执行；
+/// 在别轨增加交错音符不得改变 Setup 与普通通道控制的先后。
+#[test]
+fn same_tick_sysex_and_cc_follow_source_track_order() {
+    use yinhe_types::{AutomationEvent, AutomationLane, SegmentShape};
+    fn make_model(setup_first: bool) -> Arc<YinModel> {
+        let mut setup = TrackData::new(0, 0);
+        setup.name = "Setup".into();
+        let mut lead = TrackData::new(0, 0);
+        lead.name = "Lead".into();
+        lead.automation_lanes = vec![
+            AutomationLane {
+                target: AutomationTarget::CC { controller: 74 },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 80.0 / 127.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+            AutomationLane {
+                target: AutomationTarget::CC { controller: 72 },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 0.0,
+                    shape: SegmentShape::Step,
+                }],
+            },
+        ];
+        let (tracks, lead_idx) = if setup_first {
+            (vec![Arc::new(setup), Arc::new(lead)], 1usize)
+        } else {
+            (vec![Arc::new(lead), Arc::new(setup)], 0usize)
+        };
+        // 在另一轨加同 tick 交错音符，验证不再因为别轨特殊 tick 改变本通道顺序。
+        let mut other = TrackData::new(0, 1);
+        other.name = "Other".into();
+        let mut model = YinModel {
+            tracks: tracks
+                .into_iter()
+                .chain(std::iter::once(Arc::new(other)))
+                .collect(),
+            meta: ProjectMeta {
+                ppq: 480,
+                default_bpm: 120.0,
+                ..ProjectMeta::default()
+            },
+            ..Default::default()
+        };
+        let other_idx = model.tracks.len() - 1;
+        let mut notes = vec![vec![]; model.tracks.len()];
+        notes[lead_idx].push(NoteEvent {
+            start_tick: 20,
+            end_tick: 40,
+            key: 60,
+            velocity: 100,
+            id: 0,
+        });
+        // 别轨同 tick 加“音符 - PC - 音符”交错（旧实现会把整 tick 切到特殊
+        // 路径并把 SysEx 拖到最后，导致本通道 Setup 与 CC74 顺序被别轨改变）。
+        notes[other_idx].push(NoteEvent {
+            start_tick: 0,
+            end_tick: 30,
+            key: 72,
+            velocity: 100,
+            id: 0,
+        });
+        notes[other_idx].push(NoteEvent {
+            start_tick: 0,
+            end_tick: 30,
+            key: 60,
+            velocity: 100,
+            id: 0,
+        });
+        model.load_track_notes(notes);
+        let other_note_ids: Vec<u32> = model
+            .notes
+            .iter()
+            .flat_map(|bucket| bucket.iter())
+            .filter(|n| n.track as usize == other_idx)
+            .filter(|n| n.start_tick == 0)
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(other_note_ids.len(), 2);
+        let mut other_track = (*model.tracks[other_idx]).clone();
+        other_track.tick_orders = vec![yinhe_core::TickOrder {
+            tick: 0,
+            aux: vec![yinhe_core::OrderedAux {
+                notes_before: 1,
+                event: yinhe_core::OrderAux::ProgramChange { ordinal: 0 },
+            }],
+            notes: other_note_ids,
+        }];
+        let mut tracks: Vec<Arc<TrackData>> = model.tracks.clone();
+        tracks[other_idx] = Arc::new(other_track);
+        model.tracks = tracks;
+        let mut sysex = SysexEvent {
+            tick: 0,
+            track: if setup_first { 0 } else { 1 },
+            status: 0xF0,
+            data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+            id: 0,
+        };
+        if !setup_first {
+            // lead track index 0, setup index1
+            sysex.track = 1;
+        }
+        model.sysex_events = vec![sysex];
+        model.ensure_sysex_ids();
+        model.rebuild();
+        Arc::new(model)
+    }
+    for setup_first in [true, false] {
+        let model = make_model(setup_first);
+        let layout = crate::spawn::channels_for_model(&model);
+        let dense0 = layout.dense_for(0);
+        let mut engine = AudioEngine::new(48_000, layout);
+        engine.handle_command(AudioCommand::LoadModel {
+            model: Arc::clone(&model),
+        });
+        engine.handle_command(AudioCommand::Play { from_sample: 0 });
+        let mut out = vec![0.0f32; 512 * 2];
+        engine.render(&mut out);
+        let probe = engine
+            .synth
+            .cpu_synth
+            .debug_channel_probe(dense0)
+            .expect("probe");
+        if setup_first {
+            assert_eq!(
+                probe.cc[74], 80,
+                "源顺序 Setup SysEx → CC74=80：Reset 后 CC74 必须保留 80"
+            );
+            assert!(probe.cc_set & (1u128 << 74) != 0);
+            assert_eq!(probe.cc[72], 0, "源顺序 Setup SysEx → CC72=0 必须保留 0");
+            assert!(probe.cc_set & (1u128 << 72) != 0, "显式零仍应保留写入标记");
+        } else {
+            assert_eq!(
+                probe.cc[74], 0,
+                "源顺序 CC74=80 → Setup SysEx：Reset 后显式写入状态被清除"
+            );
+            assert_eq!(probe.cc_set & (1u128 << 74), 0);
+            assert_eq!(probe.cc_set & (1u128 << 72), 0);
         }
     }
 }

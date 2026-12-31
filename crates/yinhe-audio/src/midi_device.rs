@@ -18,31 +18,47 @@ pub(crate) struct PlaySysex {
     pub(crate) track: u16,
     pub(crate) port: u8,
     pub(crate) status: u8,
+    /// 源轨同 tick 稀疏秩序序号（1 起；0 = 默认规范顺序）。
+    pub(crate) order_rank: u32,
     pub(crate) data: std::sync::Arc<[u8]>,
 }
 
 /// 在准备线程/加载路径构建播放时间线：排序、解析所属 port，载荷转 Arc
 /// 共享，音频回调只安装 Arc 指针，不做逐条载荷复制。
 pub(crate) fn build_sysex_timeline(model: &YinModel) -> std::sync::Arc<Vec<PlaySysex>> {
-    let mut sorted: Vec<PlaySysex> = model
-        .sysex_events
-        .iter()
-        .map(|e| {
-            let port = model
-                .tracks
-                .get(usize::from(e.track))
-                .map(|t| t.port)
-                .unwrap_or(0);
-            PlaySysex {
-                tick: e.tick,
-                track: e.track,
-                port,
-                status: e.status,
-                data: std::sync::Arc::from(e.data.as_slice()),
-            }
-        })
-        .collect();
-    sorted.sort_by_key(|e| (e.tick, e.track));
+    // 按 (tick, track) 稳定排序后，为每轨同 tick SysEx 计算出现序号，
+    // 再映射到源轨 TickOrder 的 SysEx token 位置（与 CC/PC/音符共用秩序）。
+    let mut events: Vec<&yinhe_core::SysexEvent> = model.sysex_events.iter().collect();
+    events.sort_by_key(|e| (e.tick, e.track));
+    let mut sorted: Vec<PlaySysex> = Vec::with_capacity(events.len());
+    let mut prev_key: Option<(u32, u16)> = None;
+    let mut ordinal = 0u16;
+    for e in events {
+        let key = (e.tick, e.track);
+        if prev_key == Some(key) {
+            ordinal = ordinal.saturating_add(1);
+        } else {
+            prev_key = Some(key);
+            ordinal = 0;
+        }
+        let port = model
+            .tracks
+            .get(usize::from(e.track))
+            .map(|t| t.port)
+            .unwrap_or(0);
+        let token = yinhe_core::OrderAux::SysEx { ordinal };
+        let order_rank = model.tracks.get(usize::from(e.track)).map_or(0, |t| {
+            crate::audio_model::track_order_rank(t, e.tick, token)
+        });
+        sorted.push(PlaySysex {
+            tick: e.tick,
+            track: e.track,
+            port,
+            status: e.status,
+            order_rank,
+            data: std::sync::Arc::from(e.data.as_slice()),
+        });
+    }
     std::sync::Arc::new(sorted)
 }
 

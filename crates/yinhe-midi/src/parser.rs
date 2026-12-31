@@ -783,17 +783,23 @@ enum RawOrderKind {
     Rpn(u16),
     Nrpn(u16),
     PitchBend,
+    SysEx,
 }
 
 impl RawOrderKind {
     fn canonical_rank(self) -> (u8, u16) {
+        use yinhe_core::tick_order::{
+            CANONICAL_CC, CANONICAL_NRPN, CANONICAL_PC, CANONICAL_PITCH_BEND, CANONICAL_RPN,
+            CANONICAL_SYSEX,
+        };
         match self {
-            RawOrderKind::Cc(cc) => (1, u16::from(cc)),
-            RawOrderKind::PitchBend => (2, 0),
-            RawOrderKind::Rpn(p) => (3, p),
-            RawOrderKind::Nrpn(p) => (4, p),
-            // PC 排在 lane 之后，保持 PC 之间的原始相对顺序。
-            RawOrderKind::Pc => (5, 0),
+            // 与实时派发/CLI 共用的默认规范：SysEx → CC → RPN → NRPN → PC → PB。
+            RawOrderKind::SysEx => (CANONICAL_SYSEX, 0),
+            RawOrderKind::Cc(cc) => (CANONICAL_CC, u16::from(cc)),
+            RawOrderKind::Rpn(p) => (CANONICAL_RPN, p),
+            RawOrderKind::Nrpn(p) => (CANONICAL_NRPN, p),
+            RawOrderKind::Pc => (CANONICAL_PC, 0),
+            RawOrderKind::PitchBend => (CANONICAL_PITCH_BEND, 0),
         }
     }
 }
@@ -857,6 +863,7 @@ impl OrderRecorder {
         let mut pc_count = 0u16;
         let mut rpn_counts: HashMap<u16, u16> = HashMap::new();
         let mut nrpn_counts: HashMap<u16, u16> = HashMap::new();
+        let mut sys_count = 0u16;
         let mut aux = Vec::with_capacity(live.len());
         for tok in &live {
             let event = match tok.kind {
@@ -894,6 +901,11 @@ impl OrderRecorder {
                     pb_count = pb_count.saturating_add(1);
                     OrderAux::PitchBend { ordinal }
                 }
+                RawOrderKind::SysEx => {
+                    let ordinal = sys_count;
+                    sys_count = sys_count.saturating_add(1);
+                    OrderAux::SysEx { ordinal }
+                }
             };
             aux.push(OrderedAux {
                 notes_before: tok.notes_before,
@@ -903,17 +915,9 @@ impl OrderRecorder {
         // 与默认规范比较：所有 aux 在 notes 之前，且 aux 顺序为 lane（目标排序）
         // 之后接 PC（PC 相对顺序不变）。相同则无需记录。
         let all_notes_zero = aux.iter().all(|a| a.notes_before == 0);
-        let mut canonical: Vec<RawOrderKind> = live
-            .iter()
-            .filter(|t| !matches!(t.kind, RawOrderKind::Pc))
-            .map(|t| t.kind)
-            .collect();
+        // 稳定排序：同类事件（含多个 PC、同控制器重复 CC）仍保持原始相对顺序。
+        let mut canonical: Vec<RawOrderKind> = live.iter().map(|t| t.kind).collect();
         canonical.sort_by_key(|k| k.canonical_rank());
-        canonical.extend(
-            live.iter()
-                .filter(|t| matches!(t.kind, RawOrderKind::Pc))
-                .map(|t| t.kind),
-        );
         let actual: Vec<RawOrderKind> = live.iter().map(|t| t.kind).collect();
         if all_notes_zero && actual == canonical {
             return None;
@@ -1023,6 +1027,7 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
     fn sysex(&mut self, current_tick: u32, status: u8, data: &[u8]) {
         self.begin_tick(current_tick);
         self.has_midi_message = true;
+        self.order.push_aux(RawOrderKind::SysEx);
         self.sysex_events.push(SysexEvent {
             tick: current_tick,
             track: 0, // 由汇总循环改写为最终 model 轨号

@@ -72,18 +72,30 @@ struct DrainedNote {
 }
 
 /// 稀疏有序 tick 派发复用的临时缓冲（音频线程不逐 tick 重新分配）。
+#[derive(Clone, Copy)]
+enum TickAction {
+    Cc(usize),
+    SysEx(usize),
+    Note { track: usize, idx: usize },
+}
+
 #[derive(Default)]
 pub(crate) struct OrderedTickScratch {
     by_track: Vec<Vec<DrainedNote>>,
     aux_positions: Vec<Vec<usize>>,
-    emitted: Vec<usize>,
     id_sorted: Vec<(u32, usize)>,
     present_flags: Vec<bool>,
     consumed: Vec<bool>,
     slot_indices: Vec<Option<usize>>,
     note_order: Vec<usize>,
     reordered: Vec<DrainedNote>,
-    ccs: Vec<SortedCC>,
+    /// 当前 tick 的源轨/伪轨（0 = 通道默认，i+1 = track i）控制与 SysEx 索引。
+    cc_slots: Vec<Vec<usize>>,
+    sysex_slots: Vec<Vec<usize>>,
+    /// 按源轨顺序与轨内秩序展平后的本 tick 动作序列。
+    actions: Vec<TickAction>,
+    /// 有序 tick 内 SysEx 是否已补发（复用缓冲，音频线程不分配）。
+    sx_done: Vec<bool>,
 }
 
 use super::{MidiMessages, event_to_midi, raw_cc};
@@ -317,22 +329,7 @@ impl AudioEngine {
     /// 三个函数的职责，KEY_COUNT 桶只扫描一次。所有比较都在 tick 域，无需转换。
     ///
     pub(crate) fn dispatch_and_find_next(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
-        if self
-            .playback
-            .model
-            .as_ref()
-            .is_some_and(|m| m.interleave_ticks.binary_search(&tick).is_ok())
-        {
-            return self.dispatch_ordered_interleave_tick(tick, block_end_tick);
-        }
-        let mut next = self.dispatch_cc_until(tick, block_end_tick);
-        if let Some(sx_tick) = self.dispatch_sysex_until(tick, block_end_tick) {
-            next = Some(next.map_or(sx_tick, |t| t.min(sx_tick)));
-        }
-        if self.dispatch_note_ons(tick, block_end_tick, &mut next) {
-            self.dispatch_note_offs(tick, block_end_tick, &mut next);
-        }
-        next
+        self.dispatch_unified_tick(tick, block_end_tick)
     }
 
     /// 单条控制事件派发（VST3/CLAP 插件、内置 DSP、CPU 后端共用同一路径）。
@@ -407,221 +404,271 @@ impl AudioEngine {
         }
     }
 
-    /// 稀疏同 tick 秩序 tick 的派发：控制事件按 `order_rank` 排，两侧按
-    /// `notes_before` 把该轨 NoteOn 穿插到控制事件之间；其余 tick 走原路径。
-    fn dispatch_ordered_interleave_tick(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
-        use crate::audio_model::ordered_reps;
-        let model = self.playback.yin_model.clone();
-        let model = model?;
+    /// 统一 tick 派发：同 tick 的 SysEx/CC/PC/PB/RPN/音符按源轨顺序（通道默认最先）
+    /// 与源轨内稀疏秩序逐条执行。普通 tick 与特殊交错 tick 共用此路径，不在
+    /// 别轨出现交错音符时改变本通道的 Reset/CC 时机。
+    fn dispatch_unified_tick(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
+        let model = self.playback.yin_model.clone()?;
         let mut next: Option<u32> = None;
+        let track_count = model.tracks.len();
+        let slots = track_count + 1;
         let mut scratch = std::mem::take(&mut self.playback.order_scratch);
 
-        // 1) 控制事件：先消费 tick 之前的残留，再处理当前 tick。
-        let seg_start = self.playback.cc_cursor;
-        let seg_end = self
+        let cc_start = self.playback.cc_cursor;
+        let cc_end = self
             .playback
             .cc_events
             .partition_point(|cc| cc.tick <= tick);
-        if seg_end > seg_start {
-            let tick_start = seg_start
-                + self.playback.cc_events[seg_start..seg_end].partition_point(|cc| cc.tick < tick);
-            let skip_track = &self.playback.skip_track;
-            let am_lane_skip = &self.playback.am_lane_skip;
-            let filter = |cc: &SortedCC| {
-                let track_skipped = skip_track.get(cc.track as usize).copied().unwrap_or(false);
-                let lane_skipped = am_lane_skip
-                    .get(cc.track as usize)
-                    .and_then(|v| v.get(cc.lane as usize))
+        let sx_start = self.playback.sysex_cursor;
+        let sx_end = self
+            .playback
+            .sysex_events
+            .partition_point(|e| e.tick <= tick);
+
+        scratch.cc_slots.resize_with(slots, Vec::new);
+        scratch.cc_slots.truncate(slots);
+        scratch.sysex_slots.resize_with(slots, Vec::new);
+        scratch.sysex_slots.truncate(slots);
+        for slot in 0..slots {
+            scratch.cc_slots[slot].clear();
+            scratch.sysex_slots[slot].clear();
+        }
+        scratch.actions.clear();
+        scratch.by_track.resize_with(track_count, Vec::new);
+        scratch.by_track.truncate(track_count);
+        scratch.aux_positions.resize_with(track_count, Vec::new);
+        scratch.aux_positions.truncate(track_count);
+        for t in 0..track_count {
+            scratch.by_track[t].clear();
+            scratch.aux_positions[t].clear();
+        }
+
+        let skip_track = &self.playback.skip_track;
+        let am_lane_skip = &self.playback.am_lane_skip;
+        for i in cc_start..cc_end {
+            let cc = self.playback.cc_events[i];
+            let track_skipped = cc.track != u16::MAX
+                && skip_track
+                    .get(usize::from(cc.track))
                     .copied()
                     .unwrap_or(false);
-                !track_skipped && !lane_skipped
-            };
-            let earlier_reps = if tick_start > seg_start {
-                ordered_reps(&self.playback.cc_events[seg_start..tick_start], filter)
+            let lane_skipped = cc.track != u16::MAX
+                && am_lane_skip
+                    .get(usize::from(cc.track))
+                    .and_then(|v| v.get(usize::from(cc.lane)))
+                    .copied()
+                    .unwrap_or(false);
+            if track_skipped || lane_skipped {
+                continue;
+            }
+            let slot = if cc.track == u16::MAX {
+                0usize
+            } else if usize::from(cc.track) < track_count {
+                usize::from(cc.track) + 1
             } else {
-                Vec::new()
+                continue;
             };
-            let ordered_reps = ordered_reps(&self.playback.cc_events[tick_start..seg_end], filter);
-            scratch.ccs.clear();
-            scratch.ccs.extend(
-                ordered_reps
-                    .iter()
-                    .map(|&i| self.playback.cc_events[tick_start + i]),
-            );
-            self.playback.cc_cursor = seg_end;
-            for &i in &earlier_reps {
-                let cc = self.playback.cc_events[seg_start + i];
-                self.dispatch_single_cc(cc);
+            scratch.cc_slots[slot].push(i);
+        }
+        for i in sx_start..sx_end {
+            let e = &self.playback.sysex_events[i];
+            if skip_track
+                .get(usize::from(e.track))
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
             }
-
-            // 2) 取出当前 tick 的全部可听 NoteOn（按 key 升序、每轨各自保序）。
-            let track_count = model.tracks.len();
-            scratch.by_track.resize_with(track_count, Vec::new);
-            scratch.by_track.truncate(track_count);
-            scratch.aux_positions.resize_with(track_count, Vec::new);
-            scratch.aux_positions.truncate(track_count);
-            for t in 0..track_count {
-                scratch.by_track[t].clear();
-                scratch.aux_positions[t].clear();
+            let ti = usize::from(e.track);
+            if ti < track_count {
+                scratch.sysex_slots[ti + 1].push(i);
             }
-            self.drain_notes_at_tick(
-                &model,
-                tick,
-                block_end_tick,
-                &mut next,
-                &mut scratch.by_track,
-            );
+        }
 
-            // 对每个有稀疏记录的轨，按 note id 解析实际归属顺序；无身份记录
-            // 的旧格式退化为按数量夹紧。
-            for ti in 0..track_count {
-                let Some(order) = model.tracks[ti].tick_order_at(tick) else {
-                    continue;
-                };
-                let notes_len = scratch.by_track[ti].len();
-                let mut ordered_ids = None;
-                scratch.present_flags.clear();
-                if !order.notes.is_empty() {
-                    scratch.present_flags.resize(order.notes.len(), false);
-                    scratch.id_sorted.clear();
-                    for (idx, n) in scratch.by_track[ti].iter().enumerate() {
-                        scratch.id_sorted.push((n.id, idx));
+        // 取出当前 tick 的全部可听 NoteOn（按 key 升序、每轨各自保序）。
+        self.drain_notes_at_tick(
+            &model,
+            tick,
+            block_end_tick,
+            &mut next,
+            &mut scratch.by_track,
+        );
+
+        // 轨内有稀疏 TickOrder 时恢复 NoteOn 具体身份顺序与 aux 间音符位置。
+        for ti in 0..track_count {
+            let Some(order) = model.tracks[ti].tick_order_at(tick) else {
+                continue;
+            };
+            let notes_len = scratch.by_track[ti].len();
+            let mut ordered_ids = false;
+            scratch.present_flags.clear();
+            if !order.notes.is_empty() {
+                scratch.present_flags.resize(order.notes.len(), false);
+                scratch.id_sorted.clear();
+                for (idx, n) in scratch.by_track[ti].iter().enumerate() {
+                    scratch.id_sorted.push((n.id, idx));
+                }
+                scratch.id_sorted.sort_unstable_by_key(|&(id, _)| id);
+                scratch.consumed.clear();
+                scratch.consumed.resize(notes_len, false);
+                scratch.slot_indices.clear();
+                scratch.slot_indices.resize(order.notes.len(), None);
+                for (slot, &id) in order.notes.iter().enumerate() {
+                    if id == 0 {
+                        continue;
                     }
-                    scratch.id_sorted.sort_unstable_by_key(|&(id, _)| id);
-                    scratch.consumed.clear();
-                    scratch.consumed.resize(notes_len, false);
-                    scratch.slot_indices.clear();
-                    scratch.slot_indices.resize(order.notes.len(), None);
-                    for (slot, &id) in order.notes.iter().enumerate() {
-                        if id == 0 {
-                            continue;
+                    if let Ok(pos) = scratch.id_sorted.binary_search_by_key(&id, |&(id, _)| id) {
+                        let local_idx = scratch.id_sorted[pos].1;
+                        if !scratch.consumed[local_idx] {
+                            scratch.consumed[local_idx] = true;
+                            scratch.present_flags[slot] = true;
+                            scratch.slot_indices[slot] = Some(local_idx);
                         }
-                        if let Ok(pos) = scratch.id_sorted.binary_search_by_key(&id, |&(id, _)| id)
-                        {
-                            let local_idx = scratch.id_sorted[pos].1;
-                            if !scratch.consumed[local_idx] {
-                                scratch.consumed[local_idx] = true;
-                                scratch.present_flags[slot] = true;
-                                scratch.slot_indices[slot] = Some(local_idx);
-                            }
-                        }
-                    }
-                    let layout = resolve_tick_order(order, &scratch.present_flags, notes_len);
-                    if layout.ordered_note_ids.is_some() {
-                        scratch.note_order.clear();
-                        for local in scratch.slot_indices.iter().flatten() {
-                            scratch.note_order.push(*local);
-                        }
-                        for (idx, &used) in scratch.consumed.iter().enumerate() {
-                            if !used {
-                                scratch.note_order.push(idx);
-                            }
-                        }
-                        scratch.reordered.clear();
-                        for &idx in &scratch.note_order {
-                            scratch.reordered.push(scratch.by_track[ti][idx]);
-                        }
-                        scratch.by_track[ti].clear();
-                        scratch.by_track[ti].extend_from_slice(&scratch.reordered);
-                        scratch.aux_positions[ti].clear();
-                        scratch.aux_positions[ti].extend_from_slice(&layout.aux_notes_before);
-                        ordered_ids = Some(());
                     }
                 }
-                if ordered_ids.is_none() {
-                    let layout = resolve_tick_order(order, &scratch.present_flags, notes_len);
+                let layout = resolve_tick_order(order, &scratch.present_flags, notes_len);
+                if layout.ordered_note_ids.is_some() {
+                    scratch.note_order.clear();
+                    for local in scratch.slot_indices.iter().flatten() {
+                        scratch.note_order.push(*local);
+                    }
+                    for (idx, &used) in scratch.consumed.iter().enumerate() {
+                        if !used {
+                            scratch.note_order.push(idx);
+                        }
+                    }
+                    scratch.reordered.clear();
+                    for &idx in &scratch.note_order {
+                        scratch.reordered.push(scratch.by_track[ti][idx]);
+                    }
+                    scratch.by_track[ti].clear();
+                    scratch.by_track[ti].extend_from_slice(&scratch.reordered);
                     scratch.aux_positions[ti].clear();
                     scratch.aux_positions[ti].extend_from_slice(&layout.aux_notes_before);
+                    ordered_ids = true;
                 }
             }
+            if !ordered_ids {
+                let layout = resolve_tick_order(order, &scratch.present_flags, notes_len);
+                scratch.aux_positions[ti].clear();
+                scratch.aux_positions[ti].extend_from_slice(&layout.aux_notes_before);
+            }
+        }
 
-            let limit = self.synth.voice_budget.onset_limit().filter(|_| {
-                !self.export.export_mode
-                    && self.export.freeze_capture.is_none()
-                    && !self.synth.cpu_synth.has_keyswitches()
-            });
-            if let Some(limit) = limit {
-                // 复音预算受限：先全局挑选保留的 Onset（保持原序列号），
-                // 再按控制事件顺序把选中的 NoteOn 插回对应 PC/CC 之间。
-                // 不能等所有 PC 派发后才统一 start，否则交错音符都会用
-                // 最终 Program 起音。
-                scratch.emitted.clear();
-                scratch.emitted.resize(track_count, 0);
-                // Pass A：按遍历顺序压入所有 CPU 候选（不派发控制/插件）。
-                for cc_idx in 0..scratch.ccs.len() {
-                    let cc = scratch.ccs[cc_idx];
-                    let ti = cc.track as usize;
-                    if ti < track_count
-                        && cc.order_rank > 0
-                        && let Some(&target) =
-                            scratch.aux_positions[ti].get((cc.order_rank - 1) as usize)
-                    {
-                        let target = target.min(scratch.by_track[ti].len());
-                        while scratch.emitted[ti] < target {
-                            let n = scratch.by_track[ti][scratch.emitted[ti]];
-                            scratch.emitted[ti] += 1;
-                            if let Some(onset) =
-                                self.resolve_cpu_onset(n.key, n.velocity, n.end_tick, ti)
-                            {
-                                self.synth.onsets.push(onset, limit);
-                            }
-                        }
+        // 通道默认伪轨最先。
+        for &ci in &scratch.cc_slots[0] {
+            scratch.actions.push(TickAction::Cc(ci));
+        }
+        // 按源轨顺序生成每轨动作：有稀疏记录按 token 顺序穿插音符，
+        // 否则默认规范 SysEx → CC/PB/RPN/PC → 音符。
+        for ti in 0..track_count {
+            let slot = ti + 1;
+            let ccs = &scratch.cc_slots[slot];
+            let sxs = &scratch.sysex_slots[slot];
+            let notes_len = scratch.by_track[ti].len();
+            if let Some(order) = model.tracks[ti].tick_order_at(tick) {
+                let aux_pos = &scratch.aux_positions[ti];
+                let mut note_emitted = 0usize;
+                let mut cc_pos = 0usize;
+                scratch.sx_done.clear();
+                scratch.sx_done.resize(sxs.len(), false);
+                for (j, _) in order.aux.iter().enumerate() {
+                    let target = aux_pos.get(j).copied().unwrap_or(notes_len).min(notes_len);
+                    while note_emitted < target {
+                        scratch.actions.push(TickAction::Note {
+                            track: ti,
+                            idx: note_emitted,
+                        });
+                        note_emitted += 1;
                     }
-                }
-                for ti in 0..track_count {
-                    while scratch.emitted[ti] < scratch.by_track[ti].len() {
-                        let n = scratch.by_track[ti][scratch.emitted[ti]];
-                        scratch.emitted[ti] += 1;
-                        if let Some(onset) =
-                            self.resolve_cpu_onset(n.key, n.velocity, n.end_tick, ti)
+                    let rank = j as u32 + 1;
+                    while cc_pos < ccs.len() {
+                        let ci = ccs[cc_pos];
+                        let ev_rank = self.playback.cc_events[ci].order_rank;
+                        if ev_rank == 0 || ev_rank > rank {
+                            break;
+                        }
+                        if ev_rank == rank {
+                            scratch.actions.push(TickAction::Cc(ci));
+                        }
+                        cc_pos += 1;
+                    }
+                    for (k, &si) in sxs.iter().enumerate() {
+                        if !scratch.sx_done[k] && self.playback.sysex_events[si].order_rank == rank
                         {
-                            self.synth.onsets.push(onset, limit);
+                            scratch.sx_done[k] = true;
+                            scratch.actions.push(TickAction::SysEx(si));
                         }
                     }
                 }
-                let selected = self.synth.onsets.take_selected_serials(limit);
-                let mut selected_pos = 0usize;
-                let mut cpu_serial = 0usize;
-                scratch.emitted.clear();
-                scratch.emitted.resize(track_count, 0);
+                // 未记录的新增/未匹配 aux（rank=0）在剩余音符前按规范顺序补出。
+                while cc_pos < ccs.len() {
+                    let ci = ccs[cc_pos];
+                    if self.playback.cc_events[ci].order_rank == 0 {
+                        scratch.actions.push(TickAction::Cc(ci));
+                    }
+                    cc_pos += 1;
+                }
+                for (k, &si) in sxs.iter().enumerate() {
+                    if !scratch.sx_done[k] {
+                        scratch.actions.push(TickAction::SysEx(si));
+                    }
+                }
+                while note_emitted < notes_len {
+                    scratch.actions.push(TickAction::Note {
+                        track: ti,
+                        idx: note_emitted,
+                    });
+                    note_emitted += 1;
+                }
+            } else {
+                for &si in sxs {
+                    scratch.actions.push(TickAction::SysEx(si));
+                }
+                for &ci in ccs {
+                    scratch.actions.push(TickAction::Cc(ci));
+                }
+                for idx in 0..notes_len {
+                    scratch.actions.push(TickAction::Note { track: ti, idx });
+                }
+            }
+        }
 
-                // Pass B：按原顺序交错派发选中的 NoteOn、插件音符与控制事件。
-                for cc_idx in 0..scratch.ccs.len() {
-                    let cc = scratch.ccs[cc_idx];
-                    let ti = cc.track as usize;
-                    if ti < track_count
-                        && cc.order_rank > 0
-                        && let Some(&target) =
-                            scratch.aux_positions[ti].get((cc.order_rank - 1) as usize)
+        self.playback.cc_cursor = cc_end;
+        self.playback.sysex_cursor = sx_end;
+
+        let limit = self.synth.voice_budget.onset_limit().filter(|_| {
+            !self.export.export_mode
+                && self.export.freeze_capture.is_none()
+                && !self.synth.cpu_synth.has_keyswitches()
+        });
+        if let Some(limit) = limit {
+            // Pass A：按统一动作顺序收集 CPU 候选（只选预算，不派发控制/SysEx）。
+            for &action in &scratch.actions {
+                if let TickAction::Note { track, idx } = action {
+                    let n = scratch.by_track[track][idx];
+                    if let Some(onset) =
+                        self.resolve_cpu_onset(n.key, n.velocity, n.end_tick, track)
                     {
-                        let target = target.min(scratch.by_track[ti].len());
-                        while scratch.emitted[ti] < target {
-                            let n = scratch.by_track[ti][scratch.emitted[ti]];
-                            scratch.emitted[ti] += 1;
-                            if let Some(onset) =
-                                self.resolve_cpu_onset(n.key, n.velocity, n.end_tick, ti)
-                            {
-                                let serial = cpu_serial;
-                                cpu_serial += 1;
-                                if selected.get(selected_pos) == Some(&serial) {
-                                    selected_pos += 1;
-                                    self.start_cpu_note(onset);
-                                }
-                            } else {
-                                self.dispatch_note_instance(
-                                    tick, n.key, n.velocity, n.end_tick, ti, None,
-                                );
-                            }
-                        }
+                        self.synth.onsets.push(onset, limit);
                     }
-                    self.dispatch_single_cc(cc);
                 }
-                for ti in 0..track_count {
-                    while scratch.emitted[ti] < scratch.by_track[ti].len() {
-                        let n = scratch.by_track[ti][scratch.emitted[ti]];
-                        scratch.emitted[ti] += 1;
+            }
+            let selected = self.synth.onsets.take_selected_serials(limit);
+            let mut selected_pos = 0usize;
+            let mut cpu_serial = 0usize;
+            // Pass B：按原动作顺序派发控制/SysEx/选中音符。
+            for &action in &scratch.actions {
+                match action {
+                    TickAction::Cc(i) => {
+                        let cc = self.playback.cc_events[i];
+                        self.dispatch_single_cc(cc);
+                    }
+                    TickAction::SysEx(i) => self.dispatch_single_sysex(i),
+                    TickAction::Note { track, idx } => {
+                        let n = scratch.by_track[track][idx];
                         if let Some(onset) =
-                            self.resolve_cpu_onset(n.key, n.velocity, n.end_tick, ti)
+                            self.resolve_cpu_onset(n.key, n.velocity, n.end_tick, track)
                         {
                             let serial = cpu_serial;
                             cpu_serial += 1;
@@ -631,39 +678,9 @@ impl AudioEngine {
                             }
                         } else {
                             self.dispatch_note_instance(
-                                tick, n.key, n.velocity, n.end_tick, ti, None,
+                                tick, n.key, n.velocity, n.end_tick, track, None,
                             );
                         }
-                    }
-                }
-            } else {
-                scratch.emitted.clear();
-                scratch.emitted.resize(track_count, 0);
-                for cc_idx in 0..scratch.ccs.len() {
-                    let cc = scratch.ccs[cc_idx];
-                    let ti = cc.track as usize;
-                    if ti < track_count
-                        && cc.order_rank > 0
-                        && let Some(&target) =
-                            scratch.aux_positions[ti].get((cc.order_rank - 1) as usize)
-                    {
-                        let target = target.min(scratch.by_track[ti].len());
-                        while scratch.emitted[ti] < target {
-                            let n = scratch.by_track[ti][scratch.emitted[ti]];
-                            scratch.emitted[ti] += 1;
-                            self.dispatch_note_instance(
-                                tick, n.key, n.velocity, n.end_tick, ti, None,
-                            );
-                        }
-                    }
-                    self.dispatch_single_cc(cc);
-                }
-                // 全部控制之后：剩余 NoteOn 按轨号升序（每轨内保持解析后的归属顺序）。
-                for ti in 0..track_count {
-                    while scratch.emitted[ti] < scratch.by_track[ti].len() {
-                        let n = scratch.by_track[ti][scratch.emitted[ti]];
-                        scratch.emitted[ti] += 1;
-                        self.dispatch_note_instance(tick, n.key, n.velocity, n.end_tick, ti, None);
                     }
                 }
             }
@@ -671,13 +688,25 @@ impl AudioEngine {
             if rejected > 0 {
                 self.synth.cpu_synth.add_rejected_onsets(rejected);
             }
+        } else {
+            for &action in &scratch.actions {
+                match action {
+                    TickAction::Cc(i) => {
+                        let cc = self.playback.cc_events[i];
+                        self.dispatch_single_cc(cc);
+                    }
+                    TickAction::SysEx(i) => self.dispatch_single_sysex(i),
+                    TickAction::Note { track, idx } => {
+                        let n = scratch.by_track[track][idx];
+                        self.dispatch_note_instance(
+                            tick, n.key, n.velocity, n.end_tick, track, None,
+                        );
+                    }
+                }
+            }
         }
         self.playback.order_scratch = scratch;
 
-        // 3) SysEx（如该 tick 也有）；4) NoteOff 与下一块边界。
-        if let Some(sx_tick) = self.dispatch_sysex_until(tick, block_end_tick) {
-            next = Some(next.map_or(sx_tick, |t| t.min(sx_tick)));
-        }
         self.dispatch_note_offs(tick, block_end_tick, &mut next);
         if self.playback.cc_cursor < self.playback.cc_events.len() {
             let cc_tick = self.playback.cc_events[self.playback.cc_cursor].tick;
@@ -685,19 +714,51 @@ impl AudioEngine {
                 next = Some(next.map_or(cc_tick, |t| t.min(cc_tick)));
             }
         }
+        if self.playback.sysex_cursor < self.playback.sysex_events.len() {
+            let sx_tick = self.playback.sysex_events[self.playback.sysex_cursor].tick;
+            if sx_tick < block_end_tick {
+                next = Some(next.map_or(sx_tick, |t| t.min(sx_tick)));
+            }
+        }
         next
+    }
+
+    /// 派发单条 SysEx（统一时序路径）。
+    fn dispatch_single_sysex(&mut self, index: usize) {
+        let (track, port, status, data) = {
+            let e = &self.playback.sysex_events[index];
+            (e.track, e.port, e.status, std::sync::Arc::clone(&e.data))
+        };
+        if self
+            .playback
+            .skip_track
+            .get(usize::from(track))
+            .copied()
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let sample = self.playback.segment_start_sample;
+        let effects = self
+            .playback
+            .device_state
+            .handle_sysex_event(port, status, &data);
+        self.apply_device_effects(effects, sample);
     }
 
     /// 测试用：检查稀疏有序 tick 临时缓冲是否复用（地址/容量不随 tick 重分配）。
     #[cfg(test)]
-    pub(crate) fn debug_order_scratch_signature(&self) -> (usize, usize, usize, usize, usize) {
+    pub(crate) fn debug_order_scratch_signature(
+        &self,
+    ) -> (usize, usize, usize, usize, usize, usize) {
         let s = &self.playback.order_scratch;
         (
-            s.ccs.as_ptr() as usize,
             s.by_track.iter().map(Vec::capacity).sum(),
             s.aux_positions.iter().map(Vec::capacity).sum(),
-            s.emitted.capacity(),
             s.id_sorted.capacity(),
+            s.actions.capacity(),
+            s.cc_slots.iter().map(Vec::capacity).sum(),
+            s.sysex_slots.iter().map(Vec::capacity).sum(),
         )
     }
 
@@ -880,239 +941,6 @@ impl AudioEngine {
                 self.start_cpu_note(note);
             }
         }
-    }
-
-    /// 按 tick 顺序消费 `<current` 段内游标处的 SysEx（`tick <= tick`），返回下一个
-    /// `< block_end_tick` 的 SysEx tick 作为分段边界。无 SysEx 的工程直接 O(1) 返回。
-    fn dispatch_sysex_until(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
-        if self.playback.sysex_events.is_empty() {
-            return None;
-        }
-        let seg_start = self.playback.sysex_cursor;
-        let seg_end = self
-            .playback
-            .sysex_events
-            .partition_point(|e| e.tick <= tick);
-        for i in seg_start..seg_end {
-            let (track, port) = {
-                let e = &self.playback.sysex_events[i];
-                (e.track, e.port)
-            };
-            if self
-                .playback
-                .skip_track
-                .get(usize::from(track))
-                .copied()
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let sample = self.playback.segment_start_sample;
-            let status = self.playback.sysex_events[i].status;
-            let effects = self.playback.device_state.handle_sysex_event(
-                port,
-                status,
-                &self.playback.sysex_events[i].data,
-            );
-            self.apply_device_effects(effects, sample);
-        }
-        self.playback.sysex_cursor = seg_end;
-        if self.playback.sysex_cursor < self.playback.sysex_events.len() {
-            let next_tick = self.playback.sysex_events[self.playback.sysex_cursor].tick;
-            if next_tick < block_end_tick {
-                return Some(next_tick);
-            }
-        }
-        None
-    }
-
-    /// CC / 插件参数事件：聚合后按轨道与 lane 旁通过滤，返回下一个 CC 边界。
-    fn dispatch_cc_until(&mut self, tick: u32, block_end_tick: u32) -> Option<u32> {
-        let mut next: Option<u32> = None;
-        // ── CC 事件 ──
-        // 本段包含全部 tick' <= tick 的待处理事件（cursor 之后的全在此段）。
-        // 先过滤（mute 轨 / AM M/S 旁通 lane），保持原始顺序逐条派发：
-        // 同 tick 多次写入不得取 max 或去重替代控制器顺序。
-        let seg_start = self.playback.cc_cursor;
-        let seg_end = self
-            .playback
-            .cc_events
-            .partition_point(|cc| cc.tick <= tick);
-        if seg_end > seg_start {
-            let reps = {
-                let events = &self.playback.cc_events[seg_start..seg_end];
-                let skip_track = &self.playback.skip_track;
-                let am_lane_skip = &self.playback.am_lane_skip;
-                crate::audio_model::ordered_reps(events, |cc| {
-                    let track_skipped = skip_track.get(cc.track as usize).copied().unwrap_or(false);
-                    let lane_skipped = am_lane_skip
-                        .get(cc.track as usize)
-                        .and_then(|v| v.get(cc.lane as usize))
-                        .copied()
-                        .unwrap_or(false);
-                    !track_skipped && !lane_skipped
-                })
-            };
-            for &i in &reps {
-                self.dispatch_single_cc(self.playback.cc_events[seg_start + i]);
-            }
-            self.playback.cc_cursor = seg_end;
-        }
-        if self.playback.cc_cursor < self.playback.cc_events.len() {
-            let cc_tick = self.playback.cc_events[self.playback.cc_cursor].tick;
-            if cc_tick < block_end_tick {
-                next = Some(next.map_or(cc_tick, |t| t.min(cc_tick)));
-            }
-        }
-
-        next
-    }
-
-    /// NoteOn 派发 + 扫描每 key 桶的下一个可听边界；`false` = 模型未加载。
-    fn dispatch_note_ons(
-        &mut self,
-        tick: u32,
-        block_end_tick: u32,
-        next: &mut Option<u32>,
-    ) -> bool {
-        // ── NoteOn + 找下一个 NoteOn 边界（单次 KEY_COUNT 桶扫描）──
-        // 直接读模型桶：游标单调前进，整曲每个音符只碰一次；力度阈值与
-        // 0 BPM 剪切在这里逐音符现算，不再维护 `audible_notes` 副本。
-        let Some(model) = self.playback.yin_model.clone() else {
-            return false;
-        };
-        let limit = self.synth.voice_budget.onset_limit().filter(|_| {
-            !self.export.export_mode
-                && self.export.freeze_capture.is_none()
-                && !self.synth.cpu_synth.has_keyswitches()
-        });
-        for key in 0..yinhe_types::KEY_COUNT {
-            let mut cursor = std::mem::take(&mut self.playback.note_cursor[key]);
-
-            while let Some((note, side)) = crate::playback_cursor::peek_merged(
-                &*model,
-                key as u8,
-                &mut cursor,
-                tick,
-                block_end_tick,
-            ) {
-                // 先做可听性判断：被力度阈值过滤的音符不是事件边界，
-                // 否则每个哑音都会多触发一次 dispatch（每次都要扫 256 个 key）。
-                let audible =
-                    crate::prepare_model::audible_end(&model, &note, self.synth.ignore_velocity);
-                if note.start_tick > tick {
-                    if audible.is_none() {
-                        // 哑音不是边界：本块内直接越过；到块尾就停，
-                        // 留给下一块继续（避免一次调用一路扫到曲尾）。
-                        if note.start_tick >= block_end_tick {
-                            break;
-                        }
-                        crate::playback_cursor::advance_merged(
-                            &*model,
-                            key as u8,
-                            &mut cursor,
-                            side,
-                        );
-                        continue;
-                    }
-                    // 该桶下一个待处理**可听**音符 → 记录为边界候选
-                    if note.start_tick < block_end_tick {
-                        *next = Some((*next).map_or(note.start_tick, |t| t.min(note.start_tick)));
-                    }
-                    break;
-                }
-                // start_tick ≤ tick 且可听 → dispatch NoteOn；被过滤则前进。
-                let Some(end_tick) = audible else {
-                    crate::playback_cursor::advance_merged(&*model, key as u8, &mut cursor, side);
-                    continue;
-                };
-                let track = note.track as usize;
-                let Some(ch) = self
-                    .playback
-                    .model
-                    .as_ref()
-                    .and_then(|m| m.track_channel(track))
-                else {
-                    crate::playback_cursor::advance_merged(&*model, key as u8, &mut cursor, side);
-                    continue;
-                };
-                if !self
-                    .playback
-                    .skip_track
-                    .get(track)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    let dense = self.channel_layout.dense_for(ch as usize);
-                    if dense != u32::MAX {
-                        // 方案 C：OwnLc 轨的乐器链落在该轨 home LC 的 dense
-                        // （每轨实例）；AP 轨没有 home LC，共享 MIDI 源 dense。
-                        let own_lc_dense = self.channel_layout.track_lc_dense(track);
-                        let plugin_dense = if own_lc_dense != u32::MAX {
-                            own_lc_dense
-                        } else {
-                            dense
-                        };
-                        let has_plugin = self
-                            .plugins
-                            .instruments
-                            .get(plugin_dense as usize)
-                            .is_some_and(|s| s.is_some());
-                        if has_plugin {
-                            // 该宿主挂了插件乐器：音符喂实例（插件通道 = MIDI 通道低 4 位）。
-                            // 先算 frame offset 与 CLAP 通道（只读），再取可变实例引用。
-                            let time = self
-                                .tick_to_sample(note.start_tick)
-                                .saturating_sub(self.block_start_sample)
-                                as u32;
-                            let clap_ch = ch & 0x0F;
-                            if let Some(Some(slot)) =
-                                self.plugins.instruments.get_mut(plugin_dense as usize)
-                            {
-                                slot.events.push(PluginEvent::NoteOn {
-                                    time,
-                                    channel: clap_ch,
-                                    key: key as u8,
-                                    velocity: note.velocity as f64 / 127.0,
-                                });
-                                self.playback.active_notes.push(Reverse(ActiveNote {
-                                    key: key as u8,
-                                    dense: plugin_dense,
-                                    clap_channel: clap_ch,
-                                    is_instrument: true,
-                                    end_tick,
-                                    track: track as u16,
-                                }));
-                            }
-                        } else {
-                            let note =
-                                Onset::new(note.velocity, end_tick, key as u8, dense, track as u16);
-                            if let Some(limit) = limit {
-                                self.synth.onsets.push(note, limit);
-                            } else {
-                                self.start_cpu_note(note);
-                            }
-                        }
-                    }
-                }
-                crate::playback_cursor::advance_merged(&*model, key as u8, &mut cursor, side);
-            }
-            self.playback.note_cursor[key] = cursor;
-        }
-
-        if let Some(limit) = limit {
-            let mut batch = std::mem::take(&mut self.synth.onsets);
-            for note in batch.take_batch(limit) {
-                self.start_cpu_note(note);
-            }
-            self.synth.onsets = batch;
-        }
-        // 起音筛选丢掉的音符不进合成器；统一并入 VoiceStats 诊断计数。
-        let rejected = self.synth.onsets.take_rejected();
-        if rejected > 0 {
-            self.synth.cpu_synth.add_rejected_onsets(rejected);
-        }
-        true
     }
 
     fn start_cpu_note(&mut self, note: Onset) {

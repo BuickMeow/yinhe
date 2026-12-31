@@ -521,7 +521,8 @@ pub enum DeviceEffect {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceState {
-    pub mode: DeviceMode,
+    /// 每个 MIDI 端口独立的设备模式（重置/切换只影响消息所属端口）。
+    pub modes: [DeviceMode; 16],
     /// 按全局通道（`port * 16 + ch`）索引的 Rhythm Map：0=Off(旋律)，1=Map 1，2=Map 2。
     pub rhythm_map: [u8; 256],
 }
@@ -529,7 +530,7 @@ pub struct DeviceState {
 impl Default for DeviceState {
     fn default() -> Self {
         Self {
-            mode: DeviceMode::Gm,
+            modes: [DeviceMode::Gm; 16],
             rhythm_map: default_rhythm_map(),
         }
     }
@@ -541,6 +542,12 @@ fn default_rhythm_map() -> [u8; 256] {
         // GM/GS 默认只有通道 10（0-based 索引 9）为打击乐声部。
         map[port * 16 + 9] = 1;
     }
+    map
+}
+
+fn default_port_rhythm() -> [u8; 16] {
+    let mut map = [0u8; 16];
+    map[9] = 1;
     map
 }
 
@@ -556,6 +563,17 @@ pub fn gs_part_x_to_channel(x: u8) -> Option<u8> {
 }
 
 impl DeviceState {
+    /// 指定端口的当前设备模式（未收到显式模式命令时为 GM）。
+    pub fn mode(&self, port: u8) -> DeviceMode {
+        self.modes[usize::from(port & 0x0F)]
+    }
+
+    /// 指定端口恢复默认 Rhythm 表（只动该端口 16 个通道）。
+    fn reset_port_rhythm(&mut self, port: u8) {
+        let p = usize::from(port & 0x0F);
+        self.rhythm_map[p * 16..p * 16 + 16].copy_from_slice(&default_port_rhythm());
+    }
+
     /// 消费一条 SMF SysEx 载荷（不含 `F0` 状态字节；末尾 `F7` 自动剥离）。
     ///
     /// 更新内部模式与 Rhythm Part 表，并返回需要应用到音源的控制效果。
@@ -572,21 +590,28 @@ impl DeviceState {
         }
         let info = crate::sysex::interpret_sysex(status, data);
         let checksum_ok = info.checksum.is_none_or(|c| c.ok());
+        let p = usize::from(port & 0x0F);
         match info.kind {
             crate::sysex::SysexKind::GmSystemOn { .. } => {
-                self.mode = DeviceMode::Gm;
-                self.rhythm_map = default_rhythm_map();
-                return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
+                self.modes[p] = DeviceMode::Gm;
+                self.reset_port_rhythm(port);
+                return vec![DeviceEffect::ResetControllers {
+                    port_mask: 1u16 << p,
+                }];
             }
             crate::sysex::SysexKind::XgSystemOn | crate::sysex::SysexKind::XgReset => {
-                self.mode = DeviceMode::Xg;
-                self.rhythm_map = default_rhythm_map();
-                return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
+                self.modes[p] = DeviceMode::Xg;
+                self.reset_port_rhythm(port);
+                return vec![DeviceEffect::ResetControllers {
+                    port_mask: 1u16 << p,
+                }];
             }
             crate::sysex::SysexKind::GsReset if checksum_ok => {
-                self.mode = DeviceMode::Gs;
-                self.rhythm_map = default_rhythm_map();
-                return vec![DeviceEffect::ResetControllers { port_mask: 0xFFFF }];
+                self.modes[p] = DeviceMode::Gs;
+                self.reset_port_rhythm(port);
+                return vec![DeviceEffect::ResetControllers {
+                    port_mask: 1u16 << p,
+                }];
             }
             crate::sysex::SysexKind::GsRhythmPart { channel, map, .. } if checksum_ok => {
                 let global_ch = ((port & 0x0F) as usize) * 16 + channel as usize;
@@ -667,24 +692,51 @@ mod device_state_tests {
         assert_eq!(d.rhythm_map[9], 0);
         // GM System On 复位 Rhythm Part 到默认（仅 CH10）
         d.handle_sysex(0, &[0x7E, 0x7F, 0x09, 0x01, 0xF7]);
-        assert_eq!(d.mode, DeviceMode::Gm);
+        assert_eq!(d.mode(0), DeviceMode::Gm);
         assert_eq!(d.rhythm_map[10], 0);
         assert_eq!(d.rhythm_map[9], 1);
         assert_eq!(d.rhythm_map[0], 0);
         // GS Reset 后保持 GS 模式与默认表
         d.handle_sysex(0, &roland_dt1([0x40, 0x00, 0x7F], 0));
-        assert_eq!(d.mode, DeviceMode::Gs);
+        assert_eq!(d.mode(0), DeviceMode::Gs);
         assert_eq!(d.rhythm_map[9], 1);
         // 非 Yamaha 厂商或校验和错误的帧不影响模式
         d.handle_sysex(0, &[0x7F, 0x7F, 0x04, 0x01, 0x00, 0x7F, 0xF7]);
-        assert_eq!(d.mode, DeviceMode::Gs);
+        assert_eq!(d.mode(0), DeviceMode::Gs);
         d.handle_sysex(0, &[0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7]);
-        assert_eq!(d.mode, DeviceMode::Xg);
+        assert_eq!(d.mode(0), DeviceMode::Xg);
         d.handle_sysex(
             0,
             &[0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x00, 0xF7],
         );
-        assert_eq!(d.mode, DeviceMode::Xg);
+        assert_eq!(d.mode(0), DeviceMode::Xg);
+    }
+
+    #[test]
+    fn device_reset_is_scoped_to_message_port() {
+        let mut d = DeviceState::default();
+        // 端口 1 配成 GS + CH11 Map 2；端口 0 保持 GM。
+        d.handle_sysex(1, &roland_dt1([0x40, 0x1A, 0x15], 2));
+        let eff = d.handle_sysex(1, &roland_dt1([0x40, 0x00, 0x7F], 0));
+        assert_eq!(
+            eff,
+            vec![DeviceEffect::ResetControllers { port_mask: 0b10 }]
+        );
+        assert_eq!(d.mode(1), DeviceMode::Gs);
+        assert_eq!(d.mode(0), DeviceMode::Gm);
+        assert_eq!(d.rhythm_map[16 + 10], 0, "端口 1 Reset 清掉 Map 2");
+        assert_eq!(d.rhythm_map[16 + 9], 1);
+        // 端口 0 写 CH11 Map 2，再被端口 1 的 GM Reset 影响？不能。
+        d.handle_sysex(0, &roland_dt1([0x40, 0x1A, 0x15], 2));
+        d.handle_sysex(1, &[0x7E, 0x7F, 0x09, 0x01, 0xF7]);
+        assert_eq!(d.rhythm_map[10], 2, "端口 1 Reset 不动端口 0");
+        assert_eq!(d.mode(0), DeviceMode::Gm);
+        assert_eq!(d.mode(1), DeviceMode::Gm);
+        // 端口 0 Reset 只清端口 0。
+        let eff = d.handle_sysex(0, &roland_dt1([0x40, 0x00, 0x7F], 0));
+        assert_eq!(eff, vec![DeviceEffect::ResetControllers { port_mask: 1 }]);
+        assert_eq!(d.rhythm_map[10], 0);
+        assert_eq!(d.rhythm_map[16 + 9], 1);
     }
 
     #[test]
@@ -729,7 +781,7 @@ mod m6_sysex_device_tests {
         // F7 载荷伪装成 XG System On：状态字节不是 F0，不得解释。
         let xg = [0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7];
         assert!(d.handle_sysex_event(0, 0xF7, &xg).is_empty());
-        assert_eq!(d.mode, DeviceMode::Gm);
+        assert_eq!(d.mode(0), DeviceMode::Gm);
         // 校验和错误的 GS Reset / Rhythm Part 不生效。
         assert!(
             d.handle_sysex_event(
@@ -739,7 +791,7 @@ mod m6_sysex_device_tests {
             )
             .is_empty()
         );
-        assert_eq!(d.mode, DeviceMode::Gm);
+        assert_eq!(d.mode(0), DeviceMode::Gm);
         assert!(
             d.handle_sysex_event(
                 0,

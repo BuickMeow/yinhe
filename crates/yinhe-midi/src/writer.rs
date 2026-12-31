@@ -1375,14 +1375,29 @@ fn build_aux_events<'a>(
     let ch = u4::new(channel & 0x0F);
     let mut events: Vec<AuxEntry<'a>> = Vec::new();
 
-    // SysEx 先写入：同 tick 排序稳定，排在 PC/lane 之前，保证音色映射/系统配置先生效。
+    // SysEx 默认排在 PC/lane 之前；源文件有稀疏秩序记录时按记录的 SysEx token
+    // 与 CC/PC/音符交错还原原始顺序。
+    let mut prev_sx_tick: Option<u32> = None;
+    let mut sx_ordinal = 0u16;
     for sx in sysex {
+        let ordinal = if prev_sx_tick == Some(sx.tick) {
+            sx_ordinal = sx_ordinal.saturating_add(1);
+            sx_ordinal
+        } else {
+            prev_sx_tick = Some(sx.tick);
+            sx_ordinal = 0;
+            0
+        };
+        let token = OrderAux::SysEx { ordinal };
+        let order = tick_order_at(&track.tick_orders, sx.tick)
+            .filter(|o| o.aux.iter().any(|a| a.event == token))
+            .map(|_| token);
         let kind = if sx.status == 0xF7 {
             TrackEventKind::Escape(sx.data.as_slice())
         } else {
             TrackEventKind::SysEx(sx.data.as_slice())
         };
-        push_aux_kind(&mut events, sx.tick, kind, None);
+        push_aux_kind(&mut events, sx.tick, kind, order);
     }
 
     // 端口/颜色/通道前缀 meta 先于同 tick 的控制与音符事件写入。

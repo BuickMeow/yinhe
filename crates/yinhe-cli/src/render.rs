@@ -264,13 +264,48 @@ struct BuiltEvents {
 
 struct Pending {
     sample: u64,
-    priority: u8,
     order: u64,
     /// 稀疏同 tick 秩序记录的组合排序键（0 = 默认顺序）。
     /// 高 32 位 = 槽位（aux=notes_before*2，note=ordinal*2+1），低 32 位 = aux 序号。
     order_key: u64,
     order_track: u16,
+    /// 与实时 dispatch 一致的源轨排序键（0 = 合成默认声明；i+1 = 源轨 i）。
+    sort_track: u32,
+    /// 与音频 canonical_event_key 相同的规范顺序（kind<<32 | param）。
+    canonical: u64,
     event: SynthEvent,
+}
+
+use yinhe_core::tick_order::canonical_key;
+
+fn target_canonical(target: &yinhe_types::AutomationTarget) -> u64 {
+    use yinhe_types::AutomationTarget as T;
+    match target {
+        T::CC { controller } => {
+            canonical_key(yinhe_core::tick_order::CANONICAL_CC, u32::from(*controller))
+        }
+        T::PitchBend => canonical_key(yinhe_core::tick_order::CANONICAL_PITCH_BEND, 0),
+        T::Rpn { parameter } => {
+            canonical_key(yinhe_core::tick_order::CANONICAL_RPN, u32::from(*parameter))
+        }
+        T::Nrpn { parameter } => canonical_key(
+            yinhe_core::tick_order::CANONICAL_NRPN,
+            u32::from(*parameter),
+        ),
+        T::Param { device, id, .. } => match builtin_param(device, *id).map(|i| i.midi) {
+            Some(MidiBinding::Cc(cc)) => {
+                canonical_key(yinhe_core::tick_order::CANONICAL_CC, u32::from(cc))
+            }
+            Some(MidiBinding::PitchBend) => {
+                canonical_key(yinhe_core::tick_order::CANONICAL_PITCH_BEND, 0)
+            }
+            Some(MidiBinding::Rpn(parameter)) => {
+                canonical_key(yinhe_core::tick_order::CANONICAL_RPN, u32::from(parameter))
+            }
+            None => canonical_key(yinhe_core::tick_order::CANONICAL_PLUGIN_PARAM, 0),
+        },
+        _ => canonical_key(yinhe_core::tick_order::CANONICAL_PLUGIN_PARAM, 0),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -280,14 +315,15 @@ fn push_control(
     sample: u64,
     channel: u8,
     event: ControlEvent,
-    priority: u8,
+    _priority: u8,
 ) {
     pending.push(Pending {
         sample,
-        priority,
         order: *order,
         order_key: 0,
         order_track: 0,
+        sort_track: 0,
+        canonical: canonical_key(yinhe_core::tick_order::CANONICAL_SYSEX, 0),
         event: SynthEvent::Control {
             sample,
             channel,
@@ -295,6 +331,22 @@ fn push_control(
         },
     });
     *order += 1;
+}
+
+fn set_pending_sort(
+    pending: &mut [Pending],
+    track_idx: u32,
+    canonical: u64,
+    order_key: Option<u64>,
+) {
+    for p in pending {
+        p.sort_track = track_idx + 1;
+        p.canonical = canonical;
+        if let Some(key) = order_key {
+            p.order_key = key;
+            p.order_track = track_idx as u16;
+        }
+    }
 }
 
 fn lane_order_aux(
@@ -321,25 +373,49 @@ fn lane_order_aux(
     }
 }
 
-fn track_order_key(
+/// 解析某事件在该轨该 tick 的稀疏秩序位置。
+///
+/// - 无 TickOrder 记录 → `None`（走普通规范顺序）；
+/// - 命中记录中的 token → 该 aux 的 `(notes_before, aux_index)`；
+/// - 记录存在但事件是后加/未登记的新事件 → 与实时 dispatch 一致：排在已记录
+///   aux 之后、剩余 NoteOn 之前，同类未登记事件按规范类别/参数排序。
+fn resolve_order_key(
     track: &yinhe_core::TrackData,
     tick: u32,
     token: yinhe_core::OrderAux,
     resolved_aux: &HashMap<(u16, u32), Vec<usize>>,
     track_idx: u16,
-) -> Option<(u32, u32)> {
+    canonical: u64,
+) -> Option<u64> {
     if track.tick_orders.is_empty() {
         return None;
     }
     let order = track.tick_order_at(tick)?;
-    let aux_index = order.aux.iter().position(|a| a.event == token)? as u32;
-    let notes_before = resolved_aux
-        .get(&(track_idx, tick))
-        .and_then(|v| v.get(aux_index as usize))
+    let resolved = resolved_aux.get(&(track_idx, tick));
+    if let Some(aux_index) = order.aux.iter().position(|a| a.event == token) {
+        let notes_before = resolved
+            .and_then(|v| v.get(aux_index))
+            .copied()
+            .unwrap_or(order.aux[aux_index].notes_before as usize)
+            as u32;
+        return Some(aux_order_key(notes_before, aux_index as u32));
+    }
+    let notes_before = resolved
+        .and_then(|v| v.last())
         .copied()
-        .unwrap_or(order.aux[aux_index as usize].notes_before as usize)
-        as u32;
-    Some((notes_before, aux_index))
+        .or_else(|| order.aux.last().map(|a| a.notes_before as usize))
+        .unwrap_or(0) as u32;
+    let kind = (canonical >> 32) as u32;
+    let param = canonical as u32;
+    let relative = if kind == u32::from(yinhe_core::tick_order::CANONICAL_SYSEX) {
+        0x8000_0000
+    } else {
+        (kind << 16) | (param & 0xFFFF)
+    };
+    let low = (order.aux.len() as u32)
+        .saturating_add(1)
+        .saturating_add(relative);
+    Some(aux_order_key(notes_before, low))
 }
 
 fn aux_order_key(notes_before: u32, aux_index: u32) -> u64 {
@@ -348,17 +424,6 @@ fn aux_order_key(notes_before: u32, aux_index: u32) -> u64 {
 
 fn note_order_key(ordinal: u32) -> u64 {
     ((u64::from(ordinal) * 2 + 1) << 32) + 1
-}
-
-fn set_pending_order_key(pending: &mut [Pending], track: u16, key: Option<(u32, u32)>) {
-    let Some((notes_before, aux_index)) = key else {
-        return;
-    };
-    let order_key = aux_order_key(notes_before, aux_index);
-    for p in pending {
-        p.order_key = order_key;
-        p.order_track = track;
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -626,10 +691,11 @@ fn build_events(
             }
             pending.push(Pending {
                 sample: start_sample,
-                priority: 2,
                 order,
                 order_key: 0,
                 order_track: track_idx as u16,
+                sort_track: track_idx as u32 + 1,
+                canonical: canonical_key(yinhe_core::tick_order::CANONICAL_NOTE, 0),
                 event: SynthEvent::NoteOn {
                     sample: start_sample,
                     channel: ch,
@@ -694,7 +760,6 @@ fn build_events(
             resolved_aux.insert((track_u16, order.tick), layout.aux_notes_before);
         }
     }
-    let _ = &ordered_note_pending;
 
     // 4) 轨道自动化 + Program Change
     for (track_idx, track) in model.tracks.iter().enumerate() {
@@ -721,8 +786,16 @@ fn build_events(
                     tick_ordinal = 0;
                     0
                 };
+                let canonical = target_canonical(&lane.target);
                 let order_key = lane_order_aux(&lane.target, ordinal).and_then(|tok| {
-                    track_order_key(track, ev.tick, tok, &resolved_aux, track_idx as u16)
+                    resolve_order_key(
+                        track,
+                        ev.tick,
+                        tok,
+                        &resolved_aux,
+                        track_idx as u16,
+                        canonical,
+                    )
                 });
                 if ev.tick < to_tick {
                     let before = pending.len();
@@ -738,7 +811,12 @@ fn build_events(
                         &mut unsupported,
                         &mut unsupported_targets,
                     );
-                    set_pending_order_key(&mut pending[before..], track_idx as u16, order_key);
+                    set_pending_sort(
+                        &mut pending[before..],
+                        track_idx as u32,
+                        canonical,
+                        order_key,
+                    );
                     control_events += 1;
                 }
                 if i + 1 < n
@@ -752,6 +830,7 @@ fn build_events(
                         let frac = (t - ev.tick) as f32 / span;
                         let f = ev.shape.interpolate(frac.clamp(0.0, 1.0));
                         let v = ev.value + (next.value - ev.value) * f;
+                        let before = pending.len();
                         emit_target_events(
                             &mut pending,
                             &mut order,
@@ -763,6 +842,12 @@ fn build_events(
                             v,
                             &mut unsupported,
                             &mut unsupported_targets,
+                        );
+                        set_pending_sort(
+                            &mut pending[before..],
+                            track_idx as u32,
+                            target_canonical(&lane.target),
+                            None,
                         );
                         control_events += 1;
                         t = t.saturating_add(density);
@@ -781,12 +866,14 @@ fn build_events(
                 pc_ordinal = 0;
                 0
             };
-            let order_key = track_order_key(
+            let pc_canonical = canonical_key(yinhe_core::tick_order::CANONICAL_PC, 0);
+            let order_key = resolve_order_key(
                 track,
                 pc.tick,
                 yinhe_core::OrderAux::ProgramChange { ordinal },
                 &resolved_aux,
                 track_idx as u16,
+                pc_canonical,
             );
             if pc.tick >= to_tick {
                 continue;
@@ -824,7 +911,12 @@ fn build_events(
                 0,
             );
             control_events += 1;
-            set_pending_order_key(&mut pending[before_pc..], track_idx as u16, order_key);
+            set_pending_sort(
+                &mut pending[before_pc..],
+                track_idx as u32,
+                pc_canonical,
+                order_key,
+            );
         }
     }
 
@@ -838,6 +930,7 @@ fn build_events(
             (e.tick, e.track)
         });
         let mut device = DeviceState::default();
+        let mut sysex_ordinals: HashMap<(u16, u32), u16> = HashMap::new();
         for i in order_idx {
             let e = &model.sysex_events[i];
             sysex_events += 1;
@@ -849,11 +942,25 @@ fn build_events(
                 continue;
             }
             let sample = tick_to_sample(e.tick, model, sample_rate);
-            let port = model
-                .tracks
-                .get(usize::from(e.track))
-                .map(|t| t.port)
-                .unwrap_or(0);
+            let track_idx = usize::from(e.track);
+            let port = model.tracks.get(track_idx).map(|t| t.port).unwrap_or(0);
+            let ord = sysex_ordinals.entry((e.track, e.tick)).or_insert(0);
+            let sx_ordinal = *ord;
+            *ord = ord.saturating_add(1);
+            let sx_canonical = canonical_key(yinhe_core::tick_order::CANONICAL_SYSEX, 0);
+            let sx_order_key = model.tracks.get(track_idx).and_then(|track| {
+                resolve_order_key(
+                    track,
+                    e.tick,
+                    yinhe_core::OrderAux::SysEx {
+                        ordinal: sx_ordinal,
+                    },
+                    &resolved_aux,
+                    e.track,
+                    sx_canonical,
+                )
+            });
+            let before_effects = pending.len();
             let effects = device.handle_sysex_event(port, e.status, &e.data);
             for eff in effects {
                 match eff {
@@ -911,21 +1018,23 @@ fn build_events(
                     }
                 }
             }
+            set_pending_sort(
+                &mut pending[before_effects..],
+                track_idx as u32,
+                sx_canonical,
+                sx_order_key,
+            );
         }
     }
 
     pending.sort_by_key(|p| {
-        if p.order_key > 0 {
-            (
-                p.sample,
-                0u32,
-                u32::from(p.order_track),
-                p.order_key,
-                p.order,
-            )
+        let phase = if p.order_key > 0 { 0u8 } else { 1u8 };
+        let inner = if p.order_key > 0 {
+            p.order_key
         } else {
-            (p.sample, u32::from(p.priority), 0, 0, p.order)
-        }
+            p.canonical
+        };
+        (p.sample, p.sort_track, phase, inner, p.order)
     });
     let events = pending.into_iter().map(|p| p.event).collect();
     BuiltEvents {
@@ -2144,6 +2253,88 @@ mod sysex_event_tests {
             )),
             "mute 轨的 SysEx Rhythm Part 不得生效"
         );
+    }
+
+    #[test]
+    fn cli_build_events_keeps_same_tick_sysex_and_cc_source_track_order() {
+        use yinhe_types::{AutomationEvent, AutomationLane, AutomationTarget, SegmentShape};
+        let make_model = |setup_first: bool| {
+            let mut setup = TrackData::new(0, 0);
+            setup.name = "Setup".into();
+            let mut lead = TrackData::new(0, 0);
+            lead.name = "Lead".into();
+            lead.automation_lanes = vec![AutomationLane {
+                target: AutomationTarget::CC { controller: 74 },
+                track: 0,
+                events: vec![AutomationEvent {
+                    id: 0,
+                    tick: 0,
+                    value: 80.0 / 127.0,
+                    shape: SegmentShape::Step,
+                }],
+            }];
+            let (tracks, setup_idx) = if setup_first {
+                (vec![setup, lead], 0u16)
+            } else {
+                (vec![lead, setup], 1u16)
+            };
+            let mut model = YinModel {
+                tracks: tracks.into_iter().map(std::sync::Arc::new).collect(),
+                meta: ProjectMeta {
+                    ppq: 480,
+                    default_bpm: 120.0,
+                    ..ProjectMeta::default()
+                },
+                ..Default::default()
+            };
+            model.sysex_events = vec![SysexEvent {
+                tick: 0,
+                track: setup_idx,
+                status: 0xF0,
+                data: vec![0x7E, 0x7F, 0x09, 0x01, 0xF7],
+                id: 0,
+            }];
+            model.ensure_sysex_ids();
+            model.rebuild();
+            model
+        };
+        for setup_first in [true, false] {
+            let model = make_model(setup_first);
+            let built = build_events(&model, &[true, true], 48_000, 4800, 1, 1);
+            let idx = |pred: &dyn Fn(&SynthEvent) -> bool| built.events.iter().position(pred);
+            let reset = idx(&|e| {
+                matches!(
+                    e,
+                    SynthEvent::Control {
+                        channel: 0,
+                        event: ControlEvent::Raw(121, _),
+                        ..
+                    }
+                )
+            })
+            .expect("reset effect");
+            let cc74 = idx(&|e| {
+                matches!(
+                    e,
+                    SynthEvent::Control {
+                        event: ControlEvent::Raw(74, v),
+                        ..
+                    } if (v - 80.0).abs() < 1e-3
+                )
+            })
+            .expect("cc74");
+            if setup_first {
+                assert!(
+                    reset < cc74,
+                    "Setup SysEx 应先于 CC74: reset={reset} cc74={cc74}"
+                );
+            } else {
+                assert!(
+                    cc74 < reset,
+                    "CC74 应先于 Setup SysEx: cc74={cc74} reset={reset}"
+                );
+            }
+        }
     }
 
     #[test]
