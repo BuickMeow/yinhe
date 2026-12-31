@@ -305,3 +305,12 @@
 | M6 SysEx 原始编辑 | 事件浏览器筛选/多选/增删复制粘贴移动，F0/F7/Escape 原始字节编辑、校验和显式修正、显式 id 撤销重做、编辑后设备状态重放、双端口隔离 | `6bb056a7d`、`b6ea01289` | m6_sysex_edit 7、event_browser 13、sysex_editor 5、本地 GENERAL SERUM/波隙漂浮 ignored 3、CLI/MIDI/音频全回归、bench quick/edit、guard `target/guard/run-1798703355-77932/`、图册 `target/ui-gallery/{m6,m6-narrow-en,m6-scale-125}/` | 150%/200% 图册受既有弹窗溢出阻塞未测；真实硬件/移动端未测 |
 
 最终全区间收尾（真实 BASE `253a5167acb4705f23c1b66b4f8aabf3b6e59215` 的 guard/quality、release `.app` 路径与 Build）见下节最终收尾记录。
+
+### 最终收尾记录（真实 BASE `253a5167acb4705f23c1b66b4f8aabf3b6e59215`）
+
+- 完整提交区间：`253a5167...` 起经 M1–M6 共 18 个实现/文档提交到 `fd92fdb43`（本收尾记录随后仅作文档提交）；`git diff --check "$BASE"..HEAD` 通过。工作树保留其他会话的 `M TODOS.md` 与未跟踪 `docs/2026-12/spec-mirinae-vision*.md`，未暂存/未覆盖/未提交。
+- 最终全区间 guard：在隔离 worktree 对真实 BASE `--plan` 后执行 `cargo xtask guard --base 253a5167...`，总体通过，报告复制至 `target/guard/run-1798703714-82912/`；`synth-sfz-samples` 缺 `YINHE_TEST_SFZ` 记未测，其余必需/条件项通过（137 个变更文件命中跨 crate 公共接口/共享 UI 下游，含 audio/MIDI/.yin/移动端/Flutter/GPU 条件项/bench quick/edit）。
+- 最终 quality：`cargo xtask quality --base 253a5167...`（隔离 worktree，日志 `/private/var/folders/gs/_prs479j56bdvpc9ggv9c9880000gn/T/opencode/m1m6-final-quality.log`）：完成；提示复核新增 `App` 实现 `sysex_actions.rs`/`preset_sync.rs` 与 `Document` 实现 `sysex_edit.rs`（均为职责分离文件）；核心对象直接字段无新增（quality 核心行 App/Document/InstanceRenderer/ProgressiveState 字段增长 0）。
+- Release `.app`：主执行者运行 `cargo xtask app` 成功，产物 `/Users/jieneng/Documents/GitHub/yinhe/target/release/bundle/osx/Yinhe.app`，在实现区间 `fd92fdb43` 上为 `Yinhe 0.1.0 Build 4448 (fd92fdb43)`（`CFBundleShortVersionString=0.1.0`、`CFBundleVersion=4448`）；`cargo xtask app` 会自动从根 `Cargo.toml` 与 `git rev-list --count HEAD` 取 Version/Build。
+- BASSMIDI 真实运行版本：BASS `2.4.12.3` + BASSMIDI `2.4.10.0`（本机 `/Users/jieneng/Documents/GitHub/mojie/bass`，未 vendor）；M4 94 用例对照与 M4/M5 保留差异见 M4/M5 记录（Release/Decay 形状、Halo Pad 65/72≈62ms 与 127≈725ms、CC77、CC71/74 绝对差异、CC91/93 效果发送、CC64+123 尾音）。
+- 未测/阻塞：真实外接 MIDI 硬件、Android/iOS 实机未测；`synth-sfz-samples` 缺 `YINHE_TEST_SFZ`；图册 150%/200% 全矩阵受既有弹窗 ProjectSettings/NewTrack 布局溢出阻塞，M6 页面 150%/200% 截图记未测（100%/125%、深浅色、窄窗英文通过）。
