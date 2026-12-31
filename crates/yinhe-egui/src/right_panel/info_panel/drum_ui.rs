@@ -29,12 +29,7 @@ pub(crate) fn mode_name(mode: DeviceMode) -> &'static str {
 }
 
 pub(crate) fn current_text(view: &ChannelDrumView) -> String {
-    format!(
-        "{} {} · {}",
-        t!("track.drum_current"),
-        map_name(view.current_map),
-        mode_name(view.mode)
-    )
+    format!("{} · {}", map_name(view.current_map), mode_name(view.mode))
 }
 
 pub(crate) fn source_text(view: &ChannelDrumView) -> String {
@@ -51,7 +46,7 @@ pub(crate) fn source_text(view: &ChannelDrumView) -> String {
 }
 
 pub(crate) fn hover_text(view: &ChannelDrumView) -> String {
-    let mut text = current_text(view);
+    let mut text = format!("{} {}", t!("track.drum_current"), current_text(view));
     text.push_str(" · ");
     text.push_str(&source_text(view));
     if view.current_map.is_drum() {
@@ -76,4 +71,46 @@ pub(crate) fn locate_of(view: &ChannelDrumView) -> Option<DrumLocate> {
 /// 默认开关显示值：跟随设备（None）显示关，只有显式覆盖才显示开。
 pub(crate) fn default_switch(view: &ChannelDrumView) -> bool {
     view.default_override.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_core::channel_drum::{ChannelDrumSource, ChannelDrumSourceKind};
+
+    fn view() -> ChannelDrumView {
+        ChannelDrumView {
+            default_override: None,
+            current_map: ChannelDrumMap::Off,
+            mode: DeviceMode::Gm,
+            source: ChannelDrumSource {
+                kind: ChannelDrumSourceKind::Convention,
+                track: None,
+                sysex_id: None,
+                tick: None,
+            },
+        }
+    }
+
+    #[test]
+    fn current_value_does_not_repeat_row_label() {
+        let v = view();
+        let current = current_text(&v);
+        assert_eq!(current, format!("{} · {}", map_name(v.current_map), "GM"));
+        let label = t!("track.drum_current");
+        assert!(
+            !current.starts_with(label.as_ref()),
+            "只读值不应自带字段标题：{current}"
+        );
+    }
+
+    #[test]
+    fn hover_prefixes_current_label_once() {
+        let v = view();
+        let label = t!("track.drum_current");
+        let hover = hover_text(&v);
+        let prefix = format!("{} {}", label, current_text(&v));
+        assert!(hover.starts_with(&prefix), "hover={hover} prefix={prefix}");
+        assert_eq!(hover.matches(label.as_ref()).count(), 1, "hover={hover}");
+    }
 }
