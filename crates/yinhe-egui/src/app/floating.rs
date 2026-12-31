@@ -170,6 +170,11 @@ impl App {
             egui::vec2(1280.0, 720.0),
         );
 
+        let sel_hint = {
+            let idx = self.docs.workspace().active_doc;
+            idx.and_then(|i| self.docs.workspace().documents.get(i))
+                .and_then(yinhe_editor_core::sel_hint::compute_sel_hint)
+        };
         let mut close = false;
         let mut cur_rect: Option<egui::Rect> = None;
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
@@ -191,7 +196,14 @@ impl App {
                     }
                     let rect = float_content_rect(ui);
                     let mut follow_mode = self.follow_mode;
-                    self.show_arrange_view(ui, rect, rect.height(), &mut follow_mode, true);
+                    self.show_arrange_view(
+                        ui,
+                        rect,
+                        rect.height(),
+                        &mut follow_mode,
+                        true,
+                        sel_hint.as_ref(),
+                    );
                     self.follow_mode = follow_mode;
                     // 浮动 AR 打开的编辑弹窗显示在本窗口内。
                     self.show_viewport_owned_modals(ui.ctx());

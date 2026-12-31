@@ -160,6 +160,7 @@ impl App {
                         layout.arr_content_rect.height(),
                         &mut follow_mode,
                         false,
+                        sel_hint.as_ref(),
                     );
                 });
             }

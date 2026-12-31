@@ -106,6 +106,7 @@ impl App {
         arr_h: f32,
         follow_mode: &mut crate::view_interaction::FollowMode,
         floating: bool,
+        sel_hint: Option<&SelHintInfo>,
     ) {
         let Some(idx) = self.docs.workspace_mut().active_doc else {
             return;
@@ -117,9 +118,6 @@ impl App {
             .as_ref()
             .map(|a| a.handle.is_playing())
             .unwrap_or(false);
-        let sel_hint = yinhe_editor_core::sel_hint::compute_sel_hint(
-            &self.docs.workspace_mut().documents[idx],
-        );
         let mut request_pianoroll = false;
         let mut arr_drag_delta: Option<crate::arrange::ArrDragDelta> = None;
         let mut arr_eraser_rect: Option<crate::arrange::ArrSelRect> = None;
@@ -208,7 +206,7 @@ impl App {
                 &mut layout.right_tab,
                 &mut needs_audio_rebuild,
                 &mut needs_audio_notify,
-                sel_hint.as_ref(),
+                sel_hint,
                 &mut automation_picker_req,
                 &mix_host.ui.track_display,
                 &mix_host.ui.master_display,
