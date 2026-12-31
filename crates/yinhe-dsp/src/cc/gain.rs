@@ -78,6 +78,12 @@ impl InsertProcessor for ChannelGain {
         self.update_target();
     }
 
+    fn reset(&mut self) {
+        self.volume = 127.0;
+        self.expression = 127.0;
+        self.gain.reset_to(1.0);
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }

@@ -1209,28 +1209,23 @@ impl AutomationLane {
         }
     }
 
-    /// 把 `incoming` 合并进当前 lane，保持 tick 严格唯一与升序。
+    /// 把 `incoming` 追加合并进当前 lane，保持 tick 唯一与升序。
     ///
-    /// 同 tick 冲突按音频 dispatch 的既有规则保留较大值；值相等时保留
-    /// 原有事件（身份稳定）。AR 搬运/复制与其它批量写入共用，避免出现
-    /// 同 tick 重复锚点导致后续按 tick 删除一次删多颗。
-    pub fn merge_max_events(&mut self, incoming: &[AutomationEvent]) {
+    /// 同 tick 冲突按事件顺序后写生效（不取 max）：incoming 排在原有事件
+    /// 之后，incoming 内部也按输入顺序后者覆盖前者。AR 搬运/复制与其它
+    /// 批量写入共用，避免同 tick 重复锚点导致后续按 tick 删除一次删多颗。
+    pub fn merge_events_in_order(&mut self, incoming: &[AutomationEvent]) {
         if incoming.is_empty() {
             return;
         }
         let mut all = Vec::with_capacity(self.events.len() + incoming.len());
         all.append(&mut self.events);
         all.extend_from_slice(incoming);
-        // 稳定排序：同 tick 时原有事件排在 incoming 前，平局保留旧身份。
         all.sort_by_key(|e| e.tick);
         let mut out: Vec<AutomationEvent> = Vec::with_capacity(all.len());
         for evt in all {
             match out.last_mut() {
-                Some(last) if last.tick == evt.tick => {
-                    if evt.value > last.value {
-                        *last = evt;
-                    }
-                }
+                Some(last) if last.tick == evt.tick => *last = evt,
                 _ => out.push(evt),
             }
         }
@@ -1265,20 +1260,9 @@ impl AutomationLane {
                 return Some((v, target));
             }
         }
-        // 同 tick 多事件的代表值与播放端 aggregate_max_reps 一致：
-        // PitchBend 与 RPN1/2 取最后到达，其余（CC/RPN0 等）取 max。
-        let group_start = events[..idx].partition_point(|x| x.tick < e.tick);
-        let group = &events[group_start..idx];
-        let last_wins = matches!(
-            self.target,
-            AutomationTarget::PitchBend | AutomationTarget::Rpn { parameter: 1 | 2 }
-        );
-        let value = if last_wins {
-            group.last().map_or(e.value, |ev| ev.value)
-        } else {
-            group.iter().map(|ev| ev.value).fold(f32::MIN, f32::max)
-        };
-        Some((value, e.tick))
+        // 同 tick 多事件保持原顺序：最后一条生效（与播放端逐条派发一致），
+        // 不取 max。
+        Some((e.value, e.tick))
     }
 }
 
@@ -2042,14 +2026,20 @@ mod value_at_same_tick_tests {
     }
 
     #[test]
-    fn same_tick_cc_value_at_uses_max_like_live_aggregate() {
+    fn same_tick_cc_value_at_keeps_last_write_both_orders() {
         let l = lane(
             AutomationTarget::CC { controller: 11 },
             &[(480, 62.0 / 127.0), (480, 0.0)],
         );
-        // 实时 aggregate_max_reps 对 CC 取 max=62：播放与 chase 都必须看到 62/127。
+        // 同 tick 多次写入按顺序逐条生效，最后一条为 0。
+        assert!(l.value_at(480).unwrap().0.abs() < 1e-6);
+        assert!(l.value_at(600).unwrap().0.abs() < 1e-6);
+
+        let l = lane(
+            AutomationTarget::CC { controller: 11 },
+            &[(480, 0.0), (480, 62.0 / 127.0)],
+        );
         assert!((l.value_at(480).unwrap().0 - 62.0 / 127.0).abs() < 1e-6);
-        assert!((l.value_at(600).unwrap().0 - 62.0 / 127.0).abs() < 1e-6);
     }
 
     #[test]

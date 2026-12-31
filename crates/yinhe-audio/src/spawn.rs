@@ -47,7 +47,7 @@ pub(crate) use worker::compute_chase_states_masked;
 pub(crate) use worker::spawn_worker;
 #[cfg(test)]
 pub(crate) use worker::{
-    compute_chase_states_filtered_for_test, compute_chase_states_for_test,
+    MASKED_CHASE_COMPUTES, compute_chase_states_filtered_for_test, compute_chase_states_for_test,
     compute_chase_states_with_am_ms_for_test, merge_pending_commands,
 };
 

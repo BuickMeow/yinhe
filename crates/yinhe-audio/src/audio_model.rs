@@ -775,7 +775,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 同 tick 同通道同目标取 max（聚合辅助）
+    // 控制器顺序（不取 max、不去重）
     // -----------------------------------------------------------------------
 
     /// 构造测试用 SortedCC。
@@ -791,9 +791,9 @@ mod tests {
         }
     }
 
-    /// 同 tick 同通道同 CC：聚合为一个代表，值取 max（两个顺序都生效）。
+    /// 同 tick 同通道同 CC 多次写入：逐条保留原始顺序，不取 max/不去重。
     #[test]
-    fn aggregate_max_reps_cc_takes_max_both_orders() {
+    fn ordered_reps_preserves_same_tick_controller_order_and_duplicates() {
         let asc = vec![
             scc(
                 10,
@@ -811,11 +811,17 @@ mod tests {
                     value: 100.0,
                 },
             ),
+            scc(
+                10,
+                0,
+                AudioEvent::Cc {
+                    controller: 7,
+                    value: 40.0,
+                },
+            ),
         ];
-        let reps = aggregate_max_reps(&asc, |_| true);
-        assert_eq!(reps.len(), 1, "同 tick 同通道同 CC 只保留一条");
-        assert_eq!(agg_value(&asc[reps[0]]), 100.0, "取 max");
-
+        let reps = ordered_reps(&asc, |_| true);
+        assert_eq!(reps, vec![0, 1, 2], "每条写入按顺序保留");
         let desc = vec![
             scc(
                 10,
@@ -834,17 +840,13 @@ mod tests {
                 },
             ),
         ];
-        let reps = aggregate_max_reps(&desc, |_| true);
-        assert_eq!(reps.len(), 1);
-        assert_eq!(agg_value(&desc[reps[0]]), 100.0, "顺序颠倒仍取 max");
+        assert_eq!(ordered_reps(&desc, |_| true), vec![0, 1]);
     }
 
-    /// 不同语义键互不干扰；不聚合事件（ProgramChange）原样保留；输出顺序 =
-    /// 组内首见顺序（同 tick 内 RPN 先于 PitchBend 的优先级不被破坏）。
+    /// 过滤只丢弃被旁通事件，不改变剩余事件顺序。
     #[test]
-    fn aggregate_max_reps_keeps_distinct_keys_and_order() {
+    fn ordered_reps_filters_without_collapsing_remaining_events() {
         let events = vec![
-            // 组 1：CC7（首见）
             scc(
                 10,
                 0,
@@ -853,83 +855,27 @@ mod tests {
                     value: 40.0,
                 },
             ),
-            // 不聚合：PC 原地保留
+            scc(
+                10,
+                0,
+                AudioEvent::Cc {
+                    controller: 7,
+                    value: 100.0,
+                },
+            ),
             scc(10, 0, AudioEvent::ProgramChange(5)),
-            // 组 2：CC10（首见）
-            scc(
-                10,
-                0,
-                AudioEvent::Cc {
-                    controller: 10,
-                    value: 80.0,
-                },
-            ),
-            // 组 1 的代表更新（值更大）
-            scc(
-                10,
-                0,
-                AudioEvent::Cc {
-                    controller: 7,
-                    value: 100.0,
-                },
-            ),
         ];
-        let reps = aggregate_max_reps(&events, |_| true);
-        let out: Vec<&AudioEvent> = reps.iter().map(|&i| &events[i].event).collect();
-        assert_eq!(
-            out,
-            vec![
-                &AudioEvent::Cc {
-                    controller: 7,
-                    value: 100.0
-                },
-                &AudioEvent::ProgramChange(5),
-                &AudioEvent::Cc {
-                    controller: 10,
-                    value: 80.0
-                },
-            ],
-            "代表事件按首见顺序发送，CC7/CC10 互不干扰"
-        );
-    }
-
-    /// 过滤先于聚合：被过滤（mute/旁通）的事件不参与 max；整组被过滤则不发。
-    #[test]
-    fn aggregate_max_reps_filters_before_max() {
-        let events = vec![
-            scc(
-                10,
-                0,
-                AudioEvent::Cc {
-                    controller: 7,
-                    value: 40.0,
-                },
-            ),
-            scc(
-                10,
-                0,
-                AudioEvent::Cc {
-                    controller: 7,
-                    value: 100.0,
-                },
-            ),
-        ];
-        // 过滤掉第二条（值 100 的"被旁通"事件）→ 代表降级为 40
-        let reps = aggregate_max_reps(
+        let reps = ordered_reps(
             &events,
             |cc| !matches!(cc.event, AudioEvent::Cc { value, .. } if value == 100.0),
         );
-        assert_eq!(reps.len(), 1);
-        assert_eq!(agg_value(&events[reps[0]]), 40.0);
-
-        // 全部过滤 → 整组不发
-        let reps = aggregate_max_reps(&events, |_| false);
-        assert!(reps.is_empty());
+        assert_eq!(reps, vec![0, 2]);
+        assert!(ordered_reps(&events, |_| false).is_empty());
     }
 
-    /// 不同 tick 的同键事件不聚合（后写覆盖由发送顺序决定）。
+    /// 不同 tick 的事件也全部保留，按原顺序发送。
     #[test]
-    fn aggregate_max_reps_does_not_merge_across_ticks() {
+    fn ordered_reps_keeps_events_across_ticks() {
         let events = vec![
             scc(
                 10,
@@ -948,14 +894,12 @@ mod tests {
                 },
             ),
         ];
-        let reps = aggregate_max_reps(&events, |_| true);
-        assert_eq!(reps, vec![0, 1]);
+        assert_eq!(ordered_reps(&events, |_| true), vec![0, 1]);
     }
 
-    /// xsynth 高层 Raw CC / PitchBendValue 与内部浮点 CC / PB 同目标聚合；
-    /// RPN 按参数号独立（不与 PB 混）。
+    /// xsynth 高层事件与内部浮点事件同 tick 也全部按顺序保留。
     #[test]
-    fn aggregate_max_reps_unifies_high_level_and_float_events() {
+    fn ordered_reps_keeps_high_level_and_float_events_in_order() {
         let events = vec![
             scc(
                 10,
@@ -987,23 +931,7 @@ mod tests {
                 },
             ),
         ];
-        let reps = aggregate_max_reps(&events, |_| true);
-        let out: Vec<f32> = reps.iter().map(|&i| agg_value(&events[i])).collect();
-        assert_eq!(out, vec![100.0, 0.5, 48.0 * 128.0 / 16383.0]);
-    }
-
-    /// Pitch Bend 是双极性值：同 tick 冲突必须 last-wins，不能取 max。
-    #[test]
-    fn aggregate_pitch_bend_last_wins_both_orders() {
-        for values in [[-0.5f32, 0.25], [0.25, -0.5]] {
-            let events = vec![
-                scc(10, 0, AudioEvent::PitchBend(values[0])),
-                scc(10, 0, AudioEvent::PitchBend(values[1])),
-            ];
-            let reps = aggregate_max_reps(&events, |_| true);
-            assert_eq!(reps.len(), 1);
-            assert_eq!(agg_value(&events[reps[0]]), values[1], "PB 必须取最后到达");
-        }
+        assert_eq!(ordered_reps(&events, |_| true), vec![0, 1, 2, 3, 4]);
     }
 
     /// 黑乐谱展平：原生 PitchBend / Rpn0 是纯 MIDI target，必须保留。
@@ -1050,9 +978,9 @@ mod tests {
         );
     }
 
-    /// 同 tick 同目标的不同行事件不能被跨 tick 去重误删。
+    /// 展平不去重：同 lane 同 tick 同值重复事件也保留，声音按顺序一致。
     #[test]
-    fn flatten_dedup_does_not_remove_same_value_across_ticks() {
+    fn flatten_does_not_dedup_identical_same_tick_events() {
         let mut t = TrackData::new(0, 0);
         t.automation_lanes = vec![AutomationLane {
             target: AutomationTarget::CC { controller: 7 },
@@ -1066,6 +994,12 @@ mod tests {
                 },
                 AutomationEvent {
                     id: 1,
+                    tick: 0,
+                    value: 1.0,
+                    shape: SegmentShape::Step,
+                },
+                AutomationEvent {
+                    id: 2,
                     tick: 100,
                     value: 1.0,
                     shape: SegmentShape::Step,
@@ -1078,56 +1012,59 @@ mod tests {
         };
         model.rebuild();
         let events = flatten_automation_to_cc_events(&model, 1);
-        assert_eq!(events.len(), 2, "不同 tick 的相同值事件都必须保留");
+        assert_eq!(events.len(), 3, "同 tick 重复写入也必须保留");
     }
 
-    /// 插件参数事件按 (uid, param_id) 取 max；不同参数互不干扰。
+    /// 插件参数展平保留全部事件；快照查询最后写入生效且不取 max。
     #[test]
-    fn aggregate_max_reps_plugin_params_take_max() {
-        let pp = |uid: u64, param_id: u32, value: f32| {
-            Some(PluginParamEvent {
-                channel: 0,
-                uid,
-                param_id,
-                value,
-            })
+    fn flatten_plugin_params_keep_order_and_last_write() {
+        let mut t0 = TrackData::new(0, 0);
+        let mut t1 = TrackData::new(0, 0);
+        let lane = |track: u16, events: Vec<(u32, f32)>| AutomationLane {
+            target: AutomationTarget::Param {
+                device: ParamDevice::PluginInstrument { channel: 0, uid: 1 },
+                id: 2,
+                name: "p".into(),
+            },
+            track,
+            events: events
+                .into_iter()
+                .map(|(tick, value)| AutomationEvent {
+                    id: 0,
+                    tick,
+                    value,
+                    shape: SegmentShape::Step,
+                })
+                .collect(),
         };
-        let placeholder =
-            || AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(0, 0)));
-        let events = vec![
-            SortedCC {
-                tick: 10,
-                channel: 0,
-                track: 0,
-                lane: 0,
-                plugin_param: pp(1, 2, 0.2),
-                event: placeholder(),
-                order_rank: 0,
-            },
-            SortedCC {
-                tick: 10,
-                channel: 0,
-                track: 1,
-                lane: 0,
-                plugin_param: pp(1, 2, 0.9),
-                event: placeholder(),
-                order_rank: 0,
-            },
-            SortedCC {
-                tick: 10,
-                channel: 0,
-                track: 2,
-                lane: 0,
-                plugin_param: pp(1, 3, 0.4),
-                event: placeholder(),
-                order_rank: 0,
-            },
-        ];
-        let reps = aggregate_max_reps(&events, |_| true);
-        assert_eq!(reps.len(), 2, "同参数取 max，不同参数各自保留");
-        let vals: Vec<f32> = reps.iter().map(|&i| agg_value(&events[i])).collect();
-        assert_eq!(vals, vec![0.9, 0.4]);
+        t0.automation_lanes = vec![lane(0, vec![(10, 0.9)])];
+        t1.automation_lanes = vec![lane(1, vec![(10, 0.2)])];
+        let mut model = YinModel {
+            tracks: vec![Arc::new(t0), Arc::new(t1)],
+            ..Default::default()
+        };
+        model.rebuild();
+        let events = flatten_automation_to_cc_events(&model, 1);
+        let vals: Vec<f32> = events
+            .iter()
+            .filter_map(|e| e.plugin_param.map(|p| p.value))
+            .collect();
+        assert_eq!(vals, vec![0.9, 0.2], "前写 0.9 后写 0.2 均保留顺序");
+        let states = crate::spawn::compute_chase_states_for_test(&model, 20, &[false, false]);
+        // 通过 worker 查询插件 chase 值：最后写入 0.2（非 max）。
+        let outcome = crate::spawn::compute_chase_states_masked(
+            &model,
+            20,
+            &[false, false],
+            &[],
+            false,
+            Some(&[0]),
+        );
+        let _ = states;
+        assert_eq!(outcome.1.len(), 1);
+        assert!((outcome.1[0].3 - 0.2).abs() < 1e-6);
     }
+
     /// 黑乐谱：midi_only 展平必须跳过 Param（即使内置参数能映射到 CC）。
     #[test]
     fn midi_only_flatten_skips_param_lane() {

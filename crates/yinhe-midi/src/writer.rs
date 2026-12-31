@@ -1518,10 +1518,10 @@ fn push_lane_event<'a>(
             }
         }
         AutomationTarget::CC { controller } => {
-            if matches!(controller, 6 | 38) {
-                // 回放/导出防护：裸 CC6/38 前先发 RPN Null，避免沿用前一条
-                // NRPN/RPN 选择器被接收端当作 Data Entry（文件原始选择器另由
-                // 语义 lane / 秩序记录表达）。
+            if matches!(controller, 6 | 38 | 96 | 97) {
+                // 回放/导出防护：裸 CC6/38 与未知设备裸 CC96/97 前先发 RPN Null，
+                // 避免沿用前一条 NRPN/RPN 选择器被接收端当作 Data Entry/步进
+                // （文件原始选择器另由语义 lane / 秩序记录表达）。
                 push_cc(events, tick, ch, 101, 127, order);
                 push_cc(events, tick, ch, 100, 127, order);
             }

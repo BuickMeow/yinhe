@@ -45,11 +45,12 @@ pub(crate) fn to_backend_control_events(
         // 门控；不在这里过滤，否则 seek/实时改动后音源层拿到的是旧值。
         AudioEvent::Cc { controller, value } => {
             // 工程导入时把有效 RPN Data Entry 折叠成了 RPN lane，裸 CC6/38 落普通 CC lane，
-            // 而选择器 CC101/100 不落 lane。若音源当前仍残留此前的 RPN 选择器，直接把裸
-            // CC6/38 发过去会被误食为该 RPN 的 Data Entry。发送前先按 MIDI 标准发 RPN Null
-            // 选择器（101=127, 100=127）解除选择，确保裸 CC6/38 只按普通 CC 处理；
+            // 而选择器 CC101/100 不落 lane；裸 CC96/97 是未知设备保留的相对命令。
+            // 若音源当前仍残留此前的 RPN 选择器，直接把裸 CC6/38/96/97 发过去会被误食
+            // 为该 RPN 的 Data Entry/步进。发送前先按 MIDI 标准发 RPN Null 选择器
+            // （101=127, 100=127）解除选择，确保裸命令只按普通 CC 处理；
             // 后续语义 RPN 事件会自行重设选择器。
-            if controller == 6 || controller == 38 {
+            if matches!(controller, 6 | 38 | 96 | 97) {
                 out.push(yinhe_synth::ControlEvent::Raw(101, 127.0));
                 out.push(yinhe_synth::ControlEvent::Raw(100, 127.0));
             }

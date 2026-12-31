@@ -268,7 +268,7 @@ impl Document {
             if delta_tracks == 0 {
                 // Same lane: add moved events back with offset ticks（保持 tick 唯一）
                 src_lane.events = lm.remaining.clone();
-                src_lane.merge_max_events(&lm.events);
+                src_lane.merge_events_in_order(&lm.events);
             } else {
                 src_lane.events = lm.remaining.clone();
             }
@@ -298,7 +298,7 @@ impl Document {
                     let src_track = Arc::make_mut(&mut model.tracks[lm.src_track]);
                     let src_lane = &mut src_track.automation_lanes[lm.lane_idx];
                     let before_readd = src_lane.events.clone();
-                    src_lane.merge_max_events(&lm.events);
+                    src_lane.merge_events_in_order(&lm.events);
                     sub_actions.push(UndoAction::Automation(AutomationDelta {
                         track_idx: lm.src_track,
                         lane_idx: lm.lane_idx,
@@ -314,7 +314,7 @@ impl Document {
                     continue; // 轨道不存在（防御，不 panic）
                 };
                 let before_dst = dst_lane.events.clone();
-                dst_lane.merge_max_events(&lm.events);
+                dst_lane.merge_events_in_order(&lm.events);
                 sub_actions.push(UndoAction::Automation(AutomationDelta {
                     track_idx: dst_track_idx,
                     lane_idx: dst_lane_idx,
@@ -585,7 +585,7 @@ impl Document {
                 let src_track = Arc::make_mut(&mut model.tracks[lc.src_track]);
                 let lane = &mut src_track.automation_lanes[lc.lane_idx];
                 let before = lane.events.clone();
-                lane.merge_max_events(&copies);
+                lane.merge_events_in_order(&copies);
                 dup_event_ids.extend(copies.iter().filter_map(|copy| {
                     lane.events
                         .binary_search_by_key(&copy.tick, |e| e.tick)
@@ -629,7 +629,7 @@ impl Document {
                 };
                 let dst_lane = &mut dst_track.automation_lanes[dst_lane_idx];
                 let before_dst = dst_lane.events.clone();
-                dst_lane.merge_max_events(&copies);
+                dst_lane.merge_events_in_order(&copies);
                 dup_event_ids.extend(copies.iter().filter_map(|copy| {
                     dst_lane
                         .events
@@ -1233,8 +1233,9 @@ mod tests {
         );
     }
 
-    /// 同轨 AR 自动化搬运撞上已有 tick：按最大值合并为唯一锚点，
-    /// 后续按 tick 删除一次只删该 tick 的唯一事件；undo/redo 精确。
+    /// 同轨 AR 自动化搬运撞上已有 tick：按事件顺序后写合并为唯一锚点
+    /// （搬运事件覆盖原值），后续按 tick 删除一次只删该 tick 的唯一事件；
+    /// undo/redo 精确。
     #[test]
     fn arrange_automation_move_merges_same_tick_to_single_event() {
         let mut doc = make_doc();
@@ -1274,8 +1275,11 @@ mod tests {
         let lane = &doc.data.model.tracks[0].automation_lanes[0];
         assert_eq!(lane.events.len(), 1, "同 tick 必须合并，不能留下重复 tick");
         assert_eq!(lane.events[0].tick, 300);
-        assert!((lane.events[0].value - 0.8).abs() < 1e-6, "冲突保留较大值");
-        assert!(lane.events[0].id == 2, "平局/高值已有事件身份保留");
+        assert!(
+            (lane.events[0].value - 0.2).abs() < 1e-6,
+            "后写的搬运事件覆盖冲突旧值"
+        );
+        assert_eq!(lane.events[0].id, 1, "移动保留源事件身份");
 
         assert!(doc.undo());
         let lane = &doc.data.model.tracks[0].automation_lanes[0];

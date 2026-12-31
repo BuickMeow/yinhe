@@ -713,3 +713,195 @@ fn bypass_leaves_other_port_untouched_and_clears_only_affected_skip() {
     engine.apply_skip_mask(&[true, false], &[false, false]);
     assert_eq!(probe(&engine, 0).cc[11], 100);
 }
+
+#[test]
+fn bypass_last_timeline_pc_restores_channel_default_instrument() {
+    let mut track = cc_track(0, 0, Vec::new());
+    track.program_change = vec![pc(480, 56, 5, 1)];
+    let mut model = build_model(vec![track]);
+    Arc::get_mut(&mut model)
+        .expect("unique model")
+        .channel_instruments[0] = Some(yinhe_core::ChannelInstrument {
+        bank_msb: 3,
+        bank_lsb: 2,
+        program: 40,
+        is_drum: false,
+    });
+    let mut engine = engine_for(&model);
+    advance_to_tick(&mut engine, 600);
+    let p = probe(&engine, 0);
+    assert_eq!(p.program, 56);
+    assert_eq!((p.bank, p.bank_lsb), (5, 1));
+
+    engine.apply_skip_mask(&[false], &[true]);
+    let p = probe(&engine, 0);
+    assert_eq!(
+        p.program, 40,
+        "旁通最后一个时间线 PC 后恢复通道默认 Program 40"
+    );
+    assert_eq!(
+        (p.bank, p.bank_lsb),
+        (3, 2),
+        "旁通最后一个时间线 PC 后恢复通道默认 Bank 3/2"
+    );
+
+    engine.apply_skip_mask(&[true], &[false]);
+    let p = probe(&engine, 0);
+    assert_eq!(p.program, 56, "取消旁通恢复时间线 PC 56");
+    assert_eq!((p.bank, p.bank_lsb), (5, 1));
+}
+
+#[test]
+fn historical_all_notes_or_sound_off_do_not_kill_sustained_note_on_chase() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sf2 = super::audio_correctness::write_test_sf2(dir.path());
+    let track = cc_track(
+        0,
+        0,
+        vec![
+            cc_lane(0, 120, vec![(100, 0)]),
+            cc_lane(0, 123, vec![(110, 0)]),
+        ],
+    );
+    let notes = vec![yinhe_core::NoteEvent {
+        id: 0,
+        start_tick: 0,
+        end_tick: 960,
+        key: 60,
+        velocity: 100,
+    }];
+    let model = build_model_with_track_notes(vec![(track, notes)]);
+    let mut engine = engine_for(&model);
+    engine
+        .synth
+        .cpu_synth
+        .load_dense_soundfonts(0, std::slice::from_ref(&sf2))
+        .expect("load test soundfont");
+    engine.seek_to(engine.tick_to_sample(480));
+    let mut out = vec![0.0f32; 512 * 2];
+    engine.render(&mut out);
+    assert!(
+        engine.synth.cpu_synth.voice_count() > 0,
+        "跨点音符应在 seek 后起音"
+    );
+    let states = crate::spawn::compute_chase_states_for_test(
+        &model,
+        engine.current_tick(),
+        &engine.playback.skip_track,
+    );
+    let events = states[0]
+        .as_ref()
+        .expect("state")
+        .events_to_send(0, &ChaseSkip::default());
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AudioEvent::Cc { controller, .. }
+                if matches!(controller, 120 | 121 | 123 | 96 | 97)
+        )),
+        "历史瞬时命令不得进入 chase 快照: {events:?}"
+    );
+    engine.apply_chase_result(&states, &[]);
+    engine.render(&mut out);
+    assert!(
+        engine.synth.cpu_synth.voice_count() > 0,
+        "历史 CC120/CC123 不得被 chase 重放误杀在响音符"
+    );
+}
+
+#[test]
+fn bypass_with_nonzero_historical_channel_mode_cc_does_not_kill_sustained_note() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sf2 = super::audio_correctness::write_test_sf2(dir.path());
+    // A 轨：CC11=100，且历史上有非零数据字节的 CC120/123（瞬时命令）。
+    let a = cc_track(
+        0,
+        0,
+        vec![
+            cc_lane(0, 11, vec![(0, 100)]),
+            cc_lane(0, 120, vec![(0, 5)]),
+            cc_lane(0, 123, vec![(0, 7)]),
+        ],
+    );
+    let a = add_note(a, 60, 10, 960);
+    let b = cc_track(0, 0, vec![cc_lane(1, 11, vec![(480, 20)])]);
+    let notes_a = a.notes.clone();
+    let model = build_model_with_track_notes(vec![(a, notes_a), (b, Vec::new())]);
+    let mut engine = engine_for(&model);
+    engine
+        .synth
+        .cpu_synth
+        .load_dense_soundfonts(0, std::slice::from_ref(&sf2))
+        .expect("load sf2");
+    advance_to_tick(&mut engine, 600);
+    let mut out = vec![0.0f32; 512 * 2];
+    engine.render(&mut out);
+    assert!(engine.synth.cpu_synth.voice_count() > 0, "跨点音符在响");
+    assert_eq!(probe(&engine, 0).cc[11], 20);
+    engine.apply_skip_mask(&[false, false], &[false, true]);
+    assert_eq!(probe(&engine, 0).cc[11], 100);
+    engine.render(&mut out);
+    assert!(
+        engine.synth.cpu_synth.voice_count() > 0,
+        "旁通差量恢复不得重放历史 CC120/CC123 误杀持续音符"
+    );
+}
+
+#[test]
+fn bypass_plugin_param_lane_restores_remaining_source_synchronously() {
+    struct Capture {
+        seen: Arc<Mutex<Vec<PluginEvent>>>,
+    }
+    impl InstrumentProcessor for Capture {
+        fn process(&mut self, events: &[PluginEvent], _l: &mut [f32], _r: &mut [f32], _pos: u64) {
+            self.seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(events);
+        }
+        fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+            self
+        }
+    }
+    let param_lane = |track: u16, tick: u32, value: f32| AutomationLane {
+        target: AutomationTarget::Param {
+            device: yinhe_types::automation::ParamDevice::PluginInstrument { channel: 0, uid: 1 },
+            id: 2,
+            name: "gain".into(),
+        },
+        track,
+        events: vec![ev(tick, value)],
+    };
+    let model = build_model(vec![
+        cc_track(0, 0, vec![param_lane(0, 0, 0.25)]),
+        cc_track(0, 0, vec![param_lane(1, 480, 0.75)]),
+    ]);
+    let mut engine = engine_for(&model);
+    let dense = engine.channel_layout.dense_for(0) as usize;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut source = crate::instrument::InstrumentSource::new();
+    source.chain.push(crate::instrument::InstrumentProc {
+        slot_id: 1,
+        params: Vec::new(),
+        processor: Box::new(Capture {
+            seen: Arc::clone(&seen),
+        }),
+    });
+    engine.plugins.instruments[dense] = Some(source);
+    advance_to_tick(&mut engine, 600);
+    let mut block = vec![0.0f32; 512 * 2];
+    engine.render(&mut block);
+    seen.lock().unwrap().clear();
+
+    engine.apply_skip_mask(&[false, false], &[false, true]);
+    engine.render(&mut block);
+    let events = seen.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            PluginEvent::ParamValue { param_id: 2, value, .. }
+                if (value - 0.25).abs() < 1e-6
+        )),
+        "旁通后应同步恢复剩余插件参数来源 0.25: {events:?}"
+    );
+}

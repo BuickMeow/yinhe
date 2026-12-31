@@ -8,7 +8,7 @@ use super::*;
 
 /// 自构造最小 SF2：单 preset(0/0) → 单 instrument → 40 帧/周期正弦循环采样，
 /// 带 Mod LFO/Vib LFO → Pitch 调制，用于覆盖 SF2 LFO 与块内换速路径。
-fn write_test_sf2(dir: &std::path::Path) -> std::path::PathBuf {
+pub(super) fn write_test_sf2(dir: &std::path::Path) -> std::path::PathBuf {
     const SR: u32 = 48_000;
     const FRAMES: usize = 2_048;
     const GEN_MODLFO_TO_PITCH: u16 = 5;

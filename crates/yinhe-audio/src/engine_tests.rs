@@ -501,7 +501,7 @@ fn make_two_track_cc_model(controller: u8, tick: u32, v0: u8, v1: u8) -> YinMode
 /// 返回 `(controller, value)`，按事件表顺序。
 fn cc_reps(engine: &AudioEngine) -> Vec<(u8, f32)> {
     let events = &engine.playback.cc_events;
-    let reps = crate::audio_model::aggregate_max_reps(events, |cc| {
+    let reps = crate::audio_model::ordered_reps(events, |cc| {
         let track_skipped = engine
             .playback
             .skip_track
@@ -729,8 +729,12 @@ mod dispatch;
 mod lifecycle;
 #[path = "engine_tests/m2_pc_order.rs"]
 mod m2_pc_order;
+#[path = "engine_tests/m5_bypass_perf.rs"]
+mod m5_bypass_perf;
 #[path = "engine_tests/m5_bypass_state.rs"]
 mod m5_bypass_state;
+#[path = "engine_tests/m5_midi_state.rs"]
+mod m5_midi_state;
 #[path = "engine_tests/perf.rs"]
 mod perf;
 #[path = "engine_tests/profile.rs"]

@@ -413,7 +413,7 @@ impl TrackSink for ScanSink<'_> {
         let kind = status & 0xF0;
         if kind == 0xB0 {
             let cc = data[0];
-            if matches!(cc, 6 | 38 | 98 | 99 | 100 | 101) {
+            if matches!(cc, 6 | 38 | 96 | 97 | 98..=101 | 121) {
                 let channel = status & 0x0F;
                 let global_ch = ((self.current_port & 0x0F) << 4) | channel;
                 self.scan.rpn_raw.push(RpnRawEvent {
@@ -641,7 +641,10 @@ fn merge_conductor(scans: Vec<TrackScan>, track_count: usize) -> ConductorPass {
                     }));
                 }
             }
-            RpnCcOutcome::PlainCc { controller, .. } if controller == 6 || controller == 38 => {
+            RpnCcOutcome::PlainCc {
+                controller: 6 | 38 | 96 | 97,
+                ..
+            } => {
                 if let Some(decisions) = rpn_decisions.get_mut(ev.track_idx) {
                     decisions.push(None);
                 }
@@ -1101,9 +1104,11 @@ impl<F: FnMut(u64)> TrackSink for TrackParserSink<'_, F> {
                 }
                 self.flush_pending_bank();
                 match cc {
-                    // RPN/NRPN 选择器由预扫描状态机消费，不落普通 CC lane。
+                    // RPN/NRPN 选择器由预扫描状态机消费，不落普通 CC lane；
+                    // CC121 原样保留（同时预扫描已清空选择器）；CC96/97 对
+                    // 已知参数解析为绝对 Data Entry（未知参数保留原始 CC）。
                     98..=101 => {}
-                    6 | 38 => {
+                    6 | 38 | 96 | 97 => {
                         let decision = self
                             .rpn_decisions
                             .get(self.rpn_cursor)

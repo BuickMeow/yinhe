@@ -115,6 +115,13 @@ pub(crate) fn event_to_midi(event: &AudioEvent, channel: u8, out: &mut MidiMessa
             _ => {}
         },
         AudioEvent::Cc { controller, value } => {
+            // 回放/插件出口防护：裸 CC6/38（Data Entry）与裸 CC96/97（相对步进）
+            // 先发 RPN Null，避免沿用前一条语义 RPN 事件残留的选择器；
+            // 文件原始内容仍由模型 lane / 导出器各自保留。
+            if matches!(controller, 6 | 38 | 96 | 97) {
+                out.push([0xB0 | ch, 101, 127]);
+                out.push([0xB0 | ch, 100, 127]);
+            }
             // 引擎内部浮点 CC → MIDI 字节（插件只认 7-bit）。
             out.push([
                 0xB0 | ch,

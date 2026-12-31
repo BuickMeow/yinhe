@@ -341,6 +341,10 @@ pub(crate) fn compute_chase_states(
 /// 上下文已由调用方给出 `skip_mask` 与预构建 `am_lane_skip`。
 /// 某通道在模型中有音轨但当前所有来源被旁通/无事件时返回 `Some(default)`，
 /// 以便调用方按“无剩余来源恢复有效初始值”处理，而不是保持旧状态。
+#[cfg(test)]
+pub(crate) static MASKED_CHASE_COMPUTES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) fn compute_chase_states_masked(
     model: &YinModel,
     target_tick: u32,
@@ -349,6 +353,10 @@ pub(crate) fn compute_chase_states_masked(
     midi_only: bool,
     channels: Option<&[u16]>,
 ) -> ChaseOutcome {
+    #[cfg(test)]
+    MASKED_CHASE_COMPUTES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(feature = "tracy")]
+    let _span = tracy_client::span!("Audio::ComputeChaseStates");
     use crate::audio_model::{emit_automation_event, push_program_change};
 
     // 每通道收集目标位置生效事件（tick 排序后顺序 apply，多 track 同 channel 自动合并）。
@@ -405,6 +413,7 @@ pub(crate) fn compute_chase_states_masked(
                 continue;
             }
             if let Some((value, tick)) = lane.value_at(target_tick) {
+                let before = out.len();
                 emit_automation_event(
                     &lane.target,
                     value,
@@ -414,12 +423,54 @@ pub(crate) fn compute_chase_states_masked(
                     lane_idx as u16,
                     out,
                 );
+                if out.len() > before {
+                    // 与 flatten 共用同一排序键：同一 tick 多次写入按稀疏
+                    // 秩序记录保持文件/模型顺序。
+                    let group_end = lane.events.partition_point(|e| e.tick <= tick);
+                    let group_start = lane.events.partition_point(|e| e.tick < tick);
+                    let order_rank = if group_end > group_start {
+                        let ordinal = (group_end - group_start - 1) as u16;
+                        crate::audio_model::lane_order_token(&lane.target, ordinal)
+                            .map_or(0, |tok| {
+                                crate::audio_model::track_order_rank(track, tick, tok)
+                            })
+                    } else {
+                        0
+                    };
+                    for ev in &mut out[before..] {
+                        ev.order_rank = order_rank;
+                    }
+                }
             }
         }
         for pc in &track.program_change {
             if pc.tick <= target_tick {
                 push_program_change(pc, ch as u32, track_idx as u16, out);
             }
+        }
+    }
+
+    // 通道默认乐器（channel_instruments）是 tick 0 的基础音色来源：
+    // 时间线 PC 叠加在其后；旁通最后一个时间线 PC 来源时恢复到该默认 Bank/PC。
+    for (ch, evs) in events.iter_mut().enumerate() {
+        if !channel_present[ch] {
+            continue;
+        }
+        let Some(inst) = model.channel_instruments.get(ch).and_then(|i| i.as_ref()) else {
+            continue;
+        };
+        let pc = yinhe_types::PcEvent {
+            tick: 0,
+            program: inst.program,
+            bank_msb: if inst.is_drum { 0xFF } else { inst.bank_msb },
+            bank_lsb: if inst.is_drum { 0xFF } else { inst.bank_lsb },
+        };
+        let mut base = Vec::new();
+        push_program_change(&pc, ch as u32, u16::MAX, &mut base);
+        if !base.is_empty() {
+            let existing = std::mem::take(evs);
+            base.extend(existing);
+            *evs = base;
         }
     }
 
@@ -432,29 +483,23 @@ pub(crate) fn compute_chase_states_masked(
             }
             continue;
         }
-        // 与播放事件流一致：同 tick 参数类（RPN/CC/PC）先于 PitchBendValue；
-        // 同 tick 同通道同目标按聚合策略（PB/调音取最后，其余取 max）。
-        evs.sort_by_key(|e| (e.tick, crate::audio_model::dispatch_priority(&e.event)));
-        let reps = crate::audio_model::aggregate_max_reps(&evs, |_| true);
+        // 与播放事件流共用排序键，逐条按顺序应用（不取 max、不去重）。
+        evs.sort_by_key(crate::audio_model::order_sort_key);
         let mut state = ChannelState::default();
-        for &i in &reps {
-            state.apply(&evs[i].event);
+        for ev in &evs {
+            state.apply(&ev.event);
         }
         states[ch] = Some(state);
     }
 
-    // 插件参数：同 (通道, uid, 参数) 取 max（与 dispatch 的插件参数聚合一致）。
+    // 插件参数：同 (通道, uid, 参数) 最后写入生效（保持首次出现顺序）。
     let mut plugin_params_agg: Vec<(u8, u64, u32, f32)> = Vec::new();
     for (ch, uid, param_id, value) in plugin_params {
         match plugin_params_agg
             .iter_mut()
             .find(|p| p.0 == ch && p.1 == uid && p.2 == param_id)
         {
-            Some(p) => {
-                if value > p.3 {
-                    p.3 = value;
-                }
-            }
+            Some(p) => p.3 = value,
             None => plugin_params_agg.push((ch, uid, param_id, value)),
         }
     }

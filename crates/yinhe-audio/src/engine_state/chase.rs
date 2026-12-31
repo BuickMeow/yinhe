@@ -32,6 +32,8 @@ impl AudioEngine {
         states: &[Option<ChannelState>; 256],
         plugin_params: &[(u8, u64, u32, f32)],
     ) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::ApplyChase");
         let skip = self.chase_skip();
         for ch in 0..256u32 {
             let dense = self.channel_layout.dense_for(ch as usize);
@@ -45,6 +47,10 @@ impl AudioEngine {
             };
             let events = state.events_to_send(ch as usize, &skip);
             self.apply_control_events_to_channel(ch as u8, &events);
+            // 任意位置起播/循环回绕时，即使模型未写过 CC7/10/11，也要把
+            // 通道 DSP 同步到快照的有效值（seek 已复位为默认，snapshot 可
+            // 保留 Volume 等状态）。
+            self.sync_channel_dsp_state(ch as u8, state);
         }
         // 插件参数 chase：seek 后插件已 reset（值丢失），把目标位置的
         // lane 值写回**对应 uid 的**乐器实例（归一化值，下一块 process 生效）。
@@ -61,6 +67,27 @@ impl AudioEngine {
                     param_id,
                     value: f64::from(value),
                 });
+            }
+        }
+    }
+
+    /// 将通道 DSP 的 CC7/10/11 同步到通道快照（仅在无插件乐器的内置
+    /// 音源通道生效）。
+    fn sync_channel_dsp_state(&mut self, channel: u8, state: &ChannelState) {
+        let dense = self.channel_layout.dense_for(channel as usize);
+        if dense == u32::MAX
+            || (dense as usize) >= self.channel_layout.midi_compacted() as usize
+            || self
+                .plugins
+                .instruments
+                .get(dense as usize)
+                .is_some_and(|s| s.is_some())
+        {
+            return;
+        }
+        if let Some(chain) = self.mix.channel_dsp.get_mut(dense as usize) {
+            for cc in yinhe_dsp::cc::DSP_CHANNEL_CCS {
+                chain.apply_cc(*cc, f32::from(state.dsp_cc_value(*cc)));
             }
         }
     }
@@ -104,10 +131,12 @@ impl AudioEngine {
             && let Some(chain) = self.mix.channel_dsp.get_mut(dense as usize)
         {
             for ev in events {
-                if let Some((cc, value)) = raw_cc(ev)
-                    && yinhe_dsp::cc::DSP_CHANNEL_CCS.contains(&cc)
-                {
-                    chain.apply_cc(cc, value);
+                if let Some((cc, value)) = raw_cc(ev) {
+                    if cc == 121 {
+                        chain.reset_controllers();
+                    } else if yinhe_dsp::cc::DSP_CHANNEL_CCS.contains(&cc) {
+                        chain.apply_cc(cc, value);
+                    }
                 }
             }
         }
@@ -133,6 +162,8 @@ impl AudioEngine {
         old_lane_skip: &[Vec<bool>],
         new_lane_skip: &[Vec<bool>],
     ) {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("Audio::BypassRestore");
         let Some(model) = self.playback.yin_model.clone() else {
             return;
         };
@@ -156,24 +187,22 @@ impl AudioEngine {
         }
         let tick = self.playback.current_tick;
         let midi_only = self.playback.midi_only_automation;
-        let old_states = crate::spawn::compute_chase_states_masked(
+        let (old_states, old_plugin) = crate::spawn::compute_chase_states_masked(
             &model,
             tick,
             old_skip_track,
             old_lane_skip,
             midi_only,
             Some(&affected),
-        )
-        .0;
-        let new_states = crate::spawn::compute_chase_states_masked(
+        );
+        let (new_states, new_plugin) = crate::spawn::compute_chase_states_masked(
             &model,
             tick,
             new_skip_track,
             new_lane_skip,
             midi_only,
             Some(&affected),
-        )
-        .0;
+        );
         for &ch in &affected {
             let ch_idx = ch as usize;
             let events = ChannelState::bypass_restore_events(
@@ -185,27 +214,52 @@ impl AudioEngine {
             }
             self.playback.dispatched_skip.clear_channel(ch_idx);
         }
+        // 插件参数自动化 lane 同步恢复：新来源值变化/新增时立即下发；
+        // 被旁通且无剩余来源的插件参数没有宿主基值，保持插件当前值
+        // （与异步 chase 原本行为一致）。
+        for &(ch, uid, param_id, value) in &new_plugin {
+            let old = old_plugin
+                .iter()
+                .find(|p| p.0 == ch && p.1 == uid && p.2 == param_id)
+                .map(|p| p.3);
+            if old.is_none_or(|ov| (ov - value).abs() > 1e-6) {
+                let dense = self.channel_layout.dense_for(ch as usize);
+                if dense == u32::MAX {
+                    continue;
+                }
+                if let Some(Some(src)) = self.plugins.instruments.get_mut(dense as usize)
+                    && let Some(p) = src.chain.iter_mut().find(|p| p.slot_id == uid)
+                {
+                    p.params.push(PluginEvent::ParamValue {
+                        time: 0,
+                        param_id,
+                        value: f64::from(value),
+                    });
+                }
+            }
+        }
         if self.playback.loop_enabled
             && self.playback.loop_chase.is_some()
-            && let Ok(loop_states) = {
+            && let Ok((loop_states, loop_plugin)) = {
                 let start = self.playback.loop_start_tick;
-                Ok::<_, ()>(
-                    crate::spawn::compute_chase_states_masked(
-                        &model,
-                        start,
-                        new_skip_track,
-                        new_lane_skip,
-                        midi_only,
-                        Some(&affected),
-                    )
-                    .0,
-                )
+                Ok::<_, ()>(crate::spawn::compute_chase_states_masked(
+                    &model,
+                    start,
+                    new_skip_track,
+                    new_lane_skip,
+                    midi_only,
+                    Some(&affected),
+                ))
             }
             && let Some(loop_chase) = self.playback.loop_chase.as_mut()
         {
             for &ch in &affected {
                 loop_chase.states[ch as usize] = loop_states[ch as usize].clone();
             }
+            loop_chase
+                .plugin_params
+                .retain(|p| !affected.contains(&u16::from(p.0)));
+            loop_chase.plugin_params.extend(loop_plugin);
         }
     }
 

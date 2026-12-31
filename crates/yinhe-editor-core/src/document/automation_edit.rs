@@ -92,10 +92,10 @@ impl Document {
         ))
     }
 
-    /// 插入或更新单个 automation 事件（同 tick 保留最大值，不产生重复锚点）。
+    /// 插入或更新单个 automation 事件（同 tick 后写覆盖，不产生重复锚点）。
     ///
-    /// 与音频 dispatch 的“同 tick 同通道同目标取 max”一致，避免编辑器里
-    /// 后写入的低值把高值覆盖掉。
+    /// 与播放端“同 tick 多次写入按顺序最后一条生效”一致；值与形状都未变化
+    /// 时返回 `None`，不置脏、不写历史。
     ///
     /// 用于 UI 的"在当前位置插入事件"：lane 不存在时懒创建（Tempo 恒存在）。
     /// 返回 `(result_track, lane_idx, UndoAction)`；Tempo 的 result_track 恒为 0。
@@ -114,7 +114,7 @@ impl Document {
         let (lane, lane_idx) = model.ensure_automation_lane_mut(track_idx, target.clone())?;
         let old = lane.events.iter().find(|e| e.tick == event.tick).copied();
         if let Some(old) = old {
-            if old.value >= event.value {
+            if old.value == event.value && old.shape == event.shape {
                 return None;
             }
             // 保持旧 id，选择集/撤销身份稳定。
@@ -224,10 +224,11 @@ impl Document {
         }))
     }
 
-    /// 批量写入自动化事件（同 tick 保留最大值），一次 undo。
+    /// 批量写入自动化事件（同 tick 后写覆盖前写），一次 undo。
     ///
-    /// 用于 AM 直线工具这类"一次操作插入一串锚点"的场景：所有事件合并成
-    /// 一个 `AutomationDelta`（before = 被覆盖的旧事件，after = 新事件）。
+    /// 用于 AM 直线工具这类"一次操作插入一串锚点"的场景：所有实际变化
+    /// 合并成一个 `AutomationDelta`（before = 被覆盖的旧事件，after = 新事件）；
+    /// 与旧事件值/形状完全相同则不写该点，若全部无变化返回 None。
     pub fn upsert_automation_events_batch(
         &mut self,
         track_idx: usize,
@@ -240,28 +241,19 @@ impl Document {
         let is_tempo = matches!(target, yinhe_types::AutomationTarget::Tempo);
         let result_track = if is_tempo { 0 } else { track_idx };
         let model = Arc::make_mut(&mut self.data.model);
-        let mut prepared: Vec<yinhe_types::AutomationEvent> = events.to_vec();
-        for ev in &mut prepared {
-            if ev.id == 0 {
-                ev.id = model.alloc_automation_id();
+        // 批内同 tick 按输入顺序后写覆盖，避免取 max 改变数值。
+        let mut merged: BTreeMap<u32, yinhe_types::AutomationEvent> = BTreeMap::new();
+        for event in events {
+            merged.insert(event.tick, *event);
+        }
+        for event in merged.values_mut() {
+            if event.id == 0 {
+                event.id = model.alloc_automation_id();
             }
         }
         let (lane, lane_idx) = model.ensure_automation_lane_mut(track_idx, target.clone())?;
-        // 批内先按 tick 取最大值，避免同一批的中间值进入 undo。
-        let mut merged: BTreeMap<u32, AutomationEvent> = BTreeMap::new();
-        for event in prepared {
-            match merged.get_mut(&event.tick) {
-                Some(old) if old.value >= event.value => {}
-                Some(old) => *old = event,
-                None => {
-                    merged.insert(event.tick, event);
-                }
-            }
-        }
         let mut before: Vec<AutomationEvent> = Vec::new();
         let mut after: Vec<AutomationEvent> = Vec::with_capacity(merged.len());
-        // 与已排序的 lane.events 做一次归并，避免每个新点 iter().find + upsert
-        // 的 O(点数×事件数) 与反复 memmove。
         let old_events = std::mem::take(&mut lane.events);
         let mut old_iter = old_events.into_iter().peekable();
         let mut out = Vec::with_capacity(old_iter.len() + merged.len());
@@ -273,7 +265,7 @@ impl Document {
             }
             if old_iter.peek().is_some_and(|e| e.tick == event.tick) {
                 let old = old_iter.next().expect("peek 已确认存在");
-                if old.value >= event.value {
+                if old.value == event.value && old.shape == event.shape {
                     out.push(old);
                     continue;
                 }
@@ -449,6 +441,72 @@ impl Document {
         }))
     }
 
+    /// 粘贴/插入 MixerNode 自动化事件：已有同 tick 覆盖值并保留原形状/id，
+    /// 不存在时新建；无实际变化返回 None（不置脏、不写历史）。
+    pub fn put_mixer_automation_event_value(
+        &mut self,
+        node_id: yinhe_types::ChannelId,
+        target: yinhe_types::AutomationTarget,
+        tick: u32,
+        value: f32,
+        shape_for_insert: yinhe_types::SegmentShape,
+    ) -> Option<UndoAction> {
+        let model = Arc::make_mut(&mut self.data.model);
+        if let Some(node) = self.mixer.node_mut(node_id) {
+            let idx = node
+                .automation
+                .iter()
+                .position(|l| l.target == target)
+                .unwrap_or_else(|| {
+                    node.automation.push(yinhe_types::AutomationLane {
+                        target: target.clone(),
+                        track: 0,
+                        events: Vec::new(),
+                    });
+                    node.automation.len() - 1
+                });
+            let lane = &mut node.automation[idx];
+            if let Some(existing) = lane.events.iter().position(|e| e.tick == tick) {
+                let before = lane.events[existing];
+                if before.value == value {
+                    return None;
+                }
+                lane.events[existing].value = value;
+                let after = vec![lane.events[existing]];
+                self.data.bump_revision();
+                return Some(UndoAction::MixerAutomation(MixerAutomationDelta {
+                    node: node_id,
+                    lane_idx: idx,
+                    target,
+                    before: vec![before],
+                    after,
+                }));
+            }
+            let id = model.alloc_automation_id();
+            let event = yinhe_types::AutomationEvent {
+                id,
+                tick,
+                value,
+                shape: shape_for_insert,
+            };
+            let lane = &mut self
+                .mixer
+                .node_mut(node_id)
+                .expect("节点已确认存在")
+                .automation[idx];
+            lane.insert_sorted(event);
+            self.data.bump_revision();
+            return Some(UndoAction::MixerAutomation(MixerAutomationDelta {
+                node: node_id,
+                lane_idx: idx,
+                target,
+                before: Vec::new(),
+                after: vec![event],
+            }));
+        }
+        None
+    }
+
     /// 移动任意 MixerNode lane 上的单个事件。
     pub fn move_mixer_automation_event(
         &mut self,
@@ -466,16 +524,15 @@ impl Document {
             .position(|l| l.target == *target)
             .unwrap_or(lane_idx);
         let lane = node.automation.get_mut(idx)?;
-        let orig = lane.remove_at(old_tick)?;
+        let orig = lane.events.iter().find(|e| e.tick == old_tick).copied()?;
+        if old_tick == new_tick && orig.value == new_value {
+            return None;
+        }
+        lane.remove_at(old_tick)?;
         let mut before = vec![orig];
-        let merged_value = lane
-            .events
-            .iter()
-            .find(|e| e.tick == new_tick)
-            .map_or(new_value, |e| e.value.max(new_value));
         let new_evt = yinhe_types::AutomationEvent {
             tick: new_tick,
-            value: merged_value,
+            value: new_value,
             ..orig
         };
         if let Some(conflict) = lane.upsert(new_evt) {
@@ -658,19 +715,18 @@ impl Document {
 
         // 原事件（操作前值）必须进 before，undo 才能恢复；old_tick == new_tick
         // 时 remove + upsert 回同位置，等价于原地改 value。
-        let orig = lane.remove_at(old_tick)?;
+        let orig = lane.events.iter().find(|e| e.tick == old_tick).copied()?;
+        if old_tick == new_tick && orig.value == new_value {
+            return None; // 无实际变化：不置脏、不写历史
+        }
+        lane.remove_at(old_tick)?;
         let mut before = vec![orig];
-        let merged_value = lane
-            .events
-            .iter()
-            .find(|e| e.tick == new_tick)
-            .map_or(new_value, |e| e.value.max(new_value));
         let new_evt = AutomationEvent {
             tick: new_tick,
-            value: merged_value,
+            value: new_value,
             ..orig // 保留原 id/shape
         };
-        // 目标 tick 上已有的事件（冲突项）会被替换——必须进 before，
+        // 目标 tick 上已有的事件（冲突项）按后写覆盖——必须进 before，
         // 否则 undo 丢失它（增量 delta 的前提：before 覆盖全部被替换项）。
         if let Some(conflict) = lane.upsert(new_evt) {
             before.push(conflict);
@@ -705,92 +761,7 @@ impl Document {
         }
         let model = Arc::make_mut(&mut self.data.model);
         let (lane, _) = model.automation_lane_mut(track_idx, target)?;
-        let events = &mut lane.events;
-
-        // 增量 before：原事件（old_tick 处）+ 冲突项（new_tick 处非本次移动的事件）。
-        // 冲突项定义：插入时会移除 new_tick 残留事件——残留 = tick ∈ new_ticks
-        // 且 tick ∉ old_ticks 的既有事件（本次移动的事件已被 remove）。
-        let old_ticks: HashSet<u32> = moves.iter().map(|(o, _, _)| *o).collect();
-        let new_ticks: HashSet<u32> = moves
-            .iter()
-            .map(|(_, n, _)| *n)
-            .filter(|t| !old_ticks.contains(t))
-            .collect();
-        let mut before: Vec<AutomationEvent> = Vec::with_capacity(moves.len() * 2);
-        let mut seen_old: HashSet<u32> = HashSet::new();
-        for old_tick in &old_ticks {
-            if let Ok(idx) = events.binary_search_by_key(old_tick, |e| e.tick) {
-                before.push(events[idx]);
-                seen_old.insert(*old_tick);
-            }
-        }
-        for tick in &new_ticks {
-            if let Ok(idx) = events.binary_search_by_key(tick, |e| e.tick)
-                && !seen_old.contains(tick)
-            {
-                before.push(events[idx]);
-            }
-        }
-
-        // 收集每个 old_tick 对应的 (shape, id)，一次性移除（O(E)，不再逐个 remove）。
-        // id 随事件移动保留（选择集成员身份不变）。
-        let mut bases: Vec<(yinhe_types::SegmentShape, u32)> = Vec::with_capacity(moves.len());
-        for (old_tick, _, _) in moves {
-            match events.binary_search_by_key(old_tick, |e| e.tick) {
-                Ok(idx) => bases.push((events[idx].shape, events[idx].id)),
-                Err(_) => bases.push((target.default_shape(), 0)),
-            }
-        }
-        if !old_ticks.is_empty() {
-            events.retain(|e| !old_ticks.contains(&e.tick));
-        }
-        // 同 new_tick 先取最大値（与音频 dispatch 的 max 聚合一致）。
-        let mut merged: BTreeMap<u32, (f32, yinhe_types::SegmentShape, u32)> = BTreeMap::new();
-        for ((_, new_tick, value), (shape, id)) in moves.iter().zip(bases.iter()) {
-            match merged.get_mut(new_tick) {
-                Some((old_value, _, _)) if *old_value >= *value => {}
-                Some((old_value, old_shape, old_id)) => {
-                    *old_value = *value;
-                    *old_shape = *shape;
-                    *old_id = *id;
-                }
-                None => {
-                    merged.insert(*new_tick, (*value, *shape, *id));
-                }
-            }
-        }
-        // 冲突项：new_tick 处残留的旧事件，值与本次取 max，并整体删除。
-        for ev in events.iter() {
-            if let Some((value, _, _)) = merged.get_mut(&ev.tick) {
-                *value = value.max(ev.value);
-            }
-        }
-        if !new_ticks.is_empty() {
-            events.retain(|e| !new_ticks.contains(&e.tick));
-        }
-        let mut after: Vec<AutomationEvent> = Vec::with_capacity(merged.len());
-        // 已排序的剩余事件 + 已排序的新事件，一次归并（O(E + M)）。
-        let old_events = std::mem::take(events);
-        let mut old_iter = old_events.into_iter().peekable();
-        let mut out = Vec::with_capacity(old_iter.len() + merged.len());
-        for (new_tick, (value, shape, id)) in merged {
-            while old_iter.peek().is_some_and(|e| e.tick < new_tick) {
-                if let Some(old) = old_iter.next() {
-                    out.push(old);
-                }
-            }
-            let evt = AutomationEvent {
-                id,
-                tick: new_tick,
-                value,
-                shape,
-            };
-            after.push(evt);
-            out.push(evt);
-        }
-        out.extend(old_iter);
-        *events = out;
-        before.sort_by_key(|e| e.tick);
+        let (before, after) = move_events_in_lane(lane, target, moves)?;
         model.commit_automation(target);
         self.data.bump_revision();
         Some(UndoAction::Automation(AutomationDelta {
@@ -920,16 +891,7 @@ impl Document {
                 tick,
                 value,
                 shape,
-            } => {
-                let event = yinhe_types::AutomationEvent {
-                    id: 0,
-                    tick,
-                    value,
-                    shape,
-                };
-                self.add_automation_event(track_idx as usize, target, event)
-                    .map(|(_, _, action)| action)
-            }
+            } => self.put_automation_event_value(track_idx as usize, target, tick, value, shape),
             AutomationEdit::Move {
                 track_idx,
                 lane_idx,
@@ -996,16 +958,7 @@ impl Document {
                 tick,
                 value,
                 shape,
-            } => self.add_mixer_automation_event(
-                node,
-                target,
-                yinhe_types::AutomationEvent {
-                    id: 0,
-                    tick,
-                    value,
-                    shape,
-                },
-            ),
+            } => self.put_mixer_automation_event_value(node, target, tick, value, shape),
             AutomationEdit::NodeMove {
                 node,
                 lane_idx,
@@ -1196,67 +1149,87 @@ impl Document {
 }
 
 /// 在 lane 内批量移动事件，返回 (before, after) 供 undo。
+///
+/// - 任一源的 old_tick 不存在或重复：整批拒绝，不写入其他目标；
+/// - 无实际变化（同 tick 同值）不产生操作；
+/// - 同 tick 冲突按输入顺序后写覆盖（不取 max），冲突旧事件进 before；
+/// - 批内多个移动落到同一 tick 时也按后者覆盖，仍保留所有被移动旧事件在 before。
 fn move_events_in_lane(
     lane: &mut yinhe_types::AutomationLane,
-    target: &yinhe_types::AutomationTarget,
+    _target: &yinhe_types::AutomationTarget,
     moves: &[(u32, u32, f32)],
 ) -> Option<(Vec<AutomationEvent>, Vec<AutomationEvent>)> {
     if moves.is_empty() {
         return None;
     }
-    let events = &mut lane.events;
-    let old_ticks: std::collections::HashSet<u32> = moves.iter().map(|(o, _, _)| *o).collect();
-    let mut before: Vec<AutomationEvent> = Vec::with_capacity(moves.len() * 2);
-    for (old_tick, new_tick, _) in moves {
-        if let Some(ev) = events.iter().find(|e| e.tick == *old_tick) {
-            before.push(*ev);
-        }
-        if !old_ticks.contains(new_tick)
-            && let Some(ev) = events.iter().find(|e| e.tick == *new_tick)
-        {
-            before.push(*ev);
-        }
-    }
-    let mut bases: Vec<(yinhe_types::SegmentShape, u32)> = Vec::with_capacity(moves.len());
+    let mut originals: Vec<AutomationEvent> = Vec::with_capacity(moves.len());
+    let mut seen_old: HashSet<u32> = HashSet::new();
     for (old_tick, _, _) in moves {
-        if let Some(idx) = events.iter().position(|e| e.tick == *old_tick) {
-            let e = events.remove(idx);
-            bases.push((e.shape, e.id));
-        } else {
-            bases.push((target.default_shape(), 0));
+        if !seen_old.insert(*old_tick) {
+            return None; // 同一源 tick 重复出现，目标有歧义
+        }
+        let ev = lane.events.iter().find(|e| e.tick == *old_tick).copied()?;
+        originals.push(ev);
+    }
+    // 过滤无实际变化的 move（同 tick 同值）。
+    let mut active: Vec<(usize, u32, u32, f32)> = Vec::new();
+    for (i, &(old_tick, new_tick, value)) in moves.iter().enumerate() {
+        if old_tick == new_tick && originals[i].value == value {
+            continue;
+        }
+        active.push((i, old_tick, new_tick, value));
+    }
+    if active.is_empty() {
+        return None;
+    }
+    let old_ticks: HashSet<u32> = active.iter().map(|&(_, old, _, _)| old).collect();
+    let mut before: Vec<AutomationEvent> = Vec::new();
+    // 所有实际移动的旧事件进 before。
+    for &(i, old_tick, _, _) in &active {
+        let _ = old_tick;
+        before.push(originals[i]);
+    }
+    // 落在未移动旧事件上的冲突项进 before（将被新移动事件覆盖）。
+    let mut conflicts: HashSet<u32> = HashSet::new();
+    for &(_, _, new_tick, _) in &active {
+        if old_ticks.contains(&new_tick) || !conflicts.insert(new_tick) {
+            continue;
+        }
+        if let Some(ev) = lane.events.iter().find(|e| e.tick == new_tick).copied() {
+            before.push(ev);
         }
     }
-    let mut merged: std::collections::BTreeMap<u32, (f32, yinhe_types::SegmentShape, u32)> =
-        std::collections::BTreeMap::new();
-    for ((_, new_tick, value), (shape, id)) in moves.iter().zip(bases.iter()) {
-        match merged.get_mut(new_tick) {
-            Some((old_value, _, _)) if *old_value >= *value => {}
-            Some((old_value, old_shape, old_id)) => {
-                *old_value = *value;
-                *old_shape = *shape;
-                *old_id = *id;
-            }
-            None => {
-                merged.insert(*new_tick, (*value, *shape, *id));
-            }
-        }
-    }
-    let mut after: Vec<AutomationEvent> = Vec::with_capacity(merged.len());
-    for (new_tick, (mut value, shape, id)) in merged {
-        if let Some(idx) = events.iter().position(|e| e.tick == new_tick) {
-            value = value.max(events[idx].value);
-            events.remove(idx);
-        }
-        let insert_idx = events.partition_point(|e| e.tick < new_tick);
+    // 批内同 new_tick：按输入顺序后写覆盖，沿用该移动事件的 id/shape。
+    let mut merged: BTreeMap<u32, AutomationEvent> = BTreeMap::new();
+    for (i, _old_tick, new_tick, value) in active {
+        let orig = originals[i];
         let evt = AutomationEvent {
-            id,
+            id: orig.id,
             tick: new_tick,
             value,
-            shape,
+            shape: orig.shape,
         };
-        events.insert(insert_idx, evt);
-        after.push(evt);
+        merged.insert(new_tick, evt);
     }
+    // 先移除所有实际移动的旧 tick，再移除冲突 tick，最后插入合并结果。
+    lane.events.retain(|e| !old_ticks.contains(&e.tick));
+    let new_ticks: HashSet<u32> = merged.keys().copied().collect();
+    lane.events.retain(|e| !new_ticks.contains(&e.tick));
+    let mut after: Vec<AutomationEvent> = Vec::with_capacity(merged.len());
+    let mut out = Vec::with_capacity(lane.events.len() + merged.len());
+    let mut old_iter = std::mem::take(&mut lane.events).into_iter().peekable();
+    for (new_tick, evt) in merged {
+        while old_iter.peek().is_some_and(|e| e.tick < new_tick) {
+            if let Some(old) = old_iter.next() {
+                out.push(old);
+            }
+        }
+        after.push(evt);
+        out.push(evt);
+    }
+    out.extend(old_iter);
+    lane.events = out;
+    before.sort_by_key(|e| e.tick);
     Some((before, after))
 }
 
@@ -1522,10 +1495,29 @@ mod tests {
     }
 
     #[test]
-    fn upsert_automation_same_tick_keeps_max_value() {
+    fn upsert_automation_same_tick_last_write_and_noop() {
         let mut doc = make_doc_with_anchor();
         let target = AutomationTarget::CC { controller: 7 };
-        // 低值不能覆盖已有高值。
+        let rev = doc.data.revision;
+        // 低值后写覆盖已有高值（不再取 max）。
+        assert!(
+            doc.upsert_automation_event(
+                0,
+                target.clone(),
+                AutomationEvent {
+                    id: 0,
+                    tick: 100,
+                    value: 0.1,
+                    shape: SegmentShape::Step,
+                },
+            )
+            .is_some()
+        );
+        assert_eq!(doc.data.revision, rev + 1);
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert!((lane.events[0].value - 0.1).abs() < 1e-6);
+        // 相同值/形状再次写入不是实际变化：不返回 action、不 bump revision。
+        let rev = doc.data.revision;
         assert!(
             doc.upsert_automation_event(
                 0,
@@ -1539,9 +1531,8 @@ mod tests {
             )
             .is_none()
         );
-        let lane = &doc.data.model.tracks[0].automation_lanes[0];
-        assert!((lane.events[0].value - 64.0 / 127.0).abs() < 1e-6);
-        // 高值覆盖。
+        assert_eq!(doc.data.revision, rev, "无变化不置脏");
+        // 高值同样后写覆盖。
         assert!(
             doc.upsert_automation_event(
                 0,
@@ -1560,17 +1551,211 @@ mod tests {
     }
 
     #[test]
-    fn move_automation_onto_occupied_tick_keeps_max_value() {
+    fn move_automation_onto_occupied_tick_last_write_and_noop() {
         let mut doc = make_doc_with_anchor();
         let target = AutomationTarget::CC { controller: 7 };
-        doc.move_automation_event(0, 0, &target, 100, 200, 0.1)
+        let moved_id = doc.data.model.tracks[0].automation_lanes[0].events[0].id;
+        let action = doc
+            .move_automation_event(0, 0, &target, 100, 200, 0.1)
             .expect("应移动");
         let lane = &doc.data.model.tracks[0].automation_lanes[0];
         assert_eq!(lane.events.len(), 1, "同 tick 必须合并");
         assert!(
-            (lane.events[0].value - 96.0 / 127.0).abs() < 1e-6,
-            "冲突取较大值"
+            (lane.events[0].value - 0.1).abs() < 1e-6,
+            "后写新值覆盖冲突项，不取 max"
         );
+        assert_eq!(lane.events[0].id, moved_id, "移动保留源事件 id");
+        // undo 必须同时恢复被移动事件与冲突项原值。
+        match action {
+            UndoAction::Automation(delta) => {
+                assert_eq!(delta.before.len(), 2);
+                assert_eq!(delta.after.len(), 1);
+            }
+            _ => panic!("应为 Automation delta"),
+        }
+        // 同 tick 同值无变化：不写历史/不置脏。
+        let rev = doc.data.revision;
+        assert!(
+            doc.move_automation_event(0, 0, &target, 200, 200, 0.1)
+                .is_none()
+        );
+        assert_eq!(doc.data.revision, rev);
+        // 源 tick 消失：停止，不写其他对象。
+        assert!(
+            doc.move_automation_event(0, 0, &target, 999, 300, 0.5)
+                .is_none()
+        );
+        assert_eq!(doc.data.revision, rev);
+        assert_eq!(doc.data.model.tracks[0].automation_lanes[0].events.len(), 1);
+    }
+
+    #[test]
+    fn batch_move_last_write_rejects_missing_and_identity_noop() {
+        let mut doc = make_doc_with_anchor();
+        let target = AutomationTarget::CC { controller: 7 };
+        let rev = doc.data.revision;
+        // 任一源消失整批拒绝（不部分写入）。
+        assert!(
+            doc.move_automation_events_batch(0, 0, &target, &[(100, 300, 0.2), (999, 400, 0.3)])
+                .is_none()
+        );
+        assert_eq!(doc.data.revision, rev);
+        assert_eq!(doc.data.model.tracks[0].automation_lanes[0].events.len(), 2);
+        // 空批次/恒等批次无变化。
+        assert!(
+            doc.move_automation_events_batch(0, 0, &target, &[])
+                .is_none()
+        );
+        assert!(
+            doc.move_automation_events_batch(
+                0,
+                0,
+                &target,
+                &[(100, 100, 64.0 / 127.0), (200, 200, 96.0 / 127.0)]
+            )
+            .is_none()
+        );
+        assert_eq!(doc.data.revision, rev);
+        // 同 new_tick 按输入顺序后写覆盖：0.2 后 0.8 → 0.8。
+        let before = doc.capture_snapshot();
+        let action = doc
+            .move_automation_events_batch(0, 0, &target, &[(100, 300, 0.2), (200, 300, 0.8)])
+            .expect("移动应成功");
+        match &action {
+            UndoAction::Automation(delta) => {
+                assert_eq!(delta.before.len(), 2);
+                assert_eq!(delta.after.len(), 1);
+            }
+            _ => panic!("应为 Automation delta"),
+        }
+        doc.push_undo(action, "test", before);
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 1);
+        assert_eq!(lane.events[0].tick, 300);
+        assert!(
+            (lane.events[0].value - 0.8).abs() < 1e-6,
+            "后者覆盖不取 max"
+        );
+        doc.undo();
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 2);
+        assert_eq!(lane.events[0].tick, 100);
+        assert_eq!(lane.events[1].tick, 200);
+        // 冲突（目标 tick 已有非移动事件）：新值覆盖并进入 before。
+        let action = doc
+            .move_automation_events_batch(0, 0, &target, &[(100, 200, 0.05)])
+            .expect("冲突移动");
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 1);
+        assert_eq!(lane.events[0].tick, 200);
+        assert!((lane.events[0].value - 0.05).abs() < 1e-6);
+        match action {
+            UndoAction::Automation(delta) => assert_eq!(delta.before.len(), 2),
+            _ => panic!("应为 Automation delta"),
+        }
+    }
+
+    #[test]
+    fn apply_add_edits_upsert_existing_tick_and_noop_no_history() {
+        let mut doc = make_doc_with_anchor();
+        let target = AutomationTarget::CC { controller: 7 };
+        let rev = doc.data.revision;
+        // 同 tick 的 Add 覆盖已有值（不产生重复锚点），保留原形状/id。
+        let before = doc.capture_snapshot();
+        let actions = doc.apply_automation_edits(vec![AutomationEdit::Add {
+            track_idx: 0,
+            target: target.clone(),
+            tick: 100,
+            value: 0.2,
+            shape: SegmentShape::linear_curve(),
+        }]);
+        assert_eq!(actions.len(), 1);
+        assert!(doc.data.revision > rev);
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 2, "不得产生同 tick 重复锚点");
+        assert!((lane.events[0].value - 0.2).abs() < 1e-6);
+        assert!(
+            matches!(lane.events[0].shape, SegmentShape::Step),
+            "覆盖保留原形状"
+        );
+        assert_eq!(lane.events[1].tick, 200, "旁观锚点不变");
+        doc.push_automation_actions(actions, "add", before);
+        assert!(doc.undo());
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert!((lane.events[0].value - 64.0 / 127.0).abs() < 1e-6);
+        assert!(doc.redo());
+        // 相同值再次 Add：无实际变化，不产生 action、不 bump revision。
+        let rev = doc.data.revision;
+        let actions = doc.apply_automation_edits(vec![AutomationEdit::Add {
+            track_idx: 0,
+            target: target.clone(),
+            tick: 100,
+            value: 0.2,
+            shape: SegmentShape::linear_curve(),
+        }]);
+        assert!(actions.is_empty());
+        assert_eq!(doc.data.revision, rev);
+        // 新 tick 插入并按插入形状保存。
+        let actions = doc.apply_automation_edits(vec![AutomationEdit::Add {
+            track_idx: 0,
+            target,
+            tick: 300,
+            value: 0.7,
+            shape: SegmentShape::linear_curve(),
+        }]);
+        assert_eq!(actions.len(), 1);
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert_eq!(lane.events.len(), 3);
+        assert_eq!(lane.events[2].tick, 300);
+        assert!(matches!(lane.events[2].shape, SegmentShape::Curve { .. }));
+    }
+
+    #[test]
+    fn put_automation_event_value_same_value_is_noop() {
+        let mut doc = make_doc_with_anchor();
+        let target = AutomationTarget::CC { controller: 7 };
+        let rev = doc.data.revision;
+        assert!(
+            doc.put_automation_event_value(
+                0,
+                target,
+                100,
+                64.0 / 127.0,
+                SegmentShape::linear_curve()
+            )
+            .is_none()
+        );
+        assert_eq!(doc.data.revision, rev);
+        assert_eq!(doc.data.model.tracks[0].automation_lanes[0].events.len(), 2);
+    }
+
+    #[test]
+    fn batch_upsert_same_tick_last_write_not_max() {
+        let mut doc = make_doc_with_anchor();
+        let target = AutomationTarget::CC { controller: 7 };
+        let action = doc
+            .upsert_automation_events_batch(
+                0,
+                target,
+                &[
+                    AutomationEvent {
+                        id: 0,
+                        tick: 100,
+                        value: 0.9,
+                        shape: SegmentShape::Step,
+                    },
+                    AutomationEvent {
+                        id: 0,
+                        tick: 100,
+                        value: 0.1,
+                        shape: SegmentShape::Step,
+                    },
+                ],
+            )
+            .expect("应覆盖");
+        assert!(matches!(action, UndoAction::Automation(_)));
+        let lane = &doc.data.model.tracks[0].automation_lanes[0];
+        assert!((lane.events[0].value - 0.1).abs() < 1e-6, "同批后写覆盖");
     }
 
     #[test]

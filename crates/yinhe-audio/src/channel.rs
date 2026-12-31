@@ -212,6 +212,12 @@ impl ChaseSkip {
     }
 }
 
+/// 瞬时/相对控制命令：不作为可持久恢复的控制器状态（CC96/97 已知参数
+/// 在导入/音源层解析成绝对语义，CC120/121/123 是动作命令）。
+fn is_persistent_channel_cc(cc: u8) -> bool {
+    !matches!(cc, 96 | 97 | 120 | 121 | 123)
+}
+
 fn skip_bit_rpn(parameter: u16, channel: usize, skip: &ChaseSkip) -> bool {
     match parameter {
         0 => skip.pbs[channel],
@@ -269,6 +275,14 @@ impl ChannelState {
     /// RPN 参数由 `apply` 的 `AudioEvent::Rpn` 分支直接更新（与 Plain CC6/38 状态
     /// 解耦，chase 按 lane 查询应用的结果与 lane 遍历顺序无关）。
     fn apply_cc(&mut self, cc: u8, val: u8) {
+        match cc {
+            121 => {
+                self.reset_controllers();
+                return;
+            }
+            96 | 97 | 119 | 120 | 123 => return,
+            _ => {}
+        }
         let cc_idx = cc as usize;
         if cc_idx < 128 {
             self.cc_values[cc_idx] = val;
@@ -326,6 +340,29 @@ impl ChannelState {
             }
             2 => self.coarse_tune = f32::from(data_msb) - 64.0,
             _ => {}
+        }
+    }
+
+    /// CC121 Reset All Controllers：清空控制器与 RPN/NRPN 状态，恢复
+    /// 默认 PB/音量/声像/表情；保留 Bank 与 Program（与音源层语义一致），
+    /// 并保留 Channel Volume（CC7）。
+    fn reset_controllers(&mut self) {
+        let bank_msb = self.bank_msb;
+        let bank_lsb = self.bank_lsb;
+        let program = self.program;
+        let program_set = self.program_set;
+        let volume = self.volume;
+        let cc7 = self.cc_values[7];
+        let cc7_set = self.cc_set & (1u128 << 7) != 0;
+        *self = Self::default();
+        self.bank_msb = bank_msb;
+        self.bank_lsb = bank_lsb;
+        self.program = program;
+        self.program_set = program_set;
+        self.volume = volume;
+        self.cc_values[7] = cc7;
+        if cc7_set {
+            self.cc_set |= 1u128 << 7;
         }
     }
 
@@ -409,6 +446,7 @@ impl ChannelState {
                 || cc == 101
                 || cc == 98
                 || cc == 99
+                || !is_persistent_channel_cc(cc)
                 || skipped_cc(cc)
             {
                 continue;
@@ -434,6 +472,9 @@ impl ChannelState {
         let new = new.unwrap_or(&default_state);
         let mut out = Vec::new();
         for cc in 0u8..128u8 {
+            if !is_persistent_channel_cc(cc) || matches!(cc, 98..=101) {
+                continue;
+            }
             let bit = 1u128 << cc;
             let old_known = old.cc_set & bit != 0;
             let new_known = new.cc_set & bit != 0;
@@ -734,6 +775,37 @@ mod tests {
             events
                 .iter()
                 .any(|e| matches!(e, AudioEvent::Nrpn { parameter, .. } if *parameter == 0x1234))
+        );
+    }
+
+    #[test]
+    fn transient_channel_commands_never_become_chase_or_bypass_state() {
+        let mut state = ChannelState::default();
+        let commands: [(u8, u8); 5] = [(96, 12), (97, 3), (120, 0), (121, 0), (123, 0)];
+        for (cc, val) in commands {
+            state.apply(&AudioEvent::Cc {
+                controller: cc,
+                value: f32::from(val),
+            });
+        }
+        assert_eq!(state.cc_set, 0, "瞬时命令不进入持续 CC 位图");
+        assert!(state.events_to_send(0, &ChaseSkip::default()).is_empty());
+
+        // 即使旧快照人为带有这些位，旁通差量也不得把它们当默认值重放。
+        let mut old = ChannelState::default();
+        for cc in [96u8, 97, 120, 121, 123] {
+            old.cc_values[cc as usize] = 1;
+            old.cc_set |= 1u128 << cc;
+        }
+        let events =
+            ChannelState::bypass_restore_events(Some(&old), Some(&ChannelState::default()));
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                AudioEvent::Cc { controller, .. }
+                    if matches!(controller, 96 | 97 | 120 | 121 | 123)
+            )),
+            "瞬时命令不得作为旁通默认值重放: {events:?}"
         );
     }
 

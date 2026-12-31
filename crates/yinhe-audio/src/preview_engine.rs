@@ -40,7 +40,7 @@ pub(crate) fn chase_channel_states(
         // 同 tick 同通道同目标取 max（与播放 dispatch 的聚合一致）；
         // 插件参数事件不是通道事件（占位），跳过避免污染预览 chase。
         let seg = &cc_events[start..cursor];
-        for &i in &crate::audio_model::aggregate_max_reps(seg, |cc| {
+        for &i in &crate::audio_model::ordered_reps(seg, |cc| {
             cc.plugin_param.is_none() && cc.channel == channel
         }) {
             state.apply(&seg[i].event);

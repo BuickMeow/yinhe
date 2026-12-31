@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use yinhe_core::YinModel;
@@ -8,124 +7,31 @@ use yinhe_types::automation::{MidiBinding, ParamDevice, SegmentShape, binding_ma
 
 use super::*;
 
-/// 同 tick 同通道自动化的语义聚合键：键相同的事件是同一控制目标，播放时
-/// 按策略聚合（双极性 PB/调音取最后到达，其余取最大值；多条自动化数据仍
-/// 全部保留，不合并模型；导出不受影响）。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum AggKey {
-    /// MIDI CC：按控制器号（xsynth Raw CC 事件与内部浮点 CC 同键）。
-    Cc { controller: u8 },
-    /// Pitch Bend：按变体（xsynth PitchBendValue 事件与内部浮点 PB 同键）。
-    PitchBend,
-    /// 原生 RPN：按参数号。
-    Rpn { parameter: u16 },
-    /// 原生 NRPN：按参数号。
-    Nrpn { parameter: u16 },
-    /// 插件参数：按乐器实例 uid + 参数 id（分组维度已含通道）。
-    PluginParam { uid: u64, param_id: u32 },
-}
-
-/// 事件的聚合键（`None` = 不参与聚合，如 ProgramChange 原样发送）。
-pub(super) fn agg_key(cc: &SortedCC) -> Option<AggKey> {
-    // 通道默认乐器（track u16::MAX）在 tick0 先发，任何显式时间线事件必须覆盖它；
-    // 不能与轨内同 tick 的同号 CC 做取 max 聚合。
-    if cc.track == u16::MAX {
-        return None;
-    }
-    // 插件参数事件：`event` 是占位（无 xsynth 语义），按 (uid, param_id) 聚合。
-    if let Some(pp) = &cc.plugin_param {
-        return Some(AggKey::PluginParam {
-            uid: pp.uid,
-            param_id: pp.param_id,
-        });
-    }
-    match &cc.event {
-        AudioEvent::Cc { controller, .. } => Some(AggKey::Cc {
-            controller: *controller,
-        }),
-        AudioEvent::PitchBend(_) => Some(AggKey::PitchBend),
-        AudioEvent::Rpn { parameter, .. } => Some(AggKey::Rpn {
-            parameter: *parameter,
-        }),
-        AudioEvent::Nrpn { parameter, .. } => Some(AggKey::Nrpn {
-            parameter: *parameter,
-        }),
-        // xsynth 高层事件：Raw CC 与内部浮点 CC 同目标；PitchBendValue 与
-        // 内部浮点 PB 同目标。
-        AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(controller, _))) => {
-            Some(AggKey::Cc {
-                controller: *controller,
-            })
-        }
-        AudioEvent::Channel(ChannelAudioEvent::Control(
-            ControlEvent::PitchBendValue(_) | ControlEvent::PitchBend(_),
-        )) => Some(AggKey::PitchBend),
-        _ => None,
-    }
-}
-
-/// 事件的聚合比较值（取 max 用）：各变体内部的归一化值 / 具体值。
-pub(super) fn agg_value(cc: &SortedCC) -> f32 {
-    if let Some(pp) = &cc.plugin_param {
-        return pp.value;
-    }
-    match &cc.event {
-        AudioEvent::Cc { value, .. }
-        | AudioEvent::Rpn { value, .. }
-        | AudioEvent::Nrpn { value, .. } => *value,
-        AudioEvent::PitchBend(v) => *v,
-        AudioEvent::Channel(ChannelAudioEvent::Control(ControlEvent::Raw(_, v))) => f32::from(*v),
-        AudioEvent::Channel(ChannelAudioEvent::Control(
-            ControlEvent::PitchBendValue(v) | ControlEvent::PitchBend(v),
-        )) => *v,
-        // 不参与聚合的事件（agg_key 返回 None）：不会被比较。
-        _ => 0.0,
-    }
-}
-
-/// 同一语义键在同 tick 多轨冲突时的代表选择策略：
-/// - 双极性/相对偏移量（Pitch Bend、调音）取**最后到达**（MIDI 后写覆盖，
-///   不能取 max，否则负弯音会被拉回接近 0）；
-/// - 其余控制量沿用既有的取 max（多条自动化数据仍全部保留，导出不变）。
-fn agg_key_last_wins(key: &AggKey) -> bool {
-    matches!(key, AggKey::PitchBend | AggKey::Rpn { parameter: 1 | 2 })
-}
-
-/// 对一段已按 `(tick, channel, priority)` 排序的事件做「同 tick 同通道同目标」
-/// 聚合：返回应发送的事件下标（进入 reps 的顺序 = 组内首见事件的顺序）。
+/// 过滤旁通/静音/后端不消费的事件后，按原始事件顺序返回下标。
 ///
-/// 不重排事件：同 tick 内 RPN/参数类先于 PitchBend 的既有优先级由首见顺序
-/// 天然保持；双极性键（PB/调音）取最后到达，其余键取最大值（并列取首见）。
-///
-/// `keep` 在聚合前过滤（mute 轨 / AM M/S 旁通 lane / 后端不消费的事件）：
-/// 被过滤的事件不参与选择也不输出——整组被过滤则整组不发。
-pub(crate) fn aggregate_max_reps<F>(events: &[SortedCC], mut keep: F) -> Vec<usize>
+/// 控制器、PB、PC、RPN/NRPN 必须保持顺序逐条生效（同 tick 多次写入后写
+/// 覆盖前写），不做同 tick 取 max 或全局去重；被过滤的事件不输出，模型与
+/// 导出数据保持原样。
+pub(crate) fn ordered_reps<F>(events: &[SortedCC], mut keep: F) -> Vec<usize>
 where
     F: FnMut(&SortedCC) -> bool,
 {
-    let mut reps: Vec<usize> = Vec::new();
-    let mut groups: HashMap<(u32, u32, AggKey), usize> = HashMap::new();
-    for (i, cc) in events.iter().enumerate() {
-        if !keep(cc) {
-            continue;
-        }
-        let Some(key) = agg_key(cc) else {
-            reps.push(i);
-            continue;
-        };
-        match groups.get(&(cc.tick, cc.channel, key)) {
-            Some(&pos) => {
-                if agg_key_last_wins(&key) || agg_value(cc) > agg_value(&events[reps[pos]]) {
-                    reps[pos] = i;
-                }
-            }
-            None => {
-                groups.insert((cc.tick, cc.channel, key), reps.len());
-                reps.push(i);
-            }
-        }
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, cc)| keep(cc).then_some(i))
+        .collect()
+}
+
+/// 播放/查询快照共用的排序键：有稀疏秩序记录的事件按 (track, rank) 排；
+/// 其余按稳定 priority 顺序（同 tick 同通道 RPN/参数类先于 PB），相同键
+/// 保持原事件流/轨内顺序，不做折叠。
+pub(crate) fn order_sort_key(e: &SortedCC) -> (u32, u32, u8, u32, u32) {
+    if e.order_rank > 0 {
+        (e.tick, e.channel, 0u8, u32::from(e.track), e.order_rank)
+    } else {
+        (e.tick, e.channel, dispatch_priority(&e.event), 0u32, 0u32)
     }
-    reps
 }
 
 /// Flatten automation lanes + program changes into sorted, deduped SortedCC events.
@@ -137,8 +43,7 @@ where
 /// （最平滑），值越大中间事件越少。Step 段不受影响（保持值到下一点）。
 ///
 /// 所有 lane 的事件**全部展平**（AM M/S 旁通由 dispatch 时的动态掩码负责），
-/// 旁通切换无需重建本事件流。同 tick 同通道同目标（见 [`AggKey`]）的"取 max"
-/// 聚合发生在消费端（dispatch / GPU 事件表 / chase），此处不合并数据。
+/// 旁通切换无需重建本事件流；消费端也不做同 tick 取 max 或去重。
 ///
 /// Returns `Arc<Vec>` so the same events can be shared between the renderer and
 /// the worker thread (for chase computation) without cloning.
@@ -275,27 +180,13 @@ pub(crate) fn flatten_automation_to_cc_events_filtered(
     // 原因：xsynth 收到 PitchBendValue 时会按当前 PBS 立即计算弯音并作用于已响 voice，
     // 若 PBS 尚未更新，PB 会用旧 PBS 算出错误音高。见 commit 3490e02。
     // 有稀疏秩序记录的事件按 (track, rank) 排；其余维持稳定 priority 顺序。
-    cc_events.sort_by_key(|e| {
-        if e.order_rank > 0 {
-            (e.tick, e.channel, 0u8, u32::from(e.track), e.order_rank)
-        } else {
-            (e.tick, e.channel, dispatch_priority(&e.event), 0u32, 0u32)
-        }
-    });
-    // 去重限定在同一 lane：不同 lane 的同名同值事件必须各自保留，
-    // 否则 dispatch 按 lane 查掩码时会把正常 lane 的事件误判成被旁通。
-    cc_events.dedup_by(|a, b| {
-        a.tick == b.tick
-            && a.channel == b.channel
-            && a.lane == b.lane
-            && a.event == b.event
-            && a.plugin_param == b.plugin_param
-    });
+    // 不去重、不折叠：同 tick 同目标多次写入必须逐条按顺序生效。
+    cc_events.sort_by_key(order_sort_key);
     Arc::new(cc_events)
 }
 
 /// 自动化目标 → 稀疏秩序身份（仅纯 MIDI lane 有）。
-fn lane_order_token(target: &AutomationTarget, ordinal: u16) -> Option<OrderAux> {
+pub(crate) fn lane_order_token(target: &AutomationTarget, ordinal: u16) -> Option<OrderAux> {
     match target {
         AutomationTarget::CC { controller } => Some(OrderAux::Cc {
             controller: *controller,
@@ -315,7 +206,7 @@ fn lane_order_token(target: &AutomationTarget, ordinal: u16) -> Option<OrderAux>
 }
 
 /// 把该轨在该 tick 的稀疏记录 token 映射为 `SortedCC.order_rank`（1 起）。
-fn track_order_rank(track: &yinhe_core::TrackData, tick: u32, token: OrderAux) -> u32 {
+pub(crate) fn track_order_rank(track: &yinhe_core::TrackData, tick: u32, token: OrderAux) -> u32 {
     if track.tick_orders.is_empty() {
         return 0;
     }

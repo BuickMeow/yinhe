@@ -402,25 +402,16 @@ impl AudioRenderer {
         if old == skip {
             return;
         }
-        // apply_skip_mask 内部同步恢复受影响通道/控制器、清理对应
-        // dispatched_skip，并作废旧异步 chase（保留新事件打点）。
+        // 同步恢复受影响通道/控制器与插件参数、清理对应 dispatched_skip、
+        // 修补 loop_chase 并作废旧异步 chase。无需再请求一次全量异步 chase：
+        // 同步差量已覆盖所有受影响来源，重复全量计算只会浪费 worker/CPU。
         self.engine.apply_skip_mask(&old, &skip);
-        if self.engine.model_loaded() {
-            self.request_chase(self.engine.current_tick());
-            self.request_loop_chase();
-        }
     }
 
-    /// 应用 AM lane M/S 试听旁通集：同步恢复受影响通道 + 异步刷新缓存，
-    /// 不重建模型、不 seek（与 SkipTracks 同机制）。
+    /// 应用 AM lane M/S 试听旁通集：同步差量恢复 + 修补 loop_chase，
+    /// 不重建模型、不 seek、不重复发起全量 chase。
     pub(super) fn apply_set_am_ms(&mut self, am_ms: Arc<AmMuteMap>) {
-        if !self.engine.set_am_ms(am_ms) {
-            return;
-        }
-        if self.engine.model_loaded() {
-            self.request_chase(self.engine.current_tick());
-            self.request_loop_chase();
-        }
+        self.engine.set_am_ms(am_ms);
     }
 
     /// 方案 B：发 `PrepareChase` 给 worker 线程异步计算 256 通道状态快照。

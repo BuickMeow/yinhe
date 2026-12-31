@@ -200,58 +200,62 @@ impl ChannelState {
                         // RPN/NRPN 选择器只更新状态，不触发额外 modulator 扫描。
                         self.rpn_selector.handle_cc(controller, vi);
                     }
-                    0x06 | 0x26 => match self.rpn_selector.handle_cc(controller, vi) {
-                        RpnCcOutcome::DataEntry {
-                            mode,
-                            parameter,
-                            data_msb,
-                            data_lsb,
-                            ..
-                        } => {
-                            match mode {
-                                RpnMode::Rpn => match parameter {
-                                    0 => {
-                                        let new = f32::from(data_msb) + f32::from(data_lsb) / 100.0;
-                                        if (self.pitch_bend_sensitivity - new).abs() > 1e-6 {
-                                            self.pitch_bend_sensitivity = new;
-                                            action.pitch_changed = true;
+                    0x06 | 0x26 | 0x60 | 0x61 => {
+                        match self.rpn_selector.handle_cc(controller, vi) {
+                            RpnCcOutcome::DataEntry {
+                                mode,
+                                parameter,
+                                data_msb,
+                                data_lsb,
+                                ..
+                            } => {
+                                match mode {
+                                    RpnMode::Rpn => match parameter {
+                                        0 => {
+                                            let new =
+                                                f32::from(data_msb) + f32::from(data_lsb) / 100.0;
+                                            if (self.pitch_bend_sensitivity - new).abs() > 1e-6 {
+                                                self.pitch_bend_sensitivity = new;
+                                                action.pitch_changed = true;
+                                            }
                                         }
-                                    }
-                                    1 => {
-                                        let raw = (u16::from(data_msb) << 7) | u16::from(data_lsb);
-                                        let new = (f32::from(raw) - 8192.0) / 8192.0 * 100.0;
-                                        if (self.fine_tune - new).abs() > 1e-4 {
-                                            self.fine_tune = new;
-                                            action.pitch_changed = true;
+                                        1 => {
+                                            let raw =
+                                                (u16::from(data_msb) << 7) | u16::from(data_lsb);
+                                            let new = (f32::from(raw) - 8192.0) / 8192.0 * 100.0;
+                                            if (self.fine_tune - new).abs() > 1e-4 {
+                                                self.fine_tune = new;
+                                                action.pitch_changed = true;
+                                            }
                                         }
-                                    }
-                                    2 if controller == 0x06 => {
-                                        let new = f32::from(vi) - 64.0;
-                                        if (self.coarse_tune - new).abs() > 1e-6 {
-                                            self.coarse_tune = new;
-                                            action.pitch_changed = true;
+                                        2 => {
+                                            let new = f32::from(data_msb) - 64.0;
+                                            if (self.coarse_tune - new).abs() > 1e-6 {
+                                                self.coarse_tune = new;
+                                                action.pitch_changed = true;
+                                            }
                                         }
-                                    }
-                                    _ => {}
-                                },
-                                RpnMode::Nrpn => {
-                                    if let Some(alias_cc) = nrpn_alias_cc(parameter) {
-                                        // GM2 NRPN 别名：按 MSB 作为 7-bit 值映射到对应 CC。
-                                        let alias = self.process_control(ControlEvent::Raw(
-                                            alias_cc,
-                                            f32::from(data_msb),
-                                        ));
-                                        action.merge(alias);
+                                        _ => {}
+                                    },
+                                    RpnMode::Nrpn => {
+                                        if let Some(alias_cc) = nrpn_alias_cc(parameter) {
+                                            // GM2 NRPN 别名：按 MSB 作为 7-bit 值映射到对应 CC。
+                                            let alias = self.process_control(ControlEvent::Raw(
+                                                alias_cc,
+                                                f32::from(data_msb),
+                                            ));
+                                            action.merge(alias);
+                                        }
                                     }
                                 }
                             }
+                            RpnCcOutcome::PlainCc { .. } => {
+                                // 无有效 RPN/NRPN 选择或 7-bit 参数下的 CC38：普通 CC。
+                                action.changed_cc = Some(controller);
+                            }
+                            RpnCcOutcome::Selector => {}
                         }
-                        RpnCcOutcome::PlainCc { .. } => {
-                            // 无有效 RPN/NRPN 选择或 7-bit 参数下的 CC38：普通 CC。
-                            action.changed_cc = Some(controller);
-                        }
-                        RpnCcOutcome::Selector => {}
-                    },
+                    }
                     0x48 => {
                         self.env_release = Some(vi);
                         action.env_changed = true;
@@ -310,11 +314,31 @@ impl ChannelState {
                         let bank_lsb = self.bank_lsb;
                         let program = self.program;
                         let synth = self.synth;
+                        // Reset All Controllers 保留 Volume（CC7）与 Bank Select
+                        // （CC0/CC32）；其余控制器与 RPN/NRPN 选择器回到初始值。
+                        let cc7 = self.cc[0x07];
+                        let cc7_set = self.cc_set & (1u128 << 7) != 0;
+                        let cc0 = self.cc[0];
+                        let cc0_set = self.cc_set & 1 != 0;
+                        let cc32 = self.cc[32];
+                        let cc32_set = self.cc_set & (1u128 << 32) != 0;
                         *self = ChannelState::new(self.sample_rate);
                         self.bank = bank;
                         self.bank_lsb = bank_lsb;
                         self.program = program;
                         self.synth = synth;
+                        self.cc[0x07] = cc7;
+                        self.cc[0] = cc0;
+                        self.cc[32] = cc32;
+                        if cc7_set {
+                            self.cc_set |= 1u128 << 7;
+                        }
+                        if cc0_set {
+                            self.cc_set |= 1;
+                        }
+                        if cc32_set {
+                            self.cc_set |= 1u128 << 32;
+                        }
                         self.filter_dirty = true;
                         action.damper_released = true;
                         action.filter_changed = true;
@@ -618,6 +642,73 @@ mod tests {
         assert!(a.damper_released && a.filter_changed);
         assert_eq!(ch.filter_cutoff_cc, 64);
         assert_eq!((ch.bank, ch.bank_lsb, ch.program), (8, 3, 42));
+    }
+
+    /// CC96/97：已知 RPN/NRPN 别名按约定域步进，未知 NRPN 保留普通 CC；
+    /// CC121 清空选择器，使后续裸 CC6 只作为普通 CC。
+    #[test]
+    fn data_increment_decrement_and_reset_selector_in_synth() {
+        let mut ch = ChannelState::new(48_000);
+        ch.process_control(ControlEvent::Raw(101, 0.0));
+        ch.process_control(ControlEvent::Raw(100, 0.0));
+        ch.process_control(ControlEvent::Raw(6, 5.0));
+        ch.process_control(ControlEvent::Raw(38, 50.0));
+        assert!((ch.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
+        ch.process_control(ControlEvent::Raw(96, 0.0));
+        assert!((ch.pitch_bend_sensitivity - 5.51).abs() < 1e-5);
+        ch.process_control(ControlEvent::Raw(97, 0.0));
+        assert!((ch.pitch_bend_sensitivity - 5.5).abs() < 1e-5);
+
+        // RPN2 7-bit：CC96/97 步进粗调 1 半音
+        ch.process_control(ControlEvent::Raw(101, 0.0));
+        ch.process_control(ControlEvent::Raw(100, 2.0));
+        ch.process_control(ControlEvent::Raw(6, 70.0));
+        assert!((ch.coarse_tune - 6.0).abs() < 1e-5);
+        ch.process_control(ControlEvent::Raw(97, 0.0));
+        assert!((ch.coarse_tune - 5.0).abs() < 1e-5);
+
+        // 已知 NRPN 别名 0x00A0 -> CC74，按 MSB 步进
+        ch.process_control(ControlEvent::Raw(99, 1.0));
+        ch.process_control(ControlEvent::Raw(98, 0x20 as f32));
+        ch.process_control(ControlEvent::Raw(6, 64.0));
+        assert_eq!(ch.filter_cutoff_cc, 64);
+        ch.process_control(ControlEvent::Raw(96, 0.0));
+        assert_eq!(ch.filter_cutoff_cc, 65);
+
+        // 未知 NRPN：CC96 保持普通 CC，不修改已知 RPN 参数
+        ch.process_control(ControlEvent::Raw(99, 2.0));
+        ch.process_control(ControlEvent::Raw(98, 3.0));
+        ch.process_control(ControlEvent::Raw(6, 10.0));
+        let before = (
+            ch.pitch_bend_sensitivity,
+            ch.coarse_tune,
+            ch.filter_cutoff_cc,
+        );
+        ch.process_control(ControlEvent::Raw(96, 0.0));
+        assert_eq!(
+            (
+                ch.pitch_bend_sensitivity,
+                ch.coarse_tune,
+                ch.filter_cutoff_cc
+            ),
+            before
+        );
+        assert_eq!(ch.cc[96], 0);
+
+        // CC121 清空选择器后，裸 CC6 不再被旧 NRPN 吃掉
+        ch.process_control(ControlEvent::Raw(121, 0.0));
+        assert_eq!(ch.rpn_selector.mode(), None);
+        assert_eq!(ch.cc[7], 0, "未设 Volume 时默认保持未设置");
+
+        // Volume 在 CC121 后保留
+        let mut ch = ChannelState::new(48_000);
+        ch.process_control(ControlEvent::Raw(7, 80.0));
+        ch.process_control(ControlEvent::Raw(11, 20.0));
+        ch.process_control(ControlEvent::Raw(121, 0.0));
+        assert_eq!(ch.cc[7], 80);
+        assert_eq!(ch.sf2_cc(7), 80);
+        assert_eq!(ch.sf2_cc(11), 127, "Expression 回默认 127");
+        assert_eq!(ch.sf2_cc(10), 64, "Pan 回默认 64");
     }
 
     /// GM2 声音控制器：CC75-78 与标准 NRPN 序列 0088/0089/008A/00A0/00A1/00E3/00E4/00E6。

@@ -35,13 +35,32 @@ pub(crate) struct Onsets {
 
 impl Onsets {
     // 每累积两倍预算就线性分区，避免极端单 tick 的内存随输入无界增长。
-    pub fn push(&mut self, mut note: Onset, limit: usize) {
-        note.order = Reverse(self.serial);
+    pub fn push(&mut self, note: Onset, limit: usize) {
+        self.push_tracked(note, limit);
+    }
+
+    /// 压入候选并返回本次分配的序号（与 `take_selected_serials` 对应）。
+    pub fn push_tracked(&mut self, mut note: Onset, limit: usize) -> usize {
+        let order = self.serial;
+        note.order = Reverse(order);
         self.serial += 1;
         self.notes.push(note);
         if self.notes.len() >= limit.saturating_mul(2) {
             self.trim(limit);
         }
+        order
+    }
+
+    /// 按预算选出候选并返回保留者的序号（升序 = 原始派发顺序）。
+    /// 用于稀疏交错 tick 的两阶段派发：先全局按预算挑选，再按原顺序
+    /// 把 NoteOn 插回对应 PC/CC 之间。
+    pub fn take_selected_serials(&mut self, limit: usize) -> Vec<usize> {
+        self.trim(limit);
+        let mut selected: Vec<usize> = self.notes.iter().map(|n| n.order.0).collect();
+        selected.sort_unstable();
+        self.notes.clear();
+        self.serial = 0;
+        selected
     }
 
     fn trim(&mut self, limit: usize) {

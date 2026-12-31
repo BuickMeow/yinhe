@@ -102,6 +102,35 @@ impl RpnDecoder {
         }
     }
 
+    /// 已知参数的 Data Increment/Decrement 步进依据：
+    /// - RPN 0/1：14-bit Data Entry 原始整数 `(MSB<<7)|LSB` 按 ±1 步进，
+    ///   0/16383 处钳位不环绕；
+    /// - RPN 2（7-bit）与已知 GM2 NRPN 别名（音源按 MSB 映射到 CC 别名）：
+    ///   按 7-bit MSB 值 0..127 ±1 步进并钳位，LSB 归零；
+    /// - 未选择参数、未知 RPN/NRPN：不是已知设备状态，调用方保留原始 CC96/97。
+    fn step_known_data(&mut self, mode: RpnMode, parameter: u16, dir: i32) -> (u8, u8) {
+        let seven_bit = Self::data_entry_max(mode, parameter) <= 127.0
+            || (mode == RpnMode::Nrpn && nrpn_alias_cc(parameter).is_some());
+        if seven_bit {
+            let next = (i32::from(self.data_msb) + dir).clamp(0, 127) as u8;
+            self.data_msb = next;
+            self.data_lsb = 0;
+        } else {
+            let raw = (i32::from(self.data_msb) << 7) | i32::from(self.data_lsb);
+            let next = (raw + dir).clamp(0, 16_383) as u16;
+            self.data_msb = (next >> 7) as u8;
+            self.data_lsb = (next & 0x7F) as u8;
+        }
+        (self.data_msb, self.data_lsb)
+    }
+
+    fn known_parameter(mode: RpnMode, parameter: u16) -> bool {
+        match mode {
+            RpnMode::Rpn => parameter <= 2,
+            RpnMode::Nrpn => nrpn_alias_cc(parameter).is_some(),
+        }
+    }
+
     /// 消费一条 CC，返回其在 RPN/NRPN 协议中的角色。
     pub fn handle_cc(&mut self, cc: u8, value: u8) -> RpnCcOutcome {
         match cc {
@@ -146,6 +175,38 @@ impl RpnDecoder {
                     data_msb: self.data_msb,
                     data_lsb: self.data_lsb,
                     is_msb,
+                }
+            }
+            96 | 97 => {
+                let Some((mode, parameter)) = self.active_parameter() else {
+                    return RpnCcOutcome::PlainCc {
+                        controller: cc,
+                        value,
+                    };
+                };
+                if !Self::known_parameter(mode, parameter) {
+                    return RpnCcOutcome::PlainCc {
+                        controller: cc,
+                        value,
+                    };
+                }
+                let dir = if cc == 96 { 1 } else { -1 };
+                let (data_msb, data_lsb) = self.step_known_data(mode, parameter, dir);
+                RpnCcOutcome::DataEntry {
+                    mode,
+                    parameter,
+                    data_msb,
+                    data_lsb,
+                    is_msb: true,
+                }
+            }
+            // Reset All Controllers：RPN/NRPN 选择器回到 Null，Data Entry
+            // 暂存清零；原始 CC121 仍由调用方按普通 CC 保留/派发。
+            121 => {
+                *self = Self::default();
+                RpnCcOutcome::PlainCc {
+                    controller: cc,
+                    value,
                 }
             }
             _ => RpnCcOutcome::PlainCc {
@@ -237,6 +298,193 @@ mod tests {
         ));
         assert!((RpnDecoder::data_entry_max(RpnMode::Rpn, 2) - 127.0).abs() < f32::EPSILON);
         assert!((RpnDecoder::data_entry_max(RpnMode::Rpn, 0) - 16_383.0).abs() < f32::EPSILON);
+    }
+
+    /// 仅 MSB 更新（保留旧 LSB）、LSB 先后变化、参数切换与重复写入。
+    #[test]
+    fn partial_updates_reuse_other_selector_byte_and_switch_clears_data() {
+        let mut d = RpnDecoder::default();
+        d.handle_cc(101, 0);
+        d.handle_cc(100, 0);
+        d.handle_cc(6, 12);
+        d.handle_cc(38, 34);
+        // 只改 LSB：MSB 保持 0，Data Entry 值保留
+        d.handle_cc(100, 1);
+        assert_eq!(d.mode(), Some(RpnMode::Rpn));
+        assert_eq!(d.selector_msb(), Some(0));
+        assert_eq!(d.selector_lsb(), Some(1));
+        // 仅改 MSB：LSB 保持 1
+        d.handle_cc(101, 2);
+        assert_eq!(d.selector_msb(), Some(2));
+        assert_eq!(d.selector_lsb(), Some(1));
+        // 切换参数后 Data Entry 高低位从 0 开始
+        let out = d.handle_cc(6, 7);
+        assert!(matches!(
+            out,
+            RpnCcOutcome::DataEntry {
+                data_msb: 7,
+                data_lsb: 0,
+                ..
+            }
+        ));
+        // 未完整选择时 Data Entry 落回普通 CC
+        let mut partial = RpnDecoder::default();
+        partial.handle_cc(101, 0);
+        assert_eq!(
+            partial.handle_cc(38, 50),
+            RpnCcOutcome::PlainCc {
+                controller: 38,
+                value: 50
+            }
+        );
+    }
+
+    /// CC121 重置选择器；随后裸 CC6 不再落入旧 RPN。
+    #[test]
+    fn reset_all_controllers_clears_rpn_selection() {
+        let mut d = RpnDecoder::default();
+        d.handle_cc(101, 0);
+        d.handle_cc(100, 0);
+        d.handle_cc(6, 12);
+        assert_eq!(
+            d.handle_cc(121, 0),
+            RpnCcOutcome::PlainCc {
+                controller: 121,
+                value: 0
+            }
+        );
+        assert_eq!(d.mode(), None);
+        assert_eq!(d.selector_msb(), None);
+        assert_eq!(d.selector_lsb(), None);
+        assert_eq!(d.data_msb(), 0);
+        assert_eq!(d.data_lsb(), 0);
+        assert!(matches!(
+            d.handle_cc(6, 50),
+            RpnCcOutcome::PlainCc {
+                controller: 6,
+                value: 50
+            }
+        ));
+    }
+
+    /// CC96/97：已知 RPN0/1 按 14-bit 原始值 ±1，RPN2/已知 NRPN 别名按
+    /// 7-bit MSB ±1；边界钳位；未知参数保留原始 CC96/97。
+    #[test]
+    fn data_increment_decrement_known_domains_and_unknown_passthrough() {
+        // RPN0 14-bit：MSB=5,LSB=127，+1 进位为 MSB=6,LSB=0；-1 回到 5/127
+        let mut d = RpnDecoder::default();
+        d.handle_cc(101, 0);
+        d.handle_cc(100, 0);
+        d.handle_cc(6, 5);
+        d.handle_cc(38, 127);
+        assert_eq!(
+            d.handle_cc(96, 0),
+            RpnCcOutcome::DataEntry {
+                mode: RpnMode::Rpn,
+                parameter: 0,
+                data_msb: 6,
+                data_lsb: 0,
+                is_msb: true,
+            }
+        );
+        assert_eq!(
+            d.handle_cc(97, 0),
+            RpnCcOutcome::DataEntry {
+                mode: RpnMode::Rpn,
+                parameter: 0,
+                data_msb: 5,
+                data_lsb: 127,
+                is_msb: true,
+            }
+        );
+        // 0 处减不环绕；最大值处加不溢出
+        d.handle_cc(6, 0);
+        d.handle_cc(38, 0);
+        for _ in 0..3 {
+            assert_eq!(
+                d.handle_cc(97, 0),
+                RpnCcOutcome::DataEntry {
+                    mode: RpnMode::Rpn,
+                    parameter: 0,
+                    data_msb: 0,
+                    data_lsb: 0,
+                    is_msb: true,
+                }
+            );
+        }
+        d.handle_cc(6, 127);
+        d.handle_cc(38, 127);
+        for _ in 0..2 {
+            assert_eq!(
+                d.handle_cc(96, 0),
+                RpnCcOutcome::DataEntry {
+                    mode: RpnMode::Rpn,
+                    parameter: 0,
+                    data_msb: 127,
+                    data_lsb: 127,
+                    is_msb: true,
+                }
+            );
+        }
+
+        // RPN2 7-bit：76 +1 -> 77；边界 127 +1 保持 127
+        d.handle_cc(101, 0);
+        d.handle_cc(100, 2);
+        d.handle_cc(6, 76);
+        assert_eq!(
+            d.handle_cc(96, 0),
+            RpnCcOutcome::DataEntry {
+                mode: RpnMode::Rpn,
+                parameter: 2,
+                data_msb: 77,
+                data_lsb: 0,
+                is_msb: true,
+            }
+        );
+        d.handle_cc(6, 127);
+        assert_eq!(
+            d.handle_cc(96, 0),
+            RpnCcOutcome::DataEntry {
+                mode: RpnMode::Rpn,
+                parameter: 2,
+                data_msb: 127,
+                data_lsb: 0,
+                is_msb: true,
+            }
+        );
+
+        // 已知 NRPN 别名 0x00A0（Filter Cutoff → CC74）：按 MSB 7-bit ±1
+        d.handle_cc(99, 1);
+        d.handle_cc(98, 0x20);
+        d.handle_cc(6, 64);
+        assert_eq!(
+            d.handle_cc(96, 0),
+            RpnCcOutcome::DataEntry {
+                mode: RpnMode::Nrpn,
+                parameter: 0x00A0,
+                data_msb: 65,
+                data_lsb: 0,
+                is_msb: true,
+            }
+        );
+        // 未知 NRPN：保留原 CC96/97
+        d.handle_cc(99, 1);
+        d.handle_cc(98, 2);
+        d.handle_cc(6, 10);
+        assert_eq!(
+            d.handle_cc(96, 42),
+            RpnCcOutcome::PlainCc {
+                controller: 96,
+                value: 42
+            }
+        );
+        assert!(matches!(
+            d.handle_cc(97, 7),
+            RpnCcOutcome::PlainCc {
+                controller: 97,
+                value: 7
+            }
+        ));
     }
 
     #[test]

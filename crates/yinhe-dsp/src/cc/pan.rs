@@ -60,6 +60,10 @@ impl InsertProcessor for ChannelPan {
         }
     }
 
+    fn reset(&mut self) {
+        self.pan.reset_to(64.0 / 127.0);
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
