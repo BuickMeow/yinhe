@@ -409,10 +409,6 @@ pub fn dense_channel(channel: usize) -> Option<usize> {
     (channel < MAX_CHANNELS).then_some(channel)
 }
 
-/// xsynth `calculate_curve`：CC72/73/75 值缩放 region 原始时长。
-/// 实际计算与 UI 时间参照共用 `yinhe_types::midi_value::env_curve_*`。
-pub(crate) use yinhe_types::midi_value::env_curve_frames;
-
 /// GM2 NRPN → 现有 CC 语义的别名（标准 14-bit 参数号 `(MSB << 7) | LSB`）。
 ///
 /// CC99/98 = 01/08、01/09、01/0A → 颤音 CC76/77/78；

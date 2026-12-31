@@ -135,7 +135,7 @@ mod tests {
             pos,
         };
         let (lines, _) = tooltip_lines(&tip73, &cc73, false, None);
-        assert_eq!(lines[1], "80 · +234.375 ms");
+        assert_eq!(lines[1], "80 · +245.714 ms");
         let cc91 = yinhe_types::AutomationTarget::CC { controller: 91 };
         let (lines, _) = tooltip_lines(&tip, &cc91, false, None);
         assert_eq!(lines[1], "64", "无可靠映射只显示原值");

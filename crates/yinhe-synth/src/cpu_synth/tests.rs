@@ -1992,3 +1992,224 @@ fn late_chase_updates_existing_voice_pitch() {
         "existing voice playback speed must double"
     );
 }
+
+// ── M4：活跃 Voice 包络更新（BASSMIDI 对照回归）──────────────────────────
+fn env_test_synth(attack_s: f32, release_s: f32) -> CpuSynth {
+    let mut synth = CpuSynth::new(48_000);
+    let mut map = vec![Vec::new(); 128];
+    map[60] = vec![crate::sf_parser::KeyInfo {
+        sample_data: Arc::from(vec![1.0f32; 48_000 * 8]),
+        lovel: 0,
+        hivel: 127,
+        ampeg_attack: attack_s,
+        ampeg_sustain: 1.0,
+        ampeg_release: release_s,
+        ..Default::default()
+    }];
+    synth.port_key_maps[0] = Arc::new(vec![KeyMapEntry::expanded(0, 0, map)]);
+    synth
+}
+
+fn start_env_test_note(synth: &mut CpuSynth) {
+    synth.send_event(SynthEvent::NoteOn {
+        track: 0,
+        sample: 0,
+        channel: 0,
+        key: 60,
+        velocity: 100,
+        end_sample: 48_000 * 10,
+    });
+}
+
+#[test]
+fn env_cc73_change_during_attack_preserves_progress_fraction() {
+    let mut synth = env_test_synth(2.0, 1.0);
+    start_env_test_note(&mut synth);
+    synth.render_to_mixer(&mut buffers(24_000));
+    let v = &synth.voices[0];
+    assert_eq!(v.env_stage, 1);
+    assert!(
+        (v.envelope - 0.25).abs() < 1e-3,
+        "0.5s/2.0s 攻击进度: {}",
+        v.envelope
+    );
+    let old_frames = v.attack_frames;
+    assert!((old_frames - 96_000.0).abs() < 1.0);
+
+    // 起音中改 CC73=80：BASSMIDI 保留归一化进度、只按新时长继续。
+    synth.send_event(SynthEvent::Control {
+        sample: 24_000,
+        channel: 0,
+        event: ControlEvent::Raw(73, 80.0),
+    });
+    synth.render_to_mixer(&mut buffers(24_000));
+    let expected_added = (16.0f32 / 63.0).powi(3) * 15.0;
+    let new_frames = (2.0 + expected_added) * 48_000.0;
+    let expected_env = 0.25 + 24_000.0 / new_frames;
+    let v = &synth.voices[0];
+    assert_eq!(v.env_stage, 1);
+    assert!((v.attack_frames - new_frames).abs() < 2.0);
+    assert!(
+        (v.envelope - expected_env).abs() < 2e-3,
+        "应保留 25% 进度并按新时长继续: got {} expected {}（旧实现从当前幅度重走会得到 ~0.417）",
+        v.envelope,
+        expected_env
+    );
+}
+
+#[test]
+fn env_unrelated_or_same_value_cc_does_not_restart_attack() {
+    for (cc, val) in [(72u8, 127.0f32), (73, 64.0), (75, 0.0)] {
+        let mut synth = env_test_synth(2.0, 1.0);
+        start_env_test_note(&mut synth);
+        synth.render_to_mixer(&mut buffers(24_000));
+        synth.send_event(SynthEvent::Control {
+            sample: 24_000,
+            channel: 0,
+            event: ControlEvent::Raw(cc, val),
+        });
+        synth.render_to_mixer(&mut buffers(24_000));
+        let v = &synth.voices[0];
+        assert_eq!(v.env_stage, 1, "cc={cc}");
+        assert!(
+            (v.envelope - 0.5).abs() < 2e-3,
+            "cc={cc} 不应重启无关/同值起音，应继续到 0.5，实际 {}",
+            v.envelope
+        );
+    }
+}
+
+#[test]
+fn env_cc73_during_release_does_not_restart_release() {
+    let run = |send_cc73: bool| -> f32 {
+        let mut synth = env_test_synth(0.005, 1.0);
+        start_env_test_note(&mut synth);
+        synth.render_to_mixer(&mut buffers(6_000));
+        synth.send_event(SynthEvent::NoteOff {
+            sample: 6_000,
+            channel: 0,
+            key: 60,
+        });
+        synth.render_to_mixer(&mut buffers(14_400)); // release 进度 30%
+        if send_cc73 {
+            synth.send_event(SynthEvent::Control {
+                sample: 20_400,
+                channel: 0,
+                event: ControlEvent::Raw(73, 80.0),
+            });
+        }
+        synth.render_to_mixer(&mut buffers(4_800));
+        let v = &synth.voices[0];
+        assert_eq!(v.env_stage, 5);
+        assert!((v.stage_progress / v.release_frames - 0.4).abs() < 1e-3);
+        v.envelope
+    };
+    let without = run(false);
+    let with = run(true);
+    assert!(
+        (with - without).abs() < 1e-5,
+        "释放中改 CC73 不应重启释放: {with} vs {without}"
+    );
+}
+
+#[test]
+fn env_cc72_during_release_rescales_progress_probationally() {
+    let mut synth = env_test_synth(0.005, 1.0);
+    start_env_test_note(&mut synth);
+    synth.render_to_mixer(&mut buffers(6_000));
+    synth.send_event(SynthEvent::NoteOff {
+        sample: 6_000,
+        channel: 0,
+        key: 60,
+    });
+    synth.render_to_mixer(&mut buffers(14_400)); // 30%
+    synth.send_event(SynthEvent::Control {
+        sample: 20_400,
+        channel: 0,
+        event: ControlEvent::Raw(72, 127.0),
+    });
+    synth.render_to_mixer(&mut buffers(48_000)); // 再走 1s
+    let v = &synth.voices[0];
+    let expected_frames = (1.0 + 15.0) * 48_000.0;
+    let expected_ratio = 0.3 + 48_000.0 / expected_frames;
+    assert!((v.release_frames - expected_frames).abs() < 2.0);
+    assert!(
+        (v.stage_progress / v.release_frames - expected_ratio).abs() < 2e-3,
+        "应保留 30% 进度并按 16s 新时长推进: ratio={} expected={}",
+        v.stage_progress / v.release_frames,
+        expected_ratio
+    );
+}
+
+#[test]
+fn env_cc123_while_damper_held_waits_for_pedal_release() {
+    let mut synth = env_test_synth(0.005, 0.2);
+    start_env_test_note(&mut synth);
+    synth.render_to_mixer(&mut buffers(48_000));
+    let level_before = synth.voices[0].envelope;
+    assert!((level_before - 1.0).abs() < 1e-3);
+    synth.send_event(SynthEvent::Control {
+        sample: 48_000,
+        channel: 0,
+        event: ControlEvent::Raw(64, 127.0),
+    });
+    synth.send_event(SynthEvent::Control {
+        sample: 48_000,
+        channel: 0,
+        event: ControlEvent::Raw(123, 0.0),
+    });
+    synth.render_to_mixer(&mut buffers(9_600));
+    let v = &synth.voices[0];
+    assert!(v.held_by_damper, "踏板按住时 CC123 应等待松踏板");
+    assert_eq!(v.env_stage, 4, "踏板保持期间不得进入释放");
+    assert!((v.envelope - level_before).abs() < 1e-3);
+    synth.send_event(SynthEvent::Control {
+        sample: 57_600,
+        channel: 0,
+        event: ControlEvent::Raw(64, 0.0),
+    });
+    synth.render_to_mixer(&mut buffers(4_800));
+    let v = &synth.voices[0];
+    assert!(!v.held_by_damper);
+    assert!(v.released, "松踏板后进入释放");
+    assert!(v.envelope < level_before);
+}
+
+#[test]
+fn env_cc73_audio_sweep_matches_bass_curve() {
+    let added80 = (16.0f32 / 63.0).powi(3) * 15.0;
+    let cases = [
+        (None, 2.0f32),
+        (Some(0u8), 2.0 / 256.0),
+        (Some(32), 2.0 / 16.0),
+        (Some(48), 2.0 / 4.0),
+        (Some(64), 2.0),
+        (Some(80), 2.0 + added80),
+    ];
+    for (cc73, expected_s) in cases {
+        let mut synth = env_test_synth(2.0, 1.0);
+        if let Some(v) = cc73 {
+            synth.send_event(SynthEvent::Control {
+                sample: 0,
+                channel: 0,
+                event: ControlEvent::Raw(73, f32::from(v)),
+            });
+        }
+        start_env_test_note(&mut synth);
+        let frames = ((expected_s + 0.1) * 48_000.0).ceil() as usize;
+        let mut bufs = buffers(frames);
+        synth.render_to_mixer(&mut bufs);
+        let left = &bufs[0].left;
+        let peak = left.iter().copied().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 1e-3, "cc73={cc73:?} 应有音频");
+        let half = left
+            .iter()
+            .position(|&v| v.abs() >= peak * 0.5)
+            .expect("应达到半幅");
+        let expected_half = expected_s * 0.5 * 48_000.0;
+        assert!(
+            (half as f32 - expected_half).abs() <= (expected_half * 0.02).max(3.0),
+            "cc73={cc73:?} 半幅时间 {half} 帧与 BASS 校准值 {expected_half:.1} 不符"
+        );
+    }
+}

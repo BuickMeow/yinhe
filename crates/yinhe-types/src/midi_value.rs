@@ -72,59 +72,38 @@ pub fn pan_position(raw: u8) -> (PanSide, u8) {
     }
 }
 
-/// 包络时间曲线类别：CC73 Attack / CC75 Decay / CC72 Release。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnvelopeKind {
-    Attack,
-    Decay,
-    Release,
-}
-
-impl EnvelopeKind {
-    pub fn from_cc(cc: u8) -> Option<Self> {
-        match cc {
-            73 => Some(Self::Attack),
-            75 => Some(Self::Decay),
-            72 => Some(Self::Release),
-            _ => None,
-        }
-    }
-
-    pub fn is_release(self) -> bool {
-        matches!(self, Self::Release)
-    }
-}
-
-/// xsynth `calculate_curve`：CC72/73/75 值缩放 region 原始时长（秒）。
+/// CC72/73/75 值缩放 region 原始时长（秒），与 BASSMIDI 2.4.10 实测一致：
 ///
-/// v<=64：`(v/64)^5 × orig`；v>64：`orig + ((v-64)/64)^3 × 15`。
-/// release 有 0.02s 下限；attack/decay 无下限。
-/// 实际合成器与 UI 时间参照都调用本函数。
+/// v<=64：`orig × 2^((v-64)/8)`（每 8 档减半，v=0 为 1/256）；
+/// v>64：`orig + ((v-64)/63)^3 × 15`（v=127 恰加 15s）。
+/// 三段共用，无额外下限；实际合成器新建、调制重算、实时更新与 UI 时间参照
+/// 都调用本函数。
 #[inline]
-pub fn env_curve_seconds(value: u8, orig_seconds: f32, is_release: bool) -> f32 {
-    let curve = if value <= 64 {
-        (f32::from(value) / 64.0).powi(5) * orig_seconds
+pub fn env_curve_seconds(value: u8, orig_seconds: f32) -> f32 {
+    if value <= 64 {
+        orig_seconds * 2.0f32.powf((f32::from(value) - 64.0) / 8.0)
     } else {
-        orig_seconds + ((f32::from(value) - 64.0) / 64.0).powi(3) * 15.0
-    };
-    if is_release { curve.max(0.02) } else { curve }
+        let t = (f32::from(value) - 64.0) / 63.0;
+        orig_seconds + t.powi(3) * 15.0
+    }
 }
 
 /// 与 [`env_curve_seconds`] 等价、以帧为单位（合成器内部使用）。
 #[inline]
-pub fn env_curve_frames(value: u8, orig_frames: f32, sample_rate: u32, is_release: bool) -> f32 {
+pub fn env_curve_frames(value: u8, orig_frames: f32, sample_rate: u32) -> f32 {
     let orig_seconds = if sample_rate == 0 {
         0.0
     } else {
         orig_frames / sample_rate as f32
     };
-    env_curve_seconds(value, orig_seconds, is_release) * sample_rate as f32
+    env_curve_seconds(value, orig_seconds) * sample_rate as f32
 }
 
 /// v>64 时相对原始时长的固定增量（秒）；v<=64 时为 0。
 pub fn env_curve_added_seconds(value: u8) -> f32 {
     if value > 64 {
-        ((f32::from(value) - 64.0) / 64.0).powi(3) * 15.0
+        let t = (f32::from(value) - 64.0) / 63.0;
+        t.powi(3) * 15.0
     } else {
         0.0
     }
@@ -133,7 +112,7 @@ pub fn env_curve_added_seconds(value: u8) -> f32 {
 /// v<=64 时相对原始时长的倍率；v>64 时返回 None（此时是固定增量）。
 pub fn env_curve_scale_factor(value: u8) -> Option<f32> {
     if value <= 64 {
-        Some((f32::from(value) / 64.0).powi(5))
+        Some(2.0f32.powf((f32::from(value) - 64.0) / 8.0))
     } else {
         None
     }
@@ -156,7 +135,7 @@ fn format_ms(seconds: f32) -> String {
 }
 
 fn format_factor(factor: f32) -> String {
-    let mut s = format!("{factor:.5}");
+    let mut s = format!("{factor:.6}");
     while s.ends_with('0') {
         s.pop();
     }
@@ -186,37 +165,24 @@ fn format_cents(cents: f32) -> String {
 
 /// 包络时间参照显示：已知原始时长时给总时长 + 增量/倍率；未知时只给
 /// 能由当前曲线证明的固定增量或倍率，不把多采样层说成固定毫秒。
-pub fn envelope_time_detail(kind: EnvelopeKind, value: u8, origin_seconds: Option<f32>) -> String {
-    let is_release = kind.is_release();
+pub fn envelope_time_detail(value: u8, origin_seconds: Option<f32>) -> String {
     if value > 64 {
         let added = env_curve_added_seconds(value);
         match origin_seconds {
             Some(orig) => {
-                let total = env_curve_seconds(value, orig, is_release);
+                let total = env_curve_seconds(value, orig);
                 format!("{} (+{})", format_ms(total), format_ms(added))
             }
-            None => {
-                if is_release {
-                    format!("+{} (≥20 ms)", format_ms(added))
-                } else {
-                    format!("+{}", format_ms(added))
-                }
-            }
+            None => format!("+{}", format_ms(added)),
         }
     } else {
         let factor = env_curve_scale_factor(value).unwrap_or(0.0);
         match origin_seconds {
             Some(orig) => {
-                let total = env_curve_seconds(value, orig, is_release);
+                let total = env_curve_seconds(value, orig);
                 format!("{} ({})", format_ms(total), format_factor(factor))
             }
-            None => {
-                if is_release {
-                    format!("{} (≥20 ms)", format_factor(factor))
-                } else {
-                    format_factor(factor)
-                }
-            }
+            None => format_factor(factor),
         }
     }
 }
@@ -327,12 +293,10 @@ pub fn format_param_raw(
             })
         }
         ParamUnit::TimeReference => {
-            if info.kind != ParamKind::Cc {
+            if info.kind != ParamKind::Cc || !matches!(info.number, 72 | 73 | 75) {
                 return None;
             }
-            let kind = EnvelopeKind::from_cc(info.number as u8)?;
             Some(envelope_time_detail(
-                kind,
                 raw.min(127) as u8,
                 envelope_origin_seconds,
             ))
@@ -451,42 +415,52 @@ mod tests {
 
     #[test]
     fn envelope_time_reference_separates_increment_multiplier_and_origin() {
-        assert!((env_curve_added_seconds(80) - 0.234375).abs() < 1e-6);
+        let added80 = (16.0f32 / 63.0).powi(3) * 15.0;
+        assert!((env_curve_added_seconds(80) - added80).abs() < 1e-6);
+        assert!((env_curve_added_seconds(127) - 15.0).abs() < 1e-6);
         assert_eq!(
             format_target_value(&cc(73), 80.0 / 127.0).detail.as_deref(),
-            Some("+234.375 ms")
+            Some("+245.714 ms")
         );
         let with_zero = format_target_value_with_origin(&cc(73), 80.0 / 127.0, Some(0.0));
         assert_eq!(
             with_zero.detail.as_deref(),
-            Some("234.375 ms (+234.375 ms)")
+            Some("245.714 ms (+245.714 ms)")
         );
         let with_100ms = format_target_value_with_origin(&cc(73), 80.0 / 127.0, Some(0.1));
         assert_eq!(
             with_100ms.detail.as_deref(),
-            Some("334.375 ms (+234.375 ms)"),
+            Some("345.714 ms (+245.714 ms)"),
             "原始起音 0 与 100 ms 必须区分总时长"
         );
         assert_eq!(
             format_target_value(&cc(73), 32.0 / 127.0).detail.as_deref(),
-            Some("×0.03125")
+            Some("×0.0625")
+        );
+        assert_eq!(
+            format_target_value(&cc(73), 0.0).detail.as_deref(),
+            Some("×0.003906")
         );
         assert_eq!(
             format_target_value(&cc(73), 64.0 / 127.0).detail.as_deref(),
             Some("×1")
         );
         let release = format_target_value(&cc(72), 0.0);
-        assert!(release.detail.as_deref().unwrap().contains("≥20 ms"));
+        assert_eq!(release.detail.as_deref(), Some("×0.003906"));
         let release_known = format_target_value_with_origin(&cc(72), 0.0, Some(0.1));
         assert!(
             release_known
                 .detail
                 .as_deref()
                 .unwrap()
-                .starts_with("20 ms")
+                .starts_with("0.391 ms")
         );
         // 实际合成器曲线与显示同源。
-        assert!((env_curve_frames(80, 0.0, 48_000, false) - 0.234375 * 48_000.0).abs() < 1e-3);
+        assert!((env_curve_frames(80, 0.0, 48_000) - added80 * 48_000.0).abs() < 1e-2);
+        assert!(
+            (env_curve_seconds(32, 0.1) - 0.00625).abs() < 1e-6,
+            "v<=64 每 8 档减半"
+        );
     }
 
     #[test]

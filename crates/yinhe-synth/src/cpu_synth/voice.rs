@@ -13,13 +13,14 @@
 
 use std::sync::Arc;
 
-use crate::channel_state::{ChannelState, env_curve_frames};
+use crate::channel_state::ChannelState;
 use crate::sf_parser::sf2_runtime::{
     GEN_ATTACK_VOLENV, GEN_ATTENUATION, GEN_COARSE_TUNE, GEN_DECAY_VOLENV, GEN_DELAY_VOLENV,
     GEN_FILTER_FC, GEN_FILTER_Q, GEN_FINE_TUNE, GEN_HOLD_VOLENV, GEN_PAN, GEN_RELEASE_VOLENV,
     GEN_SUSTAIN_VOLENV, centibels_to_amp, cents_to_hz,
 };
 use crate::sf_parser::{KeyInfo, LayerExtra, Lfo, Sf2Runtime, evaluate_mods};
+use crate::voice_params::env_frames_for_cc;
 
 /// LFO 增益/音高的重算网格（帧）。与块长无关是 CPU/GPU 一致的前提。
 pub(super) const LFO_GRID: u32 = 64;
@@ -528,19 +529,22 @@ impl CpuVoice {
         self.orig_attack_frames = orig_attack;
         self.orig_decay_frames = orig_decay;
         self.orig_release_frames = orig_release;
-        self.attack_frames = match ch.env_attack {
-            Some(cc) => env_curve_frames(cc, orig_attack, sample_rate, false),
-            None => orig_attack,
-        };
-        self.release_frames = match ch.env_release {
-            Some(cc) => env_curve_frames(cc, orig_release, sample_rate, true),
-            None => orig_release,
-        };
+        let attack = env_frames_for_cc(ch.env_attack, orig_attack, sample_rate);
+        let decay = env_frames_for_cc(ch.env_decay, orig_decay, sample_rate);
+        let release = env_frames_for_cc(ch.env_release, orig_release, sample_rate);
+        let old_attack = self.attack_frames;
+        let old_decay = self.decay_frames;
+        let old_release = self.release_frames;
+        self.attack_frames = attack;
+        self.decay_frames = decay;
+        self.release_frames = release;
+        match self.env_stage {
+            1 if old_attack > 0.0 => self.stage_progress *= attack / old_attack,
+            3 if old_decay > 0.0 => self.stage_progress *= decay / old_decay,
+            5 if old_release > 0.0 => self.stage_progress *= release / old_release,
+            _ => {}
+        }
         self.hold_frames = sf2.base_env_sec[2] * sr * sec_scale(all.get(GEN_HOLD_VOLENV));
-        self.decay_frames = match ch.env_decay {
-            Some(cc) => env_curve_frames(cc, orig_decay, sample_rate, false),
-            None => orig_decay,
-        };
         self.sustain_level =
             (sf2.base_sustain * centibels_to_amp(all.get(GEN_SUSTAIN_VOLENV))).clamp(0.0, 1.0);
 
@@ -1027,39 +1031,35 @@ impl CpuVoice {
         }
     }
 
-    /// CC72/73/75：重算 attack/decay/release 时长并从当前 amp 重走当前阶段
-    /// （WGSL env_cmds 语义）。
-    pub(super) fn apply_env_update(&mut self, ch: &ChannelState, sample_rate: u32) {
-        // 与 WGSL/GPU 一致：None 时保持 region 原始值，不重算
-        self.attack_frames = match ch.env_attack {
-            Some(cc) => env_curve_frames(cc, self.orig_attack_frames, sample_rate, false),
-            None => self.orig_attack_frames,
-        };
-        self.decay_frames = match ch.env_decay {
-            Some(cc) => env_curve_frames(cc, self.orig_decay_frames, sample_rate, false),
-            None => self.orig_decay_frames,
-        };
-        self.release_frames = match ch.env_release {
-            Some(cc) => env_curve_frames(cc, self.orig_release_frames, sample_rate, true),
-            None => self.orig_release_frames,
-        };
+    /// 更新三段包络时长；只对正在进行的对应阶段按比例保留进度，
+    /// 不重启无关阶段（与 BASSMIDI 活跃 Voice 实测一致）。
+    fn set_env_durations(&mut self, attack: f32, decay: f32, release: f32) {
+        let old_attack = self.attack_frames;
+        let old_decay = self.decay_frames;
+        let old_release = self.release_frames;
+        self.attack_frames = attack;
+        self.decay_frames = decay;
+        self.release_frames = release;
         match self.env_stage {
-            0 => self.stage_progress = 0.0,
-            1 => {
-                self.env_start = self.envelope;
-                self.stage_progress = 0.0;
+            1 if old_attack > 0.0 => {
+                self.stage_progress *= attack / old_attack;
             }
-            2 => self.stage_progress = 0.0,
-            3 => {
-                self.decay_start = self.envelope;
-                self.stage_progress = 0.0;
+            3 if old_decay > 0.0 => {
+                self.stage_progress *= decay / old_decay;
             }
-            5 => {
-                self.env_start = self.envelope;
-                self.stage_progress = 0.0;
+            5 if old_release > 0.0 => {
+                self.stage_progress *= release / old_release;
             }
             _ => {}
         }
+    }
+
+    /// CC72/73/75：按新值重算三段时长并保留当前阶段进度比例。
+    pub(super) fn apply_env_update(&mut self, ch: &ChannelState, sample_rate: u32) {
+        let attack = env_frames_for_cc(ch.env_attack, self.orig_attack_frames, sample_rate);
+        let decay = env_frames_for_cc(ch.env_decay, self.orig_decay_frames, sample_rate);
+        let release = env_frames_for_cc(ch.env_release, self.orig_release_frames, sample_rate);
+        self.set_env_durations(attack, decay, release);
     }
 
     /// 推进 1 帧包络（与 WGSL `advance_env` 逐行等价）。

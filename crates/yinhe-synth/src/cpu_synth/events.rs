@@ -663,11 +663,17 @@ impl CpuSynth {
                 }
             }
         }
-        // CC123 All Notes Off：释放非踏板保持的 voice（held 等踏板松开）。
+        // CC123 All Notes Off：按键释放尊重当前延音踏板；踏板按住时标记
+        // held_by_damper，等松踏板再释放（与 BASSMIDI/FluidSynth 实测一致）。
         if action.all_notes_off {
+            let damper = self.channels[ch_idx].damper;
             for v in self.voices.iter_mut() {
-                if v.channel == channel && !v.finished() && !v.held_by_damper {
-                    v.signal_release(ENV_RELEASE);
+                if v.channel == channel && !v.finished() && !v.held_by_damper && !v.released {
+                    if damper {
+                        v.held_by_damper = true;
+                    } else {
+                        v.signal_release(ENV_RELEASE);
+                    }
                 }
             }
         }

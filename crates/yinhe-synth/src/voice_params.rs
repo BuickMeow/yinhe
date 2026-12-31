@@ -7,7 +7,7 @@
 //! 采样定位（CPU 的 `Arc` 切片 / GPU 的拼接 `offset`）与 `sample_length`
 //! 的计算仍留在各后端（长度来源不同），不在本结构内。
 
-use crate::channel_state::{ChannelState, env_curve_frames};
+use crate::channel_state::ChannelState;
 use crate::sf_parser::KeyInfo;
 
 /// SF2 规范允许的 cutoff 范围（绝对音分）：约 20.6 Hz .. 19.912 kHz。
@@ -31,6 +31,14 @@ fn pan_offset_gains(pan: f32) -> (f32, f32) {
     ((angle.cos() * 1.42).min(1.0), (angle.sin() * 1.42).min(1.0))
 }
 
+/// 统一的包络时长换算：新建 Voice、调制重算与实时更新共用。
+pub(crate) fn env_frames_for_cc(cc: Option<u8>, orig_frames: f32, sample_rate: u32) -> f32 {
+    match cc {
+        Some(cc) => yinhe_types::midi_value::env_curve_frames(cc, orig_frames, sample_rate),
+        None => orig_frames,
+    }
+}
+
 /// CC72/73 修正后的 attack/release 帧数（region 原始值 + 通道当前 CC）。
 pub(crate) fn env_frames_for(
     ch: &ChannelState,
@@ -38,23 +46,15 @@ pub(crate) fn env_frames_for(
     orig_release_frames: f32,
     sample_rate: u32,
 ) -> (f32, f32) {
-    let attack_frames = match ch.env_attack {
-        Some(cc) => env_curve_frames(cc, orig_attack_frames, sample_rate, false),
-        None => orig_attack_frames,
-    };
-    let release_frames = match ch.env_release {
-        Some(cc) => env_curve_frames(cc, orig_release_frames, sample_rate, true),
-        None => orig_release_frames,
-    };
-    (attack_frames, release_frames)
+    (
+        env_frames_for_cc(ch.env_attack, orig_attack_frames, sample_rate),
+        env_frames_for_cc(ch.env_release, orig_release_frames, sample_rate),
+    )
 }
 
 /// CC75 修正后的 decay 帧数（region 原始值 + 通道当前 CC）。
 pub(crate) fn env_decay_frames(ch: &ChannelState, orig_decay_frames: f32, sample_rate: u32) -> f32 {
-    match ch.env_decay {
-        Some(cc) => env_curve_frames(cc, orig_decay_frames, sample_rate, false),
-        None => orig_decay_frames,
-    }
+    env_frames_for_cc(ch.env_decay, orig_decay_frames, sample_rate)
 }
 
 /// CC74 亮度 → cutoff 的相对偏移（音分）。
@@ -377,7 +377,8 @@ mod tests {
         assert!((p.orig_attack_frames / neutral.orig_attack_frames - 2.0).abs() < 1e-4);
     }
 
-    /// CC75 与 CC72/73 同一套曲线：64 中性，32 时 decay 缩短到 1/32。
+    /// CC75 与 CC72/73 同一套 BASSMIDI 曲线：64 中性，<=64 每 8 档减半，
+    /// >64 按 ((v-64)/63)^3×15s 增加。
     #[test]
     fn cc75_scales_decay() {
         let info = KeyInfo::default();
@@ -389,9 +390,13 @@ mod tests {
 
         ch.env_decay = Some(32);
         let half = VoiceParams::from_key_info(&info, &ch, 48_000);
-        let expected = neutral.orig_decay_frames * 0.5f32.powi(5);
+        let expected = neutral.orig_decay_frames / 16.0;
         assert!((half.decay_frames - expected).abs() < 1e-4);
         assert!(half.decay_frames < neutral.decay_frames);
+
+        ch.env_decay = Some(127);
+        let max = VoiceParams::from_key_info(&info, &ch, 48_000);
+        assert!((max.decay_frames - (neutral.orig_decay_frames + 15.0 * 48_000.0)).abs() < 1e-2);
     }
 
     /// CC71 只改 Q：cutoff 不变，系数变化。
