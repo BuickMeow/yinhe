@@ -42,7 +42,29 @@ pub fn build_velocity_bars(
     source: VelocityDrawSource<'_>,
 ) {
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
+    build_velocity_bars_in_range(
+        out,
+        midi,
+        track_visible,
+        track_selected,
+        source,
+        tick_start,
+        tick_end,
+    );
+}
 
+/// 与 [`build_velocity_bars`] 相同，但 Raw 路径按给定 tick 窗口构建
+/// （窗口可大于当前可见范围，供滚动/缩放时复用已上传世界坐标实例）。
+#[allow(clippy::too_many_arguments)]
+pub fn build_velocity_bars_in_range(
+    out: &mut Vec<VelocityBarInstance>,
+    midi: &dyn NoteSource,
+    track_visible: &[bool],
+    track_selected: &std::collections::HashSet<u16>,
+    source: VelocityDrawSource<'_>,
+    tick_start: f64,
+    tick_end: f64,
+) {
     let summary_and_level = match source {
         VelocityDrawSource::Raw => None,
         VelocityDrawSource::Summary { snapshot, level } => Some((snapshot.summary(), level)),
@@ -265,9 +287,31 @@ pub fn visit_selected_velocity_notes(
     track_visible: &[bool],
     selection: &yinhe_core::Selection,
     track_filter: Option<u16>,
-    mut visit: impl FnMut(u8, &yinhe_types::Note),
+    visit: impl FnMut(u8, &yinhe_types::Note),
 ) {
     let (tick_start, tick_end) = view.base.visible_tick_range(w);
+    visit_selected_velocity_notes_in_range(
+        midi,
+        track_visible,
+        selection,
+        track_filter,
+        tick_start,
+        tick_end,
+        visit,
+    );
+}
+
+/// 与 [`visit_selected_velocity_notes`] 相同，但 tick 窗口由调用方给定
+/// （原始力度底图用世界坐标窗口，避免滚动/缩放重建选中层）。
+fn visit_selected_velocity_notes_in_range(
+    midi: &dyn NoteSource,
+    track_visible: &[bool],
+    selection: &yinhe_core::Selection,
+    track_filter: Option<u16>,
+    tick_start: f64,
+    tick_end: f64,
+    mut visit: impl FnMut(u8, &yinhe_types::Note),
+) {
     if tick_end <= tick_start || selection.rects.is_empty() {
         return;
     }
@@ -356,16 +400,37 @@ pub fn build_selected_velocity_bars(
     track_visible: &[bool],
     selection: &yinhe_core::Selection,
 ) {
+    let (tick_start, tick_end) = view.base.visible_tick_range(w);
+    build_selected_velocity_bars_in_range(
+        out,
+        midi,
+        track_visible,
+        selection,
+        tick_start,
+        tick_end,
+    );
+}
+
+/// 与 [`build_selected_velocity_bars`] 相同，但扫描窗口由调用方给定
+/// （原始力度底图与底图共用世界坐标窗口，滚动/缩放在窗口内只换 uniforms）。
+pub fn build_selected_velocity_bars_in_range(
+    out: &mut Vec<VelocityBarInstance>,
+    midi: &dyn NoteSource,
+    track_visible: &[bool],
+    selection: &yinhe_core::Selection,
+    tick_start: f64,
+    tick_end: f64,
+) {
     {
         #[cfg(feature = "tracy")]
         let _span = tracy_client::span!("AM::VelSelQuery");
-        visit_selected_velocity_notes(
+        visit_selected_velocity_notes_in_range(
             midi,
-            view,
-            w,
             track_visible,
             selection,
             None,
+            tick_start,
+            tick_end,
             |key, note| {
                 out.push(VelocityBarInstance {
                     tick: note.start_tick,

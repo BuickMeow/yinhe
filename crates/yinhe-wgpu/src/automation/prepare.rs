@@ -311,6 +311,24 @@ fn velocity_window_has_visible_notes(
     false
 }
 
+/// Raw 力度层的世界坐标窗口：按可见跨度对齐、固定覆盖 2 个可见跨度，总能
+/// 包含当前可见范围（上界约 2×可见量）。窗口只依赖可见 tick 范围，不依赖
+/// 滚动像素；滚动、缩放只要仍落在已构建窗口内就直接复用已上传实例，由
+/// shader uniforms 重投影。
+fn raw_velocity_window(view: &AutomationPanelView, w: f32) -> (u32, u32) {
+    let (lo, hi) = view.base.visible_tick_range(w);
+    let lo_u = lo.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+    let hi_u = (hi.max(0.0).ceil().min(f64::from(u32::MAX)) as u32).max(lo_u.saturating_add(1));
+    let span = f64::from(hi_u.saturating_sub(lo_u)).max(1.0);
+    // 对齐到可见跨度整数倍，固定保留 2 个跨度：滚动一屏才换窗口，
+    // 实例数上界约 2×可见量，避免 3× 冗余内存/上传。
+    let start = ((f64::from(lo_u) / span).floor() * span)
+        .max(0.0)
+        .min(f64::from(u32::MAX)) as u32;
+    let end = (f64::from(start) + span * 2.0).min(f64::from(u32::MAX)) as u32;
+    (start, end.max(start.saturating_add(1)))
+}
+
 /// 与 [`prepare_with_stats`] 相同，并允许后台预取完成后主动唤醒重绘。
 #[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
 pub fn prepare_with_stats_and_wake(
@@ -449,8 +467,27 @@ pub fn prepare_with_stats_and_wake(
         velocity_source,
         velocity_bars::VelocityDrawSource::Summary { .. }
     );
+    let raw_velocity_window = if is_velocity && !summary_active {
+        let (planned_lo, planned_hi) = raw_velocity_window(view, w);
+        if let Some(g) = renderer.velocity_layer_geometry()
+            && g.raw_window
+            && g.data_identity == velocity_data_identity
+            && g.covers(vis_lo_u, vis_hi_u)
+        {
+            (g.tick_start, g.tick_end)
+        } else {
+            (planned_lo, planned_hi)
+        }
+    } else {
+        (0, 0)
+    };
     let summary_geom_key = if summary_active {
         0
+    } else if is_velocity {
+        layer_cache_key(&[
+            u64::from(raw_velocity_window.0),
+            u64::from(raw_velocity_window.1),
+        ])
     } else {
         layer_cache_key(&[vh, wh])
     };
@@ -525,21 +562,23 @@ pub fn prepare_with_stats_and_wake(
             }
             velocity_bars::VelocityDrawSource::Raw => {
                 if let Some(midi) = midi {
+                    let (raw_lo, raw_hi) = raw_velocity_window;
                     let rebuilt = renderer.upload_velocity_layer(layer_base, bars_key, |out| {
-                        velocity_bars::build_velocity_bars(
+                        velocity_bars::build_velocity_bars_in_range(
                             out,
-                            w,
                             midi,
-                            view,
                             track_visible,
                             track_selected,
                             velocity_bars::VelocityDrawSource::Raw,
+                            f64::from(raw_lo),
+                            f64::from(raw_hi),
                         );
                     });
                     renderer.set_velocity_layer_geometry(Some(VelocityGeometry {
                         data_identity: velocity_data_identity,
-                        tick_start: vis_lo_u,
-                        tick_end: vis_hi_u,
+                        tick_start: raw_lo,
+                        tick_end: raw_hi,
+                        raw_window: true,
                     }));
                     rebuilt
                 } else {
@@ -568,6 +607,7 @@ pub fn prepare_with_stats_and_wake(
                         data_identity: velocity_data_identity,
                         tick_start: window.tick_lo,
                         tick_end: window.tick_hi,
+                        raw_window: false,
                     }));
                     rebuilt
                 } else {
@@ -709,8 +749,12 @@ pub fn prepare_with_stats_and_wake(
             selection.is_some_and(|s| s.has_explicit_members() && s.rects.is_empty());
         let selection_geometry =
             selection.is_some_and(|s| !s.rects.is_empty() || s.has_explicit_members());
-        // 成员态选中集合就是基础层实例，叠加选中位即可，与视口几何无关。
-        let overlay_geom_key = if selection_geometry && !members_only {
+        // Raw 世界窗口下选中层与基础层同窗口重建，滚动/缩放在窗口内只改 uniforms；
+        // 成员态直接复制基础层实例，与视口无关。其余情况（摘要页矩形选中）
+        // 仍按可见范围构建。
+        let raw_window_active =
+            matches!(velocity_source, velocity_bars::VelocityDrawSource::Raw) && midi.is_some();
+        let overlay_geom_key = if selection_geometry && !members_only && !raw_window_active {
             layer_cache_key(&[vh, wh])
         } else {
             0
@@ -718,20 +762,32 @@ pub fn prepare_with_stats_and_wake(
         let overlay_key = layer_cache_key(&[bars_key, selection_hash, overlay_geom_key]);
         if let Some(midi) = midi {
             if members_only {
+                // 成员态无矩形：基础层实例即完整选中可见集合，叠加选中位即可。
                 renderer.upload_velocity_selected_overlay_from_base(layer_base, overlay_key)
             } else {
                 renderer.upload_velocity_layer(layer_base + 1, overlay_key, |out| {
                     if let Some(sel) = selection
                         && !sel.rects.is_empty()
                     {
-                        velocity_bars::build_selected_velocity_bars(
-                            out,
-                            w,
-                            midi,
-                            view,
-                            track_visible,
-                            sel,
-                        );
+                        if raw_window_active {
+                            velocity_bars::build_selected_velocity_bars_in_range(
+                                out,
+                                midi,
+                                track_visible,
+                                sel,
+                                f64::from(raw_velocity_window.0),
+                                f64::from(raw_velocity_window.1),
+                            );
+                        } else {
+                            velocity_bars::build_selected_velocity_bars(
+                                out,
+                                w,
+                                midi,
+                                view,
+                                track_visible,
+                                sel,
+                            );
+                        }
                     }
                 })
             }
@@ -2762,6 +2818,7 @@ mod tests {
         );
     }
 
+    /// Raw 力度底图世界坐标窗口：滚动/缩放在窗口内复用实例不重建，
     /// 超出覆盖范围才重建并更新几何覆盖。
     #[test]
     fn raw_velocity_scroll_and_zoom_reuse_world_window_until_exit() {
@@ -2856,6 +2913,7 @@ mod tests {
         );
     }
 
+    /// 原始力度底图的选中层与基础层共用世界坐标窗口：带矩形选区在窗口内
     /// 滚动不重建两层，滚出窗口后两层一起重建为新区间的选中集合。
     #[test]
     fn raw_velocity_selected_overlay_reuses_world_window_with_selection() {

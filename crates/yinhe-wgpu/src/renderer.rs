@@ -131,6 +131,8 @@ pub struct VelocityGeometry {
     pub data_identity: u64,
     pub tick_start: u32,
     pub tick_end: u32,
+    /// true = 当前实例来自 Raw 世界坐标窗口（可滚动/缩放复用）；false = 摘要页。
+    pub raw_window: bool,
 }
 
 impl VelocityGeometry {
@@ -529,6 +531,17 @@ impl InstanceRenderer {
     /// 最近一次即时叠加层顶点写入统计（供交互基准衡量 Ghost 上传量）。
     pub fn immediate_overlay_upload_stats(&self) -> Option<crate::layer::LayerUploadStats> {
         self.immediate_notes.as_ref().map(LayerSlot::upload_stats)
+    }
+
+    /// 力度层最近一次上传的实例/字节统计（缓存命中时统计归零）。
+    pub fn velocity_layer_upload_stats(
+        &self,
+        index: usize,
+    ) -> Option<crate::layer::LayerUploadStats> {
+        match self.layers.get(index)? {
+            AnyLayer::Velocity(slot) => Some(slot.upload_stats()),
+            _ => None,
+        }
     }
 
     /// 最近一次上传的 uniforms。
