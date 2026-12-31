@@ -164,8 +164,11 @@ pub struct FileTaskConfig {
     pub midi_export_curve_density: u32,
     /// 导出时按曲线插值补 CC。
     pub midi_export_curve_interpolate: bool,
-    /// 导出时丢弃空轨。
+    /// 导出时丢弃空轨（需 `midi_export_strip_empty_tracks_explicit` 同时为 true 才生效；
+    /// 旧版本自动写入的 true 不再被当作本次主动选择）。
     pub midi_export_strip_empty_tracks: bool,
+    /// 用户是否在本次配置中显式开启过空轨精简（旧配置缺省 false）。
+    pub midi_export_strip_empty_tracks_explicit: bool,
     /// 导出时去重重叠音符。
     pub midi_export_dedup_overlaps: bool,
     /// 自动保存开关（定时备份到 autosave/）。
@@ -184,11 +187,20 @@ impl Default for FileTaskConfig {
             midi_export_rpn_full: true,
             midi_export_curve_density: 1,
             midi_export_curve_interpolate: false,
-            midi_export_strip_empty_tracks: true,
+            midi_export_strip_empty_tracks: false,
+            midi_export_strip_empty_tracks_explicit: false,
             midi_export_dedup_overlaps: false,
             auto_save_enabled: default_auto_save_enabled(),
             auto_save_interval_secs: default_auto_save_interval_secs(),
         }
+    }
+}
+
+impl FileTaskConfig {
+    /// 实际生效的“导出时丢弃空轨”：只有本次显式 opt-in 才启用；
+    /// 旧配置里历史默认写入的 true 视为未选择，无损保留全部源轨。
+    pub fn effective_midi_export_strip_empty_tracks(&self) -> bool {
+        self.midi_export_strip_empty_tracks && self.midi_export_strip_empty_tracks_explicit
     }
 }
 

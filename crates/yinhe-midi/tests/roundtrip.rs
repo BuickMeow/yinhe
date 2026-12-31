@@ -245,7 +245,12 @@ fn master_track_is_preinstalled_with_final_track_numbers() {
     assert_eq!(model.tracks.len(), 2);
     assert_eq!(model.tracks[0].name, "Master");
     assert_eq!(model.tracks[0].kind, yinhe_core::TrackKind::Master);
-    assert_eq!(model.tracks[1].name, "Track 1");
+    assert_eq!(
+        model.tracks[1].name, "",
+        "保留源轨原始空名，不写回显示回退名"
+    );
+    assert_eq!(model.tracks[1].source_index, Some(0));
+    assert_eq!(model.tracks[1].source_end_tick, Some(320));
     assert_eq!(model.track_note_count, vec![0, 1]);
     assert_eq!(model.track_audible_count, vec![0, 1]);
     let n = &model.notes[60][0];
@@ -1256,7 +1261,7 @@ fn export_progress_callback_is_monotonic_and_complete() {
             velocity: 100,
         })
         .collect();
-    model.load_track_notes(vec![notes]);
+    model.load_track_notes(vec![Vec::new(), notes]);
     model.rebuild();
 
     let mut out = std::io::Cursor::new(Vec::new());
@@ -1319,7 +1324,7 @@ fn export_progress_advances_within_same_tick_chord() {
             velocity: 100,
         })
         .collect();
-    model.load_track_notes(vec![notes]);
+    model.load_track_notes(vec![Vec::new(), notes]);
     model.rebuild();
 
     let mut out = std::io::Cursor::new(Vec::new());
@@ -1355,7 +1360,7 @@ fn parse_progress_advances_within_single_track() {
             velocity: 100,
         })
         .collect();
-    model.load_track_notes(vec![notes]);
+    model.load_track_notes(vec![Vec::new(), notes]);
     model.rebuild();
 
     let mut bytes = std::io::Cursor::new(Vec::new());

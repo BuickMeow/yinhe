@@ -264,7 +264,7 @@ impl App {
                 .settings
                 .audio()
                 .file_tasks
-                .midi_export_strip_empty_tracks,
+                .effective_midi_export_strip_empty_tracks(),
             dedup_overlaps: self.settings.audio().file_tasks.midi_export_dedup_overlaps,
             midi_only_automation: self.midi_only_automation(),
         }

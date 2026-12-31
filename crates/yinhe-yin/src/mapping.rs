@@ -85,6 +85,12 @@ pub struct TrackMap {
     /// MIDI Clip v1（仅 MIDI 轨有意义）。
     #[serde(default)]
     pub clips: Vec<yinhe_core::Clip>,
+    /// 原始 SMF 轨号（源轨保真；旧工程缺省 None）。
+    #[serde(default)]
+    pub source_index: Option<u16>,
+    /// 原始 SMF End of Track tick（源轨保真；旧工程缺省 None）。
+    #[serde(default)]
+    pub source_end_tick: Option<u32>,
 }
 
 fn default_track_color() -> [f32; 4] {
@@ -137,6 +143,8 @@ impl MappingFile {
                 audio_target: t.audio_target,
                 audio_clips: t.audio_clips.clone(),
                 clips: t.clips.clone(),
+                source_index: t.source_index,
+                source_end_tick: t.source_end_tick,
             });
         }
 

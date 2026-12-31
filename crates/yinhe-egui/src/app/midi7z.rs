@@ -137,7 +137,7 @@ impl App {
                 .settings
                 .audio_mut()
                 .file_tasks
-                .midi_export_strip_empty_tracks,
+                .effective_midi_export_strip_empty_tracks(),
             dedup_overlaps: self
                 .settings
                 .audio_mut()

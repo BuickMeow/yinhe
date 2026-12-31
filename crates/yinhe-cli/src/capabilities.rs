@@ -81,7 +81,7 @@ pub fn run_capabilities() -> CliResult<Value> {
                 {"name":"--rpn-mode","type":"compact|full","default":"compact","description":"compact 在 RPN LSB=0 时省略 CC38，更适合原始 MIDI 往返保真；full 兼容桌面默认"},
                 {"name":"--curve-interpolate","type":"flag","default":false},
                 {"name":"--curve-density","type":"u32 tick","default":1},
-                {"name":"--keep-empty-tracks","type":"flag","default":false,"description":"默认 strip_empty_tracks=true"},
+                {"name":"--strip-empty-tracks","type":"flag","default":false,"description":"显式丢弃空轨（默认 false，无损保留全部源轨）"},{"name":"--keep-empty-tracks","type":"flag","default":false,"description":"兼容旧参数，默认已无损保留空轨"},
                 {"name":"--dedup-overlaps","type":"flag","default":false,"description":"默认保留同音叠加"},
                 {"name":"--midi-only-automation","type":"flag","default":false},
                 {"name":"--skip-muted","type":"flag","default":false},

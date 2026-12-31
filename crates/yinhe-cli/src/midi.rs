@@ -230,6 +230,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
         OptionDef::flag("curve-interpolate", &[]),
         OptionDef::value("curve-density", &[]),
         OptionDef::flag("keep-empty-tracks", &[]),
+        OptionDef::flag("strip-empty-tracks", &[]),
         OptionDef::flag("dedup-overlaps", &[]),
         OptionDef::flag("midi-only-automation", &[]),
         OptionDef::flag("skip-muted", &[]),
@@ -240,7 +241,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
     let args = ParsedArgs::parse(tokens, &schema)?;
     if args.flag("help") {
         return Ok(
-            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode compact|full] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--merge-tracks] [--no-verify]" }),
+            json!({ "usage": "yinhe-cli export-midi <song.yin|song.mid> -o <out.mid> [--encoding utf8] [--rpn-mode compact|full] [--curve-interpolate] [--curve-density 1] [--keep-empty-tracks|--strip-empty-tracks] [--dedup-overlaps] [--midi-only-automation] [--skip-muted] [--merge-tracks] [--no-verify]" }),
         );
     }
     args.expect_positional_count(1)?;
@@ -288,7 +289,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
         rpn_full: rpn_mode == "full",
         curve_interpolate: args.flag("curve-interpolate"),
         curve_density,
-        strip_empty_tracks: !args.flag("keep-empty-tracks"),
+        strip_empty_tracks: args.flag("strip-empty-tracks") && !args.flag("keep-empty-tracks"),
         dedup_overlaps: args.flag("dedup-overlaps"),
         midi_only_automation: args.flag("midi-only-automation"),
     };
@@ -452,7 +453,7 @@ pub fn run_export_midi(tokens: &[String]) -> CliResult<Value> {
             "rpn_full": { "value": opts.rpn_full, "default": false, "description": "compact（默认）在 LSB=0 时省略 CC38，减少与原始 MIDI 的 CC 计数差异；full 始终发送 CC101/100+CC6+CC38" },
             "curve_interpolate": { "value": opts.curve_interpolate, "default": false, "description": "Linear/Curve 自动化段是否插值补事件" },
             "curve_density": { "value": opts.curve_density, "default": 1, "unit": "tick" },
-            "strip_empty_tracks": { "value": opts.strip_empty_tracks, "default": true, "description": "--keep-empty-tracks 可关闭" },
+            "strip_empty_tracks": { "value": opts.strip_empty_tracks, "default": false, "description": "默认无损保留空轨；--strip-empty-tracks 显式精简，--keep-empty-tracks 兼容保留" },
             "dedup_overlaps": { "value": opts.dedup_overlaps, "default": false, "description": "默认保留同音重叠；开启后移除同轨同 key 被完全覆盖的音符" },
             "midi_only_automation": { "value": opts.midi_only_automation, "default": false },
             "skip_muted": { "value": skip_muted, "default": false },

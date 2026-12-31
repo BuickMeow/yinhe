@@ -427,6 +427,8 @@ fn load_yin_bytes_inner(
             lyrics: payload.lyrics,
             chord: payload.chord,
             tick_orders: Vec::new(),
+            source_index: tm.source_index,
+            source_end_tick: tm.source_end_tick,
         };
         tracks.push(Arc::new(td));
     }

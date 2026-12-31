@@ -227,12 +227,14 @@ fn summary_and_query_acceptance() {
     assert_eq!(r["overview"]["tracks"], 4);
     assert_eq!(r["overview"]["ports"], 2);
     let tracks = r["tracks"].as_array().unwrap();
-    let track1 = tracks.iter().find(|t| t["name"] == "Track 1").unwrap();
+    let track1 = tracks.iter().find(|t| t["index"] == 1).unwrap();
+    assert_eq!(track1["name"], "", "原始未命名轨保留空名");
     let track1_uuid = track1["uuid"].as_str().unwrap().to_string();
     assert_eq!(track1["port"], 0);
     assert_eq!(track1["channel"], 0);
     assert_eq!(track1["notes"], 7);
-    let track2 = tracks.iter().find(|t| t["name"] == "Track 2").unwrap();
+    let track2 = tracks.iter().find(|t| t["index"] == 2).unwrap();
+    assert_eq!(track2["name"], "");
     assert_eq!(track2["port"], 1);
     assert_eq!(track2["channel"], 0);
     assert_eq!(track2["global_channel"], 16);
@@ -525,7 +527,7 @@ fn import_export_roundtrip_acceptance() {
     );
     assert_eq!(
         exp["result"]["options"]["strip_empty_tracks"]["default"],
-        true
+        false
     );
     assert_eq!(exp["result"]["options"]["dedup_overlaps"]["default"], false);
     let p1 = run_ok(&[

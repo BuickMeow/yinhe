@@ -419,6 +419,13 @@ pub struct TrackData {
     /// 不随 TrackData 的通用 serde 序列化；`.yin` 用可选第 9 段持久化。
     #[serde(skip)]
     pub tick_orders: Vec<crate::tick_order::TickOrder>,
+    /// 原始 SMF MTrk 序号（0 起；仅经 MIDI 导入/追加导入的源轨有值，合成新建轨为 None）。
+    /// 用于恢复源轨布局与把全局指挥事件写回源轨 0，不改变轨内事件事实。
+    #[serde(default)]
+    pub source_index: Option<u16>,
+    /// 原始 SMF End of Track tick（用于空轨轨尾保真；None = 由事件末尾决定）。
+    #[serde(default)]
+    pub source_end_tick: Option<u32>,
 }
 
 /// 解析跨轨移动的落点：跳过不能承载该内容的轨道（Folder/Master/错误种类）。
@@ -535,6 +542,8 @@ impl TrackData {
             lyrics: Vec::new(),
             chord: Vec::new(),
             tick_orders: Vec::new(),
+            source_index: None,
+            source_end_tick: None,
         }
     }
 

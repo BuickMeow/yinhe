@@ -125,6 +125,9 @@ impl YinModel {
                 ev.tick = rescale_tick(ev.tick, new_ppq, old_ppq, offset);
             }
             track.chord.sort_by_key(|e| e.tick);
+            if let Some(end) = &mut track.source_end_tick {
+                *end = rescale_tick(*end, new_ppq, old_ppq, offset);
+            }
             // Parsed-but-not-yet-loaded notes (not used at runtime, but keep the
             // transform total so a caller can't leave half the model behind).
             for note in &mut track.notes {
@@ -186,6 +189,11 @@ impl YinModel {
         }
         for ev in &self.sysex_events {
             bump(ev.tick);
+        }
+        for track in &self.tracks {
+            if let Some(end) = track.source_end_tick {
+                bump(end);
+            }
         }
         for track in &self.tracks {
             for lane in &track.automation_lanes {

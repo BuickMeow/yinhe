@@ -162,7 +162,7 @@ pub fn parse_bytes_with_encoding(
         let mut master = TrackData::new(0, 0);
         master.name = "Master".to_string();
         master.kind = TrackKind::Master;
-        tracks.push(master);
+        tracks.push(master.clone());
         let batch_tracks = rayon::current_num_threads().max(1) * 4;
         // 与 NoteLoader::feed_auto_tracks 的发号顺序保持一致：按批/轨序累计，
         // 把 TickOrder 的本地音符槽位转换为全局 note id（0 = 已丢弃槽位）。
@@ -229,14 +229,29 @@ pub fn parse_bytes_with_encoding(
             let mut kept_notes: Vec<(u16, Vec<NoteInput>)> = Vec::with_capacity(parsed.len());
             for parsed_track in parsed.into_iter().flatten() {
                 let ParsedTrack {
-                    data: mut td,
+                    data: td,
                     notes,
                     sysex_events,
+                    source_index,
+                    has_midi_message,
+                    absorbable_into_master,
                 } = parsed_track;
-                if td.name.is_empty() {
-                    // tracks 已包含 0 号 Master，tracks.len() 恰好是当前内容轨的 1 起编号。
-                    td.name = format!("Track {}", tracks.len());
+                let mut td = td;
+                if absorbable_into_master && source_index == 0 {
+                    // 源轨 0 只有全局 Meta/纯空/纯名称/纯歌词：由 Master 承载其源轨身份
+                    // 与轨尾，避免额外附加一条合成空指挥轨；全局事件已进 conductor。
+                    master.source_index = Some(0);
+                    master.source_end_tick = td.source_end_tick;
+                    master.port = td.port;
+                    master.channel = td.channel;
+                    master.channel_prefix = td.channel_prefix;
+                    master.color = td.color;
+                    // 若源轨 0 含歌词，已由 conductor.lyrics 统一承载，不重复写入 Master。
+                    tracks[0] = master.clone();
+                    continue;
                 }
+                let _ = has_midi_message;
+                // 保留原始轨名（含空名）；显示层的未命名回退不写回数据。
                 // 直接用最终 model 轨号（含预置 Master 的偏移），不依赖后处理改号。
                 let track_idx = tracks.len() as u16;
                 let order_note_base = next_order_note_id;
@@ -722,6 +737,12 @@ struct ParsedTrack {
     data: TrackData,
     notes: Vec<NoteInput>,
     sysex_events: Vec<SysexEvent>,
+    /// 原始 SMF MTrk 序号（0 起）。
+    source_index: u16,
+    /// 该轨是否有通道消息或 SysEx（纯 Meta 轨为 false）。
+    has_midi_message: bool,
+    /// 源轨 0 纯 Meta/空轨，可由 Master 承载源身份。
+    absorbable_into_master: bool,
 }
 
 /// 预解析阶段产生的一条 Data Entry 决策；`None` 表示该 CC6/38 不属于
@@ -933,11 +954,14 @@ struct TrackParserSink<'a, F: FnMut(u64)> {
     sysex_events: Vec<SysexEvent>,
     active_notes: [Option<PitchStacks>; 256],
     active_count: usize,
+    /// 原始 MTrk 最后一个事件的 tick（EndOfTrack 事件也计入）。
+    end_tick: u32,
 }
 
 impl<F: FnMut(u64)> TrackParserSink<'_, F> {
     #[inline]
     fn begin_tick(&mut self, tick: u32) {
+        self.end_tick = self.end_tick.max(tick);
         if self.order_tick == Some(tick) {
             return;
         }
@@ -1250,6 +1274,7 @@ fn parse_track<F: FnMut(u64)>(
         sysex_events: Vec::new(),
         active_notes: std::array::from_fn(|_| None),
         active_count: 0,
+        end_tick: 0,
     };
     walk_track(track, &mut sink);
     sink.finish_orders();
@@ -1300,23 +1325,18 @@ fn parse_track<F: FnMut(u64)>(
         color_events,
         mut auto_events,
         sysex_events,
+        end_tick,
         ..
     } = sink;
 
-    // Skip conductor-only tracks (no MIDI messages at all).
-    // KAR 歌词轨或非 0 号纯歌词轨可能只有文本/Lyric 事件：保留以维持轨道归属。
-    // 0 号纯歌词轨按既有语义归入 conductor，不额外保留内容轨避免重复。
-    if !has_midi_message && kar_lyrics.is_empty() && (track_idx == 0 || td.lyrics.is_empty()) {
-        return None;
-    }
-
+    let absorbable_into_master = track_idx == 0 && !has_midi_message && kar_lyrics.is_empty();
     if !kar_lyrics.is_empty() {
         td.lyrics.extend(kar_lyrics.iter().cloned());
         td.lyrics.sort_by_key(|e| e.tick);
     }
 
-    // Pin port/channel from first MIDI event seen, or default.
-    let _ = track_idx; // (kept for future use)
+    td.source_index = Some(track_idx.min(u16::MAX as usize) as u16);
+    td.source_end_tick = Some(end_tick);
     td.port = current_port;
     td.channel = first_global_channel.map(|gc| gc & 0x0F).unwrap_or(0);
 
@@ -1347,6 +1367,9 @@ fn parse_track<F: FnMut(u64)>(
         data: td,
         notes,
         sysex_events,
+        source_index: track_idx.min(u16::MAX as usize) as u16,
+        has_midi_message,
+        absorbable_into_master,
     })
 }
 

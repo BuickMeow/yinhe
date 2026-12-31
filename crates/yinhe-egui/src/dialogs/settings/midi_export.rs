@@ -114,12 +114,12 @@ pub fn show_midi_export_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> 
             t!("settings.midi_export.strip_empty_title").as_ref(),
             t!("settings.midi_export.strip_empty_hint").as_ref(),
             |ui| {
-                if crate::ui_kit::compat::switch(
-                    ui,
-                    &mut settings.file_tasks.midi_export_strip_empty_tracks,
-                )
-                .changed()
-                {
+                let mut strip = settings
+                    .file_tasks
+                    .effective_midi_export_strip_empty_tracks();
+                if crate::ui_kit::compat::switch(ui, &mut strip).changed() {
+                    settings.file_tasks.midi_export_strip_empty_tracks = strip;
+                    settings.file_tasks.midi_export_strip_empty_tracks_explicit = strip;
                     changed = true;
                 }
             },

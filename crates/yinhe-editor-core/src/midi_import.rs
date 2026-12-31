@@ -131,24 +131,6 @@ pub struct MidiImportMerged {
     pub note_count: u64,
 }
 
-fn unique_name(used: &mut HashSet<String>, wanted: &str, fallback_idx: usize) -> String {
-    let base = if wanted.trim().is_empty() {
-        format!("Track {}", fallback_idx + 1)
-    } else {
-        wanted.to_string()
-    };
-    if used.insert(base.clone()) {
-        return base;
-    }
-    for n in 2.. {
-        let candidate = format!("{base} ({n})");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-    }
-    base
-}
-
 fn append_tempo(dst: &mut YinModel, src: &ConductorData, offset: u32) {
     if src.tempo.events.is_empty() {
         return;
@@ -245,6 +227,11 @@ fn event_end(src: &YinModel) -> u32 {
         end = end.max(ev.tick);
     }
     for track in &src.tracks {
+        if let Some(eot) = track.source_end_tick {
+            end = end.max(eot);
+        }
+    }
+    for track in &src.tracks {
         for lane in &track.automation_lanes {
             if let Some(ev) = lane.events.last() {
                 end = end.max(ev.tick);
@@ -287,8 +274,13 @@ pub fn merge_midi_into_model(
         vec![true; src.tracks.len()]
     };
 
-    let mut used_names: HashSet<String> = dst.tracks.iter().map(|t| t.name.clone()).collect();
     let mut used_channels: HashSet<u8> = dst.tracks.iter().map(|t| t.global_channel()).collect();
+    let source_base: u32 = dst
+        .tracks
+        .iter()
+        .filter_map(|t| t.source_index)
+        .max()
+        .map_or(0, |m| u32::from(m) + 1);
 
     let mut mapping: Vec<Option<usize>> = vec![None; src.tracks.len()];
     let mut first_track = None;
@@ -297,13 +289,28 @@ pub fn merge_midi_into_model(
         if !include.get(i).copied().unwrap_or(true) {
             continue;
         }
-        let mut new_track = (**track).clone();
+        // 合成 Master 不导入；若 Master 承载源轨 0 身份（纯 Meta/空轨）则
+        // 物化为普通源轨，保留追加文件的源轨数量与身份。
+        let (mut new_track, src_source_index) = if track.kind == TrackKind::Master {
+            let Some(source_index) = track.source_index else {
+                continue;
+            };
+            let mut t = TrackData::new(track.port, track.channel);
+            t.name = src.meta.name.clone();
+            t.color = track.color;
+            t.channel_prefix = track.channel_prefix;
+            (t, Some(source_index))
+        } else {
+            ((**track).clone(), track.source_index)
+        };
         new_track.uuid = uuid::Uuid::new_v4().to_string();
         new_track.notes.clear();
         new_track.kind = TrackKind::Midi;
         new_track.muted = false;
+        new_track.source_index = src_source_index
+            .map(|idx| (source_base + u32::from(idx)).min(u32::from(u16::MAX)) as u16);
+        new_track.source_end_tick = track.source_end_tick;
         let new_idx = dst.tracks.len();
-        new_track.name = unique_name(&mut used_names, &new_track.name, new_idx);
         if opts.channel_mode == ImportChannelMode::AllocateFree
             && let Some(ch) = (0..=u8::MAX).find(|ch| !used_channels.contains(ch))
         {

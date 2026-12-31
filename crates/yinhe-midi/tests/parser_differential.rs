@@ -194,7 +194,15 @@ fn compare_models(label: &str, old: &YinModel, new: &YinModel) {
     );
     for (i, (ot, nt)) in old.tracks.iter().zip(&new.tracks).enumerate() {
         assert_eq!(ot.kind, nt.kind, "{label}: track {i} kind");
-        assert_eq!(ot.name, nt.name, "{label}: track {i} name");
+        // R1 起源轨空名原样保留；旧参考解析器会回退为 "Track N"，两种表示等价。
+        let legacy_default = (ot.name.is_empty() && nt.name == format!("Track {i}"))
+            || (nt.name.is_empty() && ot.name == format!("Track {i}"));
+        assert!(
+            ot.name == nt.name || legacy_default,
+            "{label}: track {i} name old={:?} new={:?}",
+            ot.name,
+            nt.name
+        );
         assert_eq!(ot.port, nt.port, "{label}: track {i} port");
         assert_eq!(ot.channel, nt.channel, "{label}: track {i} channel");
         assert_eq!(
