@@ -1513,6 +1513,7 @@ fn tick_order_records_roundtrip_by_track_uuid() {
                 event: OrderAux::ProgramChange { ordinal: 1 },
             },
         ],
+        notes: vec![31, 32],
     }];
     let uuid = track.uuid.clone();
     let model = YinModel {

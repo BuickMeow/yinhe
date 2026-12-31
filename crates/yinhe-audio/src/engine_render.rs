@@ -5,6 +5,7 @@ use crate::engine::AudioEngine;
 
 mod audio_clip;
 mod dispatch;
+pub(crate) use dispatch::OrderedTickScratch;
 mod plugins;
 mod render;
 

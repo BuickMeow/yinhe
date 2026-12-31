@@ -325,16 +325,21 @@ fn track_order_key(
     track: &yinhe_core::TrackData,
     tick: u32,
     token: yinhe_core::OrderAux,
+    resolved_aux: &HashMap<(u16, u32), Vec<usize>>,
+    track_idx: u16,
 ) -> Option<(u32, u32)> {
     if track.tick_orders.is_empty() {
         return None;
     }
     let order = track.tick_order_at(tick)?;
-    order
-        .aux
-        .iter()
-        .position(|a| a.event == token)
-        .map(|i| (order.aux[i].notes_before, i as u32))
+    let aux_index = order.aux.iter().position(|a| a.event == token)? as u32;
+    let notes_before = resolved_aux
+        .get(&(track_idx, tick))
+        .and_then(|v| v.get(aux_index as usize))
+        .copied()
+        .unwrap_or(order.aux[aux_index as usize].notes_before as usize)
+        as u32;
+    Some((notes_before, aux_index))
 }
 
 fn aux_order_key(notes_before: u32, aux_index: u32) -> u64 {
@@ -578,7 +583,120 @@ fn build_events(
     let mut notes_rendered = 0u64;
     let mut sysex_events = 0u64;
 
-    // 3) 轨道自动化 + Program Change
+    // 3) 音符事件（同 tick 稀疏秩序：按 note id 记录的原顺序分配排序键）
+    type OrderedNotePending = HashMap<(u16, u32), Vec<(u32, u8, u32, usize)>>;
+    let mut ordered_note_pending: OrderedNotePending = HashMap::new();
+    for (key, bucket) in model.notes.iter().enumerate() {
+        for n in bucket.iter() {
+            if n.start_tick >= to_tick {
+                continue;
+            }
+            let track_idx = n.track as usize;
+            if track_idx >= model.tracks.len()
+                || !playable_mask.get(track_idx).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(track) = model.tracks.get(track_idx) else {
+                continue;
+            };
+            if track.kind != yinhe_core::TrackKind::Midi {
+                continue;
+            }
+            notes_considered += 1;
+            if n.velocity <= ignore_velocity {
+                continue;
+            }
+            let Some(end_tick) = model.tempo_map.playable_note_end(n.start_tick, n.end_tick) else {
+                continue;
+            };
+            let ch = track.global_channel();
+            if !active_channels.contains(&ch) {
+                active_channels.push(ch);
+            }
+            max_note_channel = max_note_channel.max(ch);
+            let start_sample = tick_to_sample(n.start_tick, model, sample_rate);
+            let end_sample = tick_to_sample(end_tick, model, sample_rate).max(start_sample + 1);
+            let pending_idx = pending.len();
+            if track.tick_order_at(n.start_tick).is_some() {
+                ordered_note_pending
+                    .entry((track_idx as u16, n.start_tick))
+                    .or_default()
+                    .push((n.id, key as u8, end_tick, pending_idx));
+            }
+            pending.push(Pending {
+                sample: start_sample,
+                priority: 2,
+                order,
+                order_key: 0,
+                order_track: track_idx as u16,
+                event: SynthEvent::NoteOn {
+                    sample: start_sample,
+                    channel: ch,
+                    key: key as u8,
+                    velocity: n.velocity,
+                    end_sample,
+                    track: track_idx as u16,
+                },
+            });
+            order += 1;
+            note_events += 1;
+            notes_rendered += 1;
+        }
+    }
+    // 解析每个有序 tick 的实际音符归属顺序与 aux 位置（与播放端/写入端共用）。
+    let mut resolved_aux: HashMap<(u16, u32), Vec<usize>> = HashMap::new();
+    for (track_idx, track) in model.tracks.iter().enumerate() {
+        if track.tick_orders.is_empty() {
+            continue;
+        }
+        let track_u16 = track_idx as u16;
+        for order in &track.tick_orders {
+            let notes = ordered_note_pending
+                .remove(&(track_u16, order.tick))
+                .unwrap_or_default();
+            let mut present_flags = vec![false; order.notes.len()];
+            let mut slot_local: Vec<Option<usize>> = vec![None; order.notes.len()];
+            for (slot, &id) in order.notes.iter().enumerate() {
+                if id == 0 {
+                    continue;
+                }
+                if let Some(local) = notes.iter().position(|(nid, _, _, _)| *nid == id)
+                    && slot_local[slot].is_none()
+                {
+                    present_flags[slot] = true;
+                    slot_local[slot] = Some(local);
+                }
+            }
+            let layout =
+                yinhe_core::tick_order::resolve_tick_order(order, &present_flags, notes.len());
+            let mut emission: Vec<usize> = Vec::with_capacity(notes.len());
+            if layout.ordered_note_ids.is_some() {
+                for local in slot_local.iter().flatten() {
+                    emission.push(*local);
+                }
+                let mut used = vec![false; notes.len()];
+                for &local in &emission {
+                    used[local] = true;
+                }
+                for (local, _) in notes.iter().enumerate() {
+                    if !used[local] {
+                        emission.push(local);
+                    }
+                }
+            } else {
+                emission.extend(0..notes.len());
+            }
+            for (pos, &local) in emission.iter().enumerate() {
+                let pending_idx = notes[local].3;
+                pending[pending_idx].order_key = note_order_key(pos as u32);
+            }
+            resolved_aux.insert((track_u16, order.tick), layout.aux_notes_before);
+        }
+    }
+    let _ = &ordered_note_pending;
+
+    // 4) 轨道自动化 + Program Change
     for (track_idx, track) in model.tracks.iter().enumerate() {
         if !playable_mask.get(track_idx).copied().unwrap_or(false) {
             continue;
@@ -603,8 +721,9 @@ fn build_events(
                     tick_ordinal = 0;
                     0
                 };
-                let order_key = lane_order_aux(&lane.target, ordinal)
-                    .and_then(|tok| track_order_key(track, ev.tick, tok));
+                let order_key = lane_order_aux(&lane.target, ordinal).and_then(|tok| {
+                    track_order_key(track, ev.tick, tok, &resolved_aux, track_idx as u16)
+                });
                 if ev.tick < to_tick {
                     let before = pending.len();
                     emit_target_events(
@@ -666,6 +785,8 @@ fn build_events(
                 track,
                 pc.tick,
                 yinhe_core::OrderAux::ProgramChange { ordinal },
+                &resolved_aux,
+                track_idx as u16,
             );
             if pc.tick >= to_tick {
                 continue;
@@ -704,68 +825,6 @@ fn build_events(
             );
             control_events += 1;
             set_pending_order_key(&mut pending[before_pc..], track_idx as u16, order_key);
-        }
-    }
-
-    // 4) 音符事件
-    let mut note_ordinals: HashMap<(u16, u32), u32> = HashMap::new();
-    for (key, bucket) in model.notes.iter().enumerate() {
-        for n in bucket.iter() {
-            if n.start_tick >= to_tick {
-                continue;
-            }
-            let track_idx = n.track as usize;
-            if track_idx >= model.tracks.len()
-                || !playable_mask.get(track_idx).copied().unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(track) = model.tracks.get(track_idx) else {
-                continue;
-            };
-            if track.kind != yinhe_core::TrackKind::Midi {
-                continue;
-            }
-            let mut note_sort_key = 0u64;
-            if track.tick_order_at(n.start_tick).is_some() {
-                let ord = note_ordinals
-                    .entry((track_idx as u16, n.start_tick))
-                    .or_insert(0);
-                note_sort_key = note_order_key(*ord);
-                *ord = ord.saturating_add(1);
-            }
-            notes_considered += 1;
-            if n.velocity <= ignore_velocity {
-                continue;
-            }
-            let Some(end_tick) = model.tempo_map.playable_note_end(n.start_tick, n.end_tick) else {
-                continue;
-            };
-            let ch = track.global_channel();
-            if !active_channels.contains(&ch) {
-                active_channels.push(ch);
-            }
-            max_note_channel = max_note_channel.max(ch);
-            let start_sample = tick_to_sample(n.start_tick, model, sample_rate);
-            let end_sample = tick_to_sample(end_tick, model, sample_rate).max(start_sample + 1);
-            pending.push(Pending {
-                sample: start_sample,
-                priority: 2,
-                order,
-                order_key: note_sort_key,
-                order_track: track_idx as u16,
-                event: SynthEvent::NoteOn {
-                    sample: start_sample,
-                    channel: ch,
-                    key: key as u8,
-                    velocity: n.velocity,
-                    end_sample,
-                    track: track_idx as u16,
-                },
-            });
-            order += 1;
-            note_events += 1;
-            notes_rendered += 1;
         }
     }
 
@@ -2169,5 +2228,26 @@ mod pc_order_events_tests {
         let note = tags.iter().position(|t| t == "note60").unwrap();
         let pc2 = tags.iter().position(|t| t == "pc2").unwrap();
         assert!(pc1 < note && note < pc2, "PC/Note 交错顺序丢失：{tags:?}");
+
+        // 降序音高不能因按 key 排序而对调 PC 归属。
+        let midi = smf(&[
+            (0, vec![0xC0, 0]),
+            (0, vec![0x90, 72, 100]),
+            (0, vec![0xC0, 40]),
+            (0, vec![0x90, 60, 80]),
+            (120, vec![0x80, 72, 0]),
+            (140, vec![0x80, 60, 0]),
+        ]);
+        let model = yinhe_midi::parse_bytes(&midi).expect("parse");
+        let built = build_events(&model, &[true, true], 48_000, 4800, 1, 1);
+        let tags = event_tags(&built);
+        let pc0 = tags.iter().position(|t| t == "pc0").unwrap();
+        let n72 = tags.iter().position(|t| t == "note72").unwrap();
+        let pc40 = tags.iter().position(|t| t == "pc40").unwrap();
+        let n60 = tags.iter().position(|t| t == "note60").unwrap();
+        assert!(
+            pc0 < n72 && n72 < pc40 && pc40 < n60,
+            "降序音符归属顺序错误：{tags:?}"
+        );
     }
 }

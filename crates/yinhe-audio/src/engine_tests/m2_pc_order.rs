@@ -382,3 +382,127 @@ fn chase_state_restores_bank_and_program_for_cross_tick_and_reverse_bank() {
     let ch0 = states[0].as_ref().expect("chase ch0 @35");
     assert_eq!((ch0.bank_msb, ch0.bank_lsb, ch0.program), (1, 0, 2));
 }
+
+/// 按插件实际收到的事件顺序还原每个 NoteOn 生效的 Program。
+fn program_per_note(events: &[PluginEvent]) -> Vec<(u8, u8, u8)> {
+    let mut program = 0u8;
+    let mut out = Vec::new();
+    for ev in events {
+        match ev {
+            PluginEvent::Midi { data, .. } if data[0] & 0xF0 == 0xC0 => {
+                program = data[1] & 0x7F;
+            }
+            PluginEvent::NoteOn { key, velocity, .. } => {
+                out.push((*key, (velocity * 127.0).round() as u8, program));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn descending_notes_around_pc_keep_actual_playback_program_attribution() {
+    let data = smf(&[vec![
+        pc(0, 0, 0),
+        note_on(0, 72, 100, 0),
+        pc(0, 40, 0),
+        note_on(0, 60, 80, 0),
+        note_off(120, 72, 0),
+        note_off(140, 60, 0),
+    ]]);
+    let model = Arc::new(yinhe_midi::parse_bytes(&data).expect("parse"));
+    let mut engine = engine_with_model(&model, 16);
+    let dense = engine.channel_layout.dense_for(0) as usize;
+    let seen = install_capture(&mut engine, dense);
+    engine.dispatch_and_find_next(0, 10_000);
+    flush_plugin(&mut engine);
+    let events = seen.lock().unwrap().clone();
+    let assigned = program_per_note(&events);
+    assert!(
+        assigned.contains(&(72, 100, 0)) && assigned.contains(&(60, 80, 40)),
+        "降序音高实际播放归属对调：{assigned:?}"
+    );
+}
+
+#[test]
+fn same_key_different_velocity_around_pc_keep_playback_attribution() {
+    let data = smf(&[vec![
+        pc(0, 0, 0),
+        note_on(0, 60, 100, 0),
+        pc(0, 40, 0),
+        note_on(0, 60, 50, 0),
+        note_off(100, 60, 0),
+        note_off(200, 60, 0),
+    ]]);
+    let model = Arc::new(yinhe_midi::parse_bytes(&data).expect("parse"));
+    let mut engine = engine_with_model(&model, 16);
+    let dense = engine.channel_layout.dense_for(0) as usize;
+    let seen = install_capture(&mut engine, dense);
+    engine.dispatch_and_find_next(0, 10_000);
+    flush_plugin(&mut engine);
+    let assigned = program_per_note(&seen.lock().unwrap().clone());
+    assert!(
+        assigned.contains(&(60, 100, 0)) && assigned.contains(&(60, 50, 40)),
+        "同键不同力度实际播放归属对调：{assigned:?}"
+    );
+}
+
+#[test]
+fn duplicate_notes_delete_first_keeps_remaining_playback_attribution() {
+    let data = smf(&[vec![
+        pc(0, 0, 0),
+        note_on(0, 60, 100, 0),
+        pc(0, 40, 0),
+        note_on(0, 60, 100, 0),
+        note_off(120, 60, 0),
+        note_off(120, 60, 0),
+    ]]);
+    let mut model = yinhe_midi::parse_bytes(&data).expect("parse");
+    let id_first = model.notes[60][0].id;
+    assert!(model.remove_note_at(60, 0, 1, id_first).is_some());
+    let model = Arc::new(model);
+    let mut engine = engine_with_model(&model, 16);
+    let dense = engine.channel_layout.dense_for(0) as usize;
+    let seen = install_capture(&mut engine, dense);
+    engine.dispatch_and_find_next(0, 10_000);
+    flush_plugin(&mut engine);
+    let assigned = program_per_note(&seen.lock().unwrap().clone());
+    assert_eq!(
+        assigned,
+        vec![(60, 100, 40)],
+        "删除前一个重复音符后，剩余音符在播放中应归 PC=40"
+    );
+}
+
+#[test]
+fn ordered_tick_scratch_reused_without_reallocation_between_ticks() {
+    let mut events = vec![
+        pc(0, 0, 0),
+        note_on(0, 72, 100, 0),
+        pc(0, 40, 0),
+        note_on(0, 60, 80, 0),
+        note_off(120, 72, 0),
+        note_off(140, 60, 0),
+    ];
+    events.extend([
+        pc(480, 1, 0),
+        note_on(480, 74, 100, 0),
+        pc(480, 41, 0),
+        note_on(480, 62, 80, 0),
+        note_off(600, 74, 0),
+        note_off(620, 62, 0),
+    ]);
+    let data = smf(&[events]);
+    let model = Arc::new(yinhe_midi::parse_bytes(&data).expect("parse"));
+    assert_eq!(model.tracks[1].tick_orders.len(), 2);
+    let mut engine = engine_with_model(&model, 16);
+    engine.dispatch_and_find_next(0, 10_000);
+    let first = engine.debug_order_scratch_signature();
+    engine.dispatch_and_find_next(480, 10_000);
+    let second = engine.debug_order_scratch_signature();
+    assert_eq!(
+        first, second,
+        "相同规模的稀疏有序 tick 应复用临时 Vec，不在音频线程重分配"
+    );
+}

@@ -254,6 +254,7 @@ fn same_tick_two_pcs_sandwiching_note_on_roundtrips_order() {
                     event: OrderAux::ProgramChange { ordinal: 1 },
                 },
             ],
+            notes: Vec::new(),
         }]
     );
 
@@ -293,6 +294,7 @@ fn same_tick_controller_before_pc_order_roundtrips() {
                     },
                 },
             ],
+            notes: Vec::new(),
         }]
     );
     let out = yinhe_midi::write_to_bytes(&model).expect("export");
@@ -371,4 +373,244 @@ fn same_channel_different_ports_keep_independent_bank_blocks() {
         .collect();
     banks.sort();
     assert_eq!(banks, vec![(0, 1, 8), (1, 3, 2)]);
+}
+
+fn raw_tick0_events(bytes: &[u8]) -> Vec<String> {
+    let smf = midly::Smf::parse(bytes).expect("parse smf");
+    let mut out = Vec::new();
+    for track in &smf.tracks {
+        let mut tick = 0u32;
+        for ev in track {
+            tick += ev.delta.as_int();
+            if tick != 0 {
+                continue;
+            }
+            if let midly::TrackEventKind::Midi { channel, message } = ev.kind
+                && channel.as_int() == 0
+            {
+                match message {
+                    midly::MidiMessage::ProgramChange { program } => {
+                        out.push(format!("pc:{}", program.as_int()))
+                    }
+                    midly::MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
+                        out.push(format!("on:{}:{}", key.as_int(), vel.as_int()))
+                    }
+                    midly::MidiMessage::NoteOff { key, .. } => {
+                        out.push(format!("off:{}", key.as_int()))
+                    }
+                    midly::MidiMessage::Controller { controller, value } => {
+                        out.push(format!("cc:{}:{}", controller.as_int(), value.as_int()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn descending_notes_around_pc_keep_each_pitch_attribution_and_roundtrip() {
+    let data = smf(&[vec![
+        pc(0, 0, 0),
+        note_on(0, 72, 100, 0),
+        pc(0, 40, 0),
+        note_on(0, 60, 80, 0),
+        note_off(120, 72, 0),
+        note_off(140, 60, 0),
+    ]]);
+    let model = yinhe_midi::parse_bytes(&data).expect("parse");
+    let track = &model.tracks[1];
+    let id_of = |key: usize, vel: u8| {
+        model.notes[key]
+            .iter()
+            .find(|n| n.start_tick == 0 && n.velocity == vel && n.track == 1)
+            .map(|n| n.id)
+            .expect("note")
+    };
+    let id72 = id_of(72, 100);
+    let id60 = id_of(60, 80);
+    assert_eq!(
+        track.tick_orders[0].notes,
+        vec![id72, id60],
+        "需按原始 NoteOn 顺序记录降序音高的身份"
+    );
+
+    let out = yinhe_midi::write_to_bytes(&model).expect("export");
+    let tags = raw_tick0_events(&out);
+    let i_pc0 = tags.iter().position(|t| t == "pc:0").unwrap();
+    let i_72 = tags.iter().position(|t| t == "on:72:100").unwrap();
+    let i_pc40 = tags.iter().position(|t| t == "pc:40").unwrap();
+    let i_60 = tags.iter().position(|t| t == "on:60:80").unwrap();
+    assert!(
+        i_pc0 < i_72 && i_72 < i_pc40 && i_pc40 < i_60,
+        "降序音符不能因按 key 排序而对调音色：{tags:?}"
+    );
+
+    // 未编辑往返后每个 (key, velocity) 的实际归属音色保持不变。
+    let re = yinhe_midi::parse_bytes(&out).expect("reimport");
+    let re_track = &re.tracks[1];
+    assert_eq!(re_track.tick_orders.len(), 1);
+    let re_out = yinhe_midi::write_to_bytes(&re).expect("re-export");
+    let re_tags = raw_tick0_events(&re_out);
+    let mut program = 0u8;
+    let mut seen = Vec::new();
+    for tag in &re_tags {
+        if let Some(p) = tag.strip_prefix("pc:") {
+            program = p.parse().unwrap();
+        } else if let Some(rest) = tag.strip_prefix("on:") {
+            let mut it = rest.split(':');
+            let key: u8 = it.next().unwrap().parse().unwrap();
+            let vel: u8 = it.next().unwrap().parse().unwrap();
+            seen.push((key, vel, program));
+        }
+    }
+    assert!(seen.contains(&(72, 100, 0)), "{seen:?}");
+    assert!(seen.contains(&(60, 80, 40)), "{seen:?}");
+}
+
+#[test]
+fn same_key_different_velocity_around_pc_keeps_note_identity() {
+    let data = smf(&[vec![
+        pc(0, 0, 0),
+        note_on(0, 60, 100, 0),
+        pc(0, 40, 0),
+        note_on(0, 60, 50, 0),
+        note_off(100, 60, 0),
+        note_off(200, 60, 0),
+    ]]);
+    let model = yinhe_midi::parse_bytes(&data).expect("parse");
+    let out = yinhe_midi::write_to_bytes(&model).expect("export");
+    let tags = raw_tick0_events(&out);
+    let i_pc0 = tags.iter().position(|t| t == "pc:0").unwrap();
+    let i_100 = tags.iter().position(|t| t == "on:60:100").unwrap();
+    let i_pc40 = tags.iter().position(|t| t == "pc:40").unwrap();
+    let i_50 = tags.iter().position(|t| t == "on:60:50").unwrap();
+    assert!(
+        i_pc0 < i_100 && i_100 < i_pc40 && i_pc40 < i_50,
+        "同键不同力度不能对调归属：{tags:?}"
+    );
+    let re = yinhe_midi::parse_bytes(&out).expect("reimport");
+    let notes: Vec<(u8, u32, u32)> = re.notes[60]
+        .iter()
+        .filter(|n| n.track == 1 && n.start_tick == 0)
+        .map(|n| (n.velocity, n.end_tick, n.id))
+        .collect();
+    assert!(
+        notes.iter().any(|&(v, end, _)| v == 100 && end == 200),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|&(v, end, _)| v == 50 && end == 100),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn duplicate_identical_notes_keep_pc_split_and_remaining_attribution_after_delete() {
+    let data = smf(&[vec![
+        pc(0, 0, 0),
+        note_on(0, 60, 100, 0),
+        pc(0, 40, 0),
+        note_on(0, 60, 100, 0),
+        note_off(120, 60, 0),
+        note_off(120, 60, 0),
+    ]]);
+    let model = yinhe_midi::parse_bytes(&data).expect("parse");
+    assert_eq!(model.tracks[1].tick_orders[0].notes.len(), 2);
+    let ids: Vec<u32> = model.notes[60]
+        .iter()
+        .filter(|n| n.track == 1 && n.start_tick == 0)
+        .map(|n| n.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let first = ids[0];
+    let second = ids[1];
+    assert_eq!(model.tracks[1].tick_orders[0].notes, ids);
+
+    let out = yinhe_midi::write_to_bytes(&model).expect("export");
+    let tags = raw_tick0_events(&out);
+    let pcs: Vec<usize> = tags
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.starts_with("pc:"))
+        .map(|(i, _)| i)
+        .collect();
+    let notes: Vec<usize> = tags
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.starts_with("on:60:100"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(pcs.len(), 2);
+    assert_eq!(notes.len(), 2);
+    assert!(
+        pcs[0] < notes[0] && notes[0] < pcs[1] && pcs[1] < notes[1],
+        "两个重复音符应分别位于两个 PC 两侧：{tags:?}"
+    );
+
+    // 删除第一个音符：剩下的第二个音符仍归 PC=40（不能因计数前移误归 PC=0）。
+    let mut remove_first = yinhe_midi::parse_bytes(&data).expect("parse2");
+    let id = remove_first.notes[60][0].id;
+    assert!(remove_first.remove_note_at(60, 0, 1, id).is_some());
+    let out1 = yinhe_midi::write_to_bytes(&remove_first).expect("export after delete first");
+    let tags1 = raw_tick0_events(&out1);
+    let mut program = 0u8;
+    let mut assigned = Vec::new();
+    for tag in &tags1 {
+        if let Some(p) = tag.strip_prefix("pc:") {
+            program = p.parse().unwrap();
+        } else if tag.starts_with("on:") {
+            assigned.push(program);
+        }
+    }
+    assert_eq!(
+        assigned,
+        vec![40],
+        "删除前一个音符后剩余音符归后一个 PC：{tags1:?}"
+    );
+    let _ = (remove_first, second);
+
+    // 删除第二个音符：剩下的第一个音符仍归 PC=0。
+    let mut remove_second = yinhe_midi::parse_bytes(&data).expect("parse3");
+    let id_second = remove_second.notes[60][1].id;
+    assert!(remove_second.remove_note_at(60, 0, 1, id_second).is_some());
+    let out2 = yinhe_midi::write_to_bytes(&remove_second).expect("export after delete second");
+    let tags2 = raw_tick0_events(&out2);
+    let mut program = 0u8;
+    let mut assigned = Vec::new();
+    for tag in &tags2 {
+        if let Some(p) = tag.strip_prefix("pc:") {
+            program = p.parse().unwrap();
+        } else if tag.starts_with("on:") {
+            assigned.push(program);
+        }
+    }
+    assert_eq!(
+        assigned,
+        vec![0],
+        "删除后一个音符后剩余音符仍归前一个 PC：{tags2:?}"
+    );
+    let _ = first;
+}
+
+#[test]
+fn unpaired_note_inside_ordered_tick_does_not_shift_remaining_identity() {
+    let data = smf(&[vec![
+        pc(0, 0, 0),
+        note_on(0, 72, 100, 0),
+        note_on(0, 48, 90, 0), // 未配对，解析后被丢弃
+        pc(0, 40, 0),
+        note_on(0, 60, 80, 0),
+        note_off(120, 72, 0),
+        note_off(140, 60, 0),
+    ]]);
+    let model = yinhe_midi::parse_bytes(&data).expect("parse");
+    assert!(model.notes[48].is_empty());
+    let out = yinhe_midi::write_to_bytes(&model).expect("export");
+    let tags = raw_tick0_events(&out);
+    let i_72 = tags.iter().position(|t| t == "on:72:100").unwrap();
+    let i_pc40 = tags.iter().position(|t| t == "pc:40").unwrap();
+    let i_60 = tags.iter().position(|t| t == "on:60:80").unwrap();
+    assert!(i_72 < i_pc40 && i_pc40 < i_60, "{tags:?}");
 }

@@ -98,6 +98,7 @@ mod tests {
                         ordinal: 0,
                     },
                 }],
+                notes: vec![11, 12],
             },
             TickOrder {
                 tick: 20,
@@ -105,6 +106,7 @@ mod tests {
                     notes_before: 0,
                     event: yinhe_core::OrderAux::ProgramChange { ordinal: 0 },
                 }],
+                notes: Vec::new(),
             },
         ];
         model.tracks = vec![std::sync::Arc::new(track)];

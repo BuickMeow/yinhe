@@ -164,6 +164,9 @@ pub fn parse_bytes_with_encoding(
         master.kind = TrackKind::Master;
         tracks.push(master);
         let batch_tracks = rayon::current_num_threads().max(1) * 4;
+        // 与 NoteLoader::feed_auto_tracks 的发号顺序保持一致：按批/轨序累计，
+        // 把 TickOrder 的本地音符槽位转换为全局 note id（0 = 已丢弃槽位）。
+        let mut next_order_note_id = 1u32;
         for (batch_idx, batch) in smf.tracks.chunks(batch_tracks).enumerate() {
             let base_track = batch_idx * batch_tracks;
             let parsed: Vec<Option<ParsedTrack>> = batch
@@ -236,6 +239,18 @@ pub fn parse_bytes_with_encoding(
                 }
                 // 直接用最终 model 轨号（含预置 Master 的偏移），不依赖后处理改号。
                 let track_idx = tracks.len() as u16;
+                let order_note_base = next_order_note_id;
+                next_order_note_id =
+                    next_order_note_id.saturating_add(notes.len().min(u32::MAX as usize) as u32);
+                for order in &mut td.tick_orders {
+                    for id in &mut order.notes {
+                        *id = if *id == u32::MAX {
+                            0
+                        } else {
+                            order_note_base.saturating_add(*id)
+                        };
+                    }
+                }
                 for lane in td.automation_lanes.iter_mut() {
                     lane.track = track_idx;
                 }
@@ -769,13 +784,16 @@ struct RawOrderToken {
 #[derive(Default)]
 struct OrderRecorder {
     current_tick: Option<u32>,
+    /// 当前 tick 开始时 `notes` 的长度（本地 NoteInput 下标基准）。
+    tick_note_base: u32,
     note_count: u32,
     tokens: Vec<RawOrderToken>,
 }
 
 impl OrderRecorder {
-    fn start_tick(&mut self, tick: u32) {
+    fn start_tick(&mut self, tick: u32, note_base: u32) {
         self.current_tick = Some(tick);
+        self.tick_note_base = note_base;
         self.note_count = 0;
         self.tokens.clear();
     }
@@ -803,6 +821,7 @@ impl OrderRecorder {
     fn finish_tick(&mut self) -> Option<TickOrder> {
         let tick = self.current_tick.take()?;
         let tokens = std::mem::take(&mut self.tokens);
+        let tick_note_count = self.note_count;
         self.note_count = 0;
         let live: Vec<&RawOrderToken> = tokens.iter().filter(|t| !t.removed).collect();
         if live.is_empty() {
@@ -874,7 +893,20 @@ impl OrderRecorder {
         if all_notes_zero && actual == canonical {
             return None;
         }
-        Some(TickOrder { tick, aux })
+        // 仅当控制事件夹在多个音符之间（0 < notes_before < note_count）时，
+        // 才需要保存该 tick 的 NoteOn 身份顺序；否则不存音符列表。
+        let needs_note_identity = live
+            .iter()
+            .any(|t| t.notes_before > 0 && t.notes_before < tick_note_count);
+        let notes = if needs_note_identity {
+            let base = self.tick_note_base;
+            (0..tick_note_count)
+                .map(|i| base.saturating_add(i))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Some(TickOrder { tick, aux, notes })
     }
 }
 
@@ -909,7 +941,8 @@ impl<F: FnMut(u64)> TrackParserSink<'_, F> {
         if let Some(order) = self.order.finish_tick() {
             self.td.tick_orders.push(order);
         }
-        self.order.start_tick(tick);
+        let note_base = self.notes.len() as u32;
+        self.order.start_tick(tick, note_base);
         self.order_tick = Some(tick);
     }
 
@@ -1220,7 +1253,9 @@ fn parse_track<F: FnMut(u64)>(
         (sink.on_notes)(batch);
     }
 
-    // 未配对的 NoteOn 不作为音符保留；提前用 key 最高位标记后一次 retain 剔除。
+    // 未配对的 NoteOn 不作为音符保留；提前用 key 最高位标记后一次剔除。
+    // 同时把稀疏秩序里的本地音符下标重映射到压缩后的下标（被丢弃的槽位
+    // 记为 u32::MAX 哨兵，保留原位置语义）。
     if sink.active_count > 0 {
         for stacks in sink.active_notes.iter_mut().flatten() {
             for stack in stacks.iter_mut() {
@@ -1229,7 +1264,24 @@ fn parse_track<F: FnMut(u64)>(
                 }
             }
         }
-        sink.notes.retain(|n| n.key < 0x80);
+        let old_len = sink.notes.len();
+        let mut old_to_new = vec![u32::MAX; old_len];
+        let mut write = 0usize;
+        for read in 0..old_len {
+            if sink.notes[read].key < 0x80 {
+                old_to_new[read] = write as u32;
+                let note = sink.notes[read];
+                sink.notes[write] = note;
+                write += 1;
+            }
+        }
+        sink.notes.truncate(write);
+        for order in &mut sink.td.tick_orders {
+            for id in &mut order.notes {
+                let old = *id as usize;
+                *id = old_to_new.get(old).copied().unwrap_or(u32::MAX);
+            }
+        }
     }
 
     let TrackParserSink {

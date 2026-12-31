@@ -15,7 +15,7 @@ use midly::{MetaMessage, MidiMessage, PitchBend, TrackEventKind};
 use rayon::prelude::*;
 
 use yinhe_core::SysexEvent;
-use yinhe_core::tick_order::{OrderAux, tick_order_at};
+use yinhe_core::tick_order::{OrderAux, resolve_tick_order, tick_order_at};
 use yinhe_core::{TrackData, YinModel};
 use yinhe_types::NoteSource;
 use yinhe_types::automation::{MidiBinding, binding_max, builtin_param};
@@ -369,6 +369,8 @@ fn exported_tracks(
 /// 写文件头前完成的导出准备：音符索引、去重、轨道过滤与轨数校验。
 struct PreparedExport {
     per_track_notes: Vec<Vec<NoteRef>>,
+    /// 仅含稀疏秩序记录引用到的音符 id → NoteRef（普通轨道为空，不增加逐音符内存）。
+    special_notes: Vec<HashMap<u32, NoteRef>>,
     sysex_by_track: Vec<Vec<SysexEvent>>,
     included: Vec<bool>,
     ntrks: u16,
@@ -384,7 +386,8 @@ fn prepare_export(
 ) -> Result<PreparedExport, MidiError> {
     check_control(control)?;
     let total_tracks = model.tracks.len();
-    let mut per_track_notes = build_note_index(model, total_tracks, control, &mut *progress)?;
+    let (mut per_track_notes, special_notes) =
+        build_note_index(model, total_tracks, control, &mut *progress)?;
     // 索引阶段用 `model.note_count` 作总数为上界；收集完再以实际入轨数校正
     // （极少见：音符的 track 越界会被丢弃）。取两者较大值，保证进度不回退。
     let actual_notes: u64 = per_track_notes.iter().map(|v| v.len() as u64).sum();
@@ -435,6 +438,7 @@ fn prepare_export(
     let ntrks = checked_ntrks(count_exported_tracks(&included))?;
     Ok(PreparedExport {
         per_track_notes,
+        special_notes,
         sysex_by_track,
         included,
         ntrks,
@@ -474,6 +478,7 @@ fn write_prepared<W: Write>(
 ) -> Result<(), MidiError> {
     let PreparedExport {
         mut per_track_notes,
+        special_notes,
         sysex_by_track,
         included,
         ntrks,
@@ -562,6 +567,7 @@ fn write_prepared<W: Write>(
                     out,
                     &model.tracks[i],
                     &mut notes,
+                    &special_notes[i],
                     color_payloads[i].as_deref(),
                     &sysex_by_track[i],
                     opts,
@@ -582,6 +588,7 @@ fn write_prepared<W: Write>(
             track_index: usize,
             track: &'a TrackData,
             notes: Vec<NoteRef>,
+            special: &'a HashMap<u32, NoteRef>,
             color_payload: Option<&'a [u8]>,
             sysex: &'a [SysexEvent],
             port: u8,
@@ -593,6 +600,7 @@ fn write_prepared<W: Write>(
                 track_index: i,
                 track: &model.tracks[i],
                 notes: std::mem::take(&mut per_track_notes[i]),
+                special: &special_notes[i],
                 color_payload: color_payloads[i].as_deref(),
                 sysex: &sysex_by_track[i],
                 port: export_channels[i].0,
@@ -607,6 +615,7 @@ fn write_prepared<W: Write>(
                 let bytes = encode_note_track(
                     job.track,
                     &mut notes,
+                    job.special,
                     job.color_payload,
                     job.sysex,
                     opts,
@@ -661,14 +670,33 @@ struct NoteRef {
 ///
 /// 每轨容量直接用 `track_note_count` 预分配：黑乐谱常见"单轨几千万音符"，
 /// `Vec::push` 的翻倍扩容会让峰值容量达到实际音符数的 1.5~2 倍。
+type NoteIndexMaps = (Vec<Vec<NoteRef>>, Vec<HashMap<u32, NoteRef>>);
+
 fn build_note_index(
     model: &YinModel,
     total_tracks: usize,
     control: MidiExportControl<'_>,
     progress: &mut impl FnMut(MidiExportProgress),
-) -> Result<Vec<Vec<NoteRef>>, MidiError> {
+) -> Result<NoteIndexMaps, MidiError> {
     check_control(control)?;
     let notes_total = model.view_note_count();
+    let needed_ids: Vec<HashSet<u32>> = model
+        .tracks
+        .iter()
+        .map(|t| {
+            t.tick_orders
+                .iter()
+                .flat_map(|o| o.notes.iter().copied())
+                .filter(|&id| id != 0)
+                .collect()
+        })
+        .collect();
+    let mut special_notes: Vec<HashMap<u32, NoteRef>> = (0..total_tracks)
+        .map(|i| {
+            let cap = needed_ids.get(i).map_or(0, HashSet::len);
+            HashMap::with_capacity(cap)
+        })
+        .collect();
     let mut per_track: Vec<Vec<NoteRef>> = (0..total_tracks)
         .map(|i| {
             Vec::with_capacity(
@@ -694,12 +722,20 @@ fn build_note_index(
         for n in model.key_notes_all(key as u8) {
             scanned += 1;
             if let Some(notes) = per_track.get_mut(n.track as usize) {
-                notes.push(NoteRef {
+                let note = NoteRef {
                     key: key as u8,
                     velocity: n.velocity,
                     start_tick: n.start_tick,
                     end_tick: n.end_tick,
-                });
+                };
+                notes.push(note);
+                if needed_ids
+                    .get(n.track as usize)
+                    .is_some_and(|needed| needed.contains(&n.id))
+                    && let Some(slot) = special_notes.get_mut(n.track as usize)
+                {
+                    slot.insert(n.id, note);
+                }
             }
             if scanned >= next_report {
                 next_report = scanned + PROGRESS_NOTE_INTERVAL;
@@ -721,7 +757,7 @@ fn build_note_index(
         track_index: 0,
         total_tracks,
     });
-    Ok(per_track)
+    Ok((per_track, special_notes))
 }
 
 /// `dedup_overlaps`：使用共享 OR 算法（同轨同键、移除被完全覆盖的音符）
@@ -800,6 +836,7 @@ fn write_note_track<W: Write>(
     out: &mut W,
     track: &TrackData,
     notes: &mut [NoteRef],
+    special_notes: &HashMap<u32, NoteRef>,
     color_payload: Option<&[u8]>,
     sysex: &[SysexEvent],
     opts: &MidiExportOptions,
@@ -823,6 +860,7 @@ fn write_note_track<W: Write>(
     let bytes = encode_note_track(
         track,
         notes,
+        special_notes,
         color_payload,
         sysex,
         opts,
@@ -856,6 +894,7 @@ fn write_note_track<W: Write>(
 fn encode_note_track(
     track: &TrackData,
     notes: &mut [NoteRef],
+    special_notes: &HashMap<u32, NoteRef>,
     color_payload: Option<&[u8]>,
     sysex: &[SysexEvent],
     opts: &MidiExportOptions,
@@ -878,7 +917,8 @@ fn encode_note_track(
             let lo = notes.partition_point(|n| n.start_tick < order.tick);
             let hi = notes.partition_point(|n| n.start_tick <= order.tick);
             if hi > lo + 1 {
-                notes[lo..hi].sort_unstable_by_key(|n| (n.key, std::cmp::Reverse(n.end_tick)));
+                notes[lo..hi]
+                    .sort_unstable_by_key(|n| (n.key, std::cmp::Reverse(n.end_tick), n.velocity));
             }
         }
     }
@@ -958,12 +998,61 @@ fn encode_note_track(
             while tick_on_end < notes.len() && notes[tick_on_end].start_tick == tick {
                 tick_on_end += 1;
             }
-            let total_notes = (tick_on_end - tick_on_start) as u32;
-            let mut emitted = 0u32;
-            for item in &order.aux {
-                let target = item.notes_before.min(total_notes);
+            let slice = &notes[tick_on_start..tick_on_end];
+            let total_notes = slice.len() as u32;
+            // 解析稀疏记录里的音符身份：按 note id 找回当前仍存在的音符，
+            // 被删除的槽位保留原位（后面的控制不会前移到更早的音符）。
+            let mut present_flags = vec![false; order.notes.len()];
+            let mut id_to_local: HashMap<u32, usize> = HashMap::new();
+            let mut consumed = vec![false; slice.len()];
+            if !order.notes.is_empty() {
+                let mut by_attr: HashMap<(u8, u8, u32), Vec<usize>> = HashMap::new();
+                for (i, n) in slice.iter().enumerate() {
+                    by_attr
+                        .entry((n.key, n.velocity, n.end_tick))
+                        .or_default()
+                        .push(i);
+                }
+                for (slot, &id) in order.notes.iter().enumerate() {
+                    if id == 0 {
+                        continue;
+                    }
+                    let Some(r) = special_notes.get(&id) else {
+                        continue;
+                    };
+                    if r.start_tick != tick {
+                        continue;
+                    }
+                    if let Some(list) = by_attr.get_mut(&(r.key, r.velocity, r.end_tick))
+                        && let Some(pos) = list.iter().position(|&i| !consumed[i])
+                    {
+                        let local_idx = list.swap_remove(pos);
+                        consumed[local_idx] = true;
+                        present_flags[slot] = true;
+                        id_to_local.insert(id, local_idx);
+                    }
+                }
+            }
+            let layout = resolve_tick_order(order, &present_flags, slice.len());
+            let note_order: Vec<usize> = if let Some(ids) = &layout.ordered_note_ids {
+                let mut order_idx: Vec<usize> = ids
+                    .iter()
+                    .filter_map(|id| id_to_local.get(id).copied())
+                    .collect();
+                for (i, used) in consumed.iter().enumerate() {
+                    if !used {
+                        order_idx.push(i);
+                    }
+                }
+                order_idx
+            } else {
+                (0..slice.len()).collect()
+            };
+            let mut emitted = 0usize;
+            for (item, target) in order.aux.iter().zip(layout.aux_notes_before.iter()) {
+                let target = (*target).min(note_order.len());
                 while emitted < target {
-                    let n = notes[tick_on_start + emitted as usize];
+                    let n = slice[note_order[emitted]];
                     emitted += 1;
                     local_written += 1;
                     buf.push_note_on(tick, ch, n.key, n.velocity);
@@ -981,8 +1070,8 @@ fn encode_note_track(
                     }
                 }
             }
-            while emitted < total_notes {
-                let n = notes[tick_on_start + emitted as usize];
+            while emitted < note_order.len() {
+                let n = slice[note_order[emitted]];
                 emitted += 1;
                 local_written += 1;
                 buf.push_note_on(tick, ch, n.key, n.velocity);
@@ -994,6 +1083,7 @@ fn encode_note_track(
                     on_progress(local_written);
                 }
             }
+            let _ = total_notes;
             on_pos = tick_on_end;
             // 同 tick NoteOff 仍在本 tick 音符之后写出（SMF 同 tick 顺序不影响音高，
             // 原模型同 tick NoteOn/Off 的既有约束保持）。

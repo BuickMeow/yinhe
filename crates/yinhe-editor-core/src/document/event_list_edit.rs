@@ -340,6 +340,7 @@ mod tests {
                         },
                     },
                 ],
+                notes: Vec::new(),
             }];
         }
         doc.insert_program_change_event_full(

@@ -146,6 +146,8 @@ pub(crate) struct PlaybackState {
     pub(crate) loop_wrap_offsets: Vec<usize>,
     /// 跨块延续的循环回绕淡入剩余帧数。
     pub(crate) loop_fade_in_pending: usize,
+    /// 稀疏有序 tick 派发复用的临时缓冲。
+    pub(crate) order_scratch: crate::engine_render::OrderedTickScratch,
 }
 
 /// 电平表与空闲通道跳过掩码（渲染线程写、UI 读）。
@@ -344,6 +346,7 @@ impl AudioEngine {
                     loop_chase: None,
                     loop_wrap_offsets: Vec::new(),
                     loop_fade_in_pending: 0,
+                    order_scratch: Default::default(),
                 },
                 meter: MeterState {
                     track_levels: Arc::new(Mutex::new(Vec::new())),

@@ -3,8 +3,10 @@
 //! 默认模型同 tick（同轨）顺序为：自动化 lane（目标排序）→ Program Change →
 //! NoteOn；绝大多数文件与本规范一致，因此不保存任何记录。只有原始 SMF 的
 //! 同 tick 相对顺序偏离默认规范（含 Bank 反序、PC 与 NoteOn/CC 交错）时，
-//! 才为该 tick 保存一条 [`TickOrder`]：未记录的音符数量用 `notes_before`
-//! 表示，不逐音符存序号。
+//! 才为该 tick 保存一条 [`TickOrder`]：控制事件位置用 `notes_before`
+//! 表示；仅当控制事件夹在多个音符之间、需要保留具体音符归属时，才在同一
+//! tick 的记录里额外保存该 tick 的 NoteOn 身份顺序（全局 note id，稀疏）。
+//! 其余音符不增加任何逐音符字段。
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +33,73 @@ pub struct TickOrder {
     pub tick: u32,
     /// 原始顺序中的辅助事件序列；`notes_before` 单调不减。
     pub aux: Vec<OrderedAux>,
+    /// 需要保留具体音符归属时，该 tick 的原始 NoteOn 顺序对应的全局 note id。
+    /// `0` 表示解析期被丢弃/现已不存在的槽位（不消费音符，只占原位置）。
+    /// 控制事件只位于全部音符之前/之后时为空（无需身份）。
+    #[serde(default)]
+    pub notes: Vec<u32>,
+}
+
+/// [`resolve_tick_order`] 的结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TickOrderLayout {
+    /// `Some(ids)`：按该顺序发出这些音符，未在记录中的新增音符追加在后；
+    /// `None`：无音符身份记录，调用方按规范音符序（key/end/id）发出。
+    pub ordered_note_ids: Option<Vec<u32>>,
+    /// 每条 aux 之前应已发出的音符数量（计数口径与音符序列一致）。
+    pub aux_notes_before: Vec<usize>,
+}
+
+/// 结合当前仍存在的音符，求解该 tick 的交错布局。
+///
+/// `present_flags[i]` 对应 `order.notes[i]` 当前是否仍存在（被删除/移走的
+/// 音符为 false，但其槽位仍保留原位置语义：后面的控制事件不会被提前到
+/// 更早的音符前）；`present_count` 是该 tick 当前全部音符数（含新增音符）。
+pub fn resolve_tick_order(
+    order: &TickOrder,
+    present_flags: &[bool],
+    present_count: usize,
+) -> TickOrderLayout {
+    if !order.notes.is_empty() && present_flags.len() == order.notes.len() {
+        let mut prefix = Vec::with_capacity(order.notes.len() + 1);
+        prefix.push(0usize);
+        let mut ordered = Vec::new();
+        for (i, &id) in order.notes.iter().enumerate() {
+            let present = present_flags[i] && id != 0;
+            if present {
+                ordered.push(id);
+            }
+            prefix.push(prefix[i] + usize::from(present));
+        }
+        let mut prev = 0usize;
+        let aux_notes_before = order
+            .aux
+            .iter()
+            .map(|a| {
+                let slot = (a.notes_before as usize).min(order.notes.len());
+                prev = prev.max(prefix[slot]);
+                prev
+            })
+            .collect();
+        TickOrderLayout {
+            ordered_note_ids: Some(ordered),
+            aux_notes_before,
+        }
+    } else {
+        let mut prev = 0usize;
+        let aux_notes_before = order
+            .aux
+            .iter()
+            .map(|a| {
+                prev = prev.max((a.notes_before as usize).min(present_count));
+                prev
+            })
+            .collect();
+        TickOrderLayout {
+            ordered_note_ids: None,
+            aux_notes_before,
+        }
+    }
 }
 
 impl TickOrder {
@@ -119,10 +188,14 @@ pub fn insert_program_change_token(orders: &mut [TickOrder], tick: u32, ordinal:
         .map(|i| i + 1)
         .or_else(|| aux.iter().rposition(|a| a.notes_before == 0).map(|i| i + 1))
         .unwrap_or(0);
+    let notes_before = insert_at
+        .checked_sub(1)
+        .and_then(|i| aux.get(i))
+        .map_or(0, |a| a.notes_before);
     aux.insert(
         insert_at,
         OrderedAux {
-            notes_before: 0,
+            notes_before,
             event: OrderAux::ProgramChange { ordinal },
         },
     );
@@ -157,6 +230,7 @@ mod tests {
                     notes_before: 0,
                     event: OrderAux::ProgramChange { ordinal: 0 },
                 }],
+                notes: Vec::new(),
             },
         );
         upsert_tick_order(
@@ -170,6 +244,7 @@ mod tests {
                         ordinal: 0,
                     },
                 }],
+                notes: Vec::new(),
             },
         );
         assert_eq!(
@@ -184,6 +259,7 @@ mod tests {
             TickOrder {
                 tick: 10,
                 aux: Vec::new(),
+                notes: Vec::new(),
             },
         );
         assert!(tick_order_at(&orders, 10).is_none());
@@ -222,6 +298,7 @@ mod tests {
         };
         let mut orders = vec![TickOrder {
             tick: 5,
+            notes: Vec::new(),
             aux: vec![
                 cc,
                 pc(0),
@@ -268,5 +345,49 @@ mod tests {
         orders[0].aux.clear();
         remove_all_program_change_tokens(&mut orders, 5);
         assert!(orders.is_empty());
+    }
+
+    #[test]
+    fn resolve_tick_order_keeps_note_identity_and_deleted_slot_position() {
+        let order = TickOrder {
+            tick: 0,
+            aux: vec![
+                OrderedAux {
+                    notes_before: 0,
+                    event: OrderAux::ProgramChange { ordinal: 0 },
+                },
+                OrderedAux {
+                    notes_before: 1,
+                    event: OrderAux::ProgramChange { ordinal: 1 },
+                },
+            ],
+            // 原始顺序：高音 72 (id 7) 在前，低音 60 (id 3) 在后。
+            notes: vec![7, 3],
+        };
+        let layout = resolve_tick_order(&order, &[true, true], 2);
+        assert_eq!(layout.ordered_note_ids, Some(vec![7, 3]));
+        assert_eq!(layout.aux_notes_before, vec![0, 1]);
+        // 删除前一个音符 7：后面的 PC1 仍落在剩余音符 3 之前。
+        let layout = resolve_tick_order(&order, &[false, true], 1);
+        assert_eq!(layout.ordered_note_ids, Some(vec![3]));
+        assert_eq!(layout.aux_notes_before, vec![0, 0]);
+        // 旧格式/无身份记录时退化为按数量夹紧且单调。
+        let order = TickOrder {
+            tick: 0,
+            aux: vec![
+                OrderedAux {
+                    notes_before: 2,
+                    event: OrderAux::ProgramChange { ordinal: 0 },
+                },
+                OrderedAux {
+                    notes_before: 0,
+                    event: OrderAux::ProgramChange { ordinal: 1 },
+                },
+            ],
+            notes: Vec::new(),
+        };
+        let layout = resolve_tick_order(&order, &[], 1);
+        assert_eq!(layout.ordered_note_ids, None);
+        assert_eq!(layout.aux_notes_before, vec![1, 1]);
     }
 }
