@@ -129,6 +129,15 @@ struct RenderTarget {
     view: wgpu::TextureView,
     texture_id: egui::TextureId,
     size_bytes: u64,
+    width: u32,
+    height: u32,
+    /// 进程内唯一的纹理身份，用于判断异步目标是否已切换。
+    token: u64,
+}
+
+fn next_target_token() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// 计算单轴 UV 上限：请求尺寸超过实际纹理尺寸时钳到 1.0，避免采样越界。
@@ -144,7 +153,10 @@ fn axis_uv_max(requested: u32, actual: u32) -> f32 {
 /// 一帧渲染目标的公共几何事实：实际纹理尺寸、目标代次与请求尺寸对应的 UV 上限。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CanvasFrameInfo {
+    /// 当前有效绘制视口物理尺寸（min(请求尺寸, 纹理容量)）。
     pub actual: (u32, u32),
+    /// 物理纹理容量尺寸（可大于当前逻辑视口，支持动画期间复用）。
+    pub capacity: (u32, u32),
     pub generation: u64,
     pub uv_max: (f32, f32),
 }
@@ -307,11 +319,21 @@ impl RenderContext {
 
     /// 当前帧目标几何、代次与 UV 上限的统一快照。
     pub(crate) fn frame_info(&self, requested: (u32, u32)) -> CanvasFrameInfo {
+        let (vw, vh) = self.effective_viewport(requested);
         CanvasFrameInfo {
-            actual: (self.width, self.height),
+            actual: (vw, vh),
+            capacity: (self.width, self.height),
             generation: self.target_generation,
             uv_max: self.uv_max_for(requested),
         }
+    }
+
+    /// 请求的物理视口在当前纹理容量下的有效绘制尺寸。
+    pub(crate) fn effective_viewport(&self, requested: (u32, u32)) -> (u32, u32) {
+        (
+            requested.0.min(self.width).max(1),
+            requested.1.min(self.height).max(1),
+        )
     }
 
     /// 非阻塞轮询设备完成状态；调用方自行决定是否记录 Tracy/诊断。
@@ -390,6 +412,9 @@ impl RenderContext {
                 view,
                 texture_id,
                 size_bytes,
+                width,
+                height,
+                token: next_target_token(),
             }
         })
     }
@@ -446,15 +471,18 @@ impl RenderContext {
     /// 视口像素尺寸可能变大也可能变小，必须双向重建。旧纹理不会立刻释放，
     /// 而是保留为交接预览，直到内容层调用 `apply_presentation(Ready/Cleared)`。
     pub fn ensure_size(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
+        self.ensure_capacity((width, height), (width, height));
+    }
+
+    /// 以目标容量申请纹理，当前逻辑视口可小于容量。容量未变化时不重建纹理，
+    /// 由调用方用 `frame_info(viewport)` 得到有效绘制视口与 UV 裁剪。
+    pub fn ensure_capacity(&mut self, viewport: (u32, u32), capacity: (u32, u32)) {
+        if viewport.0 == 0 || viewport.1 == 0 || capacity.0 == 0 || capacity.1 == 0 {
             return;
         }
-
-        // 与 create_target 相同的设备上限裁剪：否则超限尺寸会每帧触发 recreate。
         let max_dim = self.wgpu_state.device.limits().max_texture_dimension_2d;
-        let width = width.min(max_dim).max(1);
-        let height = height.min(max_dim).max(1);
-
+        let width = capacity.0.max(viewport.0).min(max_dim).max(1);
+        let height = capacity.1.max(viewport.1).min(max_dim).max(1);
         if width != self.width || height != self.height {
             self.recreate_target(width, height);
         }
@@ -486,6 +514,11 @@ impl RenderContext {
     /// 当前应显示纹理的 egui id：尺寸交接期间仍是上一张有效画面。
     pub fn preview_texture_id(&self) -> egui::TextureId {
         self.display_target().texture_id
+    }
+
+    /// 是否仍保留尺寸交接旧纹理。
+    pub(crate) fn has_retired(&self) -> bool {
+        self.retired.is_some()
     }
 
     /// 当前是否存在可安全展示的画面（当前目标已提交或尺寸交接预览仍有效）。
@@ -573,6 +606,37 @@ impl RenderContext {
         }
         self.plot_back_bytes(bytes);
         Some(view)
+    }
+
+    /// 取得 CPU 异步渲染的暂存目标视图与稳定 token；不存在时按当前前缓冲尺寸分配。
+    pub fn ensure_staging_target(&mut self) -> Option<(wgpu::TextureView, u64)> {
+        let view = self.ensure_back_view()?;
+        let token = self.back.as_ref()?.token;
+        Some((view, token))
+    }
+
+    /// 当前显示的纹理视图（尺寸交接期是 retired，否则 front）。
+    pub(crate) fn display_view(&self) -> &wgpu::TextureView {
+        &self.display_target().view
+    }
+
+    /// 当前显示纹理的实际像素容量尺寸。
+    pub(crate) fn display_size(&self) -> (u32, u32) {
+        let target = self.display_target();
+        (target.width, target.height)
+    }
+
+    /// 把已提交的暂存后缓冲提升为前缓冲并保留旧前缓冲作为下一暂存目标。
+    /// 不释放任一纹理，避免连续帧反复分配；调用方随后按呈现结论决定
+    /// retired 预览是否释放。
+    pub(crate) fn swap_front_and_back_keep(&mut self) -> bool {
+        let Some(next_front) = self.back.take() else {
+            return false;
+        };
+        let old_front = std::mem::replace(&mut self.front, next_front);
+        self.back = Some(old_front);
+        self.needs_render = false;
+        true
     }
 
     /// 丢弃未使用的后缓冲（数据/布局失效或回到轻负载 whole-frame 绘制时）。
@@ -678,8 +742,9 @@ impl RenderContext {
             let mut encoder = self
                 .device()
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
-            // 视口用纹理实际尺寸（可能小于期望尺寸），避免渲染目标外裁剪
-            renderer.draw(&mut encoder, self.preview_view(), self.width, self.height);
+            let viewport = self.effective_viewport((width, height));
+            renderer.set_target_capacity(self.width, self.height);
+            renderer.draw(&mut encoder, self.preview_view(), viewport.0, viewport.1);
             self.submit_commands(encoder, renderer);
             self.needs_render = false;
             // 同步绘制当帧即产生有效画面：按公共呈现结论完成接交接。
@@ -695,26 +760,6 @@ impl RenderContext {
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(uv_max.0, uv_max.1)),
             egui::Color32::WHITE,
         );
-    }
-
-    /// Paint the offscreen texture into egui **without** doing any GPU work.
-    ///
-    /// Used when a `RenderThreadHandle` is performing the GPU rendering
-    /// asynchronously.  This method only displays the latest texture content.
-    pub fn paint_texture_only(
-        &self,
-        width: u32,
-        height: u32,
-        painter: &egui::Painter,
-        rect: egui::Rect,
-    ) {
-        if !self.has_displayable_frame() {
-            return;
-        }
-        let uv_max = self.uv_max_for((width, height));
-        let uv_rect =
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(uv_max.0, uv_max.1));
-        self.paint_front_placed(painter, painter.clip_rect(), rect, uv_rect);
     }
 
     /// 在当前 `front` 上按指定目标矩形和 UV 矩形绘制，并裁剪到 `clip_rect`。
@@ -764,10 +809,6 @@ mod tests {
         pub(crate) fn display_texture(&self) -> &wgpu::Texture {
             &self.display_target().texture
         }
-
-        pub(crate) fn has_retired(&self) -> bool {
-            self.retired.is_some()
-        }
     }
 
     /// 公共目标几何/代次/UV 与提交完成信号的 GPU 核心回归。
@@ -778,7 +819,8 @@ mod tests {
         };
         let mut ctx = RenderContext::from_render_state(state.clone(), 120, 80);
         let info = ctx.frame_info((240, 40));
-        assert_eq!(info.actual, (120, 80));
+        assert_eq!(info.actual, (120, 40));
+        assert_eq!(info.capacity, (120, 80));
         assert_eq!(info.generation, 1);
         assert_eq!(info.uv_max, (1.0, 0.5));
         assert_eq!(ctx.uv_max_for((60, 160)), (0.5, 1.0));
@@ -835,6 +877,38 @@ mod tests {
         let _ = state.device.poll(wgpu::PollType::wait_indefinitely());
         assert!(completion.is_done());
         assert!(completion.take_done_at().is_some());
+    }
+
+    /// 连续尺寸变化复用纹理容量：容量不变时不换代、不重建，帧信息区分
+    /// 有效绘制视口与物理容量；容量真正变化时只准备一次新目标。
+    #[test]
+    fn capacity_reuses_target_across_viewport_changes() {
+        let Some(state) = crate::test_support::headless_render_state() else {
+            return;
+        };
+        let mut ctx = RenderContext::from_render_state(state, 320, 132);
+        let gen0 = ctx.target_generation();
+        ctx.ensure_capacity((320, 132), (320, 226));
+        let gen1 = ctx.target_generation();
+        assert_eq!(gen1, gen0 + 1, "容量从 132 增到 226 应准备一次目标");
+        let info = ctx.frame_info((320, 132));
+        assert_eq!(info.capacity, (320, 226));
+        assert_eq!(info.actual, (320, 132));
+        assert!((info.uv_max.1 - 132.0 / 226.0).abs() < 1e-4);
+        for viewport in [(320u32, 160u32), (320, 226), (320, 180), (320, 132)] {
+            ctx.ensure_capacity(viewport, (320, 226));
+            assert_eq!(ctx.target_generation(), gen1, "容量内视口变化不得重建目标");
+            let info = ctx.frame_info(viewport);
+            assert_eq!(info.capacity, (320, 226));
+            assert_eq!(info.actual, viewport);
+            assert!((info.uv_max.1 - viewport.1 as f32 / 226.0).abs() < 1e-4);
+        }
+        ctx.ensure_capacity((320, 132), (320, 132));
+        assert_eq!(
+            ctx.target_generation(),
+            gen1 + 1,
+            "动画结束容量收缩只准备一次目标"
+        );
     }
 
     #[test]

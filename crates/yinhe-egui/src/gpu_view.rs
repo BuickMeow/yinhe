@@ -6,12 +6,18 @@
 mod display;
 mod placement;
 mod plan;
+mod presentation;
 
 pub(crate) use display::HorizontalDisplay;
 #[cfg(test)]
 pub(crate) use placement::texture_placement;
 pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, content_insets_parts};
 pub(crate) use plan::{FrameOutput, PaintPlan, present_paint_plan};
+pub(crate) use presentation::{
+    CoverageInput, CoverageState, PresentedContent, PresentedTexture, SourcePresence,
+    adopt_presentation, classify_coverage, displayed_matches_data, fixed_placement,
+    source_presence,
+};
 
 #[cfg(test)]
 mod tests {

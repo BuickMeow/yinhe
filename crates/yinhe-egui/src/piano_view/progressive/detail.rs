@@ -57,8 +57,13 @@ impl ProgressiveState {
         self.watch_submit(ctx, chunks, false, gpu_timed, true);
         self.seed_horizontal(&job.uniforms, ctx.frame.actual, job.requested, job.uv_max);
         if let Some(rc) = render_ctx {
-            // 整帧同步提交完成：新目标已有有效画面，结束尺寸交接预览。
-            rc.apply_presentation(Presentation::Ready);
+            // 整帧同步提交完成：按共享接管规则结束/保留尺寸交接。
+            let decision = crate::gpu_view::adopt_presentation(
+                true,
+                false,
+                rc.document_id() == Some(ctx.doc_id),
+            );
+            rc.apply_presentation(decision);
         }
         true
     }
@@ -137,8 +142,13 @@ impl ProgressiveState {
         partial_front.quality = RenderedQuality::Partial;
         self.front = Some(partial_front);
         if let Some(rc) = render_ctx {
-            // 直接往可见目标写下首批画面：按公共结论退休旧尺寸预览。
-            rc.apply_presentation(Presentation::Ready);
+            // 直接往可见目标写下首批画面：按同一接管规则退休旧尺寸预览。
+            let decision = crate::gpu_view::adopt_presentation(
+                true,
+                false,
+                rc.document_id() == Some(ctx.doc_id),
+            );
+            rc.apply_presentation(decision);
         }
         self.task = Some(RenderTask::Detail(DetailFill {
             job,

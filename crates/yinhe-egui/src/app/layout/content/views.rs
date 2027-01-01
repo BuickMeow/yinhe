@@ -328,10 +328,12 @@ impl App {
 
     /// Show the pianoroll split area, including the split handle and pianoroll view.
     /// 浮动窗口形态由 `app::floating` 以合成布局复用本函数。
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn show_pianoroll_split(
         &mut self,
         ui: &mut egui::Ui,
         pr_rect: egui::Rect,
+        pr_capacity_rect: egui::Rect,
         idx: usize,
         is_playing: bool,
         follow_mode: &mut crate::view_interaction::FollowMode,
@@ -348,6 +350,14 @@ impl App {
         );
         let pr_content_rect =
             egui::Rect::from_min_max(egui::pos2(pr_rect.min.x, tool_rect.max.y), pr_rect.max);
+        let capacity_content_size = if pr_capacity_rect.is_positive() {
+            egui::vec2(
+                pr_capacity_rect.width(),
+                (pr_capacity_rect.height() - crate::theme::PR_TOOL_BAR_H).max(0.0),
+            )
+        } else {
+            pr_content_rect.size()
+        };
         // Pianoroll GPU view
         let auto_wgpu_state = self.gpu.pr_ctx.wgpu_state().clone();
         while self.gpu.controller.len() <= idx {
@@ -695,6 +705,7 @@ impl App {
                 event = piano_view::show(
                     ui,
                     ui.available_size(),
+                    capacity_content_size,
                     renderer,
                     &mut gpu.pr_cache,
                     &mut gpu.pr_ctx,

@@ -147,6 +147,8 @@ impl VelocityGeometry {
 }
 
 pub struct InstanceRenderer {
+    /// 当前目标纹理容量（物理尺寸）；None 时按绘制视口尺寸创建深度附件。
+    target_capacity: Option<(u32, u32)>,
     device: Device,
     queue: Queue,
     render: RenderPipelineState,
@@ -299,6 +301,7 @@ impl InstanceRenderer {
             let gpu_timer = GpuPassTimer::new(&device, &queue);
 
             Self {
+                target_capacity: None,
                 device,
                 queue,
                 render,
@@ -1469,7 +1472,7 @@ impl InstanceRenderer {
             beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
             end_of_pass_write_index: None,
         });
-        let depth = self.ensure_depth(width, height);
+        let depth = self.ensure_depth_for_viewport(width, height);
         let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             encoder,
             target,
@@ -1515,6 +1518,17 @@ impl InstanceRenderer {
 
     /// 当前设备/路径是否支持渐进分批绘制（至少要求 indirect 路径；
     /// 调用方应先确认 `cull_ready`）。
+    /// 设置当前离屏目标的物理容量；深度附件必须与颜色附件同尺寸，
+    /// 而视口/缩放仍使用绘制调用传入的有效视口尺寸。
+    pub fn set_target_capacity(&mut self, width: u32, height: u32) {
+        self.target_capacity = Some((width.max(1), height.max(1)));
+    }
+
+    fn ensure_depth_for_viewport(&mut self, width: u32, height: u32) -> TextureView {
+        let (w, h) = self.target_capacity.unwrap_or((width, height));
+        self.ensure_depth(w, h)
+    }
+
     pub fn supports_progressive_batches(&self) -> bool {
         self.cull.use_indirect()
     }
@@ -1550,7 +1564,7 @@ impl InstanceRenderer {
         if width == 0 || height == 0 {
             return;
         }
-        let depth = self.ensure_depth(width, height);
+        let depth = self.ensure_depth_for_viewport(width, height);
         let mut enc = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor::default());
@@ -1617,7 +1631,7 @@ impl InstanceRenderer {
             beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
             end_of_pass_write_index: None,
         });
-        let depth = self.ensure_depth(width, height);
+        let depth = self.ensure_depth_for_viewport(width, height);
         let mut pass = crate::util::begin_pianoroll_pass_clear_ts(
             &mut enc,
             target,
@@ -1944,7 +1958,7 @@ impl InstanceRenderer {
         }
         let mut calls = 0u32;
         let mut entries = 0u32;
-        let depth = self.ensure_depth(width, height);
+        let depth = self.ensure_depth_for_viewport(width, height);
         if clear_target || has_work {
             let notes_ts = query.as_ref().map(|qs| RenderPassTimestampWrites {
                 query_set: qs,
@@ -2084,7 +2098,7 @@ impl InstanceRenderer {
             beginning_of_pass_write_index: Some(TS_RENDER_BEGIN),
             end_of_pass_write_index: None,
         });
-        let depth = self.ensure_depth(viewport.0, viewport.1);
+        let depth = self.ensure_depth_for_viewport(viewport.0, viewport.1);
         let mut pass = crate::util::begin_pianoroll_pass_rect_load_ts(
             &mut enc,
             target,
@@ -2140,6 +2154,63 @@ impl InstanceRenderer {
         self.last_draw_entries = entries;
         self.cached_uniforms = None;
         self.upload_uniforms(restore);
+        true
+    }
+
+    /// 旧 CPU 音符层局部矩形补画：在 Load 通道中按 scissor 清成透明并重画
+    /// 给定音符层的全部实例，保留目标其他区域与既有旁观音符行。用于 CPU
+    /// 异步窗口路径在隐藏源变化当帧同步更新当前显示纹理（同队列 FIFO 保证
+    /// 随后 egui 采样看到新底图），不触发全曲 cull 或整窗重传。
+    pub fn render_legacy_note_rects(
+        &mut self,
+        target: &TextureView,
+        viewport: (u32, u32),
+        uniforms: &Uniforms,
+        layer_index: usize,
+        rects: &[(u32, u32, u32, u32)],
+    ) -> bool {
+        if rects.is_empty() {
+            return true;
+        }
+        if viewport.0 == 0 || viewport.1 == 0 {
+            return false;
+        }
+        let _scaled = self.scaled_viewport_uniforms(uniforms, viewport.0, viewport.1);
+        let depth = self.ensure_depth_for_viewport(viewport.0, viewport.1);
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("legacy_note_rect_patch"),
+            });
+        let (mut calls, mut entries) = (0u32, 0u32);
+        {
+            let Some(AnyLayer::Note(layer)) = self.layers.get(layer_index) else {
+                return false;
+            };
+            for &rect in rects {
+                if rect.2 == 0 || rect.3 == 0 {
+                    continue;
+                }
+                let mut pass = crate::util::begin_pianoroll_pass_rect_load_ts(
+                    &mut enc,
+                    target,
+                    Some(&depth),
+                    &self.render.clear_pipeline,
+                    &self.render.bind_group,
+                    viewport,
+                    rect,
+                    None,
+                );
+                pass.draw(0..6, 0..1);
+                pass.set_pipeline(&self.render.note_direct_pipeline);
+                calls += layer.draw(&mut pass, 0, Some(&self.render.index_buffer));
+                entries += layer.instance_count() as u32;
+            }
+        }
+        self.queue.submit(std::iter::once(enc.finish()));
+        self.last_draw_calls = calls;
+        self.last_draw_entries = entries;
+        self.cached_uniforms = None;
         true
     }
 
@@ -2249,7 +2320,7 @@ impl InstanceRenderer {
         let mut entries = 0u32;
         let mut uniform_offset = 0u64;
         let mut args_offset = active.len() as u64 * uniform_stride;
-        let depth = self.ensure_depth(viewport.0, viewport.1);
+        let depth = self.ensure_depth_for_viewport(viewport.0, viewport.1);
         for &index in &active {
             let b = &batches[index];
             let scaled = Self::scaled_uniforms(&b.uniforms, viewport.0, viewport.1);
@@ -2378,7 +2449,7 @@ impl InstanceRenderer {
         let (key_lo, key_hi) = self.visible_key_range();
         let base = self.cached_uniforms.unwrap_or_default();
         let uniforms = self.scaled_viewport_uniforms(&base, width, height);
-        let depth = self.ensure_depth(width, height);
+        let depth = self.ensure_depth_for_viewport(width, height);
         // 桌面间接绘制（零回读）vs Adreno 回读分支
         if self.cull.use_indirect() {
             // ppu 很小（块宽 ≤ SUMMARY_MAX_PX）时改走 LOD 摘要层：cull 与

@@ -58,7 +58,8 @@ impl ProgressiveState {
 
         if !req.renderer.supports_progressive_batches() {
             req.render_ctx.release_back();
-            req.render_ctx.apply_presentation(Presentation::Cleared);
+            req.render_ctx
+                .apply_presentation(crate::gpu_view::adopt_presentation(false, false, false));
             self.invalidate_texture();
             return FrameOutput {
                 paint: PaintPlan::LegacyDraw,
@@ -71,6 +72,8 @@ impl ProgressiveState {
             self.try_finish_pending_swap(req.render_ctx, req.uniforms, req.version);
         }
         let ctx = FrameCtx::from_request(&req);
+        req.renderer
+            .set_target_capacity(ctx.frame.capacity.0, ctx.frame.capacity.1);
         if ctx.frame.actual.0 == 0 || ctx.frame.actual.1 == 0 {
             return FrameOutput {
                 paint: PaintPlan::Blank,
@@ -238,8 +241,13 @@ impl ProgressiveState {
         let status = job.status(version, uniforms);
         if generation_ok && status.can_continue() {
             if render_ctx.swap_and_release_back() {
-                // 新尺寸新画面已就位：按公共呈现结论释放旧尺寸预览并显示新目标。
-                render_ctx.apply_presentation(Presentation::Ready);
+                // 新尺寸新画面已就位：按共享接管规则释放旧尺寸预览并显示新目标。
+                let decision = crate::gpu_view::adopt_presentation(
+                    true,
+                    false,
+                    render_ctx.document_id() == Some(job.doc_id),
+                );
+                render_ctx.apply_presentation(decision);
                 self.front = Some(job.into_frame());
                 self.front_changed_at = Some(Instant::now());
                 self.seed_horizontal(
@@ -533,6 +541,67 @@ impl ProgressiveState {
         Some(self.horizontal_output(ctx, display, more))
     }
 
+    fn coverage_input(
+        &self,
+        renderer: &yinhe_wgpu::InstanceRenderer,
+        ctx: &FrameCtx,
+        scene: &ViewParams,
+    ) -> CoverageInput {
+        let Some(front) = self.front.as_ref() else {
+            return CoverageInput {
+                has_frame: false,
+                complete: false,
+                doc_matches: false,
+                data_matches: false,
+                hidden_matches: false,
+                scene_matches: false,
+                layer_matches: false,
+                has_pending_fill: self.task.is_some(),
+                valid_overlap: false,
+            };
+        };
+        let layer = desired_layer(renderer, &ctx.uniforms, ctx.lod_enabled);
+        let displayed = front.presented(self.target_generation);
+        let doc_matches = displayed.content.doc_id == ctx.doc_id;
+        let data_matches = displayed.content.data == ctx.version.data;
+        let hidden_matches = displayed.content.hidden_hash == ctx.version.hidden_hash
+            && displayed.content.hidden_empty == ctx.version.hidden_empty;
+        let scene_matches = front.scene.bits_eq(scene);
+        let layer_matches = front.matches_quality(layer);
+        let has_horizontal = front.horizontal.is_some();
+        let has_pending_fill = self.task.is_some()
+            || front.active_horizontal_pending(&ctx.uniforms, ctx.frame.actual)
+            || front.horizontal.as_ref().is_some_and(|slot| {
+                slot.canvas
+                    .pending_for(&front.scene, &ctx.uniforms, ctx.frame.actual)
+            });
+        let valid_overlap = if has_horizontal {
+            front
+                .active_canvas()
+                .and_then(|canvas| canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual))
+                .is_some()
+                || front
+                    .preview_canvas()
+                    .and_then(|canvas| {
+                        canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual)
+                    })
+                    .is_some()
+        } else {
+            fixed_placement(&displayed, scene).is_some_and(|p| p.has_valid_overlap())
+        };
+        CoverageInput {
+            has_frame: true,
+            complete: displayed.content.complete,
+            doc_matches,
+            data_matches,
+            hidden_matches,
+            scene_matches,
+            layer_matches,
+            has_pending_fill,
+            valid_overlap,
+        }
+    }
+
     fn more_work_pending(
         &self,
         renderer: &yinhe_wgpu::InstanceRenderer,
@@ -542,14 +611,8 @@ impl ProgressiveState {
         if self.task.is_some() {
             return true;
         }
-        let Some(front) = self.front.as_ref() else {
-            return true;
-        };
-        if front.active_canvas().is_some() {
-            return front.active_horizontal_pending(&ctx.uniforms, ctx.frame.actual);
-        }
-        let layer = desired_layer(renderer, &ctx.uniforms, ctx.lod_enabled);
-        !front.is_current(ctx.version, scene, layer)
+        let input = self.coverage_input(renderer, ctx, scene);
+        classify_coverage(&input) != CoverageState::CaughtUp
     }
 
     pub(super) fn budget_chunks(&self) -> u64 {
@@ -587,7 +650,8 @@ impl ProgressiveState {
             return PaintPlan::Blank;
         }
         let current = ViewParams::from_uniforms(&ctx.uniforms);
-        match front.scene.placement_to(&current, front.uv_max) {
+        let presented = front.presented(self.target_generation);
+        match fixed_placement(&presented, &current) {
             Some(p) => PaintPlan::Preview(p),
             None => PaintPlan::Blank,
         }

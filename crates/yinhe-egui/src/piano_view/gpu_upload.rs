@@ -24,8 +24,8 @@ use std::sync::atomic::AtomicBool;
 use yinhe_types::{HiddenFilter, KEY_COUNT, NoteSource};
 use yinhe_wgpu::{InstanceRenderer, NoteInstance, SUMMARY_LEVEL_COUNT};
 
+pub(crate) use plan::{CpuDisplayedFrame, UploadSyncState, hidden_key_mask};
 use plan::{PlanInput, UploadAction, mask_union, plan_upload};
-pub(crate) use plan::{UploadSyncState, hidden_key_mask};
 
 /// 全量上传：原始音符保留所有轨道（仅过滤 hidden_notes），摘要按当前显隐从源构建。
 ///

@@ -77,6 +77,8 @@ pub(in crate::app) struct LayoutInfo {
     pub arr_content_rect: egui::Rect,
     pub piano_content_rect: egui::Rect,
     pub mixer_content_rect: egui::Rect,
+    /// 动画期间可达的最大内容矩形（用于 PR 纹理容量一次准备、避免逐帧重建）。
+    pub piano_capacity_rect: egui::Rect,
 }
 
 /// AR/PR/MIX 岛显示切换（展开/收回）的过渡状态 key。
@@ -143,6 +145,23 @@ fn island_content_rects(
             slot
         }
     })
+}
+
+/// 动画容量矩形：合并当前、目标与起始槽位（只取有效矩形）。
+/// 高度/间隙线性插值时当前槽位始终位于起始与目标矩形凸包内，因此合并
+/// 起始与目标即可覆盖整个动画，只在动画开始/结束后各准备一次容量。
+fn union_positive_rects(rects: impl IntoIterator<Item = egui::Rect>) -> egui::Rect {
+    let mut out = egui::Rect::NOTHING;
+    for rect in rects {
+        if rect.is_positive() {
+            out = if out.is_positive() {
+                out.union(rect)
+            } else {
+                rect
+            };
+        }
+    }
+    out
 }
 
 /// 取消岛显示/收回过渡（手动拖拽分割线时立即交给跟手布局）。
@@ -346,7 +365,7 @@ impl App {
         let pred = ui.ctx().input(|i| i.predicted_dt) as f64 * 0.5;
         let now_eff = now + pred;
         let duration = crate::ui_kit::animation::duration::PANEL as f64;
-        let (display_heights, display_gaps, content_heights, sliding, animating) =
+        let (display_heights, display_gaps, content_heights, sliding, animating, from_piano_slot) =
             ui.ctx().data_mut(|d| {
                 let mut state =
                     d.get_temp::<IslandLayoutAnim>(state_id)
@@ -412,12 +431,16 @@ impl App {
                 if !state.active {
                     state.from_present = target_present;
                 }
+                let from_piano_slot = state
+                    .active
+                    .then(|| island_rects(remaining, state.from_heights, state.from_gaps)[1]);
                 let out = (
                     state.heights,
                     state.gaps,
                     content_heights,
                     sliding,
                     state.active,
+                    from_piano_slot,
                 );
                 d.insert_temp(state_id, state);
                 out
@@ -429,6 +452,19 @@ impl App {
             island_rects(remaining, display_heights, display_gaps);
         let slots = [arr_rect, piano_rect, mixer_rect];
         let content_rects = island_content_rects(slots, content_heights, sliding);
+        let target_slots = island_rects(remaining, target_heights, target_gaps);
+        let target_content = island_content_rects(target_slots, target_heights, [false; 3]);
+        // 动画中同时覆盖当前、起始槽位与目标槽位：AR 收起与反向展开都只在
+        // 动画开始和结束后各准备一次容量，不逐帧重建目标。
+        let piano_capacity_rect = union_positive_rects(
+            [
+                Some(content_rects[1]),
+                Some(target_content[1]),
+                from_piano_slot,
+            ]
+            .into_iter()
+            .flatten(),
+        );
 
         LayoutInfo {
             remaining,
@@ -441,6 +477,7 @@ impl App {
             arr_content_rect: content_rects[0],
             piano_content_rect: content_rects[1],
             mixer_content_rect: content_rects[2],
+            piano_capacity_rect,
         }
     }
 
@@ -782,5 +819,22 @@ mod tests {
             (h.piano + h.mixer + crate::theme::ISLAND_GAP - 600.0).abs() < 0.01,
             "PR + MIX + gap 应吃满整高: {h:?}"
         );
+    }
+    /// 动画容量矩形：AR 收起/反向展开期间合并起始与目标槽位，整段动画尺寸稳定。
+    #[test]
+    fn piano_capacity_rect_covers_collapse_and_expand_animation() {
+        let remaining = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 300.0));
+        let expanded = island_rects(remaining, [90.0, 206.0, 0.0], [4.0, 0.0])[1];
+        let collapsed = island_rects(remaining, [0.0, 300.0, 0.0], [0.0, 0.0])[1];
+        // 收起：从展开槽位到收起槽位，容量并集始终等于较大的收起槽位。
+        let cap = union_positive_rects([expanded, collapsed]);
+        assert!((cap.min.y - 0.0).abs() < 0.01);
+        assert!((cap.max.y - 300.0).abs() < 0.01);
+        // 中途任意插值槽位都落在该容量内部。
+        let mid = island_rects(remaining, [40.0, 256.0, 0.0], [1.0, 0.0])[1];
+        assert!(cap.contains_rect(mid));
+        // 反向展开：从收起槽位到展开槽位，同一个并集覆盖整段动画。
+        let cap_expand = union_positive_rects([collapsed, expanded, mid]);
+        assert!((cap_expand.height() - 300.0).abs() < 0.01);
     }
 }

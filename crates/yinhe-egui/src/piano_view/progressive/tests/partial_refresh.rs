@@ -531,6 +531,8 @@ fn horizontal_diag_records_seed_reject_and_style_invalidation() {
             scene: ViewParams::from_uniforms(&base),
             quality: RenderedQuality::Partial,
             uv_max: (1.0, 1.0),
+            doc_id: 1,
+            target_generation: 1,
             horizontal: None,
         }),
         ..Default::default()

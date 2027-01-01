@@ -155,6 +155,10 @@ pub struct NoteLayerCache {
     source_tag: u64,
     /// 区分 PR/AR 等不同消费方，避免切换视图时 layer 缓存键碰撞。
     layer_tag: u64,
+    /// 最近一次 update 重建的可见 key（供 CPU 局部补画只重传受影响行）。
+    dirty_keys: Vec<u8>,
+    /// 当前窗口按绘制顺序排列的可见 key（供从分键桶恢复未消费实例）。
+    visible_keys: Vec<u8>,
 }
 
 impl NoteLayerCache {
@@ -170,12 +174,52 @@ impl NoteLayerCache {
             last_layout_hash: None,
             source_tag: 0,
             layer_tag,
+            dirty_keys: Vec::new(),
+            visible_keys: Vec::new(),
         }
     }
 
     /// 当前扁平实例（仅在 `update` 返回 true 或首次调用后有内容）。
     pub fn instances(&self) -> &[NoteInstance] {
         &self.flat
+    }
+
+    /// 最近一次 update 重建过的可见 key；无重建为空。
+    pub fn dirty_keys(&self) -> &[u8] {
+        &self.dirty_keys
+    }
+
+    /// 从已构建的分键桶恢复完整窗口实例（不重建、不扫描模型）。
+    /// 用于任务被目标换代丢弃后恢复尚未上传消费的载荷，避免空数组缓存旧键。
+    pub fn cached_instances(&self) -> Vec<NoteInstance> {
+        let total: usize = self
+            .visible_keys
+            .iter()
+            .filter_map(|&key| self.buckets[key as usize].as_ref())
+            .map(|bucket| bucket.instances.len())
+            .sum();
+        let mut out = Vec::with_capacity(total);
+        for &key in &self.visible_keys {
+            if let Some(Some(bucket)) = self.buckets.get(key as usize) {
+                out.extend_from_slice(&bucket.instances);
+            }
+        }
+        out
+    }
+
+    /// 按 key 取已缓存桶的实例快照（用于局部补画只重传受影响行，
+    /// 不扫描模型或重建其他 key）。
+    pub fn instances_for_keys(&self, keys: &[u8]) -> Vec<NoteInstance> {
+        let mut unique: Vec<u8> = keys.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        let mut out = Vec::new();
+        for key in unique {
+            if let Some(Some(bucket)) = self.buckets.get(key as usize) {
+                out.extend_from_slice(&bucket.instances);
+            }
+        }
+        out
     }
 
     /// 在 update 返回 true 后把本批实例移交渲染线程。
@@ -204,6 +248,8 @@ impl NoteLayerCache {
             self.last_layout_hash = None;
             self.cache_key = 0;
             self.source_tag = p.source_tag;
+            self.dirty_keys.clear();
+            self.visible_keys.clear();
         }
         let plan = plan_window(p.view, p.width, p.height);
         let summary_block = lod_summary_block(p.lod_enabled, p.view.base.pixels_per_tick as f32);
@@ -294,6 +340,8 @@ impl NoteLayerCache {
             }
         }
 
+        self.dirty_keys.clear();
+        self.dirty_keys.extend(dirty.iter().map(|&(key, _)| key));
         let mut rebuilt = false;
         if !dirty.is_empty() {
             let built: Vec<Vec<NoteInstance>> = if let Some(block) = summary_block {
@@ -351,6 +399,7 @@ impl NoteLayerCache {
             || self.last_summary != summary_block
             || self.last_layout_hash != Some(layout_hash);
         let order_changed = self.last_summary_track_selected_hash != summary_order_hash;
+        self.visible_keys = visible_keys.clone();
         if rebuilt || layout_changed || order_changed {
             self.flat.clear();
             let buckets = visible_keys

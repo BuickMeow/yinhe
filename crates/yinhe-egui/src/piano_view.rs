@@ -66,6 +66,7 @@ pub struct ScaleTarget<'a> {
 pub fn show(
     ui: &mut egui::Ui,
     available: egui::Vec2,
+    capacity_available: egui::Vec2,
     pianoroll: &mut yinhe_wgpu::InstanceRenderer,
     note_cache: &mut yinhe_wgpu::NoteLayerCache,
     render_ctx: &mut super::render_context::RenderContext,
@@ -304,22 +305,14 @@ pub fn show(
         None
     };
 
-    // Resize render target if needed — texture_id may change after this
-    render_ctx.ensure_size(pw, ph);
+    // 逻辑视口随布局/面板变化，物理纹理容量允许覆盖动画目标尺寸：
+    // 容量未变化时不重建目标，旧有效区域按 placement 重投影，底图继续补齐。
+    let extra_w = (capacity_available.x - available.x).max(0.0);
+    let extra_h = (capacity_available.y - available.y).max(0.0);
+    let cap_pw = ((pw as f32) + extra_w * ui.ctx().pixels_per_point()).ceil() as u32;
+    let cap_ph = ((ph as f32) + extra_h * ui.ctx().pixels_per_point()).ceil() as u32;
+    render_ctx.ensure_capacity((pw, ph), (cap_pw.max(pw), cap_ph.max(ph)));
 
-    // Update render thread's target view if texture was recreated
-    if let Some(rt) = render_thread {
-        // 目标视口用纹理实际尺寸（超 GPU 上限时被裁剪，视口必须一致）
-        let (aw, ah) = render_ctx.actual_size();
-        let generation = render_ctx.target_generation();
-        rt.update_target(
-            render_ctx.preview_view().clone(),
-            aw,
-            ah,
-            generation,
-            doc_id,
-        );
-    }
     #[cfg(feature = "tracy")]
     let ui_input_span = tracy_client::span!("UI::Input");
     update_follow(view, *cursor_tick, is_playing, follow_mode, ui, &layout);

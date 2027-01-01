@@ -1,12 +1,14 @@
-//! PR 音符 Ghost 的松手交接状态。
+//! PR 音符 Ghost 的按下/移动/松手/取消交接状态。
 //!
-//! 渐进调度器只提供“底图是否已完整呈现当前数据”等呈现事实；预览的保存、
-//! 保留、取消与清除全部在这里完成，避免把 Ghost 生命周期塞进 Ring/Detail
-//! 状态机。仅在持有 PrRender 的 UI/渲染线程访问。
+//! 底图与手势只提供绑定实际采样纹理的呈现事实（[`SourcePresence`] /
+//! [`displayed_matches_data`]）；这里按同一组规则决定底图是否已经承担源/目标
+//! 呈现、是否需要补位，不用模式标签、线程存在或完整指纹是否相等推断。
 
 use std::collections::HashMap;
 
 use yinhe_types::NoteSource;
+
+use crate::gpu_view::{SourcePresence, displayed_matches_data};
 
 pub(crate) type GhostNoteTuple = (u32, u32, u8, u16, u8);
 
@@ -14,19 +16,27 @@ pub(crate) type GhostNoteTuple = (u32, u32, u8, u16, u8);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GhostHandoffFacts {
     pub doc_id: u64,
-    /// 底图本帧经渐进/重投影路径显示（不是 Blank/LegacyDraw）。
+    /// 底图本帧存在合法可展示画面。
     pub display_active: bool,
-    /// 当前隐藏集合为空（源音符本就显示在底图）。
+    /// 当前手势隐藏集合为空（源音符本就应显示在底图）。
     pub hidden_empty: bool,
-    /// 底图前缓冲已完整呈现本帧数据版本。
+    /// 底图像素相对当前手势隐藏集合的源可见关系。
+    pub source_presence: SourcePresence,
+    /// 底图已完整呈现当前数据版本（含隐藏集合），不要求视口相同。
     pub front_shows_data: bool,
 }
 
 /// 本帧应合成哪一份 Ghost 内容。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GhostHandoffChoice {
+    /// 当前手势 Ghost（底图已不显示源，或手势本身不隐藏源）。
     Current,
+    /// 松手提交后底图尚未追平时保留目标 Ghost。
     Retained,
+    /// 取消/恢复后旧底图仍隐藏源，临时补位源音符。
+    SourcePreview,
+    /// 底图已经显示同一份音符，无须叠加（同位置仅一份）。
+    CoveredByBase,
     None,
 }
 
@@ -41,12 +51,10 @@ struct RetainedGhost {
 pub(crate) struct GhostHandoff {
     doc_id: Option<u64>,
     retained: Option<RetainedGhost>,
-    /// 最近一次仍在展示的隐藏源音符几何（用于 CPU render_thread 取消/恢复时
-    /// 在新底图渲染完成前临时补位，避免源音符瞬时空缺）。仅在隐藏源仍显示
-    /// 或恢复帧未完成期间保留，恢复后立即释放。
+    /// 最近一次手势仍在使用的隐藏源音符几何。
     hidden_source_hash: Option<u64>,
     hidden_sources: Option<Vec<GhostNoteTuple>>,
-    /// 已确认当前显示的底图对应隐藏源状态。
+    /// 底图已确认隐藏过这些源，取消恢复前可作为源补位预览。
     hidden_displayed: bool,
 }
 
@@ -61,6 +69,7 @@ impl GhostHandoff {
     fn release_hidden_sources(&mut self) {
         self.hidden_sources = None;
         self.hidden_source_hash = None;
+        self.hidden_displayed = false;
     }
 
     #[cfg(test)]
@@ -74,6 +83,13 @@ impl GhostHandoff {
             .map(|ghost| (ghost.notes.as_slice(), ghost.selected))
     }
 
+    /// 上一帧保留的目标 Ghost 是否已全部被当前模型接受（提交帧、非取消）。
+    pub(crate) fn retained_still_in_model(&self, midi: Option<&dyn NoteSource>) -> bool {
+        self.retained
+            .as_ref()
+            .is_some_and(|ghost| ghost_notes_match_model(midi, &ghost.notes))
+    }
+
     /// 记录当前拖动隐藏的源音符；仅在可枚举几何、未重复且隐藏内容变化时
     /// 更新，避免拖动期间每帧复制隐藏集合。
     pub(crate) fn remember_hidden_sources(&mut self, hidden: &dyn yinhe_types::HiddenFilter) {
@@ -82,7 +98,6 @@ impl GhostHandoff {
             return;
         }
         self.release_hidden_sources();
-        self.hidden_displayed = false;
         let mut fallback = Vec::new();
         let entries = if let Some(slice) = hidden.hidden_entries_slice() {
             slice
@@ -112,22 +127,42 @@ impl GhostHandoff {
         self.hidden_source_hash = Some(hash);
     }
 
-    /// CPU 异步路径取消/恢复时，若旧底图仍隐藏源而恢复帧未完成，
-    /// 返回仍存在于模型中的源音符作为临时补位预览（不冒充最新底图）。
+    /// 取消/恢复时旧底图仍隐藏源而恢复帧未完成：返回模型仍存在的源音符几何。
     pub(crate) fn source_preview(
         &self,
         midi: Option<&dyn NoteSource>,
     ) -> Option<&[GhostNoteTuple]> {
-        let sources = self.hidden_sources.as_deref()?;
-        if !self.hidden_displayed || !ghost_notes_match_model(midi, sources) {
+        if !self.hidden_displayed {
             return None;
         }
-        Some(sources)
+        let sources = self.hidden_sources.as_deref()?;
+        ghost_notes_match_model(midi, sources).then_some(sources)
     }
 
-    /// 消费本帧当前手势预览并推进交接状态。`ghost_notes` 在拖动帧按移动
-    /// 语义直接保存，避免大选区逐帧复制；无当前预览时仅在保留内容仍被模型
-    /// 接受且底图未追平时继续保留。
+    fn ghost_matches_sources(&self, ghost_notes: &[GhostNoteTuple]) -> bool {
+        let Some(sources) = self.hidden_sources.as_deref() else {
+            return false;
+        };
+        if ghost_notes.is_empty() || ghost_notes.len() != sources.len() {
+            return false;
+        }
+        let mut src: HashMap<GhostNoteTuple, usize> = HashMap::new();
+        for &note in sources {
+            *src.entry(note).or_insert(0) += 1;
+        }
+        for &note in ghost_notes {
+            let Some(count) = src.get_mut(&note) else {
+                return false;
+            };
+            if *count == 0 {
+                return false;
+            }
+            *count -= 1;
+        }
+        src.values().all(|&count| count == 0)
+    }
+
+    /// 消费本帧当前手势预览并推进交接状态。
     pub(crate) fn update(
         &mut self,
         facts: GhostHandoffFacts,
@@ -143,43 +178,73 @@ impl GhostHandoff {
             self.retained = None;
             return GhostHandoffChoice::None;
         }
-        if facts.hidden_empty {
-            if facts.front_shows_data {
-                self.hidden_displayed = false;
-                self.release_hidden_sources();
-            }
-        } else if facts.front_shows_data {
+
+        let base_hides_sources = match facts.source_presence {
+            SourcePresence::Current => !facts.hidden_empty,
+            SourcePresence::StaleHidesSources => true,
+            SourcePresence::StaleShowsSources | SourcePresence::Unavailable => false,
+        };
+        let base_shows_sources = match facts.source_presence {
+            SourcePresence::Current => facts.hidden_empty,
+            SourcePresence::StaleShowsSources => true,
+            SourcePresence::StaleHidesSources | SourcePresence::Unavailable => false,
+        };
+        if facts.hidden_empty && facts.source_presence == SourcePresence::Current {
+            self.hidden_displayed = false;
+            self.release_hidden_sources();
+        } else if base_hides_sources {
             self.hidden_displayed = true;
         }
+
         if !ghost_notes.is_empty() {
-            let source_safe = facts.hidden_empty || facts.front_shows_data;
+            let source_safe = facts.hidden_empty || base_hides_sources;
             self.retained = Some(RetainedGhost {
-                notes: ghost_notes,
+                notes: ghost_notes.clone(),
                 selected: ghost_selected,
                 source_safe,
             });
+            // 底图仍显示同一组音符时，底图本身就是唯一一份；不能叠加深色 Ghost。
+            let same = self.ghost_matches_sources(&ghost_notes);
+            if base_shows_sources && same {
+                return GhostHandoffChoice::CoveredByBase;
+            }
             return GhostHandoffChoice::Current;
         }
+
         let retained_valid = self
             .retained
             .as_ref()
             .is_some_and(|ghost| ghost.source_safe && ghost_notes_match_model(midi, &ghost.notes));
         if !retained_valid || facts.front_shows_data {
             self.retained = None;
-            return GhostHandoffChoice::None;
+        } else if self.retained.is_some() {
+            return GhostHandoffChoice::Retained;
         }
-        if self.retained.is_some() {
-            GhostHandoffChoice::Retained
-        } else {
-            GhostHandoffChoice::None
+
+        // 取消/恢复：当前不再隐藏源，但旧底图仍隐藏源；模型中的源需要补位到
+        // 新底图完成。该规则与具体渲染模式无关。
+        if facts.hidden_empty
+            && facts.source_presence == SourcePresence::StaleHidesSources
+            && self.hidden_sources.is_some()
+            && ghost_notes_match_model(midi, self.hidden_sources.as_deref().unwrap_or(&[]))
+        {
+            self.hidden_displayed = true;
+            return GhostHandoffChoice::SourcePreview;
         }
+        GhostHandoffChoice::None
+    }
+
+    /// 使用共享事实判断底图是否已追平当前数据（供调用方断言/诊断）。
+    #[allow(dead_code)]
+    pub(crate) fn base_matches_data(
+        displayed: Option<&crate::gpu_view::PresentedTexture>,
+        current: &crate::gpu_view::PresentedContent,
+    ) -> bool {
+        displayed_matches_data(displayed, current)
     }
 }
 
 /// 保留的 Ghost 内容是否已在当前模型中按相同几何/轨道/力度存在（含重复次数）。
-///
-/// 松手提交后模型包含预览目标；取消、提交被拦或目标变化时则不一致，应立刻
-/// 丢弃保留 Ghost，不能把过期预览留在新底图上。
 fn ghost_notes_match_model(midi: Option<&dyn NoteSource>, notes: &[GhostNoteTuple]) -> bool {
     let Some(midi) = midi else {
         return false;

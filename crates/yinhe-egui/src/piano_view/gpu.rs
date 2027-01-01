@@ -13,8 +13,12 @@ use yinhe_types::{HiddenFilter, KEY_COUNT, PianoRollView};
 
 use super::ghost_handoff::{GhostHandoff, GhostHandoffChoice, GhostHandoffFacts};
 use super::gpu_upload;
+use super::gpu_upload::CpuDisplayedFrame;
 use super::progressive::{DirtyKeyRange, FrameRequest, ProgressiveState};
-use crate::gpu_view::{ContentSignature, PaintPlan};
+use crate::gpu_view::{
+    ContentSignature, CoverageInput, CoverageState, PaintPlan, PresentedContent, SourcePresence,
+    classify_coverage, displayed_matches_data, fixed_placement, source_presence,
+};
 
 /// GPU 准备阶段的输出：含覆盖层本帧的绘制计划。
 pub(crate) struct GpuPrepared {
@@ -159,6 +163,96 @@ pub(crate) fn ensure_pr_render_mode(
     }
 }
 
+/// 构建 PR 即时叠加层（Ghost/擦除/悬停共用唯一入口）。
+#[allow(clippy::too_many_arguments)]
+fn prepare_pr_overlay(
+    renderer: &mut yinhe_wgpu::InstanceRenderer,
+    uniforms: &yinhe_wgpu::Uniforms,
+    viewport_px: (u32, u32),
+    viewport_origin_px: (u32, u32),
+    view: &PianoRollView,
+    ghost_notes: &[(u32, u32, u8, u16, u8)],
+    ghost_selected: bool,
+    erase_preview: &[(u32, u32, u8, u16)],
+    velocity_hover: Option<crate::piano_view::automation_panel::VelocityHoverNote>,
+) -> Option<yinhe_wgpu::ImmediateNoteOverlay> {
+    if ghost_notes.is_empty() && erase_preview.is_empty() && velocity_hover.is_none() {
+        return None;
+    }
+    renderer.prepare_immediate_note_overlay(uniforms, viewport_px, viewport_origin_px, |out| {
+        build_pr_ghost_layer(
+            out,
+            view,
+            ghost_notes,
+            ghost_selected,
+            erase_preview,
+            velocity_hover,
+        );
+    })
+}
+
+/// 把隐藏源 key 位图映射为显示纹理物理行范围的透明清除+重画矩形。
+/// 只覆盖发生变化且当前可见的 key 行，不触碰其他行/固定键盘区域。
+fn legacy_patch_rects(
+    u: &yinhe_wgpu::Uniforms,
+    actual: (u32, u32),
+    key_mask: &[u64; yinhe_types::KEY_COUNT / 64],
+) -> Vec<(u32, u32, u32, u32)> {
+    if u.row_count == 0
+        || !u.key_height.is_finite()
+        || u.key_height <= 0.0
+        || actual.0 == 0
+        || actual.1 == 0
+        || u.height <= 0.0
+        || !u.height.is_finite()
+    {
+        return Vec::new();
+    }
+    let sy = f64::from(actual.1) / f64::from(u.height);
+    if !sy.is_finite() || sy <= 0.0 {
+        return Vec::new();
+    }
+    let kh = f64::from(u.key_height);
+    let total = f64::from(u.row_count) * kh;
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    for key in 0..yinhe_types::KEY_COUNT {
+        let word = key_mask[key / 64] & (1u64 << (key % 64));
+        if word == 0 || u.pr_key_hidden(key as u8) {
+            continue;
+        }
+        let row = u.key_row(key as u8);
+        if row == u32::MAX {
+            continue;
+        }
+        let top = total - f64::from(u.scroll_y) - (f64::from(row) + 1.0) * kh;
+        let bottom = top + kh;
+        let y0 = (top * sy).floor().clamp(0.0, f64::from(actual.1)) as u32;
+        let y1 = (bottom * sy).ceil().clamp(0.0, f64::from(actual.1)) as u32;
+        if y1 > y0 {
+            rows.push((y0, y1));
+        }
+    }
+    rows.sort_unstable();
+    let mut rects = Vec::new();
+    let mut current: Option<(u32, u32)> = None;
+    for (y0, y1) in rows {
+        match current {
+            Some((cy0, cy1)) if y0 <= cy1.saturating_add(1) => {
+                current = Some((cy0, cy1.max(y1)));
+            }
+            Some((cy0, cy1)) => {
+                rects.push((0, cy0, actual.0, cy1 - cy0));
+                current = Some((y0, y1));
+            }
+            None => current = Some((y0, y1)),
+        }
+    }
+    if let Some((y0, y1)) = current {
+        rects.push((0, y0, actual.0, y1 - y0));
+    }
+    rects
+}
+
 /// 上传并准备 GPU 数据（原 `piano_view.rs` 241-376 段）。
 ///
 /// 参数覆盖任务要求的全集：`pianoroll, render_ctx, render_thread, view, midi,
@@ -228,7 +322,9 @@ pub(crate) fn upload_and_prepare(
     }
 
     // 切文档立即阻断旧文档纹理展示，等待新文档首帧提交。
-    render_ctx.sync_document(doc_id);
+    if render_ctx.sync_document(doc_id) {
+        upload_sync.clear_cpu_presentation();
+    }
     // CPU/GPU 真实切换只清理一次：必须在读取 cull 状态与上传之前完成，
     // 隔离目标身份并释放 cull/渐进/Ghost/上传同步记录。
     ensure_pr_render_mode(
@@ -249,6 +345,15 @@ pub(crate) fn upload_and_prepare(
     // tv_hash 与力度数据键在 PR 同帧入口统一计算，生产端与 AM 消费端共用，
     // 不能在两侧各自拼一套输入。
     let hidden_hash = yinhe_wgpu::hash_hidden(hidden_notes);
+    let hidden_empty = hidden_notes.is_empty_hidden();
+    let hidden_keys = gpu_upload::hidden_key_mask(hidden_notes);
+    let mut data_sig_builder = ContentSignature::new();
+    data_sig_builder.u64(doc_id);
+    data_sig_builder.u64(note_sig);
+    data_sig_builder.u64(tv_hash);
+    data_sig_builder.u64(hidden_hash);
+    data_sig_builder.bool(lod_enabled);
+    let data_sig = data_sig_builder.finish();
     if need_velocity_summary && midi_arc.is_some() {
         let ppu = view.base.pixels_per_tick;
         let (tick_lo, tick_hi) = view.visible_tick_range(w as f32);
@@ -347,7 +452,7 @@ pub(crate) fn upload_and_prepare(
     let paint;
     let mut repaint = false;
     let mut version = None;
-    let mut cpu_render_facts: Option<(bool, bool)> = None;
+    let presented_facts: (bool, bool, SourcePresence);
     let mut job = yinhe_wgpu::build_render_job(
         w,
         h,
@@ -366,29 +471,7 @@ pub(crate) fn upload_and_prepare(
     pianoroll.upload_track_colors(&job.track_colors);
     pianoroll.upload_selection(&job.selection);
     pianoroll.upload_selection_exclude_hashed(exclude_table, exclude_hash);
-    let has_ghost_overlay =
-        !ghost_notes.is_empty() || !erase_preview.is_empty() || velocity_hover.is_some();
-    let mut ghost_overlay = has_ghost_overlay
-        .then(|| {
-            #[cfg(feature = "tracy")]
-            let _ghost_build_span = tracy_client::span!("PR::GhostOverlay");
-            pianoroll.prepare_immediate_note_overlay(
-                &job.uniforms,
-                overlay_viewport_px,
-                overlay_viewport_origin_px,
-                |out| {
-                    build_pr_ghost_layer(
-                        out,
-                        view,
-                        &ghost_notes,
-                        ghost_selected,
-                        erase_preview,
-                        velocity_hover,
-                    );
-                },
-            )
-        })
-        .flatten();
+
     if cull_ready {
         pianoroll.upload_uniforms(job.uniforms);
 
@@ -398,14 +481,6 @@ pub(crate) fn upload_and_prepare(
         // 轨道配色等样式变化只进完整指纹，不使旧几何立即失效。文档全局
         // revision 还随轨道名/混音等变化，不应让音符几何失效；音符与区域
         // 内容变化已经由 note_revisions/region_revisions 完整覆盖。
-        let mut data = ContentSignature::new();
-        data.u64(doc_id);
-        data.u64(note_sig);
-        data.u64(tv_hash);
-        data.u64(hidden_hash);
-        data.bool(lod_enabled);
-        let data_sig = data.finish();
-
         // 选区样式子指纹：只含影响高亮判定的输入（矩形/键限制/属性筛选/
         // 成员位图/排除表），与轨道配色一起判断能否做 key 行局部刷新。
         let mut sel_style = ContentSignature::new();
@@ -468,9 +543,10 @@ pub(crate) fn upload_and_prepare(
         };
         let style_dirty_ranges: Option<&[DirtyKeyRange]> = style_dirty.as_deref();
         let selected_has_notes = selected_tracks_have_notes(midi_arc, &z_selected, track_visible);
-        version = Some(crate::piano_view::progressive::ContentVersion::new(
-            data_sig, style_sig,
-        ));
+        version = Some(
+            crate::piano_view::progressive::ContentVersion::new(data_sig, style_sig)
+                .with_hidden(hidden_hash, hidden_empty),
+        );
         let out = progressive.frame(FrameRequest {
             render_ctx,
             renderer: pianoroll,
@@ -485,11 +561,28 @@ pub(crate) fn upload_and_prepare(
         });
         paint = out.paint;
         repaint = out.repaint;
+        let current_content = version.unwrap_or_default().presented(doc_id, true);
+        let displayed = progressive.presented_texture();
+        let display_active = matches!(
+            paint,
+            PaintPlan::Preview(_) | PaintPlan::Horizontal(_) | PaintPlan::LegacyDraw
+        );
+        let front_shows = displayed_matches_data(displayed.as_ref(), &current_content);
+        let presence = source_presence(displayed.as_ref(), &current_content);
+        presented_facts = (display_active, front_shows, presence);
     } else {
         // CPU 路径只构建当前窗口实例，不触发 GPU 全曲驻留上传/扫描。
-        // 有渲染线程时交给它异步上传绘制；线程不可用时同一份任务同步上传
+        // 有渲染线程时交给它异步上传绘制到后缓冲；线程不可用时同一份任务同步上传
         // 交给 present_paint_plan(LegacyDraw) 本帧绘制，不能假装切换了模式。
         job.exclude_table = exclude_table.to_vec();
+        let current_content =
+            PresentedContent::new(doc_id, data_sig, 0, hidden_hash, hidden_empty, true);
+        let current_scene = crate::gpu_view::ViewParams::from_uniforms(&job.uniforms);
+        let target_generation = render_ctx.target_generation();
+        let frame_info = render_ctx.frame_info((pw, ph));
+        let cpu_viewport = frame_info.actual;
+        let cpu_capacity = frame_info.capacity;
+        let uv_max = frame_info.uv_max;
         let mut notes_instances = Vec::new();
         let notes_cache_key = if let Some(midi) = midi {
             let source_tag = midi_arc
@@ -512,7 +605,14 @@ pub(crate) fn upload_and_prepare(
             if changed {
                 notes_instances = note_cache.take_instances();
             }
-            note_cache.cache_key()
+            let cache_key = note_cache.cache_key();
+            let layer_present = render_thread.is_none_or(|rt| rt.note_layer_uploaded(0, cache_key));
+            if !changed && !layer_present {
+                // 上一任务可能被模式/尺寸换代丢弃而未上传；从分键桶恢复载荷，
+                // 不重建模型、不扫描音符，也不把空层缓存为该窗口键。
+                notes_instances = note_cache.cached_instances();
+            }
+            cache_key
         } else {
             1
         };
@@ -521,16 +621,141 @@ pub(crate) fn upload_and_prepare(
             cache_key: notes_cache_key,
             force: false,
         }];
+        let has_render_thread = render_thread.is_some();
+        let mut cpu_render_key: Option<u64> = None;
         if let Some(rt) = render_thread {
-            let (aw, ah) = render_ctx.actual_size();
-            let target_generation = render_ctx.target_generation();
-            rt.update_target(
-                render_ctx.preview_view().clone(),
-                aw,
-                ah,
-                target_generation,
-                doc_id,
-            );
+            // 1) 绑定当前暂存目标；token/代次/文档变化才换代 epoch，避免每帧清空提交事实。
+            if let Some((view_handle, token)) = render_ctx.ensure_staging_target() {
+                let key = (token, target_generation, doc_id);
+                if upload_sync.cpu_staging_target != Some(key) {
+                    rt.update_target_with_capacity(
+                        view_handle,
+                        cpu_viewport,
+                        cpu_capacity,
+                        target_generation,
+                        doc_id,
+                        token,
+                    );
+                    upload_sync.cpu_staging_target = Some(key);
+                }
+            }
+            // 2) 后缓冲已提交且内容与当前请求一致：提升为前缓冲并释放 retired。
+            if let Some(meta) = rt.submitted_meta() {
+                let meta_current = meta.generation == target_generation
+                    && meta.doc_id == doc_id
+                    && meta.data_sig == data_sig
+                    && meta.hidden_hash == hidden_hash
+                    && meta.hidden_empty == hidden_empty;
+                let missing = upload_sync.cpu_display.as_ref().is_none_or(|d| {
+                    d.content.doc_id != doc_id
+                        || d.target_generation != target_generation
+                        || render_ctx.has_retired()
+                });
+                let newer = upload_sync
+                    .cpu_display
+                    .as_ref()
+                    .is_none_or(|d| d.content_key != meta.content_key);
+                if meta_current && (missing || newer) && render_ctx.swap_front_and_back_keep() {
+                    let scene = crate::gpu_view::ViewParams::from_uniforms(&meta.uniforms);
+                    upload_sync.cpu_display = Some(CpuDisplayedFrame {
+                        content: PresentedContent::new(
+                            meta.doc_id,
+                            meta.data_sig,
+                            meta.style_sig,
+                            meta.hidden_hash,
+                            meta.hidden_empty,
+                            true,
+                        ),
+                        scene,
+                        viewport: meta.viewport,
+                        uv_max: meta.uv_max,
+                        target_generation,
+                        hidden_keys: meta.hidden_keys,
+                        content_key: meta.content_key,
+                    });
+                    render_ctx.apply_presentation(crate::render_context::Presentation::Ready);
+                }
+            }
+            // 交换后暂存目标是旧前缓冲，重新绑定写入目标。
+            if let Some((view_handle, token)) = render_ctx.ensure_staging_target() {
+                let key = (token, target_generation, doc_id);
+                if upload_sync.cpu_staging_target != Some(key) {
+                    rt.update_target_with_capacity(
+                        view_handle,
+                        cpu_viewport,
+                        cpu_capacity,
+                        target_generation,
+                        doc_id,
+                        token,
+                    );
+                    upload_sync.cpu_staging_target = Some(key);
+                }
+            }
+            // 3) 隐藏源变化当帧同步补画受影响的 key 行到当前显示纹理，保证随后
+            //    Ghost 与底图来自同一份隐藏事实，不靠抑制 Ghost 等待整窗追平。
+            if let Some(mut displayed) = upload_sync.cpu_display {
+                let hidden_changed = displayed.content.hidden_hash != hidden_hash
+                    || displayed.content.hidden_empty != hidden_empty;
+                // 松手提交时旧底图已在前一帧隐藏源，保留目标 Ghost 补位即可；
+                // 不再把新模型目标同时补画进旧底图，避免底图与 Ghost 同位置双画。
+                let commit_pending = hidden_empty && ghost_handoff.retained_still_in_model(midi);
+                if hidden_changed && displayed.content.doc_id == doc_id && !commit_pending {
+                    let mut affected = [0u64; yinhe_types::KEY_COUNT / 64];
+                    for (i, slot) in affected.iter_mut().enumerate() {
+                        *slot = displayed.hidden_keys[i] | hidden_keys[i];
+                    }
+                    let mut patched = false;
+                    let all_dirty = note_cache.dirty_keys();
+                    let dirty_keys: Vec<u8> = all_dirty
+                        .iter()
+                        .copied()
+                        .filter(|&key| {
+                            let idx = key as usize;
+                            idx < yinhe_types::KEY_COUNT
+                                && (affected[idx / 64] & (1u64 << (idx % 64))) != 0
+                        })
+                        .collect();
+                    let covered_all_dirty = all_dirty.iter().all(|&key| {
+                        let idx = key as usize;
+                        idx < yinhe_types::KEY_COUNT
+                            && (affected[idx / 64] & (1u64 << (idx % 64))) != 0
+                    });
+                    if !dirty_keys.is_empty() {
+                        let patch_instances = note_cache.instances_for_keys(&dirty_keys);
+                        let mut patch_u = overlay_uniforms;
+                        displayed.scene.apply_to_uniforms(&mut patch_u);
+                        let display_capacity = render_ctx.display_size();
+                        let rects = legacy_patch_rects(&patch_u, displayed.viewport, &affected);
+                        if !rects.is_empty() {
+                            let display_view = render_ctx.display_view().clone();
+                            pianoroll.ensure_layers(1);
+                            pianoroll.upload_owned_notes(0, 0, patch_instances);
+                            pianoroll.set_target_capacity(display_capacity.0, display_capacity.1);
+                            patched = pianoroll.render_legacy_note_rects(
+                                &display_view,
+                                displayed.viewport,
+                                &patch_u,
+                                0,
+                                &rects,
+                            );
+                        }
+                    } else {
+                        // 变化都在当前窗口之外：可见像素无需重画。
+                        patched = true;
+                    }
+                    if patched {
+                        if covered_all_dirty {
+                            displayed.content = current_content;
+                        } else {
+                            displayed.content.hidden_hash = hidden_hash;
+                            displayed.content.hidden_empty = hidden_empty;
+                        }
+                        displayed.hidden_keys = hidden_keys;
+                        upload_sync.cpu_display = Some(displayed);
+                    }
+                }
+            }
+            // 4) 提交完整窗口任务到暂存目标；呈现与接管由共享规则决定。
             let render_job = yinhe_wgpu::RenderJob {
                 width: job.width,
                 height: job.height,
@@ -546,22 +771,26 @@ pub(crate) fn upload_and_prepare(
                 },
                 target_generation,
                 doc_id,
+                data_sig,
+                style_sig: 0,
+                hidden_hash,
+                hidden_empty,
+                hidden_keys,
+                viewport: cpu_viewport,
+                uv_max,
+                target_epoch: 0,
             };
             let content_key = render_job.fingerprint();
-            // 区分三种事实：合法画面已提交（可展示并结束尺寸交接）、当前内容
-            // 已追平（Ghost 交接精确判定）、GPU 已完成（保留在 handle 内）。
-            // 连续滚动/缩放每帧指纹都不同，不能等最新指纹命中才接管新目标。
-            render_ctx.poll_device();
-            let submitted = rt.is_target_submitted(target_generation, doc_id);
-            let content_submitted = rt.is_content_submitted(target_generation, doc_id, content_key);
-            render_ctx.apply_presentation(if submitted {
-                crate::render_context::Presentation::Ready
-            } else {
-                crate::render_context::Presentation::Pending
+            cpu_render_key = Some(content_key);
+            let already_displayed = upload_sync.cpu_display.as_ref().is_some_and(|d| {
+                d.content_key == content_key
+                    && d.target_generation == target_generation
+                    && d.content.doc_id == doc_id
+                    && !render_ctx.has_retired()
             });
-            cpu_render_facts = Some((render_ctx.has_displayable_frame(), content_submitted));
-            paint = PaintPlan::Present;
-            rt.send_job(render_job);
+            if !already_displayed {
+                rt.send_job(render_job);
+            }
         } else {
             // 同步兜底沿用主 renderer 的 legacy 绘制：上传本帧 uniforms/实例层，
             // 呈现仍走公共 PaintPlan（LegacyDraw 在本帧同步绘制并完成 Ready）。
@@ -574,84 +803,187 @@ pub(crate) fn upload_and_prepare(
             if let Some(atlas) = note_label_atlas.as_ref() {
                 pianoroll.upload_note_label_atlas(atlas);
             }
+        }
+        if has_render_thread {
+            let displayed = upload_sync
+                .cpu_display
+                .as_ref()
+                .map(|d| d.presented(target_generation));
+            let placement = displayed
+                .as_ref()
+                .and_then(|d| fixed_placement(d, &current_scene));
+            let has_front = displayed
+                .as_ref()
+                .is_some_and(|d| d.current_target && d.content.doc_id == doc_id)
+                && !render_ctx.has_retired();
+            let retired_legal = render_ctx.has_retired()
+                && displayed.as_ref().is_some_and(|d| {
+                    d.content.doc_id == doc_id && fixed_placement(d, &current_scene).is_some()
+                });
+            let doc_matches = upload_sync
+                .cpu_display
+                .as_ref()
+                .is_some_and(|d| d.content.doc_id == doc_id);
+            render_ctx.apply_presentation(crate::gpu_view::adopt_presentation(
+                has_front,
+                retired_legal,
+                doc_matches,
+            ));
+            let coverage = classify_coverage(&CoverageInput {
+                has_frame: displayed.is_some(),
+                complete: displayed.as_ref().is_some_and(|d| d.content.complete),
+                doc_matches: displayed
+                    .as_ref()
+                    .is_some_and(|d| d.content.doc_id == doc_id),
+                data_matches: displayed
+                    .as_ref()
+                    .is_some_and(|d| d.content.data == data_sig),
+                hidden_matches: displayed.as_ref().is_some_and(|d| {
+                    d.content.hidden_hash == hidden_hash && d.content.hidden_empty == hidden_empty
+                }),
+                scene_matches: displayed
+                    .as_ref()
+                    .is_some_and(|d| d.scene.bits_eq(&current_scene)),
+                layer_matches: true,
+                has_pending_fill: cpu_render_key.is_some_and(|key| {
+                    upload_sync.cpu_display.as_ref().is_none_or(|d| {
+                        d.content_key != key
+                            || d.target_generation != target_generation
+                            || render_ctx.has_retired()
+                    })
+                }),
+                valid_overlap: placement.as_ref().is_some_and(|p| p.has_valid_overlap()),
+            });
+            let display_legal = matches!(
+                coverage,
+                CoverageState::Preview | CoverageState::NeedsFill | CoverageState::CaughtUp
+            );
+            let display_active =
+                display_legal && placement.is_some() && render_ctx.has_displayable_frame();
+            paint = if display_legal {
+                placement
+                    .map(PaintPlan::Preview)
+                    .unwrap_or(PaintPlan::Blank)
+            } else {
+                PaintPlan::Blank
+            };
+            let front_shows = displayed_matches_data(displayed.as_ref(), &current_content);
+            let presence = source_presence(displayed.as_ref(), &current_content);
+            presented_facts = (display_active, front_shows, presence);
+        } else {
             paint = PaintPlan::LegacyDraw;
-            cpu_render_facts = Some((true, true));
+            presented_facts = (true, true, SourcePresence::Current);
         }
     }
 
     // 松手交接：当前帧没有音符 Ghost 时，若上一帧预览内容已被模型接受、
     // 源音符在底图隐藏且底图尚未追平当前数据版本，则沿用最后一份 Ghost；
     // 底图一旦完整呈现当前数据版本立即撤掉，取消/拒绝/切页立即失效。
-    let (display_active, front_shows_data) = if cull_ready {
-        (
-            matches!(
-                paint,
-                PaintPlan::Preview(_) | PaintPlan::Horizontal(_) | PaintPlan::LegacyDraw
-            ),
-            version.is_some_and(|v| progressive.front_shows_raw_data(v.data)),
-        )
-    } else {
-        cpu_render_facts.unwrap_or((render_ctx.has_displayable_frame(), false))
-    };
+    let _ = cull_ready;
+    let (display_active, front_shows_data, source_presence_state) = presented_facts;
     let ghost_facts = GhostHandoffFacts {
         doc_id,
         display_active,
-        hidden_empty: hidden_notes.is_empty_hidden(),
+        hidden_empty,
+        source_presence: source_presence_state,
         front_shows_data,
     };
-    if !cull_ready && !hidden_notes.is_empty_hidden() {
+    if !hidden_empty {
         ghost_handoff.remember_hidden_sources(hidden_notes);
     }
-    let choice = ghost_handoff.update(ghost_facts, ghost_notes, ghost_selected, midi);
-    if choice == GhostHandoffChoice::Retained
-        && let Some((retained_notes, retained_selected)) = ghost_handoff.retained()
-    {
-        let handoff_overlay = pianoroll.prepare_immediate_note_overlay(
+    let non_ghost_overlay = !erase_preview.is_empty() || velocity_hover.is_some();
+    let mut ghost_overlay = if !ghost_notes.is_empty() || non_ghost_overlay {
+        prepare_pr_overlay(
+            pianoroll,
             &overlay_uniforms,
             overlay_viewport_px,
             overlay_viewport_origin_px,
-            |out| {
-                build_pr_ghost_layer(
-                    out,
+            view,
+            &ghost_notes,
+            ghost_selected,
+            erase_preview,
+            velocity_hover,
+        )
+    } else {
+        None
+    };
+    let choice = ghost_handoff.update(ghost_facts, ghost_notes, ghost_selected, midi);
+    match choice {
+        GhostHandoffChoice::Current => {}
+        GhostHandoffChoice::CoveredByBase => {
+            ghost_overlay = if non_ghost_overlay {
+                prepare_pr_overlay(
+                    pianoroll,
+                    &overlay_uniforms,
+                    overlay_viewport_px,
+                    overlay_viewport_origin_px,
                     view,
-                    retained_notes,
-                    retained_selected,
+                    &[],
+                    ghost_selected,
                     erase_preview,
                     velocity_hover,
-                );
-            },
-        );
-        if let Some(overlay) = handoff_overlay {
-            ghost_overlay = Some(overlay);
-        } else {
-            ghost_handoff.clear();
+                )
+            } else {
+                None
+            };
+        }
+        GhostHandoffChoice::Retained => {
+            ghost_overlay =
+                if let Some((retained_notes, retained_selected)) = ghost_handoff.retained() {
+                    prepare_pr_overlay(
+                        pianoroll,
+                        &overlay_uniforms,
+                        overlay_viewport_px,
+                        overlay_viewport_origin_px,
+                        view,
+                        retained_notes,
+                        retained_selected,
+                        erase_preview,
+                        velocity_hover,
+                    )
+                } else {
+                    None
+                };
+            if ghost_overlay.is_none() {
+                ghost_handoff.clear();
+            }
+        }
+        GhostHandoffChoice::SourcePreview => {
+            ghost_overlay = ghost_handoff.source_preview(midi).and_then(|sources| {
+                prepare_pr_overlay(
+                    pianoroll,
+                    &overlay_uniforms,
+                    overlay_viewport_px,
+                    overlay_viewport_origin_px,
+                    view,
+                    sources,
+                    false,
+                    erase_preview,
+                    velocity_hover,
+                )
+            });
+        }
+        GhostHandoffChoice::None => {
+            ghost_overlay = if non_ghost_overlay {
+                prepare_pr_overlay(
+                    pianoroll,
+                    &overlay_uniforms,
+                    overlay_viewport_px,
+                    overlay_viewport_origin_px,
+                    view,
+                    &[],
+                    ghost_selected,
+                    erase_preview,
+                    velocity_hover,
+                )
+            } else {
+                None
+            };
         }
     }
-    if !cull_ready
-        && !hidden_notes.is_empty_hidden()
-        && !cpu_render_facts.is_some_and(|(_, front_shows_data)| front_shows_data)
-    {
-        // CPU render_thread 尚未画出隐藏源之后的底图：先不叠目标 Ghost，
-        // 等完成唤醒后的下一帧新底图就绪再合成，避免旧源与目标双影。
-        ghost_overlay = None;
-    }
-    if !cull_ready
-        && ghost_overlay.is_none()
-        && hidden_notes.is_empty_hidden()
-        && !cpu_render_facts.is_some_and(|(_, front_shows_data)| front_shows_data)
-        && let Some(sources) = ghost_handoff.source_preview(midi)
-    {
-        // 取消/恢复帧：旧底图仍隐藏源，恢复底图尚未完成；临时补位源音符，
-        // 避免源目标瞬时空缺，底图追平后立即撤掉。
-        ghost_overlay = pianoroll.prepare_immediate_note_overlay(
-            &overlay_uniforms,
-            overlay_viewport_px,
-            overlay_viewport_origin_px,
-            |out| {
-                build_pr_ghost_layer(out, view, sources, false, erase_preview, velocity_hover);
-            },
-        );
-    }
+
+    // GPU 渐进路径的显示事实在分支内已经写入 version；CPU 分支无需额外填充。
+    let _ = &version;
 
     // ── Perf probe (only when YIN_PERF=1) ──
     *t_prepare_end = if perf_on { Some(Instant::now()) } else { None };

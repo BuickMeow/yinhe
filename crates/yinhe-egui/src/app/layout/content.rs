@@ -275,6 +275,7 @@ impl App {
                     self.show_pianoroll_split(
                         ui,
                         layout.piano_content_rect,
+                        layout.piano_capacity_rect,
                         idx,
                         is_playing,
                         &mut follow_mode,

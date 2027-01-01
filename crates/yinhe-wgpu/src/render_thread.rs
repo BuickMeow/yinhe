@@ -4,7 +4,7 @@
 //! offscreen texture managed by `RenderContext`. The UI thread sends
 //! `RenderJob`s via a channel; the render thread uploads, draws, and
 //! submits GPU commands asynchronously. The UI thread then displays
-//! the texture via `RenderContext::paint_texture_only()`.
+//! the texture through the shared presentation plan.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +32,18 @@ pub struct RenderJob {
     pub target_generation: u64,
     /// 所属文档身份，切页后旧文档任务不得被误判为当前内容已渲染。
     pub doc_id: u64,
+    /// 内容数据/样式指纹与烘焙时的隐藏源状态（供呈现事实绑定实际纹理）。
+    pub data_sig: u64,
+    pub style_sig: u64,
+    pub hidden_hash: u64,
+    pub hidden_empty: bool,
+    pub hidden_keys: [u64; 4],
+    /// 本任务实际绘制的物理视口尺寸（可小于纹理容量）。
+    pub viewport: (u32, u32),
+    /// 目标纹理有效 UV 上限（设备裁剪/%容量子区时 <1）。
+    pub uv_max: (f32, f32),
+    /// 发送时绑定的目标视图 epoch，由 `send_job` 填写。
+    pub target_epoch: u64,
 }
 
 impl RenderJob {
@@ -78,6 +90,17 @@ impl RenderJob {
             .map(|a| Arc::as_ptr(a) as usize as u64)
             .unwrap_or(0);
         h = hash_bytes(h, &atlas.to_le_bytes());
+        h = hash_bytes(h, &self.data_sig.to_le_bytes());
+        h = hash_bytes(h, &self.style_sig.to_le_bytes());
+        h = hash_bytes(h, &self.hidden_hash.to_le_bytes());
+        h = hash_bytes(h, &[u8::from(self.hidden_empty)]);
+        for word in self.hidden_keys {
+            h = hash_bytes(h, &word.to_le_bytes());
+        }
+        h = hash_bytes(h, &self.viewport.0.to_le_bytes());
+        h = hash_bytes(h, &self.viewport.1.to_le_bytes());
+        h = hash_bytes(h, &self.uv_max.0.to_bits().to_le_bytes());
+        h = hash_bytes(h, &self.uv_max.1.to_bits().to_le_bytes());
         hash_bytes(h, &self.doc_id.to_le_bytes())
     }
 }
@@ -105,27 +128,47 @@ impl NoteLayerData {
     }
 }
 
+/// 最近一次成功入队的目标纹理内容事实。
+#[derive(Clone, Copy)]
+pub struct SubmittedFrameMeta {
+    pub generation: u64,
+    pub doc_id: u64,
+    pub target_epoch: u64,
+    pub content_key: u64,
+    pub data_sig: u64,
+    pub style_sig: u64,
+    pub hidden_hash: u64,
+    pub hidden_empty: bool,
+    pub hidden_keys: [u64; 4],
+    pub viewport: (u32, u32),
+    pub uv_max: (f32, f32),
+    pub uniforms: Uniforms,
+}
+
 type ThreadWake = Arc<dyn Fn() + Send + Sync>;
 
 /// Shared state between the render thread and the UI thread.
 ///
 /// The render thread renders into `target_view`; the UI thread
-/// displays it via `RenderContext::paint_texture_only()`.
+/// displays it through the shared presentation plan.
 struct SharedState {
     target_view: wgpu::TextureView,
     width: u32,
     height: u32,
+    capacity_width: u32,
+    capacity_height: u32,
     target_generation: u64,
     target_doc_id: u64,
+    /// 每次目标视图/文档/代次实际变化递增；旧 epoch 的提交必须丢弃。
+    target_epoch: u64,
+    target_token: u64,
+    submitted_meta: Option<SubmittedFrameMeta>,
+    /// 渲染线程实际拥有的音符层上传键（按层索引），用于判断任务丢弃后是否需要恢复载荷。
+    note_layer_keys: Vec<Option<u64>>,
     /// 最近一次对当前目标代次/文档成功 `queue.submit` 的画面事实：
     /// 同队列顺序保证随后 egui 采样看到这帧合法画面，不等待 GPU 完成回调。
     submitted_generation: u64,
     submitted_doc_id: u64,
-    submitted_content_key: Option<u64>,
-    /// GPU 工作完成回调记录（计时/精确内容判断保留使用，不作为首帧唤醒依据）。
-    rendered_generation: u64,
-    rendered_doc_id: u64,
-    completed_content_key: Option<u64>,
     wake: Option<ThreadWake>,
     #[cfg(feature = "test-support")]
     submitted_jobs: u64,
@@ -223,14 +266,16 @@ impl RenderThreadHandle {
             target_view: initial_view,
             width: initial_width,
             height: initial_height,
+            capacity_width: initial_width,
+            capacity_height: initial_height,
             target_generation: 0,
             target_doc_id: 0,
+            target_epoch: 0,
+            target_token: 0,
+            submitted_meta: None,
+            note_layer_keys: Vec::new(),
             submitted_generation: 0,
             submitted_doc_id: 0,
-            submitted_content_key: None,
-            rendered_generation: 0,
-            rendered_doc_id: 0,
-            completed_content_key: None,
             wake,
             #[cfg(feature = "test-support")]
             submitted_jobs: 0,
@@ -295,13 +340,14 @@ impl RenderThreadHandle {
                     };
                     if state.target_generation != job_generation
                         || state.target_doc_id != job_doc_id
+                        || state.target_epoch != job.target_epoch
                     {
                         drop(state);
                         continue;
                     }
                     let target_view = state.target_view.clone();
-                    let width = state.width;
-                    let height = state.height;
+                    let cap_w = state.capacity_width;
+                    let cap_h = state.capacity_height;
                     drop(state); // Release lock before GPU work
 
                     // Upload uniforms
@@ -323,13 +369,17 @@ impl RenderThreadHandle {
                             nl.instances,
                         );
                     }
+                    let layer_keys: Vec<Option<u64>> = (0..total_layers)
+                        .map(|index| renderer.note_layer_cache_key(index))
+                        .collect();
 
                     // Draw + submit
                     let mut encoder =
                         device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                             label: Some("render_thread_frame"),
                         });
-                    renderer.draw(&mut encoder, &target_view, width, height);
+                    renderer.set_target_capacity(cap_w, cap_h);
+                    renderer.draw(&mut encoder, &target_view, job.viewport.0, job.viewport.1);
                     // 与 update_target 共用目标锁：确认代次与文档仍匹配后立即提交，
                     // 旧文档/旧尺寸任务不得写进正在复用的目标视图。锁只覆盖提交，
                     // 不覆盖上传/绘制/GPU 完成；queue.submit 触发的旧完成回调只锁
@@ -345,6 +395,7 @@ impl RenderThreadHandle {
                         };
                         if state.target_generation != job_generation
                             || state.target_doc_id != job_doc_id
+                            || state.target_epoch != job.target_epoch
                         {
                             continue;
                         }
@@ -357,7 +408,21 @@ impl RenderThreadHandle {
                         };
                         state.submitted_generation = job_generation;
                         state.submitted_doc_id = job_doc_id;
-                        state.submitted_content_key = Some(job_content_key);
+                        state.note_layer_keys = layer_keys;
+                        state.submitted_meta = Some(SubmittedFrameMeta {
+                            generation: job_generation,
+                            doc_id: job_doc_id,
+                            target_epoch: job.target_epoch,
+                            content_key: job_content_key,
+                            data_sig: job.data_sig,
+                            style_sig: job.style_sig,
+                            hidden_hash: job.hidden_hash,
+                            hidden_empty: job.hidden_empty,
+                            hidden_keys: job.hidden_keys,
+                            viewport: job.viewport,
+                            uv_max: job.uv_max,
+                            uniforms: job.uniforms,
+                        });
                         #[cfg(feature = "test-support")]
                         {
                             state.submitted_jobs = state.submitted_jobs.saturating_add(1);
@@ -372,27 +437,6 @@ impl RenderThreadHandle {
                     }
                     #[cfg(feature = "test-support")]
                     test_pause_thread.wait_while_paused_after_submit();
-                    let shared_done = Arc::clone(&shared_clone);
-                    queue.on_submitted_work_done(move || {
-                        let wake = {
-                            let mut state = match shared_done.lock() {
-                                Ok(g) => g,
-                                Err(p) => p.into_inner(),
-                            };
-                            if state.target_generation != job_generation
-                                || state.target_doc_id != job_doc_id
-                            {
-                                return;
-                            }
-                            state.rendered_generation = job_generation;
-                            state.rendered_doc_id = job_doc_id;
-                            state.completed_content_key = Some(job_content_key);
-                            state.wake.clone()
-                        };
-                        if let Some(wake) = wake {
-                            wake();
-                        }
-                    });
                     renderer.notify_submitted();
                     let _ = device.poll(wgpu::PollType::Poll);
                 }
@@ -413,7 +457,12 @@ impl RenderThreadHandle {
 
     /// Send a render job to the render thread, skipping byte-identical repeats so
     /// completion wakeups cannot loop on an idle UI.
-    pub fn send_job(&self, job: RenderJob) {
+    pub fn send_job(&self, mut job: RenderJob) {
+        let epoch = match self.shared.lock() {
+            Ok(g) => g.target_epoch,
+            Err(p) => p.into_inner().target_epoch,
+        };
+        job.target_epoch = epoch;
         let key = (job.target_generation, job.fingerprint());
         let mut last = match self.last_sent.lock() {
             Ok(g) => g,
@@ -440,6 +489,42 @@ impl RenderThreadHandle {
         generation: u64,
         doc_id: u64,
     ) {
+        self.update_target_with_token(view, width, height, generation, doc_id, 0);
+    }
+
+    /// 更新渲染线程写入目标。`token != 0` 时按纹理身份判断视图切换（同代次
+    /// 同文档的后缓冲轮换也必须换代 epoch 并清空已提交事实）；`token == 0`
+    /// 保持旧调用方按 generation/doc 判断的语义。
+    pub fn update_target_with_token(
+        &self,
+        view: wgpu::TextureView,
+        width: u32,
+        height: u32,
+        generation: u64,
+        doc_id: u64,
+        token: u64,
+    ) {
+        self.update_target_with_capacity(
+            view,
+            (width, height),
+            (width, height),
+            generation,
+            doc_id,
+            token,
+        );
+    }
+
+    /// 更新目标纹理：`viewport` 为有效物理视口，`capacity` 为目标纹理实际容量。
+    /// 同容量下视口变化不换代；容量/目标视图切换换代 epoch 并清空提交事实。
+    pub fn update_target_with_capacity(
+        &self,
+        view: wgpu::TextureView,
+        viewport: (u32, u32),
+        capacity: (u32, u32),
+        generation: u64,
+        doc_id: u64,
+        token: u64,
+    ) {
         let _target_guard = match self.target_lock.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -450,16 +535,66 @@ impl RenderThreadHandle {
         };
         let generation_changed = state.target_generation != generation;
         let doc_changed = state.target_doc_id != doc_id;
-        if !generation_changed && !doc_changed {
+        let token_changed = token != 0 && state.target_token != token;
+        if !generation_changed && !doc_changed && !token_changed {
             return;
         }
+        state.target_view = view;
         if generation_changed {
-            state.target_view = view;
-            state.width = width;
-            state.height = height;
+            state.width = viewport.0;
+            state.height = viewport.1;
+            state.capacity_width = capacity.0.max(1);
+            state.capacity_height = capacity.1.max(1);
             state.target_generation = generation;
         }
-        state.target_doc_id = doc_id;
+        if doc_changed {
+            state.target_doc_id = doc_id;
+        }
+        state.target_token = token;
+        state.target_epoch = state.target_epoch.wrapping_add(1);
+        // 同一目标视图上也换了暂存目标：旧提交事实不再属于新视图。
+        state.submitted_generation = 0;
+        state.submitted_doc_id = 0;
+        state.submitted_meta = None;
+        drop(state);
+        // 目标切换后旧去重键失效，下一次同内容请求必须能写入新暂存目标。
+        if let Ok(mut last) = self.last_sent.lock() {
+            *last = None;
+        }
+    }
+
+    /// 指定音符层的上传键是否已由渲染线程真实持有；键不匹配时调用方必须携带载荷恢复。
+    pub fn note_layer_uploaded(&self, index: usize, cache_key: u64) -> bool {
+        if cache_key == 0 {
+            return false;
+        }
+        let state = match self.shared.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        state
+            .note_layer_keys
+            .get(index)
+            .is_some_and(|key| *key == Some(cache_key))
+    }
+
+    /// 最近一次成功提交的内容事实（含目标 epoch，调用方确认仍绑定当前暂存视图）。
+    pub fn submitted_meta(&self) -> Option<SubmittedFrameMeta> {
+        let state = match self.shared.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        state.submitted_meta
+    }
+
+    /// 当前目标视图 epoch；仅用于诊断与测试。
+    #[cfg(test)]
+    pub fn target_epoch(&self) -> u64 {
+        let state = match self.shared.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        state.target_epoch
     }
 
     /// 当前目标代次/文档是否已经成功提交过一帧合法画面（`queue.submit` 已入队）。
@@ -473,32 +608,6 @@ impl RenderThreadHandle {
             && state.target_doc_id == doc_id
             && state.submitted_generation == generation
             && state.submitted_doc_id == doc_id
-    }
-
-    /// 当前目标代次/文档最近成功提交的内容指纹是否与本帧请求一致（内容追平）。
-    pub fn is_content_submitted(&self, generation: u64, doc_id: u64, content_key: u64) -> bool {
-        let state = match self.shared.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        state.target_generation == generation
-            && state.target_doc_id == doc_id
-            && state.submitted_generation == generation
-            && state.submitted_doc_id == doc_id
-            && state.submitted_content_key == Some(content_key)
-    }
-
-    /// 当前目标代次/文档且内容指纹对应的任务是否已经 GPU 完成。
-    pub fn is_content_rendered(&self, generation: u64, doc_id: u64, content_key: u64) -> bool {
-        let state = match self.shared.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        state.target_generation == generation
-            && state.target_doc_id == doc_id
-            && state.rendered_generation == generation
-            && state.rendered_doc_id == doc_id
-            && state.completed_content_key == Some(content_key)
     }
 
     #[cfg(feature = "test-support")]

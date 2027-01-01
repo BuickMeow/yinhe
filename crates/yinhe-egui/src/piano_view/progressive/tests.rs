@@ -447,6 +447,8 @@ fn frame_status_separates_continue_use_from_pixel_exactness() {
         uv_max: (1.0, 1.0),
         requested: (800, 600),
         layer: yinhe_wgpu::ProgressiveLayer::Raw,
+        doc_id: 1,
+        target_generation: 1,
     };
     let version = ContentVersion::new(1, 1);
     let mut panned = old;

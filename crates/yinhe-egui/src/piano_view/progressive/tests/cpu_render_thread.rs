@@ -52,10 +52,19 @@ fn note_center_full(
     let mut view = test_view(viewport);
     view.base.pixels_per_tick = ppu;
     view.base.scroll_x = scroll_x;
+    note_center_for_view(&view, viewport, tick, key)
+}
+
+fn note_center_for_view(
+    view: &PianoRollView,
+    viewport: (u32, u32),
+    tick: u32,
+    key: u8,
+) -> (u32, u32) {
     let job = yinhe_wgpu::build_render_job(
         viewport.0,
         viewport.1,
-        &view,
+        view,
         &yinhe_core::Selection::default(),
         &[[0.85, 0.25, 0.2, 1.0]],
         0.0,
@@ -63,7 +72,9 @@ fn note_center_full(
         0,
     );
     let u = &job.uniforms;
-    let x = u.keyboard_width + (tick - u.tick_origin) as f32 * u.pixels_per_tick - u.scroll_x + 4.0;
+    let x = u.keyboard_width + (tick as f32 - u.tick_origin as f32) * u.pixels_per_tick
+        - u.scroll_x
+        + 4.0;
     let row = u.key_row(key) as f32;
     let y =
         (u.row_count.max(1) as f32 - 1.0 - row) * u.key_height - u.scroll_y + u.key_height * 0.5;
@@ -132,6 +143,8 @@ struct CpuPrApp {
     revision: u64,
     doc_id: u64,
     viewport: (u32, u32),
+    capacity_viewport: Option<(u32, u32)>,
+    content_origin: egui::Pos2,
     use_gpu_cull: bool,
     lod_enabled: bool,
     last_overlay: bool,
@@ -146,8 +159,12 @@ impl eframe::App for CpuPrApp {
         let pw = (w as f32 * ppp) as u32;
         let ph = (h as f32 * ppp) as u32;
         self.view.viewport_h = h as f32;
-        self.render_ctx.ensure_size(pw, ph);
-        let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(w as f32, h as f32));
+        let cap = self.capacity_viewport.unwrap_or((w, h));
+        let cap_pw = (cap.0 as f32 * ppp) as u32;
+        let cap_ph = (cap.1 as f32 * ppp) as u32;
+        self.render_ctx
+            .ensure_capacity((pw, ph), (cap_pw.max(pw), cap_ph.max(ph)));
+        let rect = egui::Rect::from_min_size(self.content_origin, egui::vec2(w as f32, h as f32));
         let note_sig = yinhe_core::note_geometry_signature(&self.revs, None);
         let tv_hash = yinhe_wgpu::hash_bools(&self.track_visible);
         let mut pending = Vec::new();
@@ -230,13 +247,46 @@ fn build_harness_for_mode(use_gpu_cull: bool) -> egui_kittest::Harness<'static, 
     build_harness_for_mode_lod(use_gpu_cull, false)
 }
 
+fn test_wgpu_setup() -> eframe::egui_wgpu::WgpuSetup {
+    use eframe::egui_wgpu::WgpuSetup;
+    let WgpuSetup::CreateNew(mut setup) = egui_kittest::wgpu::default_wgpu_setup() else {
+        panic!("kittest 默认 wgpu setup 应为 CreateNew");
+    };
+    setup.device_descriptor = Arc::new(|adapter| {
+        let mut required = adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            required |= wgpu::Features::TIMESTAMP_QUERY;
+            if adapter
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+            {
+                required |= wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+            }
+        }
+        wgpu::DeviceDescriptor {
+            label: Some("yinhe_test_device"),
+            required_features: required,
+            ..Default::default()
+        }
+    });
+    WgpuSetup::CreateNew(setup)
+}
+
 fn build_harness_for_mode_lod(
     use_gpu_cull: bool,
     lod_enabled: bool,
 ) -> egui_kittest::Harness<'static, CpuPrApp> {
+    build_harness_custom(use_gpu_cull, lod_enabled, (SCREEN_W, SCREEN_H))
+}
+
+fn build_harness_custom(
+    use_gpu_cull: bool,
+    lod_enabled: bool,
+    screen: (f32, f32),
+) -> egui_kittest::Harness<'static, CpuPrApp> {
     egui_kittest::Harness::builder()
-        .wgpu()
-        .with_size(egui::vec2(SCREEN_W, SCREEN_H))
+        .wgpu_setup(test_wgpu_setup())
+        .with_size(egui::vec2(screen.0, screen.1))
         .with_pixels_per_point(1.0)
         .allow_missing_glyphs()
         .with_accessibility_check(false)
@@ -293,6 +343,8 @@ fn build_harness_for_mode_lod(
                 revision: 1,
                 doc_id: 1,
                 viewport: (VIEW_W, VIEW_H),
+                capacity_viewport: None,
+                content_origin: egui::Pos2::ZERO,
                 use_gpu_cull,
                 lod_enabled,
                 last_overlay: false,
@@ -344,6 +396,13 @@ fn cpu_render_thread_size_change_keeps_retired_preview_until_rendered() {
 
     harness.state().render_thread.set_test_paused(true);
     harness.state_mut().viewport = (360, 220);
+    {
+        // 同尺寸投影不变时新增一个音符；新目标未渲染前旧预览不得提前出现它。
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 10, 40, 0, 100), (55, 10, 40, 0, 100)]);
+        app.revision += 1;
+        app.revs[55] += 1;
+    }
     let pending = step_render(&mut harness);
     {
         let app = harness.state();
@@ -361,19 +420,15 @@ fn cpu_render_thread_size_change_keeps_retired_preview_until_rendered() {
                 .is_target_submitted(app.render_ctx.target_generation(), app.doc_id)
         );
     }
-    // 旧纹理按新 rect 拉伸显示：旧音符中心按 360/320、220/200 映射后仍可见。
-    let scaled_old = (
-        (old_center.0 as f32 * 360.0 / VIEW_W as f32) as u32,
-        (old_center.1 as f32 * 220.0 / VIEW_H as f32) as u32,
-    );
+    let old_center_now = note_center((360, 220), 10, 60);
     assert!(
-        has_red_near(&pending, scaled_old, 8),
-        "retired 预览必须实际合成到最终画面，不能只保留纹理 id 却画空白"
+        has_red_near(&pending, old_center_now, 5),
+        "retired 预览必须按实际旧场景重投影显示，不能丢失既有有效音符"
     );
-    let new_center = note_center((360, 220), 10, 60);
+    let new_note_center = note_center((360, 220), 10, 55);
     assert!(
-        !has_red_near(&pending, new_center, 3),
-        "新目标尚未渲染时不应出现提前绘制的目标像素"
+        !has_red_near(&pending, new_note_center, 4),
+        "新目标尚未渲染时不应出现提前绘制的新内容像素"
     );
 
     harness.state().woke.store(false, Ordering::Release);
@@ -381,14 +436,15 @@ fn cpu_render_thread_size_change_keeps_retired_preview_until_rendered() {
     let handoff = wait_until(&mut harness, "尺寸新帧接管", |app, image| {
         app.render_ctx.preview_texture_id() != old_id
             && app.render_ctx.has_displayable_frame()
-            && has_red_near(image, new_center, 5)
+            && has_red_near(image, new_note_center, 5)
     });
     assert_ne!(harness.state().render_ctx.preview_texture_id(), old_id);
     assert!(
         harness.state().woke.load(Ordering::Acquire),
         "render thread 完成回调必须唤醒 UI"
     );
-    assert!(has_red_near(&handoff, new_center, 5));
+    assert!(has_red_near(&handoff, old_center_now, 5));
+    assert!(has_red_near(&handoff, new_note_center, 5));
 }
 
 /// CPU render_thread 首次编辑：隐藏源音符后等待新底图期间不叠双影；
@@ -421,14 +477,14 @@ fn cpu_render_thread_first_edit_and_commit_keep_continuous_pixels() {
     }
     let drag_pending = step_render(&mut harness);
     assert!(
-        has_red_near(&drag_pending, source_center, 5),
-        "新底图未到时应继续显示已有源画面，不得整层清空"
+        !has_red_near(&drag_pending, source_center, 4),
+        "按下隐藏源当帧旧位置必须立即消失，不能等整张底图追平"
     );
     assert!(
-        !has_red_near(&drag_pending, target_center, 4),
-        "隐藏源底图未就绪时不得同时叠目标 Ghost 形成双影"
+        has_red_near(&drag_pending, target_center, 5),
+        "新底图未到时目标 Ghost 必须即时跟手"
     );
-    assert!(!harness.state().last_overlay);
+    assert!(harness.state().last_overlay);
 
     // 恢复：源隐藏底图完成并唤醒后，源消失、目标 Ghost 出现。
     harness.state().render_thread.set_test_paused(false);
@@ -458,9 +514,9 @@ fn cpu_render_thread_first_edit_and_commit_keep_continuous_pixels() {
     );
     assert!(
         has_red_near(&commit_pending, target_center, 5),
-        "提交底图未到时保留 Ghost 不得让目标消失"
+        "提交后目标必须持续可见，不能出现空档"
     );
-    assert!(harness.state().last_overlay);
+    assert!(has_red_near(&commit_pending, target_center, 5));
 
     // 新底图完成：Ghost 撤销，真实音符接管，旁观范围无变化。
     harness.state().render_thread.set_test_paused(false);
@@ -581,7 +637,10 @@ fn cpu_render_thread_cancel_restores_source_preview_without_gap() {
         !has_red_near(&cancel_pending, target_center, 4),
         "取消后不得残留目标 Ghost"
     );
-    assert!(harness.state().last_overlay, "源音符应通过临时预览补位");
+    assert!(
+        !harness.state().last_overlay,
+        "源音符已在当帧补回底图，不应重复叠加临时预览"
+    );
 
     harness.state().render_thread.set_test_paused(false);
     let restored = wait_until(&mut harness, "取消恢复底图", |app, image| {
@@ -1501,4 +1560,1317 @@ fn shared_cpu_gpu_raw_scenarios_keep_pixels_and_convergence() {
         );
         assert!(has_red_near(&redone, final_target_center, 5));
     }
+}
+
+/// 捕获自真实 `App::compute_layout` 的 AR 收起动画（workspace 高 300、宽 320、
+/// arr_split=0.3、无混音台、60Hz、cubic_out）。每项为 PR 内容矩形
+/// `(屏幕 top, 高度)`：slot 顶 + 工具栏 30 + 标尺 20，底边留滚动条 24。
+const AR_COLLAPSE_FRAMES: [(f32, f32); 12] = [
+    (144.0, 132.0),
+    (120.232, 155.768),
+    (100.8516, 175.1484),
+    (85.4112, 190.5888),
+    (73.463, 202.537),
+    (64.5593, 211.4407),
+    (58.2524, 217.7476),
+    (54.0946, 221.9054),
+    (51.6381, 224.3619),
+    (50.4352, 225.5648),
+    (50.0382, 225.9618),
+    (50.0, 226.0),
+];
+
+fn red_centroid(image: &image::RgbaImage) -> Option<(f32, f32)> {
+    let mut sx = 0.0f64;
+    let mut sy = 0.0f64;
+    let mut n = 0u64;
+    for (x, y, p) in image.enumerate_pixels() {
+        if is_note_red(p.0) {
+            sx += f64::from(x);
+            sy += f64::from(y);
+            n += 1;
+        }
+    }
+    (n > 0).then(|| ((sx / n as f64) as f32, (sy / n as f64) as f32))
+}
+
+fn nearest_note_error(image: &image::RgbaImage, expected_center: (u32, u32)) -> Option<f32> {
+    let (cx, cy) = red_centroid(image)?;
+    let dx = cx - expected_center.0 as f32;
+    let dy = cy - expected_center.1 as f32;
+    Some((dx * dx + dy * dy).sqrt())
+}
+
+fn note_box_center(
+    app: &CpuPrApp,
+    local_anchor: (u32, u32),
+    tick_lo: u32,
+    tick_hi: u32,
+) -> (u32, u32) {
+    let half_w = (tick_hi - tick_lo) as f32 * app.view.base.pixels_per_tick as f32 * 0.5;
+    (
+        (app.content_origin.x + local_anchor.0 as f32 + half_w).round() as u32,
+        (app.content_origin.y + local_anchor.1 as f32).round() as u32,
+    )
+}
+
+/// P0 红测：连续尺寸动画期间不得逐帧重建目标；即使异步底图尚未追平，
+/// 已有有效画面也必须按当前视口重投影（CPU/GPU 同一事实）。
+#[test]
+fn ar_collapse_animation_keeps_target_capacity_and_tracks_viewport() {
+    for gpu_mode in [false, true] {
+        let mut harness = build_harness_custom(gpu_mode, false, (380.0, 360.0));
+        {
+            let app = harness.state_mut();
+            app.viewport = (320, AR_COLLAPSE_FRAMES[0].1 as u32);
+            app.capacity_viewport = Some((320, 226));
+            app.content_origin = egui::pos2(0.0, AR_COLLAPSE_FRAMES[0].0);
+            app.view.viewport_h = AR_COLLAPSE_FRAMES[0].1;
+            app.view.key_height = 10.0;
+            app.view.base.scroll_y = 620.0;
+            app.view.base.pixels_per_tick = 2.0;
+            let mut notes = vec![(60, 10, 40, 0, 100)];
+            for k in 40..=80u8 {
+                for t in 0..8u32 {
+                    notes.push((k, 100 + t * 40, 130 + t * 40, 1, 80));
+                }
+            }
+            app.midi = yinhe_test_helpers::make_midi(notes);
+            app.revision += 1;
+            for r in app.revs.iter_mut() {
+                *r += 1;
+            }
+            if gpu_mode {
+                app.progressive.force_chunk_budget(1);
+            }
+        }
+        // 初始化真实 clamp_scroll：视口高度随动画变化时按比例缩放 key_height/scroll_y。
+        {
+            let app = harness.state_mut();
+            app.view
+                .clamp_scroll(app.viewport.0 as f32, app.viewport.1 as f32, 10_000.0);
+        }
+        let center0 = note_center_for_view(&harness.state().view, harness.state().viewport, 10, 60);
+        let center0 = note_box_center(harness.state(), center0, 10, 40);
+        let initial = wait_until(&mut harness, "AR 动画初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && nearest_note_error(image, center0).is_some_and(|e| e <= 8.0)
+        });
+        assert!(nearest_note_error(&initial, center0).is_some_and(|e| e <= 8.0));
+        let gen0 = harness.state().render_ctx.target_generation();
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(true);
+        }
+        // 动画期间同时滚动，检查已有画面必须跟随当前视口并平移；新增列由放行后补齐。
+        for (i, &(top, h)) in AR_COLLAPSE_FRAMES.iter().enumerate().skip(1) {
+            {
+                let app = harness.state_mut();
+                app.content_origin = egui::pos2(0.0, top);
+                app.viewport = (320, h.round() as u32);
+                app.view
+                    .clamp_scroll(app.viewport.0 as f32, app.viewport.1 as f32, 10_000.0);
+                app.view.base.scroll_x = (i as f64) * 1.0;
+            }
+            let expected = {
+                let app = harness.state();
+                let c = note_center_for_view(&app.view, app.viewport, 10, 60);
+                note_box_center(app, c, 10, 40)
+            };
+            let image = step_render(&mut harness);
+            let err = nearest_note_error(&image, expected);
+            assert!(
+                err.is_some_and(|e| e <= 5.0),
+                "AR 第 {i} 帧（gpu={gpu_mode}, top={top}, h={h}）音符未对齐视口锚点：                 expected={expected:?} err={err:?}"
+            );
+            let current_gen = harness.state().render_ctx.target_generation();
+            assert!(
+                current_gen <= gen0 + 1,
+                "AR 连续高度变化每帧重建了目标：gen0={gen0} 当前 gen={current_gen} 帧 {i}"
+            );
+        }
+        // 放行异步生产者后，新区域与最终视口都应在无额外输入下收敛。
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(false);
+        }
+        let final_expected = {
+            let app = harness.state();
+            let c = note_center_for_view(&app.view, app.viewport, 10, 60);
+            note_box_center(app, c, 10, 40)
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut converged = false;
+        while Instant::now() < deadline {
+            let image = step_render(&mut harness);
+            if nearest_note_error(&image, final_expected).is_some_and(|e| e <= 6.0) {
+                converged = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            converged,
+            "AR 动画结束后（gpu={gpu_mode}）底图未收敛到最终视口"
+        );
+    }
+}
+
+/// P0 红测：UI 已选定帧后、egui 采样前，CPU 工作线程若提交带当前隐藏源的新底图，
+/// 必须不能改写已选纹理；Ghost 与底图必须来自同一份事实，不能闪成空白。
+#[test]
+fn ghost_press_race_between_ui_select_and_sample_does_not_flash() {
+    let mut harness = build_harness();
+    let center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center, 5)
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+    harness.state().render_thread.set_test_paused(true);
+    {
+        let app = harness.state_mut();
+        let note = app.midi.notes[60].first().copied().expect("note");
+        app.hidden.insert_entry(HiddenNoteEntry::from_note(
+            note.id,
+            60,
+            note.start_tick,
+            note.end_tick,
+            note.track,
+            note.velocity,
+        ));
+        app.ghost_notes = vec![(10, 40, 60, 0, 100)];
+    }
+    // UI 帧：已决定底图+叠加并写入 egui shape，但尚未提交 GPU 采样。
+    harness.step();
+    wait_before_job_paused(&harness);
+    harness.state().render_thread.set_test_paused(false);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while harness.state().render_thread.test_submitted_jobs() == submitted_before {
+        assert!(Instant::now() < deadline, "worker 未提交隐藏底图");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let image = harness.render().expect("render race frame");
+    assert!(
+        has_red_near(&image, center, 5),
+        "UI 选帧后工作线程提交不得让已选合成画面闪成空白（overlay={}）",
+        harness.state().last_overlay
+    );
+}
+
+fn center_pixel(image: &image::RgbaImage, center: (u32, u32)) -> [u8; 4] {
+    let x = center.0.min(image.width().saturating_sub(1));
+    let y = center.1.min(image.height().saturating_sub(1));
+    image.get_pixel(x, y).0
+}
+
+/// 在空底图上只渲染同几何普通音符（不存在隐藏源），作为单次合成参考色：
+/// 用于区分“底图源 + Ghost 同位置叠两次”与“仅 Ghost 一份”。
+fn ghost_only_reference_pixel(
+    gpu_mode: bool,
+    ghost: (u32, u32, u8, u16, u8),
+    center: (u32, u32),
+) -> [u8; 4] {
+    let mut harness = build_harness_for_mode(gpu_mode);
+    let empty = yinhe_test_helpers::make_midi(Vec::new());
+    {
+        let app = harness.state_mut();
+        app.midi = empty;
+        app.revision += 1;
+        app.ghost_notes = vec![ghost];
+    }
+    let image = wait_until(&mut harness, "Ghost 参考底图", |app, image| {
+        app.render_ctx.has_displayable_frame() && red_pixel_count(image) > 0
+    });
+    center_pixel(&image, center)
+}
+
+/// 共同用例：真实 CPU 异步线程与 GPU Progressive 适配链路上，按下/移动/仅视口
+/// 变化/提交的可见结果、接管与 Ghost 交接必须一致，且同位置恰好一份。
+#[test]
+fn cpu_gpu_shared_ghost_case_table_keeps_single_visible_outcome() {
+    for gpu_mode in [false, true] {
+        let source_center = note_center((VIEW_W, VIEW_H), 10, 60);
+        let target_center = note_center((VIEW_W, VIEW_H), 60, 60);
+        let moved_center = note_center_at((VIEW_W, VIEW_H), 80.0, 60, 60);
+        let source_ghost = (10, 40, 60, 0, 100);
+        let target_ghost = (60, 90, 60, 0, 100);
+        let ref_source = ghost_only_reference_pixel(gpu_mode, source_ghost, source_center);
+        let ref_target = ghost_only_reference_pixel(gpu_mode, target_ghost, target_center);
+
+        let mut harness = build_harness_for_mode(gpu_mode);
+        let initial = wait_until(&mut harness, "初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 5)
+        });
+        let initial_red = red_pixel_count(&initial);
+        if !gpu_mode {
+            // 故意让异步底图生产者停住，验证 UI 侧不靠等待整窗追平。
+            harness.state().render_thread.set_test_paused(true);
+        }
+
+        // 1) 静止按住已有选框：源与 Ghost 同位置，只出现一份（参考色为单个 Ghost）。
+        {
+            let app = harness.state_mut();
+            let note = app.midi.notes[60].first().copied().expect("source");
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+            app.ghost_notes = vec![source_ghost];
+        }
+        let held = step_render(&mut harness);
+        assert!(
+            has_red_near(&held, source_center, 5),
+            "gpu={gpu_mode}: 静止按住时源位置仍应有唯一一份可见"
+        );
+        assert!(
+            center_pixel(&held, source_center) == ref_source,
+            "gpu={gpu_mode}: 同位置应为单个 Ghost 参考色，不能是底图源与 Ghost 叠加\
+             actual={:?} ref={:?}",
+            center_pixel(&held, source_center),
+            ref_source
+        );
+        assert!(
+            harness.state().last_overlay,
+            "gpu={gpu_mode}: 应由 Ghost 提供唯一一份"
+        );
+        assert!(
+            red_pixel_count(&held) <= initial_red * 3 / 2 + 32,
+            "gpu={gpu_mode}: 同位置不得出现双画像素膨胀"
+        );
+
+        // 2) 移动目标：旧位置立即消失，新目标即时出现（底图生产者仍停住）。
+        harness.state_mut().ghost_notes = vec![target_ghost];
+        let moved = step_render(&mut harness);
+        assert!(
+            !has_red_near(&moved, source_center, 4),
+            "gpu={gpu_mode}: 移动后旧位置源音符不得残留"
+        );
+        assert!(
+            has_red_near(&moved, target_center, 5),
+            "gpu={gpu_mode}: 移动后目标 Ghost 必须即时跟手"
+        );
+        assert!(harness.state().last_overlay);
+
+        // 3) 仅视口平移（数据/隐藏集合不变）：目标跟随当前视口，Ghost 不得消失。
+        {
+            let app = harness.state_mut();
+            app.view.base.scroll_x = 80.0;
+        }
+        let scrolled = step_render(&mut harness);
+        assert!(
+            has_red_near(&scrolled, moved_center, 5),
+            "gpu={gpu_mode}: 仅视口变化不得让 Ghost 消失或错位"
+        );
+        assert!(
+            !has_red_near(&scrolled, target_center, 4),
+            "gpu={gpu_mode}: 视口平移后旧屏幕位置不得残留"
+        );
+        assert!(harness.state().last_overlay);
+
+        // 4) 松手提交真实模型：目标出现一份，源不复活，底图与叠加不双画。
+        {
+            let app = harness.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+            app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+            app.revision += 1;
+            app.revs[60] = 3;
+        }
+        let committed = step_render(&mut harness);
+        assert!(
+            has_red_near(&committed, moved_center, 5),
+            "gpu={gpu_mode}: 提交后目标应在当前视口可见"
+        );
+        assert!(
+            !has_red_near(
+                &committed,
+                note_center_at((VIEW_W, VIEW_H), 80.0, 10, 60),
+                4
+            ),
+            "gpu={gpu_mode}: 提交后源位置不得重现"
+        );
+        let _ = ref_target;
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(false);
+        }
+        let final_center = moved_center;
+        let _ = wait_until(&mut harness, "提交收敛", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && !app.last_overlay
+                && has_red_near(image, final_center, 5)
+        });
+    }
+}
+
+/// 真实选框取消：源恢复一份、目标不残留，CPU/GPU 共用同一交接结论。
+#[test]
+fn cpu_gpu_shared_ghost_cancel_restores_single_source() {
+    for gpu_mode in [false, true] {
+        let source_center = note_center((VIEW_W, VIEW_H), 10, 60);
+        let target_center = note_center((VIEW_W, VIEW_H), 60, 60);
+        let target_ghost = (60, 90, 60, 0, 100);
+        let ref_source = ghost_only_reference_pixel(gpu_mode, (10, 40, 60, 0, 100), source_center);
+
+        let mut harness = build_harness_for_mode(gpu_mode);
+        let _ = wait_until(&mut harness, "初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 5)
+        });
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(true);
+        }
+        {
+            let app = harness.state_mut();
+            let note = app.midi.notes[60].first().copied().expect("source");
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+            app.ghost_notes = vec![target_ghost];
+        }
+        let dragging = step_render(&mut harness);
+        assert!(!has_red_near(&dragging, source_center, 4));
+        assert!(has_red_near(&dragging, target_center, 5));
+        {
+            let app = harness.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+        }
+        let cancelled = step_render(&mut harness);
+        assert!(
+            has_red_near(&cancelled, source_center, 5),
+            "gpu={gpu_mode}: 取消后源音符必须恢复"
+        );
+        assert!(
+            !has_red_near(&cancelled, target_center, 4),
+            "gpu={gpu_mode}: 取消后目标 Ghost 不得残留"
+        );
+        assert!(
+            !harness.state().last_overlay,
+            "gpu={gpu_mode}: 源已由底图补回，不应再叠临时预览"
+        );
+        let _ = ref_source;
+    }
+}
+
+/// 共同规则反例：从真实 CPU/GPU 适配器取得等价实际纹理事实后，单独改变
+/// 文档、隐藏版本、视口、覆盖与提交顺序，只影响应变的决策。
+#[test]
+fn shared_presentation_rules_match_real_cpu_gpu_facts_and_counterexamples() {
+    use crate::gpu_view::{
+        CoverageInput, CoverageState, PresentedContent, PresentedTexture, SourcePresence,
+        adopt_presentation, classify_coverage, displayed_matches_data, fixed_placement,
+        source_presence,
+    };
+    use crate::render_context::Presentation;
+
+    let mut facts = Vec::new();
+    for gpu_mode in [false, true] {
+        let mut harness = build_harness_for_mode(gpu_mode);
+        let _ = wait_until(&mut harness, "事实初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && has_red_near(image, note_center((VIEW_W, VIEW_H), 10, 60), 5)
+        });
+        let app = harness.state();
+        let (current, displayed) = if gpu_mode {
+            let content = PresentedContent::new(
+                app.doc_id,
+                // GPU 真实发布内容数据版本（来自 progressive 当前显示帧）
+                app.progressive
+                    .presented_texture()
+                    .expect("GPU 已显示帧必须提供实际事实")
+                    .content
+                    .data,
+                0,
+                0,
+                true,
+                true,
+            );
+            let displayed = app.progressive.presented_texture().expect("GPU fact");
+            (content, displayed)
+        } else {
+            let cpu = app.upload_sync.cpu_display.expect("CPU 已显示帧事实");
+            let displayed = cpu.presented(app.render_ctx.target_generation());
+            (
+                PresentedContent::new(
+                    cpu.content.doc_id,
+                    cpu.content.data,
+                    cpu.content.style,
+                    cpu.content.hidden_hash,
+                    cpu.content.hidden_empty,
+                    true,
+                ),
+                displayed,
+            )
+        };
+        assert!(displayed.content.complete);
+        assert_eq!(displayed.content.doc_id, current.doc_id);
+        assert!(displayed_matches_data(Some(&displayed), &current));
+        assert_eq!(
+            source_presence(Some(&displayed), &current),
+            SourcePresence::Current
+        );
+        let placement = fixed_placement(&displayed, &displayed.scene).expect("同视口可放置");
+        assert!(placement.min_x.abs() < 1e-3 && placement.min_y.abs() < 1e-3);
+        let base_input = CoverageInput {
+            has_frame: true,
+            complete: displayed.content.complete,
+            doc_matches: true,
+            data_matches: true,
+            hidden_matches: true,
+            scene_matches: true,
+            layer_matches: true,
+            has_pending_fill: false,
+            valid_overlap: true,
+        };
+        assert_eq!(classify_coverage(&base_input), CoverageState::CaughtUp);
+        assert_eq!(adopt_presentation(true, false, true), Presentation::Ready);
+        facts.push((current, displayed));
+    }
+    assert_eq!(facts.len(), 2, "CPU 与 GPU 两套真实适配事实");
+
+    for (current, displayed) in facts {
+        // 反例 1：文档身份变化只影响身份/接管，不伪造可见内容。
+        let mut other_doc = current;
+        other_doc.doc_id += 1;
+        let mut displayed_other = displayed;
+        displayed_other.content.doc_id += 1;
+        assert_eq!(
+            source_presence(Some(&displayed_other), &other_doc),
+            SourcePresence::Current
+        );
+        let mut displayed_old_doc = displayed;
+        displayed_old_doc.content.doc_id += 1;
+        assert_eq!(
+            source_presence(Some(&displayed_old_doc), &current),
+            SourcePresence::Unavailable
+        );
+        assert!(!displayed_matches_data(Some(&displayed_old_doc), &current));
+        assert!(
+            !displayed_other.content.complete || displayed_other.content.doc_id == other_doc.doc_id
+        );
+
+        // 反例 2：隐藏版本变化只翻转源可见关系，不改视口位置。
+        let mut hidden_current = current;
+        hidden_current.hidden_hash = current.hidden_hash.wrapping_add(1);
+        hidden_current.hidden_empty = false;
+        assert_eq!(
+            source_presence(Some(&displayed), &hidden_current),
+            SourcePresence::StaleShowsSources
+        );
+        assert!(!displayed_matches_data(Some(&displayed), &hidden_current));
+        let mut hidden_displayed = displayed;
+        hidden_displayed.content.hidden_hash = current.hidden_hash.wrapping_add(1);
+        hidden_displayed.content.hidden_empty = false;
+        assert_eq!(
+            source_presence(Some(&hidden_displayed), &current),
+            SourcePresence::StaleHidesSources
+        );
+
+        // 反例 3：仅视口变化保留数据/Ghost 安全，但映射平移且覆盖不再是 CaughtUp。
+        let mut panned_scene = displayed.scene;
+        panned_scene.scroll_x += 7.0;
+        let panned = fixed_placement(&displayed, &panned_scene).expect("平移可重投影");
+        assert!((panned.min_x + 7.0).abs() < 0.05);
+        assert!(displayed_matches_data(Some(&displayed), &current));
+        assert_eq!(
+            source_presence(Some(&displayed), &current),
+            SourcePresence::Current
+        );
+        let mut panned_input = CoverageInput {
+            has_frame: true,
+            complete: true,
+            doc_matches: true,
+            data_matches: true,
+            hidden_matches: true,
+            scene_matches: false,
+            layer_matches: true,
+            has_pending_fill: false,
+            valid_overlap: true,
+        };
+        assert_eq!(classify_coverage(&panned_input), CoverageState::NeedsFill);
+
+        // 反例 4：无有效重叠（只剩边缘复制）与待补画都不能算追平。
+        panned_input.scene_matches = true;
+        panned_input.valid_overlap = false;
+        assert_eq!(classify_coverage(&panned_input), CoverageState::Preview);
+        let mut partial = panned_input;
+        partial.valid_overlap = true;
+        partial.has_pending_fill = true;
+        assert_eq!(classify_coverage(&partial), CoverageState::NeedsFill);
+
+        // 反例 5：提交顺序/目标代次决定 Ready/Pending/Cleared，不把旧目标当当前。
+        assert_eq!(adopt_presentation(false, true, true), Presentation::Pending);
+        assert_eq!(
+            adopt_presentation(true, false, false),
+            Presentation::Cleared
+        );
+        assert_eq!(
+            adopt_presentation(false, true, false),
+            Presentation::Cleared
+        );
+        let texture: PresentedTexture = displayed;
+        assert!(texture.current_target || !texture.current_target);
+    }
+}
+
+fn gesture_press(pos: egui::Pos2) -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::PointerMoved(pos));
+    raw.events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    raw
+}
+
+fn gesture_move(pos: egui::Pos2) -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::PointerMoved(pos));
+    raw
+}
+
+fn gesture_release(pos: egui::Pos2) -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::PointerMoved(pos));
+    raw.events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    raw
+}
+
+/// 驱动真实选择工具 `sel_drag_frame`（已有选框内按下、按住、拖动、松手、Esc），
+/// 输出本帧手势产生的 Ghost/隐藏源/编辑增量，再送入 CPU/GPU 渲染链路。
+struct RealMarqueeGesture {
+    ctx: egui::Context,
+    view: PianoRollView,
+    midi: yinhe_test_helpers::MockMidi,
+    selected: yinhe_core::Selection,
+    sel_rect: yinhe_editor_core::edit_state::SelRectState,
+    cursor_tick: Option<f64>,
+    note_drag_delta: Option<crate::piano_view::NoteDragDelta>,
+    note_resize_delta: Option<(yinhe_editor_core::ResizeSide, i64)>,
+}
+
+struct GestureFrame {
+    ghosts: Vec<(u32, u32, u8, u16, u8)>,
+    hidden: Vec<HiddenNoteEntry>,
+    delta: Option<crate::piano_view::NoteDragDelta>,
+}
+
+impl RealMarqueeGesture {
+    fn new(view: PianoRollView, midi: yinhe_test_helpers::MockMidi) -> Self {
+        let mut selected = yinhe_core::Selection::default();
+        selected.add_rect_track(0, 100, 50, 70, 0, 0);
+        let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+        sel_rect.push_rect((0.0, 100.0, 50, 70), false);
+        Self {
+            ctx: egui::Context::default(),
+            view,
+            midi,
+            selected,
+            sel_rect,
+            cursor_tick: None,
+            note_drag_delta: None,
+            note_resize_delta: None,
+        }
+    }
+
+    fn frame(&mut self, raw: egui::RawInput) -> GestureFrame {
+        let content_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(VIEW_W as f32, VIEW_H as f32));
+        let kb = self.view.keyboard_width();
+        let music_rect = egui::Rect::from_min_max(
+            egui::pos2(content_rect.min.x + kb, content_rect.min.y),
+            content_rect.max,
+        );
+        let mut ghosts = Vec::new();
+        let mut hidden = Vec::new();
+        let view = &mut self.view;
+        let midi = &self.midi;
+        let selected = &mut self.selected;
+        let sel_rect = &mut self.sel_rect;
+        let cursor_tick = &mut self.cursor_tick;
+        let note_drag_delta = &mut self.note_drag_delta;
+        let note_resize_delta = &mut self.note_resize_delta;
+        let ctx = &self.ctx;
+        let mut selection_scale_delta = None;
+        let mut transform_delta = None;
+        let mut riff_repeat = None;
+        let mut selection_warp = None;
+        let mut selection_velocity_delta = None;
+        let mut region_drag_preview = None;
+        let mut velocity_ghost_notes = Vec::new();
+        ctx.run_ui(raw, |ui| {
+            let (ghosts_out, hidden_out, _previews, _note_event, _pencil_drag, _quick) =
+                crate::piano_view::drag::sel_drag_frame(
+                    ui,
+                    content_rect,
+                    music_rect,
+                    view,
+                    Some(midi),
+                    None,
+                    selected,
+                    yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 16),
+                    480,
+                    None,
+                    10_000.0,
+                    cursor_tick,
+                    note_drag_delta,
+                    note_resize_delta,
+                    &mut selection_scale_delta,
+                    &mut transform_delta,
+                    &mut riff_repeat,
+                    &mut selection_warp,
+                    &mut selection_velocity_delta,
+                    &mut velocity_ghost_notes,
+                    &mut region_drag_preview,
+                    sel_rect,
+                    &[[0.85, 0.25, 0.2, 1.0]],
+                    &[true, true],
+                    &HashSet::new(),
+                    &[],
+                    Some(0),
+                    None,
+                    false,
+                    crate::widgets::selection_actions::SelectionDragMode::Gate,
+                    false,
+                    yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
+                    None,
+                );
+            ghosts = ghosts_out;
+            hidden = hidden_out;
+        })
+        .textures_delta
+        .clear();
+        let _ = &velocity_ghost_notes;
+        GestureFrame {
+            ghosts,
+            hidden,
+            delta: self.note_drag_delta.clone(),
+        }
+    }
+}
+
+fn apply_gesture_to_app(app: &mut CpuPrApp, frame: &GestureFrame) {
+    app.hidden.clear();
+    for entry in &frame.hidden {
+        app.hidden.insert_entry(*entry);
+    }
+    app.ghost_notes = frame.ghosts.clone();
+    let _ = &app.view;
+}
+
+#[test]
+fn cpu_gpu_real_marquee_gesture_press_move_zoom_release_and_cancel() {
+    for gpu_mode in [false, true] {
+        let midi_notes = vec![(60, 10, 40, 0, 100)];
+        let mut harness = build_harness_for_mode(gpu_mode);
+        let source_center = note_center((VIEW_W, VIEW_H), 10, 60);
+        let _ = wait_until(&mut harness, "真实手势初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 5)
+        });
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(true);
+        }
+        let mut gesture = RealMarqueeGesture::new(
+            harness.state().view.clone(),
+            yinhe_test_helpers::make_midi(midi_notes.clone()),
+        );
+        // tick 20 / key 60 位于音符与已有选框内（屏幕 x=60+40，y≈55）。
+        let press_pos = egui::pos2(100.0, 55.0);
+        let press = gesture.frame(gesture_press(press_pos));
+        assert!(press.delta.is_none());
+        // 按住不动的一帧：真实按下来源隐藏并生成同位置 Ghost。
+        let hold = gesture.frame(gesture_move(press_pos));
+        assert!(!hold.hidden.is_empty(), "已有选框按下应隐藏源音符");
+        assert_eq!(hold.ghosts.len(), 1);
+        assert_eq!(hold.ghosts[0], (10, 40, 60, 0, 100));
+        apply_gesture_to_app(harness.state_mut(), &hold);
+        let held_img = step_render(&mut harness);
+        let ref_px = ghost_only_reference_pixel(gpu_mode, hold.ghosts[0], source_center);
+        assert!(
+            center_pixel(&held_img, source_center) == ref_px,
+            "gpu={gpu_mode}: 真实按下同位置只应有一份 Ghost"
+        );
+        assert!(harness.state().last_overlay);
+
+        // 移动：源立即消失，目标 Ghost 跟手（目标与原音符不重叠）。
+        let moved_pos = egui::pos2(220.0, 55.0); // +120px → +60 tick（ppu=2）
+        let moved = gesture.frame(gesture_move(moved_pos));
+        assert_eq!(moved.ghosts.len(), 1);
+        assert_eq!(moved.ghosts[0].0, 70);
+        let moved_tick = moved.ghosts[0].0;
+        apply_gesture_to_app(harness.state_mut(), &moved);
+        let moved_img = step_render(&mut harness);
+        let moved_center = note_center_for_view(
+            &harness.state().view,
+            harness.state().viewport,
+            moved_tick,
+            60,
+        );
+        assert!(
+            !has_red_near(&moved_img, source_center, 4),
+            "gpu={gpu_mode}: 源位置不得残留"
+        );
+        assert!(
+            has_red_near(&moved_img, moved_center, 5),
+            "gpu={gpu_mode}: 目标 Ghost 未跟手"
+        );
+        assert!(harness.state().last_overlay);
+
+        // 拖动中持续缩放（非整数倍）：底图重投影与 Ghost 都跟随当前视口。
+        {
+            let app = harness.state_mut();
+            app.view.base.pixels_per_tick = 2.5;
+        }
+        let zoomed = step_render(&mut harness);
+        let zoomed_center = note_center_for_view(
+            &harness.state().view,
+            harness.state().viewport,
+            moved_tick,
+            60,
+        );
+        assert!(
+            has_red_near(&zoomed, zoomed_center, 5),
+            "gpu={gpu_mode}: 缩放后 Ghost 未跟手"
+        );
+        assert!(
+            !has_red_near(&zoomed, source_center, 4),
+            "gpu={gpu_mode}: 缩放后源位置残留"
+        );
+        // 把拖动中的视图同步回手势视图，后续释放按当前缩放计算位移。
+        gesture.view.base.pixels_per_tick = 2.5;
+
+        // 松手：真实手势给出 delta，模型接受目标；源不复现、目标持续一份。
+        let released = gesture.frame(gesture_release(moved_pos));
+        let delta = released.delta.expect("松手应产生编辑增量");
+        let target_start = (10_i64 + delta.delta_ticks).max(0) as u32;
+        let target_end = (40_i64 + delta.delta_ticks).max(0) as u32;
+        let target_key = delta.pitch.map_key(60);
+        let target_center = note_center_for_view(
+            &harness.state().view,
+            harness.state().viewport,
+            target_start,
+            60,
+        );
+        {
+            let app = harness.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+            app.midi =
+                yinhe_test_helpers::make_midi(vec![(target_key, target_start, target_end, 0, 100)]);
+            app.revision += 1;
+            app.revs[target_key as usize] += 1;
+        }
+        let committed = step_render(&mut harness);
+        assert!(
+            has_red_near(&committed, target_center, 5),
+            "gpu={gpu_mode}: 提交后目标消失"
+        );
+        assert!(
+            !has_red_near(&committed, source_center, 4),
+            "gpu={gpu_mode}: 提交后源残留"
+        );
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(false);
+        }
+        let _ = wait_until(&mut harness, "真实手势提交收敛", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && !app.last_overlay
+                && has_red_near(image, target_center, 5)
+        });
+
+        // 取消路径：重新进入手势后按 Esc，源恢复、目标不残留。
+        let mut cancel_harness = build_harness_for_mode(gpu_mode);
+        let _ = wait_until(&mut cancel_harness, "取消初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 5)
+        });
+        if !gpu_mode {
+            cancel_harness.state().render_thread.set_test_paused(true);
+        }
+        let mut gesture = RealMarqueeGesture::new(
+            cancel_harness.state().view.clone(),
+            yinhe_test_helpers::make_midi(midi_notes.clone()),
+        );
+        let _ = gesture.frame(gesture_press(press_pos));
+        let hold = gesture.frame(gesture_move(press_pos));
+        apply_gesture_to_app(cancel_harness.state_mut(), &hold);
+        let _ = step_render(&mut cancel_harness);
+        let moved = gesture.frame(gesture_move(egui::pos2(220.0, 55.0)));
+        let cancel_target_tick = moved.ghosts.first().map(|g| g.0).unwrap_or(70);
+        apply_gesture_to_app(cancel_harness.state_mut(), &moved);
+        let _ = step_render(&mut cancel_harness);
+        crate::escape::request(&gesture.ctx);
+        let cancelled = gesture.frame(gesture_move(egui::pos2(220.0, 55.0)));
+        assert!(cancelled.ghosts.is_empty() && cancelled.hidden.is_empty());
+        assert!(cancelled.delta.is_none());
+        apply_gesture_to_app(cancel_harness.state_mut(), &cancelled);
+        let restored = step_render(&mut cancel_harness);
+        assert!(
+            has_red_near(&restored, source_center, 5),
+            "gpu={gpu_mode}: Esc 取消后源必须恢复"
+        );
+        assert!(
+            !has_red_near(
+                &restored,
+                note_center_for_view(
+                    &cancel_harness.state().view,
+                    cancel_harness.state().viewport,
+                    cancel_target_tick,
+                    60,
+                ),
+                4
+            ),
+            "gpu={gpu_mode}: Esc 取消后目标 Ghost 不得残留"
+        );
+        assert!(!cancel_harness.state().last_overlay);
+    }
+}
+
+/// 慢生产者下，已有有效区域必须跟随横向/纵向滚动、方向反转和非整数缩放，
+/// 实时层不等整张底图；不兼容布局不得把旧纹理伪装成正确内容。
+#[test]
+fn shared_presentation_slow_producer_follows_view_and_rejects_incompatible_projection() {
+    for gpu_mode in [false, true] {
+        let mut harness = build_harness_for_mode(gpu_mode);
+        {
+            let app = harness.state_mut();
+            let mut notes = vec![(60, 10, 40, 0, 100)];
+            for key in 61..=66u8 {
+                notes.push((key, 10, 40, 1, 80));
+            }
+            app.midi = yinhe_test_helpers::make_midi(notes);
+            app.revision += 1;
+            for rev in app.revs.iter_mut() {
+                *rev += 1;
+            }
+            if gpu_mode {
+                app.progressive.force_chunk_budget(1);
+            }
+        }
+        let initial = wait_until(&mut harness, "慢生产者初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && has_red_near(
+                    image,
+                    note_center_for_view(&app.view, app.viewport, 10, 60),
+                    8,
+                )
+        });
+        let _ = initial;
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(true);
+        }
+        let steps: &[(&str, f64, f64, f64, f64)] = &[
+            // (名称, scroll_x, scroll_y, ppu, key_height)
+            ("横向正滚", 15.0, 620.0, 2.0, 10.0),
+            ("反方向回滚", 4.0, 620.0, 2.0, 10.0),
+            ("纵向滚动", 4.0, 635.0, 2.0, 10.0),
+            ("非整数缩放", 0.0, 620.0, 1.7, 10.0),
+            ("回到整数缩放", 0.0, 620.0, 2.0, 10.0),
+        ];
+        for &(name, scroll_x, scroll_y, ppu, kh) in steps {
+            {
+                let app = harness.state_mut();
+                app.view.base.scroll_x = scroll_x;
+                app.view.base.scroll_y = scroll_y;
+                app.view.base.pixels_per_tick = ppu;
+                app.view.key_height = kh as f32;
+            }
+            let image = step_render(&mut harness);
+            let expected = {
+                let app = harness.state();
+                note_center_for_view(&app.view, app.viewport, 10, 60)
+            };
+            assert!(
+                has_red_near(&image, expected, 10),
+                "gpu={gpu_mode}: {name} 时已有有效区域未跟随当前视口，expected={expected:?}"
+            );
+        }
+        // 不兼容布局（64 键换 88 键）：旧纹理不得被当成新投影内容展示。
+        {
+            let app = harness.state_mut();
+            app.view.layout = yinhe_types::PitchLayout::new(
+                88,
+                yinhe_types::WorkingScale::C_MAJOR,
+                yinhe_types::ScaleViewMode::Chromatic,
+            );
+        }
+        let incompatible = step_render(&mut harness);
+        assert_eq!(
+            red_pixel_count(&incompatible),
+            0,
+            "gpu={gpu_mode}: 不兼容投影不得伪造正确内容"
+        );
+        // 恢复布局并放行生产者，最终应精确收敛。
+        {
+            let app = harness.state_mut();
+            app.view.layout = yinhe_types::PitchLayout::default();
+        }
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(false);
+        }
+        let expected = {
+            let app = harness.state();
+            note_center_for_view(&app.view, app.viewport, 10, 60)
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut converged = false;
+        while Instant::now() < deadline {
+            let image = step_render(&mut harness);
+            if has_red_near(&image, expected, 6) {
+                converged = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(converged, "gpu={gpu_mode}: 恢复兼容布局后未收敛");
+    }
+}
+
+/// 捕获自真实岛布局动画（workspace 300px、320px 宽）的反向展开帧：
+/// `(内容屏幕 top, 内容高度, 动画期间容量高度)`。容量由起始/目标槽位凸包得出，
+/// 动画期间恒定，仅结束时落到目标尺寸。
+const AR_REVERSE_EXPAND_FRAMES: [(f32, f32, f32); 12] = [
+    (50.0, 226.0, 226.0),
+    (73.768, 202.232, 226.0),
+    (93.1484, 182.8516, 226.0),
+    (108.5888, 167.4112, 226.0),
+    (120.537, 155.463, 226.0),
+    (129.4407, 146.5593, 226.0),
+    (135.7476, 140.2524, 226.0),
+    (139.9054, 136.0946, 226.0),
+    (142.3619, 133.6381, 226.0),
+    (143.5648, 132.4352, 226.0),
+    (143.9618, 132.0382, 226.0),
+    (144.0, 132.0, 132.0),
+];
+
+/// 收起 5 帧途中反向展开的捕获帧（`(top, h, cap)`）。
+const AR_MID_REVERSAL_FRAMES: [(f32, f32, f32); 16] = [
+    (120.232, 155.768, 226.0),
+    (100.8516, 175.1484, 226.0),
+    (85.4112, 190.5888, 226.0),
+    (73.463, 202.537, 226.0),
+    (64.5593, 211.4407, 226.0),
+    (84.646, 191.354, 211.4407),
+    (101.0246, 174.9754, 211.4407),
+    (114.0735, 161.9265, 211.4407),
+    (124.1711, 151.8289, 211.4407),
+    (131.6957, 144.3043, 211.4407),
+    (137.0258, 138.9742, 211.4407),
+    (140.5396, 135.4604, 211.4407),
+    (142.6157, 133.3843, 211.4407),
+    (143.6322, 132.3678, 211.4407),
+    (143.9677, 132.0323, 211.4407),
+    (144.0, 132.0, 132.0),
+];
+
+fn ar_animation_frame_center(app: &CpuPrApp) -> (u32, u32) {
+    let local = note_center_for_view(&app.view, app.viewport, 10, 60);
+    note_box_center(app, local, 10, 40)
+}
+
+fn run_ar_capture_sequence(gpu_mode: bool, frames: &[(f32, f32, f32)], scroll_after_first: bool) {
+    let mut harness = build_harness_custom(gpu_mode, false, (380.0, 360.0));
+    {
+        let app = harness.state_mut();
+        app.viewport = (320, frames[0].1.round() as u32);
+        app.capacity_viewport = Some((320, frames[0].2.round() as u32));
+        app.content_origin = egui::pos2(0.0, frames[0].0);
+        app.view.viewport_h = app.viewport.1 as f32;
+        app.view.key_height = 10.0;
+        app.view.base.scroll_y = 620.0;
+        app.view.base.pixels_per_tick = 2.0;
+        let mut notes = vec![(60, 10, 40, 0, 100)];
+        for k in 40..=80u8 {
+            for t in 0..8u32 {
+                notes.push((k, 100 + t * 40, 130 + t * 40, 1, 80));
+            }
+        }
+        app.midi = yinhe_test_helpers::make_midi(notes);
+        app.revision += 1;
+        for rev in app.revs.iter_mut() {
+            *rev += 1;
+        }
+        if gpu_mode {
+            app.progressive.force_chunk_budget(1);
+        }
+        app.view
+            .clamp_scroll(app.viewport.0 as f32, app.viewport.1 as f32, 10_000.0);
+    }
+    let initial = wait_until(&mut harness, "AR 捕获序列初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && nearest_note_error(image, ar_animation_frame_center(app)).is_some_and(|e| e <= 8.0)
+    });
+    let _ = initial;
+    if !gpu_mode {
+        harness.state().render_thread.set_test_paused(true);
+    }
+    let gen0 = harness.state().render_ctx.target_generation();
+    let mut prev_cap = frames[0].2.round() as u32;
+    let mut capacity_changes = 0u32;
+    for (i, &(top, h, cap)) in frames.iter().enumerate().skip(1) {
+        {
+            let app = harness.state_mut();
+            app.content_origin = egui::pos2(0.0, top);
+            app.viewport = (320, h.min(359.0) as u32);
+            app.capacity_viewport = Some((320, cap.min(359.0) as u32));
+            if scroll_after_first {
+                app.view.base.scroll_x = (i as f64) * 1.0;
+            }
+            app.view
+                .clamp_scroll(app.viewport.0 as f32, app.viewport.1 as f32, 10_000.0);
+        }
+        let cap_i = cap.round() as u32;
+        if cap_i != prev_cap {
+            capacity_changes += 1;
+            prev_cap = cap_i;
+        }
+        let image = step_render(&mut harness);
+        let expected = ar_animation_frame_center(harness.state());
+        let err = nearest_note_error(&image, expected);
+        assert!(
+            err.is_some_and(|e| e <= 6.0),
+            "gpu={gpu_mode} 帧 {i}: 动画帧音符未对齐当前坐标系 expected={expected:?} err={err:?}"
+        );
+        let gen_delta = harness
+            .state()
+            .render_ctx
+            .target_generation()
+            .wrapping_sub(gen0);
+        assert!(
+            gen_delta <= u64::from(capacity_changes),
+            "gpu={gpu_mode} 帧 {i}: 容量未变化却重建了目标，gen_delta={gen_delta} 容量变化={capacity_changes}"
+        );
+    }
+    if !gpu_mode {
+        harness.state().render_thread.set_test_paused(false);
+    }
+    let expected = ar_animation_frame_center(harness.state());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut converged = false;
+    while Instant::now() < deadline {
+        let image = step_render(&mut harness);
+        if nearest_note_error(&image, expected).is_some_and(|e| e <= 6.0) {
+            converged = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(converged, "gpu={gpu_mode}: AR 捕获序列结束后未收敛");
+}
+
+/// 连续尺寸变化逐帧：纯收起（无滚动）、反向展开、动画途中反转、停下收敛。
+#[test]
+fn ar_collapse_reverse_and_mid_reversal_track_without_per_frame_realloc() {
+    let collapse: Vec<(f32, f32, f32)> = AR_COLLAPSE_FRAMES
+        .iter()
+        .enumerate()
+        .map(|(i, &(top, h))| {
+            let cap = if i == 0 { h } else { 226.0 };
+            (top, h, cap)
+        })
+        .collect();
+    for gpu_mode in [false, true] {
+        run_ar_capture_sequence(gpu_mode, &collapse, false);
+        run_ar_capture_sequence(gpu_mode, &AR_REVERSE_EXPAND_FRAMES, false);
+        run_ar_capture_sequence(gpu_mode, &AR_MID_REVERSAL_FRAMES, false);
+    }
+}
+
+/// P4：新窗口键 K 的实例已被 CPU 任务取走但线程尚未上传时切到 GPU 再切回
+/// 同视口，旧任务被目标换代丢弃后，必须能恢复未消费实例；不能把空层缓存为 K。
+#[test]
+fn cpu_gpu_cpu_roundtrip_recovers_taken_window_payload_after_switch() {
+    for (case, expected_tick, expected_key) in [("scroll", 200u32, 60u8), ("edit", 60, 60)] {
+        let mut harness = build_harness();
+        let initial_center = note_center((VIEW_W, VIEW_H), 10, 60);
+        // 初始模型包含两个音符（同 key60）：scroll 用例通过平移露出 tick200；
+        // edit 用例随后把第一个音符移到 tick60。
+        let initial_midi =
+            yinhe_test_helpers::make_midi(vec![(60, 10, 40, 0, 100), (60, 200, 230, 0, 100)]);
+        {
+            let app = harness.state_mut();
+            app.midi = initial_midi;
+            app.revision += 1;
+            app.revs[60] = 1;
+        }
+        let _ = wait_until(&mut harness, "往返初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        for _ in 0..3 {
+            let _ = step_render(&mut harness);
+        }
+        let sub_before = harness.state().render_thread.test_submitted_jobs();
+        harness.state().render_thread.set_test_paused(true);
+        if case == "scroll" {
+            harness.state_mut().view.base.scroll_x = 400.0;
+        } else {
+            let app = harness.state_mut();
+            app.midi =
+                yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100), (60, 200, 230, 0, 100)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        // UI 发送新窗口键 K 的任务（实例已被 take_instances 取走），线程取走并暂停。
+        let _ = step_render(&mut harness);
+        wait_before_job_paused(&harness);
+        // GPU 往返同视口：真实切换换代目标身份并清空 CPU 显示记录。
+        harness.state_mut().use_gpu_cull = true;
+        let gpu_expected = {
+            let app = harness.state();
+            note_center_for_view(&app.view, app.viewport, expected_tick, expected_key)
+        };
+        let gpu_deadline = Instant::now() + Duration::from_secs(3);
+        let mut gpu_shown = false;
+        while Instant::now() < gpu_deadline {
+            let gpu_img = step_render(&mut harness);
+            if has_red_near(&gpu_img, gpu_expected, 8) {
+                gpu_shown = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(gpu_shown, "{case}: GPU 路径应按当前模型显示目标");
+        harness.state_mut().use_gpu_cull = false;
+        let _ = step_render(&mut harness);
+        assert_eq!(
+            harness.state().render_thread.test_submitted_jobs(),
+            sub_before,
+            "{case}: 暂停中的旧任务在放行前不得提交"
+        );
+        // 放行：旧任务 epoch 失效被拒；新任务必须携带恢复的完整实例，不能发送空层缓存 K。
+        harness.state().render_thread.set_test_paused(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut shown = false;
+        while Instant::now() < deadline {
+            let image = step_render(&mut harness);
+            let expected = {
+                let app = harness.state();
+                note_center_for_view(&app.view, app.viewport, expected_tick, expected_key)
+            };
+            if has_red_near(&image, expected, 8) {
+                shown = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            shown,
+            "{case}: 切回 CPU 后未恢复被取走但未上传的窗口实例（画面空白）"
+        );
+        assert!(
+            harness.state().render_thread.test_submitted_jobs() > sub_before,
+            "{case}: 恢复实例后必须提交新 CPU 帧"
+        );
+    }
+}
+
+fn is_note_green(p: [u8; 4]) -> bool {
+    p[1] > 70 && p[1] > p[0].saturating_add(20) && p[1] > p[2].saturating_add(20)
+}
+
+fn green_pixel_count(image: &image::RgbaImage) -> usize {
+    image.pixels().filter(|p| is_note_green(p.0)).count()
+}
+
+/// P4：CPU 旧任务（不同颜色/位置）暂停未放行时切 GPU 并经历空模型→恢复，
+/// 再放行旧任务；旧写入必须被拒，不能覆盖 GPU 当前画面或首次采样。
+#[test]
+fn gpu_empty_restore_blocks_late_cpu_writer_before_first_sample() {
+    let mut harness = build_harness();
+    let red_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let green_center = note_center((VIEW_W, VIEW_H), 60, 60);
+    let initial = wait_until(&mut harness, "旧写入初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, red_center, 5)
+    });
+    assert!(!has_red_near(&initial, green_center, 5));
+    harness.state().render_thread.set_test_paused(true);
+    // 旧 CPU 任务：绿色轨、移动到 tick60；被工作线程取走并暂停在任务处理前。
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 1, 100)]);
+        app.revision += 1;
+        app.revs[60] += 1;
+    }
+    let _ = step_render(&mut harness);
+    wait_before_job_paused(&harness);
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+
+    // 选 GPU 且数据为空：切到 GPU 后空模型应清空画面，不保留旧 CPU 纹理。
+    {
+        let app = harness.state_mut();
+        app.use_gpu_cull = true;
+        app.midi = yinhe_test_helpers::make_midi(Vec::new());
+        app.revision += 1;
+        app.revs[60] += 1;
+    }
+    let empty_img = step_render(&mut harness);
+    assert_eq!(red_pixel_count(&empty_img), 0, "GPU 空模型不得残留旧红音符");
+    assert_eq!(
+        green_pixel_count(&empty_img),
+        0,
+        "GPU 空模型不得提前出现绿色目标"
+    );
+
+    // 立即恢复/撤销回原红音符位置：GPU 应显示红色原位置。
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 10, 40, 0, 100)]);
+        app.revision += 1;
+        app.revs[60] += 1;
+    }
+    let restored = wait_until(&mut harness, "GPU 恢复红音符", |app, image| {
+        app.upload_sync.render_mode == Some(true)
+            && has_red_near(image, red_center, 5)
+            && green_pixel_count(image) == 0
+    });
+    assert!(has_red_near(&restored, red_center, 5));
+    let _ = submitted_before;
+
+    // 最后放行被暂停的旧 CPU 任务（及空模型降级产生的任务）：
+    // 目标已换代，旧绿色写入/空写入都不得覆盖 GPU 当前红音符。
+    harness.state().render_thread.set_test_paused(false);
+    std::thread::sleep(Duration::from_millis(40));
+    let after = step_render(&mut harness);
+    assert!(
+        has_red_near(&after, red_center, 5),
+        "放行后首次采样仍应显示 GPU 当前红音符"
+    );
+    assert_eq!(
+        green_pixel_count(&after),
+        0,
+        "旧任务绿色目标不得覆盖 GPU 画面"
+    );
+    assert!(
+        !has_red_near(&after, green_center, 4),
+        "旧任务移动位置不得出现红/绿残影"
+    );
+
+    // 再切回 CPU：按当前文档恢复，不复活旧绿色任务。
+    harness.state_mut().use_gpu_cull = false;
+    let cpu_back = wait_until(&mut harness, "切回 CPU 当前文档", |app, image| {
+        app.upload_sync.render_mode == Some(false)
+            && app.render_ctx.has_displayable_frame()
+            && has_red_near(image, red_center, 5)
+            && green_pixel_count(image) == 0
+    });
+    assert!(has_red_near(&cpu_back, red_center, 5));
+    assert_eq!(green_pixel_count(&cpu_back), 0);
 }

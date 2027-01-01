@@ -1401,6 +1401,8 @@ impl RawUndoDriver {
             done_hidden_entries: Some(std::sync::Arc::from([])),
             uploaded_tracks: vec![true; model.tracks.len()],
             render_mode: Some(true),
+            cpu_display: None,
+            cpu_staging_target: None,
         };
         let mut doc = yinhe_editor_core::Document::empty();
         doc.data.model = Arc::clone(&model);

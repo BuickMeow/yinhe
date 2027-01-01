@@ -14,11 +14,36 @@ use yinhe_types::KEY_COUNT;
 use yinhe_wgpu::IncrementalKeyEdit;
 
 use super::edit_delta;
+use crate::gpu_view::{PresentedContent, PresentedTexture, ViewParams};
 
 pub(crate) type HiddenKeyMask = [u64; KEY_COUNT / 64];
 
+/// CPU 窗口异步路径当前实际显示的纹理元数据（与 RenderContext 显示目标绑定）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CpuDisplayedFrame {
+    pub content: PresentedContent,
+    pub scene: ViewParams,
+    pub viewport: (u32, u32),
+    pub uv_max: (f32, f32),
+    pub target_generation: u64,
+    pub hidden_keys: HiddenKeyMask,
+    /// 生成该像素的 RenderJob 指纹（仅用于判断新提交是否带来新画面）。
+    pub content_key: u64,
+}
+
+impl CpuDisplayedFrame {
+    pub(crate) fn presented(&self, current_generation: u64) -> PresentedTexture {
+        PresentedTexture {
+            content: self.content,
+            scene: self.scene,
+            uv_max: self.uv_max,
+            current_target: self.target_generation == current_generation,
+        }
+    }
+}
+
 /// 跨帧上传同步状态：已写入的 mask 与已完成的原始/摘要版本分开记录。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct UploadSyncState {
     /// 已写入 GPU `track_mask` 的 `track_visible` hash。
     pub mask_tv_hash: u64,
@@ -43,6 +68,10 @@ pub(crate) struct UploadSyncState {
     /// 上一次实际渲染使用的裁剪模式（`use_gpu_cull`）。`None` 表示尚未渲染或
     /// 文档切换刚重置同步状态；只在 `Some(prev) != current` 时执行一次模式切换清理。
     pub render_mode: Option<bool>,
+    /// CPU 异步路径当前显示纹理内容事实；首次提交或切文档/换模式后为空。
+    pub cpu_display: Option<CpuDisplayedFrame>,
+    /// CPU 异步路径渲染线程当前目标 `(token, generation, doc_id)`，仅变化时更新。
+    pub cpu_staging_target: Option<(u64, u64, u64)>,
 }
 
 impl Default for UploadSyncState {
@@ -57,6 +86,8 @@ impl Default for UploadSyncState {
             done_hidden_entries: None,
             uploaded_tracks: Vec::new(),
             render_mode: None,
+            cpu_display: None,
+            cpu_staging_target: None,
         }
     }
 }
@@ -69,6 +100,12 @@ impl UploadSyncState {
             render_mode: Some(mode),
             ..Self::default()
         };
+    }
+
+    /// 清除 CPU 路径显示/暂存记录（切文档、模式切换或目标失效）。
+    pub(crate) fn clear_cpu_presentation(&mut self) {
+        self.cpu_display = None;
+        self.cpu_staging_target = None;
     }
 
     /// 整轮上传（含摘要/显隐重建）全部成功后提交版本。
@@ -300,6 +337,8 @@ mod tests {
             done_hidden_entries: None,
             uploaded_tracks: Vec::new(),
             render_mode: None,
+            cpu_display: None,
+            cpu_staging_target: None,
         }
     }
 

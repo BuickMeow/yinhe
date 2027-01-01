@@ -33,8 +33,10 @@ use metrics::{DiagState, PrMetrics};
 #[cfg(test)]
 mod tests;
 
-use crate::gpu_view::{FrameOutput, HorizontalDisplay, PaintPlan, TexturePlacement, ViewParams};
-use crate::render_context::Presentation;
+use crate::gpu_view::{
+    CoverageInput, CoverageState, FrameOutput, HorizontalDisplay, PaintPlan, PresentedContent,
+    PresentedTexture, TexturePlacement, ViewParams, classify_coverage, fixed_placement,
+};
 use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
 pub(crate) use pump::{PrPumpHandle, PrRender};
 
@@ -76,15 +78,51 @@ impl RenderedQuality {
 }
 
 /// 内容身份的两个独立事实：几何数据与样式；完整内容指纹由二者派生。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `hidden_*` 明确记录底图烘焙时的隐藏源状态，不与当前请求混用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContentVersion {
     pub data: u64,
     pub style: u64,
+    pub hidden_hash: u64,
+    pub hidden_empty: bool,
+}
+
+impl Default for ContentVersion {
+    fn default() -> Self {
+        Self {
+            data: 0,
+            style: 0,
+            hidden_hash: 0,
+            hidden_empty: true,
+        }
+    }
 }
 
 impl ContentVersion {
     pub(crate) fn new(data: u64, style: u64) -> Self {
-        Self { data, style }
+        Self {
+            data,
+            style,
+            hidden_hash: 0,
+            hidden_empty: true,
+        }
+    }
+
+    pub(crate) fn with_hidden(mut self, hidden_hash: u64, hidden_empty: bool) -> Self {
+        self.hidden_hash = hidden_hash;
+        self.hidden_empty = hidden_empty;
+        self
+    }
+
+    pub(crate) fn presented(self, doc_id: u64, complete: bool) -> PresentedContent {
+        PresentedContent::new(
+            doc_id,
+            self.data,
+            self.style,
+            self.hidden_hash,
+            self.hidden_empty,
+            complete,
+        )
     }
 
     fn data_changed(self, current: Self) -> bool {
@@ -104,6 +142,8 @@ struct DisplayedFrame {
     scene: ViewParams,
     quality: RenderedQuality,
     uv_max: (f32, f32),
+    doc_id: u64,
+    target_generation: u64,
     horizontal: Option<HorizontalSlot>,
 }
 
@@ -114,12 +154,26 @@ struct HorizontalSlot {
 }
 
 impl DisplayedFrame {
+    fn presented(&self, current_generation: u64) -> PresentedTexture {
+        PresentedTexture {
+            content: self.version.presented(
+                self.doc_id,
+                !matches!(self.quality, RenderedQuality::Partial),
+            ),
+            scene: self.scene,
+            uv_max: self.uv_max,
+            current_target: self.target_generation == current_generation,
+        }
+    }
+
     fn from_job(job: RenderJob) -> Self {
         Self {
             version: job.version,
             scene: job.scene,
             quality: RenderedQuality::from_layer(job.layer),
             uv_max: job.uv_max,
+            doc_id: job.doc_id,
+            target_generation: job.target_generation,
             horizontal: None,
         }
     }
@@ -231,6 +285,8 @@ struct RenderJob {
     uv_max: (f32, f32),
     requested: (u32, u32),
     layer: yinhe_wgpu::ProgressiveLayer,
+    doc_id: u64,
+    target_generation: u64,
 }
 
 impl RenderJob {
@@ -242,6 +298,8 @@ impl RenderJob {
             uv_max: ctx.frame.uv_max,
             requested: ctx.requested_physical,
             layer,
+            doc_id: ctx.doc_id,
+            target_generation: ctx.frame.generation,
         }
     }
 
@@ -551,10 +609,15 @@ impl ProgressiveState {
         self.pending_dirty.reset_tracking();
     }
 
-    /// 前缓冲是否已完整呈现指定数据版本（任意完整质量；忽略样式与临时叠加）。
-    pub(crate) fn front_shows_raw_data(&self, data_sig: u64) -> bool {
-        self.front.as_ref().is_some_and(|front| {
-            !matches!(front.quality, RenderedQuality::Partial) && front.version.data == data_sig
+    /// 当前实际前缓冲绑定的事实；包含生成时视口、文档、目标代次与隐藏状态。
+    pub(crate) fn presented_texture(&self) -> Option<PresentedTexture> {
+        let front = self.front.as_ref()?;
+        let complete = !matches!(front.quality, RenderedQuality::Partial);
+        Some(PresentedTexture {
+            content: front.version.presented(front.doc_id, complete),
+            scene: front.scene,
+            uv_max: front.uv_max,
+            current_target: front.target_generation == self.target_generation,
         })
     }
 
