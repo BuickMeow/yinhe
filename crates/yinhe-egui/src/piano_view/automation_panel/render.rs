@@ -1951,4 +1951,341 @@ mod tests {
             "旧文档旁观力度条不得残留"
         );
     }
+    /// 真实面板级集成：经过 `show_panels` 完整入口（目标列、事件分发、选框绘制、
+    /// 两个 AM 面板与共享 Selection）模拟空白拖动框选。验证 PR 排除表、AR 查询
+    /// 与两个 AM 面板的选中层都只认同一批显式成员；可选导出真实 UI 渲染截图。
+    #[test]
+    fn velocity_marquee_show_panels_two_am_screenshots_and_shared_selection() {
+        use yinhe_types::{AutomationEvent, HiddenFilter, SegmentShape};
+        let screen = egui::vec2(520.0, 230.0);
+        let combo_w = 60.0f32;
+        let panel_h = 100.0f32;
+        let first_top = super::super::SPLIT_H;
+        let second_top = first_top + panel_h + super::super::SPLIT_H;
+        let mut panel_template = AutomationPanelView {
+            panel_height: panel_h,
+            show_velocity: true,
+            selected_target: AutomationTarget::CC { controller: 7 },
+            dirty: true,
+            ..Default::default()
+        };
+        panel_template.base.pixels_per_tick = 1.0;
+        panel_template.base.scroll_x = 0.0;
+        panel_template.base.left_panel_width = combo_w;
+        let mut model = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 60,
+                velocity: 30,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 60,
+                velocity: 100,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 70,
+                velocity: 40,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 320,
+                end_tick: 380,
+                key: 64,
+                velocity: 30,
+            },
+        ]]);
+        model.rebuild();
+        let id_a = model.notes[60].range(100, 101).next().unwrap().id;
+        let id_c = model.notes[70].range(100, 101).next().unwrap().id;
+        let id_b = model.notes[60]
+            .range(100, 101)
+            .find(|n| n.velocity == 100)
+            .unwrap()
+            .id;
+        let model = Arc::new(model);
+        let visible = vec![true];
+        let key = velocity_key(9, &model, &visible);
+        let panel_for_mapping = panel_template.clone();
+
+        struct ShowPanelsShotApp {
+            panels: Vec<AutomationPanelView>,
+            renderers: Vec<(InstanceRenderer, RenderContext)>,
+            wgpu_state: Arc<eframe::egui_wgpu::RenderState>,
+            selected: yinhe_core::Selection,
+            model: Arc<YinModel>,
+            key: u64,
+            visible: Vec<bool>,
+            locked: Vec<bool>,
+            track_colors: Vec<[f32; 4]>,
+            budget: crate::paint_budget::SharedFrameBudget,
+        }
+        impl eframe::App for ShowPanelsShotApp {
+            fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+                let _ = ui;
+                let exclude_set =
+                    yinhe_core::build_selection_exclude_set(self.model.as_ref(), &self.selected);
+                let (exclude_table, exclude_mask) =
+                    yinhe_core::build_exclude_table_gpu(&exclude_set);
+                let tempo_lane = AutomationLane {
+                    target: AutomationTarget::Tempo,
+                    track: 0,
+                    events: vec![AutomationEvent {
+                        id: 1,
+                        tick: 0,
+                        value: 120.0,
+                        shape: SegmentShape::Step,
+                    }],
+                };
+                let mut show_panels_on = true;
+                let mut panels_state = super::super::PanelsState {
+                    panels: &mut self.panels,
+                    renderers: &mut self.renderers,
+                    wgpu_state: &self.wgpu_state,
+                    show_panels: &mut show_panels_on,
+                };
+                let data = super::super::PanelsData {
+                    automation_lanes: &[],
+                    render_lanes: &[],
+                    tempo_lane: &tempo_lane,
+                    midi: Some(self.model.as_ref()),
+                    track_visible: &self.visible,
+                    track_locked: &self.locked,
+                    track_colors: &self.track_colors,
+                    write_channel: Some(0),
+                };
+                let layout = super::super::PanelsLayout {
+                    combo_width: 60.0,
+                    content_left: 0.0,
+                    content_rect_right: 520.0,
+                    content_top_y: 0.0,
+                    panels_visible_h: 204.0,
+                };
+                let cfg = super::super::PanelsCfg {
+                    pianoroll_scroll_x: 0.0,
+                    pianoroll_ppt: 1.0,
+                    min_border_width: 1.0,
+                    revision: 1,
+                    doc_id: 9,
+                    velocity_data_key: self.key,
+                    exclude_table: &exclude_table,
+                    exclude_mask,
+                    bar_line_data: None,
+                    sel_hint: None,
+                    editing_is_conductor: false,
+                };
+                let edit_ctx = super::super::AutomationEditCtx {
+                    active_tool: crate::tool::Tool::Select,
+                    active_track: Some(0),
+                    can_edit_tempo: false,
+                    quantize: yinhe_editor_core::quantize::QuantizePreset::Fraction(1, 16),
+                    ppq: 480,
+                    bar_line_data: None,
+                };
+                let mut info: Option<crate::panel_state::InfoContent> = None;
+                let mut right_tab: Option<crate::panel_state::RightTab> = None;
+                let mut cursor_tick = None;
+                let mut panels_edit = super::super::PanelsEdit {
+                    selected: &mut self.selected,
+                    info_content: &mut info,
+                    right_tab: &mut right_tab,
+                    cursor_tick: &mut cursor_tick,
+                };
+                let pr_sel = yinhe_editor_core::edit_state::SelRectState::default();
+                let pr_tracks = HashSet::new();
+                let _ = super::super::show_panels(
+                    ui,
+                    &mut panels_state,
+                    &data,
+                    layout,
+                    cfg,
+                    &mut panels_edit,
+                    Some(&edit_ctx),
+                    &pr_sel,
+                    &pr_tracks,
+                    &mut self.budget,
+                );
+            }
+        }
+
+        let model_init = Arc::clone(&model);
+        let visible_init = visible.clone();
+        let panel_init = panel_template.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(screen)
+            .with_pixels_per_point(1.0)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_eframe(move |cc| {
+                let wgpu_state =
+                    Arc::new(cc.wgpu_render_state.clone().expect("kittest wgpu state"));
+                ShowPanelsShotApp {
+                    panels: vec![panel_init.clone(), panel_init],
+                    renderers: Vec::new(),
+                    wgpu_state,
+                    selected: yinhe_core::Selection::default(),
+                    model: model_init,
+                    key,
+                    visible: visible_init.clone(),
+                    locked: vec![false],
+                    track_colors: vec![[0.86, 0.24, 0.22, 1.0]],
+                    budget: crate::paint_budget::SharedFrameBudget::default(),
+                }
+            });
+        for _ in 0..6 {
+            harness.step();
+        }
+        let before = harness.render().expect("show_panels 初始渲染失败");
+        let shot_dir = std::env::var_os("YINHE_AM_SHOT_DIR").map(std::path::PathBuf::from);
+        let save = |img: &image::RgbaImage, name: &str| {
+            if let Some(dir) = &shot_dir {
+                std::fs::create_dir_all(dir).expect("创建截图目录");
+                img.save(dir.join(name)).expect("保存截图");
+            }
+        };
+        save(&before, "velocity-marquee-before.png");
+
+        let x_of = |tick: f32| combo_w + tick;
+        let y_of = |velocity: f32| {
+            first_top
+                + panel_for_mapping
+                    .velocity_to_y(yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP, velocity)
+        };
+        let start = egui::pos2(x_of(75.0), y_of(50.0));
+        let end = egui::pos2(x_of(145.0), y_of(20.0));
+        harness.event(egui::Event::PointerMoved(start));
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.step();
+        assert!(
+            !harness.state().selected.has_explicit_members(),
+            "按下帧不得物化选区"
+        );
+        harness.event(egui::Event::PointerMoved(end));
+        harness.step();
+        let dragging = harness.render().expect("框选拖动渲染失败");
+        save(&dragging, "velocity-marquee-dragging.png");
+        let changed_drag = before
+            .pixels()
+            .zip(dragging.pixels())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed_drag > 50,
+            "拖动中应画出实时选框，差异像素 {changed_drag}"
+        );
+        assert!(
+            !harness.state().selected.has_explicit_members(),
+            "拖动中不得物化成员"
+        );
+        harness.event(egui::Event::PointerMoved(end));
+        harness.event(egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.step();
+        // 释放帧写入 Selection；后续帧刷新排除表并重绘两个面板的选中层。
+        for _ in 0..3 {
+            harness.step();
+        }
+        let selected = &harness.state().selected;
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(selected.members_contains(id_a));
+        assert!(selected.members_contains(id_c));
+        assert!(
+            !selected.members_contains(id_b),
+            "同位置不同力度 B 不得入选"
+        );
+        let exclude = yinhe_core::build_selection_exclude_set(model.as_ref(), selected);
+        assert!(
+            exclude.contains(&yinhe_core::exclude_key(0, 60, 100)),
+            "PR 排除表应精确排除 A/B 同位置中的非成员 B"
+        );
+        // AR 取同一份 Selection 移动：只移动 A/C，不碰 B。
+        let midi_src: &dyn yinhe_types::NoteSource = model.as_ref();
+        let mut arr_view = yinhe_types::ArrangementView::default();
+        arr_view.base.pixels_per_tick = 1.0;
+        let (ghosts, hidden) = crate::arrange::view_ui::types::build_ghosts_for_move_selected(
+            &arr_view,
+            600.0,
+            50,
+            0,
+            false,
+            selected,
+            Some(midi_src),
+            &[true; 4],
+            4,
+        );
+        assert_eq!(ghosts.len(), 2, "AR 只移动共享选区成员");
+        assert_eq!(hidden.hidden_count(), 2);
+        let after = harness.render().expect("框选后渲染失败");
+        save(&after, "velocity-marquee-selected.png");
+        let pixel_diff_near = |img_a: &image::RgbaImage,
+                               img_b: &image::RgbaImage,
+                               cx: f32,
+                               cy: f32,
+                               radius: i32|
+         -> usize {
+            let mut count = 0;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let x = (cx.round() as i32 + dx).clamp(0, img_a.width() as i32 - 1) as u32;
+                    let y = (cy.round() as i32 + dy).clamp(0, img_a.height() as i32 - 1) as u32;
+                    if img_a.get_pixel(x, y) != img_b.get_pixel(x, y) {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        for top in [first_top, second_top] {
+            let marker = |vel: f32| {
+                (
+                    x_of(100.0),
+                    top + panel_for_mapping
+                        .velocity_to_y(yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP, vel),
+                )
+            };
+            let (ax, ay) = marker(30.0);
+            let (cx, cy) = marker(40.0);
+            let (bx, by) = marker(100.0);
+            assert!(
+                pixel_diff_near(&before, &after, ax, ay, 7) > 0,
+                "top={top}: 选中 A 的圆点在两个 AM 面板都必须高亮"
+            );
+            assert!(
+                pixel_diff_near(&before, &after, cx, cy, 7) > 0,
+                "top={top}: 选中 C 的圆点在两个 AM 面板都必须高亮"
+            );
+            assert_eq!(
+                pixel_diff_near(&before, &after, bx, by, 6),
+                0,
+                "top={top}: 非成员 B 的圆点不得被误高亮"
+            );
+        }
+        assert!(
+            !harness.state().renderers.is_empty()
+                && harness.state().renderers[0].0.velocity_markers().len() >= 4,
+            "show_panels 真实渲染器应保留力度层"
+        );
+    }
 }

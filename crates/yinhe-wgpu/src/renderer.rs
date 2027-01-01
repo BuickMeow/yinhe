@@ -762,16 +762,17 @@ impl InstanceRenderer {
     /// Upload selection rects to the GPU.  Skips the write when the value is unchanged.
     /// 上传选中高亮排除表（成员态「矩形内非成员」键）。空表 = 禁用（mask=0
     /// 由 uniforms 传入）。容量不足时扩容并重建 bind group。
-    pub fn upload_selection_exclude(&mut self, table: &[[u32; 2]]) {
+    /// 返回本次是否真正更新了 GPU 表（调用方据此判断是否需要重画选区相关层）。
+    pub fn upload_selection_exclude(&mut self, table: &[[u32; 2]]) -> bool {
         let signature = yinhe_core::exclude_table_signature(table);
-        self.upload_selection_exclude_hashed(table, signature);
+        self.upload_selection_exclude_hashed(table, signature)
     }
 
     /// 同 `upload_selection_exclude`，使用调用方缓存的内容指纹避免逐帧重算；
-    /// 指纹与表长命中时跳过全部 CPU 比较与 GPU 写入。
-    pub fn upload_selection_exclude_hashed(&mut self, table: &[[u32; 2]], signature: u64) {
+    /// 指纹与表长命中时跳过全部 CPU 比较与 GPU 写入。返回是否发生更新。
+    pub fn upload_selection_exclude_hashed(&mut self, table: &[[u32; 2]], signature: u64) -> bool {
         if self.cached_exclude == Some((signature, table.len())) {
-            return;
+            return false;
         }
         let need = table.len().max(1) as u32;
         if need > self.render.exclude_capacity {
@@ -795,6 +796,7 @@ impl InstanceRenderer {
                 .write_buffer(&self.render.exclude_buffer, 0, bytemuck::cast_slice(table));
         }
         self.cached_exclude = Some((signature, table.len()));
+        true
     }
 
     pub fn upload_selection(&mut self, sel: &SelectionUniform) {

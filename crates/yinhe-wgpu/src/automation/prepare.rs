@@ -399,7 +399,10 @@ pub fn prepare_with_stats_and_wake(
         // 没有选择时显式清空，避免 AM renderer 残留上一次的选中矩形。
         renderer.upload_selection(&bytemuck::Zeroable::zeroed());
     }
-    renderer.upload_selection_exclude(exclude_table);
+    // 排除表可能在选区哈希不变时单独变化（例如 AM 框选释放：本帧先以旧
+    // 排除表绘制，下一帧 PR/AM 共同拿到新表）。排除表更新必须同样触发
+    // 力度纹理重画，否则 shader 会长期按旧排除表漏画/误亮非成员。
+    let exclude_changed = renderer.upload_selection_exclude(exclude_table);
     renderer.upload_track_colors(&tc_colors);
     // Grid 已迁移到 egui（automation 面板不补 grid，共享 pianoroll 顶部 ruler），
     // wgpu 只剩 data + ghost 两层。
@@ -825,7 +828,7 @@ pub fn prepare_with_stats_and_wake(
         automation_tick_origin
     };
     renderer.upload_uniforms(uniforms);
-    layer0_rebuilt || extra_rebuilt || selection_changed
+    layer0_rebuilt || extra_rebuilt || selection_changed || exclude_changed
 }
 
 /// AR 共享纹理中一条可见的自动化 lane。
