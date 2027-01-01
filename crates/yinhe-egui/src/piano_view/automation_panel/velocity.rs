@@ -411,6 +411,10 @@ struct MarkerDrag {
     end_tick: u32,
     start_y: f32,
     start_velocity: u8,
+    /// 指针映射出的锚点原始目标（未夹紧 1..127）：拖出面板后继续参与整组
+    /// 比例缩放，锚点自身只在显示/提交时夹到合法力度范围。
+    target_velocity: f32,
+    /// 锚点当前显示力度（`target_velocity` 夹到 1..127 后的整数）。
     current_velocity: u8,
     moved: bool,
     /// 命中音是否在按下时的选区内：为真时松手按整组提交。
@@ -437,19 +441,37 @@ fn resolve_marker_note(
     matches.next().is_none().then_some(note)
 }
 
+/// 拖动锚点的原始目标力度：不夹紧 1..127，也不把指针 y 夹在面板内。
+/// 拖出面板后目标可以继续增长/下降，使命中音符触顶后其他成员仍能按比例移动；
+/// 最终每个音符单独夹到 1..127。
 fn velocity_after_drag(
     panel: &AutomationPanelView,
     panel_rect: egui::Rect,
     drag: &MarkerDrag,
     y: f32,
-) -> u8 {
-    let start_y = (drag.start_y - panel_rect.min.y).clamp(0.0, panel_rect.height());
-    let current_y = (y - panel_rect.min.y).clamp(0.0, panel_rect.height());
+) -> f32 {
+    let start_y = drag.start_y - panel_rect.min.y;
+    let current_y = y - panel_rect.min.y;
     let start_value = panel.velocity_from_y(MARKER_RADIUS, start_y);
     let current_value = panel.velocity_from_y(MARKER_RADIUS, current_y);
-    (f32::from(drag.start_velocity) + current_value - start_value)
-        .round()
-        .clamp(1.0, 127.0) as u8
+    f32::from(drag.start_velocity) + current_value - start_value
+}
+
+/// 锚点显示/提示用的合法力度。
+fn display_drag_velocity(target: f32) -> u8 {
+    target.round().clamp(1.0, 127.0) as u8
+}
+
+/// 整组乘法缩放倍率：命中音符原始力度为基准，与拖动的原始目标成正比。
+/// 目标降到 0 及以下时倍率为 0（所有成员最终夹到 1）；高于 127 时倍率继续
+/// 增大，让尚未触顶的较低成员继续上行。
+fn velocity_drag_scale(start_velocity: u8, target_velocity: f32) -> f32 {
+    (target_velocity / f32::from(start_velocity.max(1))).max(0.0)
+}
+
+/// 按倍率缩放单个音符力度并取整夹到 1..127。
+fn scale_note_velocity(velocity: u8, scale: f32) -> u8 {
+    (f32::from(velocity) * scale).round().clamp(1.0, 127.0) as u8
 }
 
 /// 命中音是否属于当前选区（与提交路径共用同一套资格判断）。
@@ -493,7 +515,7 @@ fn candidate_ranges(
     by_key
 }
 
-/// 松手时物化整组编辑：按按下时的选区扫描，逐音加同一位移。
+/// 松手时物化整组编辑：按按下时的选区扫描，逐音乘以同一比例。
 ///
 /// 成员判定沿用 `VelocitySelection`，因此未选中的同框音符不会被改；
 /// 筛选边界在修改前按原力度求值，越界后不会在拖动中掉队。
@@ -503,7 +525,7 @@ fn collect_group_edits(
     selected: &Selection,
     pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     pr_track_selected: &std::collections::HashSet<u16>,
-    delta: i32,
+    scale: f32,
 ) -> Vec<(VelocityEdit, u32)> {
     let selection = VelocitySelection {
         pr_sel_rect,
@@ -511,7 +533,7 @@ fn collect_group_edits(
         selected,
     };
     let ranges = candidate_ranges(selected, pr_sel_rect);
-    let snap = |velocity: u8| (i32::from(velocity) + delta).clamp(1, 127) as u8;
+    let snap = |velocity: u8| scale_note_velocity(velocity, scale);
     let mut edits = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (key, list) in ranges.iter().enumerate() {
@@ -929,6 +951,7 @@ pub(crate) fn handle_velocity_marker_interaction(
                     end_tick: hit_note.end_tick,
                     start_y: p.y,
                     start_velocity: hit_note.velocity,
+                    target_velocity: f32::from(hit_note.velocity),
                     current_velocity: hit_note.velocity,
                     moved: false,
                     group,
@@ -1104,9 +1127,10 @@ pub(crate) fn handle_velocity_marker_interaction(
         && down
         && let Some(p) = pos
     {
-        let v = velocity_after_drag(panel, panel_rect, d, p.y);
-        if v != d.current_velocity {
-            d.current_velocity = v;
+        let target = velocity_after_drag(panel, panel_rect, d, p.y);
+        if (target - d.target_velocity).abs() > 1e-4 {
+            d.target_velocity = target;
+            d.current_velocity = display_drag_velocity(target);
             d.moved = true;
         }
     }
@@ -1137,7 +1161,7 @@ pub(crate) fn handle_velocity_marker_interaction(
         let (markers, world) = if d.group {
             // 组拖动直接消费选区圆点与原始 gate，不再先构建底图完整绘制层
             // （合并线/跨轨遮挡/多类型排序）再过滤，只扫描被拖动轨道。
-            let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
+            let scale = velocity_drag_scale(d.start_velocity, d.target_velocity);
             let mut dots: Vec<(u32, u32, u8)> = Vec::new();
             {
                 #[cfg(feature = "tracy")]
@@ -1155,7 +1179,7 @@ pub(crate) fn handle_velocity_marker_interaction(
                         Some(d.track),
                         |_key, note| {
                             let length = note.end_tick.saturating_sub(note.start_tick);
-                            let v = (i32::from(note.velocity) + delta).clamp(1, 127) as u8;
+                            let v = scale_note_velocity(note.velocity, scale);
                             dots.push((note.start_tick, length, v));
                         },
                     );
@@ -1165,7 +1189,7 @@ pub(crate) fn handle_velocity_marker_interaction(
                 #[cfg(feature = "tracy")]
                 let _span = tracy_client::span!("AM::VelGhostSort");
                 // 与底图选中层保持同一绘制顺序（tick 升序、同 tick 力度降序）：
-                // Ghost 圆点带对比色外环，顺序变化会改变重叠处外环/填充的覆盖。
+                // 重叠圆点的描边/填充覆盖顺序必须与底图一致。
                 dots.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.2.cmp(&a.2)));
             }
             if released {
@@ -1200,33 +1224,33 @@ pub(crate) fn handle_velocity_marker_interaction(
         });
         tooltip = pos.map(|p| (d.start_tick, d.current_velocity as f32, p));
 
-        if released {
-            if d.moved && d.current_velocity != d.start_velocity {
-                let delta = i32::from(d.current_velocity) - i32::from(d.start_velocity);
-                if d.group {
-                    if let Some(midi_src) = midi {
-                        edits = collect_group_edits(
-                            midi_src,
-                            d.track,
-                            selected,
-                            pr_sel_rect,
-                            pr_track_selected,
-                            delta,
-                        );
-                    }
-                    // 组编辑只提交实际扫描到的选区成员；目标失效时取消，
-                    // 绝不回退去改命中的单音。
-                } else {
-                    edits.push((
-                        VelocityEdit {
-                            track: d.track,
-                            start_tick: d.start_tick,
-                            key: d.key,
-                            velocity: d.current_velocity,
-                        },
-                        d.id,
-                    ));
+        if released && d.moved {
+            if d.group {
+                let scale = velocity_drag_scale(d.start_velocity, d.target_velocity);
+                if (scale - 1.0).abs() > 1e-6
+                    && let Some(midi_src) = midi
+                {
+                    edits = collect_group_edits(
+                        midi_src,
+                        d.track,
+                        selected,
+                        pr_sel_rect,
+                        pr_track_selected,
+                        scale,
+                    );
                 }
+                // 组编辑只提交实际扫描到的选区成员；目标失效时取消，
+                // 绝不回退去改命中的单音。
+            } else if d.current_velocity != d.start_velocity {
+                edits.push((
+                    VelocityEdit {
+                        track: d.track,
+                        start_tick: d.start_tick,
+                        key: d.key,
+                        velocity: d.current_velocity,
+                    },
+                    d.id,
+                ));
             }
             drag = None;
             ui.ctx().data_mut(|map| map.remove::<Selection>(restore_id));
@@ -1608,12 +1632,13 @@ mod tests {
             end_tick: 150,
             start_y: y,
             start_velocity: 64,
+            target_velocity: 64.0,
             current_velocity: 64,
             moved: false,
             group: false,
             revision: 0,
         };
-        assert_eq!(velocity_after_drag(&panel, rect, &drag, y), 64);
+        assert_eq!(velocity_after_drag(&panel, rect, &drag, y), 64.0);
     }
 
     #[test]
@@ -1906,8 +1931,8 @@ mod tests {
             .iter()
             .map(|(edit, id)| (*id, edit.velocity))
             .collect();
-        assert_eq!(by_id.get(&a.id), Some(&60), "+20 → 40+20");
-        assert_eq!(by_id.get(&b.id), Some(&127), "整组同位移，120+20 夹到 127");
+        assert_eq!(by_id.get(&a.id), Some(&60), "40 拖到 60 → 60");
+        assert_eq!(by_id.get(&b.id), Some(&127), "按比例 120×1.5=180 夹到 127");
         assert!(!by_id.contains_key(&c.id), "同框但未选中的 c 不得被改");
         assert_eq!(edits.len(), 2, "只提交组内两个目标");
     }
@@ -2853,4 +2878,243 @@ mod tests {
     }
 
     mod marquee_tests;
+    /// 比例缩放公式：高力度拖到低力度时组内差距同比缩小，最终夹在 1..127。
+    #[test]
+    fn velocity_scale_mapping_is_multiplicative_and_clamped() {
+        assert_eq!(scale_note_velocity(100, 0.5), 50);
+        assert_eq!(scale_note_velocity(50, 0.5), 25);
+        assert_eq!(scale_note_velocity(25, 0.5), 13, "12.5 四舍五入");
+        assert_eq!(scale_note_velocity(1, 0.0), 1);
+        assert_eq!(scale_note_velocity(127, 0.0), 1);
+        assert_eq!(scale_note_velocity(127, 5.0), 127);
+        assert_eq!(scale_note_velocity(25, -3.0), 1);
+        assert!((velocity_drag_scale(100, 50.0) - 0.5).abs() < 1e-6);
+        assert!((velocity_drag_scale(100, 300.0) - 3.0).abs() < 1e-6);
+        assert_eq!(velocity_drag_scale(100, -10.0), 0.0);
+        assert_eq!(display_drag_velocity(300.0), 127);
+        assert_eq!(display_drag_velocity(-5.0), 1);
+    }
+
+    /// 整组拖动按比例缩放：锚点 100 拖到 50 时，成员 50→25、25→13，差距同比缩小。
+    #[test]
+    fn marker_drag_group_scales_proportionally() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 200, 100);
+        let b = note(0, 300, 400, 50);
+        let c = note(0, 500, 600, 25);
+        let src = MockSource::new([(60, vec![a, b, c])]);
+        let markers = vec![
+            marker(100, 100, 100, 0, 60),
+            marker(300, 100, 50, 0, 60),
+            marker(500, 100, 25, 0, 60),
+        ];
+        let mut selected = Selection::default();
+        selected.add_rect_track(0, 601, 60, 60, 0, 0);
+        selected.set_members([a.id, b.id, c.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y_start = panel.velocity_to_y(MARKER_RADIUS, 100.0);
+        let y_half = panel.velocity_to_y(MARKER_RADIUS, 50.0);
+        let _ = marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y_start)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let (_, preview) = marker_frame_full(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y_half))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let preview = preview.expect("拖动中应有预览");
+        let by_tick: HashMap<i32, f32> = preview
+            .markers
+            .iter()
+            .map(|m| (m.center.x.round() as i32, m.center.y))
+            .collect();
+        let y_of = |v: f32| panel.velocity_to_y(MARKER_RADIUS, v);
+        assert!((by_tick[&100] - y_of(50.0)).abs() < 0.01, "锚点预览应为 50");
+        assert!((by_tick[&300] - y_of(25.0)).abs() < 0.01, "50→25");
+        assert!((by_tick[&500] - y_of(13.0)).abs() < 0.01, "25→13");
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(100.0, y_half)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let by_id: HashMap<u32, u8> = edits
+            .iter()
+            .map(|(edit, id)| (*id, edit.velocity))
+            .collect();
+        assert_eq!(by_id.get(&a.id), Some(&50));
+        assert_eq!(by_id.get(&b.id), Some(&25));
+        assert_eq!(by_id.get(&c.id), Some(&13));
+    }
+
+    /// 鼠标可拖出面板，命中音符到 127 后不阻断：更低力度成员继续按比例上行，
+    /// 每个成员最终各自夹到 1..127；尚未触顶者不因锚点被夹而停住。
+    #[test]
+    fn marker_drag_group_continues_scaling_past_velocity_127() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 200, 100);
+        let b = note(0, 300, 400, 50);
+        let c = note(0, 500, 600, 25);
+        let src = MockSource::new([(60, vec![a, b, c])]);
+        let markers = vec![
+            marker(100, 100, 100, 0, 60),
+            marker(300, 100, 50, 0, 60),
+            marker(500, 100, 25, 0, 60),
+        ];
+        let mut selected = Selection::default();
+        selected.add_rect_track(0, 601, 60, 60, 0, 0);
+        selected.set_members([a.id, b.id, c.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y_start = panel.velocity_to_y(MARKER_RADIUS, 100.0);
+        // 指针拖到面板上方：原始目标力度 300（倍率 3），超出 127 但手势继续。
+        let y_far = panel.velocity_to_y(MARKER_RADIUS, 300.0);
+        assert!(y_far < 0.0, "测试目标应位于面板上方: {y_far}");
+        let _ = marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y_start)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let (_, preview) = marker_frame_full(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y_far))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let preview = preview.expect("拖出面板仍应有预览");
+        let y_of = |v: f32| panel.velocity_to_y(MARKER_RADIUS, v);
+        let preview_y = |tick: f32| {
+            preview
+                .markers
+                .iter()
+                .find(|m| (m.center.x - tick).abs() < 0.5)
+                .expect("预览 marker")
+                .center
+                .y
+        };
+        assert!(
+            (preview_y(100.0) - y_of(127.0)).abs() < 0.01,
+            "锚点停在 127"
+        );
+        assert!(
+            (preview_y(300.0) - y_of(127.0)).abs() < 0.01,
+            "50×3=150 夹到 127"
+        );
+        assert!(
+            (preview_y(500.0) - y_of(75.0)).abs() < 0.01,
+            "25×3=75，锚点触顶后仍应继续上行"
+        );
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(100.0, y_far)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let by_id: HashMap<u32, u8> = edits
+            .iter()
+            .map(|(edit, id)| (*id, edit.velocity))
+            .collect();
+        assert_eq!(by_id.get(&a.id), Some(&127));
+        assert_eq!(by_id.get(&b.id), Some(&127));
+        assert_eq!(by_id.get(&c.id), Some(&75));
+    }
+
+    /// 拖到面板下方越界：倍率夹到 0，所有成员落到最低力度 1，不产生非法值。
+    #[test]
+    fn marker_drag_down_outside_panel_clamps_to_velocity_one() {
+        let ctx = egui::Context::default();
+        let mut panel = AutomationPanelView {
+            panel_height: 80.0,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = 1.0;
+        let a = note(0, 100, 200, 100);
+        let b = note(0, 300, 400, 50);
+        let src = MockSource::new([(60, vec![a, b])]);
+        let markers = vec![marker(100, 100, 100, 0, 60), marker(300, 100, 50, 0, 60)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(0, 401, 60, 60, 0, 0);
+        selected.set_members([a.id, b.id]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let y_start = panel.velocity_to_y(MARKER_RADIUS, 100.0);
+        let y_below = 120.0f32;
+        assert!(panel.velocity_from_y(MARKER_RADIUS, y_below) < 0.0);
+        let _ = marker_frame(
+            &ctx,
+            pointer_press(egui::pos2(100.0, y_start)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = marker_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, y_below))],
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let edits = marker_frame(
+            &ctx,
+            pointer_release(egui::pos2(100.0, y_below)),
+            &mut panel,
+            &markers,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let by_id: HashMap<u32, u8> = edits
+            .iter()
+            .map(|(edit, id)| (*id, edit.velocity))
+            .collect();
+        assert_eq!(by_id.get(&a.id), Some(&1));
+        assert_eq!(by_id.get(&b.id), Some(&1));
+    }
 }
