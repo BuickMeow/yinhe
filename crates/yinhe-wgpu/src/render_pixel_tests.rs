@@ -563,3 +563,388 @@ fn region_note_from_model_renders_to_pixels() {
         "区域音符范围外不应被涂色，实际外部像素 {outside:?}"
     );
 }
+
+// ── 力度圆点抗锯齿像素回归 ────────────────────────────────────────────────
+//
+// 独立参考：直接按片元着色器的圆形 SDF 公式计算覆盖率
+// `1 - smoothstep(r - 0.5, r + 0.5, d)`。测试逐像素比较 Rgba8 目标 alpha，
+// 不仅检查圆心，还检查四周抗锯齿环是否完整落在顶点 quad 内。
+
+fn velocity_circle_coverage(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    let t = ((d - (r - 0.5)) / 1.0).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_velocity_dots_for_pixels(
+    device: &Device,
+    queue: &Queue,
+    logical_w: u32,
+    logical_h: u32,
+    dpi: f32,
+    ppu: f32,
+    scroll_x: f32,
+    keyboard_width: f32,
+    value_zoom: f32,
+    value_scroll: f32,
+    selected: bool,
+    dots: &[(u32, u8)],
+) -> (Vec<[u8; 4]>, u32, u32) {
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let phys_w = (logical_w as f32 * dpi).round() as u32;
+    let phys_h = (logical_h as f32 * dpi).round() as u32;
+    let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+    let mut sel_rects = [[0u32; 4]; MAX_SEL_RECTS * 2];
+    if selected {
+        sel_rects[0] = [0, u32::MAX, 0, 127];
+        sel_rects[1] = [0, 0, 0x0FFF, 0];
+    }
+    let uniforms = Uniforms {
+        width: logical_w as f32,
+        height: logical_h as f32,
+        scroll_x,
+        scroll_y: 0.0,
+        pixels_per_tick: ppu,
+        keyboard_width,
+        mode: 0,
+        track_count: 1,
+        sel_rect_count: u32::from(selected),
+        value_zoom,
+        value_scroll,
+        velocity_marker_radius: 3.0,
+        velocity_line_width: 1.0,
+        dark_theme: 1,
+        ..Default::default()
+    };
+    renderer.upload_track_colors(&[[0.8, 0.5, 0.2, 1.0]]);
+    renderer.upload_selection(&SelectionUniform { rects: sel_rects });
+    renderer.upload_selection_exclude(&[]);
+    renderer.upload_uniforms(uniforms);
+    renderer.ensure_layers(1);
+    let reserved = if selected { 4 | 1 } else { 4 };
+    renderer.upload_velocity_layer(0, 0, |out| {
+        out.extend(
+            dots.iter()
+                .map(|&(tick, velocity)| crate::vertex::VelocityBarInstance {
+                    tick,
+                    length: 0,
+                    packed: crate::vertex::VelocityBarInstance::pack(0, velocity, 60),
+                    reserved,
+                }),
+        );
+    });
+    let target = device.create_texture(&TextureDescriptor {
+        label: Some("velocity_dot_aa_target"),
+        size: Extent3d {
+            width: phys_w,
+            height: phys_h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    renderer.draw(&mut enc, &view, phys_w, phys_h);
+    queue.submit([enc.finish()]);
+    let pixels = read_rgba(device, queue, &target, phys_w, phys_h);
+    (pixels, phys_w, phys_h)
+}
+
+#[test]
+fn velocity_dot_quad_covers_full_antialias_footprint() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let logical_w = 220u32;
+    let dots: &[(u32, u8)] = &[(11, 1), (44, 33), (77, 64), (110, 96), (143, 127)];
+    let ppu = 1.27f32;
+    let keyboard_width = 0.0f32;
+    let base_radius = 3.0f32;
+    // 覆盖普通/选中、DPI 1/1.25/2、面板高度 40/100/140、纵向缩放/滚动。
+    let configs = [
+        (false, 1.0f32, 100u32, 0.0f32, 1.0f32, 0.0f32),
+        (true, 1.0f32, 100u32, 13.7f32, 1.0f32, 0.0f32),
+        (false, 2.0f32, 40u32, 0.0f32, 1.0f32, 0.0f32),
+        (true, 2.0f32, 80u32, 0.0f32, 1.0f32, 0.0f32),
+        (false, 1.25f32, 140u32, 0.0f32, 1.7f32, 18.0f32),
+        (true, 1.25f32, 140u32, 8.4f32, 1.7f32, 18.0f32),
+    ];
+    for (selected, dpi, logical_h, scroll_x, value_zoom, value_scroll) in configs {
+        let (pixels, phys_w, phys_h) = render_velocity_dots_for_pixels(
+            &device,
+            &queue,
+            logical_w,
+            logical_h,
+            dpi,
+            ppu,
+            scroll_x,
+            keyboard_width,
+            value_zoom,
+            value_scroll,
+            selected,
+            dots,
+        );
+        let scale_x = logical_w as f32 / phys_w as f32;
+        let scale_y = logical_h as f32 / phys_h as f32;
+        let pad = base_radius * 1.25;
+        let usable = (logical_h as f32 - pad * 2.0).max(0.0);
+        let r = if selected {
+            base_radius * 1.25
+        } else {
+            base_radius
+        };
+        let mut checked = 0usize;
+        let mut max_diff = 0.0f32;
+        let mut worst = None;
+        for &(tick, velocity) in dots {
+            let cx = keyboard_width - scroll_x + tick as f32 * ppu;
+            let t = (velocity.max(1) as f32 - 1.0 - value_scroll) * value_zoom / 126.0;
+            let cy = pad + (1.0 - t) * usable;
+            let x0 = ((cx - r - 1.5) / scale_x).floor().max(0.0) as u32;
+            let x1 = (((cx + r + 1.5) / scale_x).ceil() as u32).min(phys_w - 1);
+            let y0 = ((cy - r - 1.5) / scale_y).floor().max(0.0) as u32;
+            let y1 = (((cy + r + 1.5) / scale_y).ceil() as u32).min(phys_h - 1);
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let lx = (px as f32 + 0.5) * scale_x;
+                    let ly = (py as f32 + 0.5) * scale_y;
+                    let expected = velocity_circle_coverage(lx, ly, cx, cy, r);
+                    let actual = pixels[(py * phys_w + px) as usize][3] as f32 / 255.0;
+                    let diff = (expected - actual).abs();
+                    checked += 1;
+                    if diff > max_diff {
+                        max_diff = diff;
+                        worst = Some((tick, velocity, px, py, expected, actual));
+                    }
+                }
+            }
+        }
+        assert!(checked > 0);
+        assert!(
+            max_diff <= 3.0 / 255.0,
+            "selected={selected} dpi={dpi} h={logical_h} zoom={value_zoom} scroll={value_scroll} \
+             圆点 alpha 与独立 SDF 参考不符: max_diff={max_diff:.4} worst={worst:?}"
+        );
+    }
+}
+
+/// 圆点 quad 扩大后 gate 横线仍精确止于音符终点；仅圆点实例不画横线。
+#[test]
+fn velocity_gate_line_keeps_endpoint_after_dot_quad_expansion() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let logical_w = 120u32;
+    let logical_h = 100u32;
+    let ppu = 1.0f32;
+    let render = |instances: &[crate::vertex::VelocityBarInstance]| -> Vec<[u8; 4]> {
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let uniforms = Uniforms {
+            width: logical_w as f32,
+            height: logical_h as f32,
+            pixels_per_tick: ppu,
+            keyboard_width: 0.0,
+            track_count: 1,
+            velocity_marker_radius: 3.0,
+            velocity_line_width: 1.0,
+            ..Default::default()
+        };
+        renderer.upload_track_colors(&[[0.8, 0.5, 0.2, 1.0]]);
+        renderer.upload_selection(&SelectionUniform {
+            rects: [[0; 4]; MAX_SEL_RECTS * 2],
+        });
+        renderer.upload_selection_exclude(&[]);
+        renderer.upload_uniforms(uniforms);
+        renderer.ensure_layers(1);
+        renderer.upload_velocity_layer(0, 0, |out| out.extend_from_slice(instances));
+        let target = device.create_texture(&TextureDescriptor {
+            label: Some("velocity_gate_target"),
+            size: Extent3d {
+                width: logical_w,
+                height: logical_h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        renderer.draw(&mut enc, &view, logical_w, logical_h);
+        queue.submit([enc.finish()]);
+        read_rgba(&device, &queue, &target, logical_w, logical_h)
+    };
+    // tick=20 → cx=20；length=50 → gate 终点 x=70；vel=63 → cy≈50.734，
+    // 顶缘抗锯齿落在像素行 47（旧 quad 顶缘 47.734 会裁掉该行中心 47.5）。
+    let combined = crate::vertex::VelocityBarInstance {
+        tick: 20,
+        length: 50,
+        packed: crate::vertex::VelocityBarInstance::pack(0, 63, 60),
+        reserved: 0,
+    };
+    let px = render(&[combined]);
+    let at = |x: u32, y: u32| px[(y * logical_w + x) as usize];
+    assert!(at(50, 50)[3] > 200, "gate 中段应绘制");
+    assert!(at(69, 50)[3] > 200, "gate 终点前一像素应绘制");
+    assert_eq!(at(70, 50)[3], 0, "gate 不得被圆点 quad 留白拉长到终点之外");
+    // 圆点顶部抗锯齿（旧 quad 外）必须出现像素。
+    assert!(
+        at(20, 47)[3] > 0,
+        "圆点顶部抗锯齿不应被 quad 裁掉，实际 {:?}",
+        at(20, 47)
+    );
+
+    // dot_only：即使 length 很长也不应绘制 gate 横线。
+    let dot_only = crate::vertex::VelocityBarInstance {
+        reserved: 4,
+        ..combined
+    };
+    let px = render(&[dot_only]);
+    let at = |x: u32, y: u32| px[(y * logical_w + x) as usize];
+    assert_eq!(at(50, 50)[3], 0, "dot_only 不得画 gate 横线");
+    assert!(at(20, 50)[3] > 0, "dot_only 仍应画圆点");
+}
+
+fn ghost_alpha_reference(x: f32, y: f32, cx: f32, cy: f32, r: f32, selected: bool) -> f32 {
+    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    let fill = (1.0 - {
+        let t = ((d - (r - 0.5)) / 1.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }) * 0.9;
+    let stroke = (1.0 - (d - r).abs()).clamp(0.0, 1.0);
+    let mut alpha = stroke + fill * (1.0 - stroke);
+    if selected {
+        let ring = (1.25 - (d - (r + 1.0)).abs()).clamp(0.0, 1.0);
+        alpha = ring + alpha * (1.0 - ring);
+    }
+    alpha
+}
+
+/// 拖动 Ghost 的圆点/选中外环同样按完整 SDF 覆盖并匹配独立参考。
+#[test]
+fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let logical_w = 120u32;
+    let logical_h = 80u32;
+    let base = pack_velocity_rgba([0.8, 0.5, 0.2, 1.0]);
+    let ring = pack_velocity_rgba([1.0, 1.0, 1.0, 1.0]);
+    for (dpi, selected) in [
+        (1.0f32, false),
+        (1.0f32, true),
+        (2.0f32, false),
+        (2.0f32, true),
+    ] {
+        let phys_w = (logical_w as f32 * dpi).round() as u32;
+        let phys_h = (logical_h as f32 * dpi).round() as u32;
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let panel = yinhe_types::AutomationPanelView {
+            panel_height: logical_h as f32,
+            show_velocity: true,
+            ..Default::default()
+        };
+        let radius = if selected { 3.75 } else { 3.0 };
+        let cx = 40.37f32;
+        let cy = 35.61f32;
+        let overlay = renderer
+            .prepare_immediate_velocity_overlay(
+                &panel,
+                logical_w,
+                logical_h,
+                0.0,
+                3.0,
+                (phys_w, phys_h),
+                (0, 0),
+                |out| {
+                    out.push(crate::vertex::VelocityGhostInstance {
+                        center: [cx, cy],
+                        line_to: [cx, cy],
+                        radius,
+                        color: base,
+                        ring_color: ring,
+                        flags: if selected {
+                            crate::vertex::VelocityGhostInstance::FLAG_SELECTED
+                        } else {
+                            0
+                        },
+                    });
+                },
+            )
+            .expect("Ghost overlay");
+        let target = device.create_texture(&TextureDescriptor {
+            label: Some("velocity_ghost_aa_target"),
+            size: Extent3d {
+                width: phys_w,
+                height: phys_h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("velocity_ghost_aa_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            overlay.paint(&mut pass);
+        }
+        queue.submit([enc.finish()]);
+        let pixels = read_rgba(&device, &queue, &target, phys_w, phys_h);
+        let scale_x = logical_w as f32 / phys_w as f32;
+        let scale_y = logical_h as f32 / phys_h as f32;
+        let mut max_diff = 0.0f32;
+        let mut worst = None;
+        for py in 0..phys_h {
+            for px in 0..phys_w {
+                let lx = (px as f32 + 0.5) * scale_x;
+                let ly = (py as f32 + 0.5) * scale_y;
+                let expected = ghost_alpha_reference(lx, ly, cx, cy, radius, selected);
+                let actual = pixels[(py * phys_w + px) as usize][3] as f32 / 255.0;
+                let diff = (expected - actual).abs();
+                if diff > max_diff {
+                    max_diff = diff;
+                    worst = Some((px, py, expected, actual));
+                }
+            }
+        }
+        assert!(
+            max_diff <= 3.0 / 255.0,
+            "Ghost dpi={dpi} selected={selected} alpha 与独立 SDF 参考不符: \
+             max_diff={max_diff:.4} worst={worst:?}"
+        );
+    }
+}
+
+fn pack_velocity_rgba(rgba: [f32; 4]) -> u32 {
+    crate::pack_rgba(rgba[0], rgba[1], rgba[2], rgba[3])
+}

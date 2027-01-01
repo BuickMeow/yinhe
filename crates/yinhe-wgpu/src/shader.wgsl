@@ -3,6 +3,11 @@ const BORDER_DARKEN_FACTOR: f32 = 0.4;
 // 力度几何填充的「未填充区」亮度由 uniform `u.unfilled_factor` 控制（设置页可调）：
 // 默认 0.75，比边框（BORDER_DARKEN_FACTOR=0.4）亮，又与音符本色保持适中差距。
 const MAX_SEL_RECTS: u32 = 32u;
+// 力度圆点抗锯齿覆盖半径 = r + 0.5；quad 额外留 1 逻辑像素确保边缘像素
+// 进入片元着色器，且横线仍保持原几何范围。
+const VELOCITY_AA_MARGIN: f32 = 1.0;
+// 力度 gate 横线竖直方向 ±2 逻辑像素（AA 支撑到 ±1.5）。
+const VELOCITY_LINE_HALF_H: f32 = 2.0;
 // 填充色的力度淡化上限：力度 0 → 向背景方向混合 50%，力度 127 → 原色。
 // 方向随主题翻转（暗色向黑、亮色向白），保留色相。用于 PR 的深浅颜色模式；
 // 底部向上/从左向右模式改用 fill_ratio 几何填充（横纵向 PR 一致）。
@@ -692,10 +697,18 @@ fn vs_main_velocity(
         0.0,
         line_only,
     );
-    let true_left = marker_x - r;
+    // 圆点抗锯齿在 r±0.5 处非零，quad 必须额外留出覆盖范围；横线本身
+    // 只有竖直方向 1.5px 抗锯齿，不能因圆点留白而把 gate 向左右拉长。
+    let dot_extent = r + VELOCITY_AA_MARGIN;
+    let line_end_x = select(
+        marker_x + max(gate_px, 1.0),
+        marker_x + gate_px,
+        line_only,
+    );
+    let true_left = select(marker_x - dot_extent, marker_x, line_only);
     let true_right = select(
-        max(marker_x + gate_px, marker_x + r),
-        marker_x + max(f32(length) * ppu, 1.0),
+        select(max(marker_x + dot_extent, line_end_x), marker_x + dot_extent, dot_only),
+        line_end_x,
         line_only,
     );
     if true_right <= u.keyboard_width || true_left >= u.width {
@@ -707,7 +720,10 @@ fn vs_main_velocity(
     // 左边界时会在视口最左侧生成一个假圆点。
     let pixel_x = max(true_left, u.keyboard_width);
     let pixel_w = max(true_right - pixel_x, 1.0);
-    let center_local_x = select(marker_x - (pixel_x + pixel_w * 0.5), -pixel_w * 0.5, line_only);
+    let quad_center_x = pixel_x + pixel_w * 0.5;
+    let center_local_x = marker_x - quad_center_x;
+    // 横线终点单独传入局部坐标，quad 为圆点扩大后 gate 仍精确止于音符终点。
+    let line_end_local_x = line_end_x - quad_center_x;
 
     // Y from velocity: 1..=127 全量程（含 vel=1），上下留出最大圆点半径，
     // 与 `AutomationPanelView::velocity_to_y` 共用同一映射。
@@ -717,8 +733,9 @@ fn vs_main_velocity(
     let vel_f = f32(max(velocity, 1u) - 1u);
     let t = (vel_f - u.value_scroll) * u.value_zoom / 126.0;
     let center_y = pad + (1.0 - t) * usable;
-    let pixel_y = select(center_y - r, center_y - 2.0, line_only);
-    let pixel_h = select(r * 2.0, 4.0, line_only);
+    let half_h = select(r + VELOCITY_AA_MARGIN, VELOCITY_LINE_HALF_H, line_only);
+    let pixel_y = center_y - half_h;
+    let pixel_h = half_h * 2.0;
 
     // 4 顶点 + 共享 index buffer（与 note 相同：[0,1,2, 1,3,2]）。
     var pos = array<vec2<f32>, 4>(
@@ -769,7 +786,7 @@ fn vs_main_velocity(
 
     out.uv = uv[vertex_index];
     out.half_size = vec2<f32>(pixel_w, pixel_h) * 0.5;
-    out.label_rect = vec4<f32>(center_local_x, 0.0, 0.0, 0.0);
+    out.label_rect = vec4<f32>(center_local_x, line_end_local_x, 0.0, 0.0);
     out.label_uv = vec4<f32>(0.0);
     out.quad_center = vec2<f32>(0.0);
     out.note_space = 0u;
@@ -994,9 +1011,9 @@ fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
     let border_a = max(outer - inner, 0.0);
     let fill_a = inner;
 
-    // gate 横线：从圆心到 quad 右端，y=0。
+    // gate 横线：从圆心到实际音符终点（label_rect.y），y=0。
     let line_lo = center.x;
-    let line_hi = in.half_size.x;
+    let line_hi = in.label_rect.y;
     let in_line = select(0.0, 1.0, p.x >= line_lo && p.x <= line_hi);
     let line_d = abs(p.y);
     // 横线使用不透明轨道色，仅边缘覆盖率保留抗锯齿；避免重叠数量与

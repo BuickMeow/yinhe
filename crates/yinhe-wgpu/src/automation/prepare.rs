@@ -2654,6 +2654,96 @@ mod tests {
         }
     }
 
+    /// Raw 与 LOD 的力度圆点都必须有完整抗锯齿：在多个 DPI/面板高度之外，
+    /// 这里从生产 prepare 路径分别走 Raw 与摘要档，按独立圆形 SDF 参考逐像素
+    /// 比较圆点 alpha（避开 gate 横线的水平带）。
+    #[test]
+    fn velocity_raw_and_summary_dots_match_antialias_reference() {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, TrackData};
+        let Some((device, queue)) = crate::cull::tests::headless_device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (width, height) = (240u32, 100u32);
+        let mut model = yinhe_core::YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![NoteEvent {
+            id: 0,
+            start_tick: 103,
+            end_tick: 104,
+            key: 60,
+            velocity: 63,
+        }]]);
+        model.rebuild();
+        let model = Arc::new(model);
+        let visible = [true];
+        let key = velocity_key_for(17, &model, &visible);
+        let reference = |x: f32, y: f32, cx: f32, cy: f32, r: f32| -> f32 {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            let t = (d - (r - 0.5)).clamp(0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+        for (ppu, summary) in [(1.07f64, false), (0.1f64, true)] {
+            let mut am = InstanceRenderer::new(device.clone(), queue.clone(), format);
+            if summary {
+                let window = VelocitySummary::view_window(ppu as f32, 0, 2200).expect("摘要档");
+                let snapshot = wait_velocity_summary(&mut am, &model, &visible, key, window);
+                am.set_velocity_summary_shared(Some(snapshot));
+            }
+            let view = velocity_test_view(ppu);
+            let (_, stats) = prepare_velocity_frame(&mut am, &view, &model, &visible, 7, key);
+            assert!(stats.instances > 0, "ppu={ppu} 应生成力度实例");
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("am_velocity_aa_target"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let target_view = target.create_view(&Default::default());
+            let mut enc = device.create_command_encoder(&Default::default());
+            am.draw(&mut enc, &target_view, width, height);
+            queue.submit([enc.finish()]);
+            let px = read_rgba(&device, &queue, &target, width, height);
+            let cx = 20.0 + 103.0 * ppu as f32;
+            let cy = view.velocity_to_y(3.0, 63.0);
+            let r = 3.0f32;
+            let mut max_diff = 0.0f32;
+            let mut worst = None;
+            for py in 0..height {
+                for pxx in 0..width {
+                    let lx = pxx as f32 + 0.5;
+                    let ly = py as f32 + 0.5;
+                    // gate 横线在圆点右侧 ±1.5px 带内，避免把线覆盖误当圆点。
+                    if lx >= cx - r && (ly - cy).abs() < 2.0 {
+                        continue;
+                    }
+                    let expected = reference(lx, ly, cx, cy, r);
+                    let actual = px[(py * width + pxx) as usize][3] as f32 / 255.0;
+                    let diff = (expected - actual).abs();
+                    if diff > max_diff {
+                        max_diff = diff;
+                        worst = Some((pxx, py, expected, actual));
+                    }
+                }
+            }
+            assert!(
+                max_diff <= 3.0 / 255.0,
+                "ppu={ppu} summary={summary} 圆点抗锯齿与 SDF 参考不符:                  max_diff={max_diff:.4} worst={worst:?}"
+            );
+        }
+    }
+
     /// 24 旧数据键像素对照：旧消费端按 revision 拼键时，正确的 PR 力度摘要
     /// 会被拒收，整张离屏纹理为 0 像素；改为共享生产数据键后同一离屏目标
     /// 必须恢复可见力度像素，且空白区域保持透明。
