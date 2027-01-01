@@ -8,7 +8,8 @@ const MAX_SEL_RECTS: u32 = 32u;
 const VELOCITY_AA_MARGIN: f32 = 1.0;
 // 力度 gate 横线竖直方向 ±2 逻辑像素（AA 支撑到 ±1.5）。
 const VELOCITY_LINE_HALF_H: f32 = 2.0;
-// 力度选中 Ghost 外环 margin：与 yinhe_types::VELOCITY_GHOST_MARGIN 一致。
+// 力度圆点/Ghost 顶点 quad 额外 margin：与 yinhe_types::VELOCITY_GHOST_MARGIN 一致。
+// 普通、选中与拖动共用同一半径，仅保留描边/抗锯齿所需余量。
 const VELOCITY_GHOST_MARGIN: f32 = 2.5;
 // 填充色的力度淡化上限：力度 0 → 向背景方向混合 50%，力度 127 → 原色。
 // 方向随主题翻转（暗色向黑、亮色向白），保留色相。用于 PR 的深浅颜色模式；
@@ -697,12 +698,8 @@ fn vs_main_velocity(
 
     let marker_x = x_offset + tick_delta_f32(tick, u.tick_origin) * ppu;
     let gate_px = select(f32(length) * ppu, 0.0, dot_only || line_only);
-    // 选中略微放大（CPU 命中留足余量，不依赖此视觉半径）。
-    let r = select(
-        max(u.velocity_marker_radius * select(1.0, 1.25, selected), 2.0),
-        0.0,
-        line_only,
-    );
+    // 普通、选中与拖动使用同一半径：选中只提亮颜色，不放大也不加外环。
+    let r = select(max(u.velocity_marker_radius, 2.0), 0.0, line_only);
     // 圆点抗锯齿在 r±0.5 处非零，quad 必须额外留出覆盖范围；横线本身
     // 只有竖直方向 1.5px 抗锯齿，不能因圆点留白而把 gate 向左右拉长。
     let dot_extent = r + VELOCITY_AA_MARGIN;
@@ -733,11 +730,10 @@ fn vs_main_velocity(
     // 横线终点单独传入局部坐标，quad 为圆点扩大后 gate 仍精确止于音符终点。
     let line_end_local_x = line_end_x - quad_center_x;
 
-    // Y from velocity: 1..=127 全量程（含 vel=1），上下留出选中圆点与
-    // 选中 Ghost 外环的完整抗锯齿范围，与 `AutomationPanelView::velocity_to_y`
-    // 共用同一映射。
+    // Y from velocity: 1..=127 全量程（含 vel=1），上下只留圆点半径与 quad
+    // 描边/抗锯齿余量，与 `AutomationPanelView::velocity_to_y` 共用同一映射。
     let panel_h = u.height;
-    let pad = u.velocity_marker_radius * 1.25 + VELOCITY_GHOST_MARGIN;
+    let pad = u.velocity_marker_radius + VELOCITY_GHOST_MARGIN;
     let usable = max(panel_h - pad * 2.0, 0.0);
     let vel_f = f32(max(velocity, 1u) - 1u);
     let t = (vel_f - u.value_scroll) * u.value_zoom / 126.0;
@@ -1052,24 +1048,23 @@ fn fs_main_velocity(in: VertexOutput) -> @location(0) vec4<f32> {
 
 // ── Immediate velocity preview (AM drag ghost) ─────────────────────────────
 // 独立几何/着色器：使用面板局部逻辑坐标与即时叠加共享 index buffer，
-// 外观保持原 egui 预览：gate 线 70% 色、圆点 90% 填充 + 全色描边、选中外环。
+// 外观保持原 egui 预览：gate 线 70% 色、圆点 90% 填充 + 全色描边。
+// 圆点大小与普通底图一致，选中不再额外加第二圈外环。
 struct VelocityGhostInstance {
     @location(0) center: vec2<f32>,
     @location(1) line_to: vec2<f32>,
     @location(2) radius: f32,
     @location(3) color: u32,
-    @location(4) ring_color: u32,
-    @location(5) flags: u32,
+    @location(4) flags: u32,
 }
 
 struct VelocityGhostOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) local: vec2<f32>,
     @location(1) @interpolate(flat) base_srgb: vec4<f32>,
-    @location(2) @interpolate(flat) ring_srgb: vec4<f32>,
-    @location(3) @interpolate(flat) radius: f32,
-    @location(4) @interpolate(flat) line_len: f32,
-    @location(5) @interpolate(flat) flags: u32,
+    @location(2) @interpolate(flat) radius: f32,
+    @location(3) @interpolate(flat) line_len: f32,
+    @location(4) @interpolate(flat) flags: u32,
 }
 
 @vertex
@@ -1102,7 +1097,6 @@ fn vs_main_velocity_ghost(
     out.clip_position = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
     out.local = pixel_pos - instance.center;
     out.base_srgb = unpack_rgba(instance.color);
-    out.ring_srgb = unpack_rgba(instance.ring_color);
     out.radius = r;
     out.line_len = select(-1.0, line_len, has_line);
     out.flags = instance.flags;
@@ -1119,7 +1113,6 @@ fn fs_main_velocity_ghost(in: VelocityGhostOutput) -> @location(0) vec4<f32> {
     let line_color = to_target_space(base * vec4<f32>(0.7, 0.7, 0.7, 0.7));
     let fill_color = to_target_space(base * vec4<f32>(0.9, 0.9, 0.9, 0.9));
     let stroke_color = to_target_space(base);
-    let ring_color = to_target_space(in.ring_srgb);
 
     var premul = vec3<f32>(0.0);
     var alpha = 0.0;
@@ -1142,13 +1135,6 @@ fn fs_main_velocity_ghost(in: VelocityGhostOutput) -> @location(0) vec4<f32> {
     let stroke_cov = clamp(1.0 - abs(d - r), 0.0, 1.0) * stroke_color.a;
     premul = stroke_color.rgb * stroke_cov + premul * (1.0 - stroke_cov);
     alpha = stroke_cov + alpha * (1.0 - stroke_cov);
-
-    // 选中外环：半径 r+1，1.5px 粗，对比色。
-    if ((in.flags & 2u) != 0u) {
-        let ring_cov = clamp(1.25 - abs(d - (r + 1.0)), 0.0, 1.0) * ring_color.a;
-        premul = ring_color.rgb * ring_cov + premul * (1.0 - ring_cov);
-        alpha = ring_cov + alpha * (1.0 - ring_cov);
-    }
 
     if (alpha <= 0.0001) {
         discard;

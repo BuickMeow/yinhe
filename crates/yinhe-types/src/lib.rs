@@ -46,7 +46,7 @@ pub use automation::{
 pub use automation_panel_view::{
     AnchorSelRect, AnchorSelection, AutomationPanelView, VELOCITY_GHOST_MARGIN,
     VELOCITY_MARKER_RADIUS_DESKTOP, VELOCITY_MARKER_RADIUS_MOBILE, velocity_axis_pad,
-    velocity_marker_pad, velocity_marker_radius,
+    velocity_marker_pad,
 };
 pub use event_rows::{EventRowKind, EventRowState, EventRowsState};
 pub use hash::*;

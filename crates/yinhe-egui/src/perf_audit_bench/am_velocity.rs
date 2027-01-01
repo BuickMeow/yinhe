@@ -360,7 +360,6 @@ fn prepare_and_draw(
     grid_rect: egui::Rect,
 ) -> (f64, Option<LayerUploadStats>, f64, f64) {
     let color = pack_color(preview.color);
-    let ring_color = pack_color(crate::theme::contrast_fg());
     let gw = grid_rect.width() as u32;
     let gh = grid_rect.height() as u32;
     #[cfg(feature = "tracy")]
@@ -387,16 +386,11 @@ fn prepare_and_draw(
                     line_to: [line_to.x, line_to.y],
                     radius: m.radius,
                     color,
-                    ring_color,
-                    flags: (if has_line {
+                    flags: if has_line {
                         VelocityGhostInstance::FLAG_LINE
                     } else {
                         0
-                    }) | (if m.selected {
-                        VelocityGhostInstance::FLAG_SELECTED
-                    } else {
-                        0
-                    }),
+                    },
                 });
             }
         },

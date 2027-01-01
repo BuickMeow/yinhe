@@ -78,7 +78,6 @@ pub(crate) struct VelocityMarkerPreview {
     pub radius: f32,
     /// gate 横线终点；短音符为 None（只剩圆点）。
     pub line_to: Option<egui::Pos2>,
-    pub selected: bool,
 }
 
 /// 预览 marker 的世界坐标描述（不随面板滚动/缩放失效，供松手后保留交接）。
@@ -87,7 +86,6 @@ pub(crate) struct VelocityWorldMarker {
     pub start_tick: u32,
     pub length: u32,
     pub velocity: u8,
-    pub selected: bool,
 }
 
 /// 预览几何（屏幕坐标），由 show_panels 在 wgpu 纹理之后绘制。
@@ -119,9 +117,8 @@ pub(crate) fn preview_from_world(
             let y = panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, f32::from(m.velocity));
             VelocityMarkerPreview {
                 center: egui::pos2(x, y),
-                radius: yinhe_types::velocity_marker_radius(MARKER_RADIUS, m.selected),
+                radius: MARKER_RADIUS,
                 line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
-                selected: m.selected,
             }
         })
         .collect();
@@ -175,8 +172,8 @@ fn build_preview(
 ) -> VelocityPreview {
     let ppu = panel.base.pixels_per_tick;
     let scroll_x = panel.base.scroll_x;
-    // egui 坐标是逻辑点；桌面 marker 基础半径 3pt，选中 1.25 倍。
-    let radius = yinhe_types::velocity_marker_radius(MARKER_RADIUS, false);
+    // egui 坐标是逻辑点；普通、选中与拖动共用桌面 marker 基础半径 3pt。
+    let radius = MARKER_RADIUS;
     let markers = stroke
         .touched
         .values()
@@ -190,7 +187,6 @@ fn build_preview(
                 center: egui::pos2(x, y),
                 radius,
                 line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
-                selected: false,
             }
         })
         .collect();
@@ -202,7 +198,6 @@ fn build_preview(
                 start_tick: b.start_tick,
                 length: b.length,
                 velocity: b.new_velocity,
-                selected: false,
             })
             .collect()
     } else {
@@ -555,7 +550,7 @@ fn collect_group_edits(
 /// 2. 同类候选中，选中音符（GPU overlay 层置顶绘制）先于未选中；
 /// 3. 同层从后往前（build 输出末尾 = 绘制最上层）。
 ///
-/// 尺寸与 shader 使用同一逻辑坐标：基础半径 2pt、选中 1.25 倍，再加命中容差；
+/// 尺寸与 shader 使用同一逻辑坐标：选中不改变半径，命中统一加容差；
 /// 不随 ppp 变化（egui 指针坐标也是逻辑点）。
 #[allow(clippy::too_many_arguments)]
 fn hit_test_velocity_marker(
@@ -619,7 +614,7 @@ fn hit_test_velocity_marker(
 ///
 /// 只在局部 tick 窗口内按 key 做二分区间查询；选中的音符层优先，随后与
 /// GPU 绘制顺序一致（tick 大、力度小、轨道小的在上）。圆点几何与 shader 共用：
-/// 逻辑半径 2pt、选中 1.25 倍，命中容差 4pt。
+/// 选中不改变半径，命中容差统一 4pt。
 #[allow(clippy::too_many_arguments)]
 fn hit_test_original_dots(
     midi: Option<&dyn NoteSource>,
@@ -1130,16 +1125,14 @@ pub(crate) fn handle_velocity_marker_interaction(
             let gate_w = (f64::from(length) * ppu) as f32;
             VelocityMarkerPreview {
                 center: egui::pos2(x, y),
-                radius: yinhe_types::velocity_marker_radius(MARKER_RADIUS, true),
+                radius: MARKER_RADIUS,
                 line_to: (gate_w > 0.5).then_some(egui::pos2(x + gate_w, y)),
-                selected: true,
             }
         };
         let to_world = |start_tick: u32, length: u32, velocity: u8| VelocityWorldMarker {
             start_tick,
             length,
             velocity,
-            selected: true,
         };
         let (markers, world) = if d.group {
             // 组拖动直接消费选区圆点与原始 gate，不再先构建底图完整绘制层
@@ -1961,7 +1954,13 @@ mod tests {
         );
         let preview = preview.expect("拖动中应有预览");
         assert_eq!(preview.markers.len(), 2, "组内两个成员都应预览");
-        assert!(preview.markers.iter().all(|m| m.selected));
+        assert!(
+            preview
+                .markers
+                .iter()
+                .all(|m| (m.radius - MARKER_RADIUS).abs() < 0.001),
+            "拖动预览不得放大圆点"
+        );
     }
 
     /// 组拖预览的可见范围按整块面板宽度求：left_panel_width 只扣一次，
@@ -2055,7 +2054,6 @@ mod tests {
                 start_tick: 200,
                 length: 100,
                 velocity: 64,
-                selected: false,
             }],
         );
         let center = preview.markers[0].center;
@@ -2449,9 +2447,8 @@ mod tests {
             let axis_pad = yinhe_types::velocity_axis_pad(MARKER_RADIUS);
             assert!(y >= axis_pad);
             assert!(y <= 80.0 - axis_pad + 0.01);
-            // 选中 Ghost 外环的完整抗锯齿支撑（半径+1、半宽1.5）也落在留白内。
-            let ring_support = yinhe_types::velocity_marker_radius(MARKER_RADIUS, true) + 2.25;
-            assert!(ring_support <= axis_pad + 0.001);
+            // 圆点抗锯齿覆盖到 r+0.5，必须完整落在轴留白内。
+            assert!(MARKER_RADIUS + 0.5 <= axis_pad + 0.001);
             assert!(
                 hit_test_velocity_marker(
                     &markers,

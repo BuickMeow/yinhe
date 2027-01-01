@@ -568,7 +568,6 @@ impl RenderPipelineState {
                             2 => Float32,
                             3 => Uint32,
                             4 => Uint32,
-                            5 => Uint32,
                         ],
                     })],
                     compilation_options: compilation_options(),

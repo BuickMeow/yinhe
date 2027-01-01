@@ -100,7 +100,7 @@ impl Default for Uniforms {
             };
             u.row_map[(key >> 2) as usize][(key & 3) as usize] = row;
         }
-        // 桌面默认：基础半径 3pt（选中 3.75pt），移动端由调用方覆盖为 6pt。
+        // 桌面默认：基础半径 3pt；选中/拖动不变大小，移动端由调用方覆盖为 6pt。
         u.velocity_marker_radius = 3.0;
         u.velocity_line_width = 1.0;
         u.unfilled_factor = 0.75;
@@ -331,11 +331,11 @@ impl VelocityBarInstance {
     }
 }
 
-/// 即时力度预览实例：32 字节。
+/// 即时力度预览实例：28 字节。
 ///
 /// 坐标为自动化面板局部逻辑像素（原点在面板左上角）。颜色为 sRGB RGBA8；
-/// `flags` bit0=绘制 gate 横线，bit1=选中外环。由专属即时叠加 shader 直接
-/// 合成到最终画面，不写入力度底图纹理。
+/// `flags` bit0=绘制 gate 横线。圆点大小与普通底图一致，不绘制额外选中外环。
+/// 由专属即时叠加 shader 直接合成到最终画面，不写入力度底图纹理。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct VelocityGhostInstance {
@@ -343,13 +343,11 @@ pub struct VelocityGhostInstance {
     pub line_to: [f32; 2],
     pub radius: f32,
     pub color: u32,
-    pub ring_color: u32,
     pub flags: u32,
 }
 
 impl VelocityGhostInstance {
     pub const FLAG_LINE: u32 = 1;
-    pub const FLAG_SELECTED: u32 = 2;
 }
 
 /// Curve/line/anchor instance: 28 bytes.

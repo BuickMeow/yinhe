@@ -15,37 +15,23 @@ pub const VELOCITY_SPAN: f32 = VELOCITY_MAX - VELOCITY_MIN;
 /// 力度 marker 基础半径（逻辑像素，桌面 3pt / 移动端 6pt）。
 pub const VELOCITY_MARKER_RADIUS_DESKTOP: f32 = 3.0;
 pub const VELOCITY_MARKER_RADIUS_MOBILE: f32 = 6.0;
-/// 选中 marker 的视觉放大倍数（3pt → 3.75pt）。
-pub const VELOCITY_MARKER_SELECTED_SCALE: f32 = 1.25;
-
-/// 力度 marker 视觉半径：选中略大，供 shader、预览与命中共用。
-#[inline]
-pub fn velocity_marker_radius(base_radius: f32, selected: bool) -> f32 {
-    base_radius
-        * if selected {
-            VELOCITY_MARKER_SELECTED_SCALE
-        } else {
-            1.0
-        }
-}
-
-/// 力度坐标的上下留白：按最大圆点半径留出空间，保证 velocity 1/127 完整可见。
-/// 移动端 Flutter 绘制与命中共用此留白（无额外 Ghost 外环）。
+/// 力度坐标的上下留白：移动端 Flutter 绘制与命中共用（基础半径 × 1.25）。
+/// 桌面端使用 [`velocity_axis_pad`]。
 #[inline]
 pub fn velocity_marker_pad(base_radius: f32) -> f32 {
-    velocity_marker_radius(base_radius, true)
+    base_radius * 1.25
 }
 
-/// 选中态力度 Ghost 的额外 margin：顶点 quad 为圆点向外预留的空间，
-/// 同时覆盖「外环半径 r+1，描边 1.5px」的抗锯齿支撑（r+2.25）。
+/// 力度圆点/Ghost 顶点 quad 的额外 margin：覆盖描边与抗锯齿所需空间。
 /// 与 `shader.wgsl` 的 `VELOCITY_GHOST_MARGIN` 保持一致。
 pub const VELOCITY_GHOST_MARGIN: f32 = 2.5;
 
-/// 桌面力度轴上下留白：除了最大圆点半径，还要容纳选中 Ghost 外环，
-/// 避免 velocity=1/127 时外环被面板边界裁切。移动端不使用该函数。
+/// 桌面力度轴上下留白：圆点、选中与拖动 Ghost 共用同一半径，不再为选中
+/// 外环额外留白；只预留顶点 quad 的描边/抗锯齿 margin，保证 velocity 1/127
+/// 完整落在面板内。移动端不使用该函数。
 #[inline]
 pub fn velocity_axis_pad(base_radius: f32) -> f32 {
-    velocity_marker_radius(base_radius, true) + VELOCITY_GHOST_MARGIN
+    base_radius + VELOCITY_GHOST_MARGIN
 }
 
 /// 持久化的锚点选框（音乐坐标）。

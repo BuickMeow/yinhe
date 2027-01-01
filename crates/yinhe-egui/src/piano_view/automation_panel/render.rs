@@ -102,7 +102,7 @@ pub(crate) fn render_panel_content(
         track_selected,
         track_colors,
         min_border_width,
-        // 桌面圆点基础半径 3 逻辑 pt（选中 3.75pt，shader/预览/命中共用常量）。
+        // 桌面圆点基础半径 3 逻辑 pt（选中/拖动不变大小，shader/预览/命中共用常量）。
         yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
         show_anchors,
         yinhe_wgpu::ANCHOR_SCALE_DESKTOP,
@@ -251,7 +251,6 @@ pub(crate) fn render_panel_content(
             )
         };
         let color = pack(preview.color);
-        let ring_color = pack(crate::theme::contrast_fg());
         renderer.prepare_immediate_velocity_overlay(
             panel,
             gw,
@@ -273,16 +272,11 @@ pub(crate) fn render_panel_content(
                         line_to: [line_to.x, line_to.y],
                         radius: m.radius,
                         color,
-                        ring_color,
-                        flags: (if has_line {
+                        flags: if has_line {
                             yinhe_wgpu::VelocityGhostInstance::FLAG_LINE
                         } else {
                             0
-                        }) | (if m.selected {
-                            yinhe_wgpu::VelocityGhostInstance::FLAG_SELECTED
-                        } else {
-                            0
-                        }),
+                        },
                     });
                 }
             },
@@ -560,16 +554,12 @@ mod tests {
             let gpw = (self.grid.width() * ppp) as u32;
             let gph = (self.grid.height() * ppp) as u32;
             let preview = self.preview.map(|(center, color)| {
-                let radius = yinhe_types::velocity_marker_radius(
-                    yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
-                    false,
-                );
+                let radius = yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP;
                 VelocityPreview {
                     markers: vec![VelocityMarkerPreview {
                         center,
                         radius,
                         line_to: None,
-                        selected: false,
                     }],
                     world: self.preview_world.clone(),
                     color,
@@ -956,7 +946,7 @@ mod tests {
     }
 
     /// 即时力度 Ghost：非零 viewport 原点、不同 DPI、独立 scissor 下，
-    /// 圆点/gate 线/选中外环位置与颜色正确，scissor 外的另一枚预览不得泄漏。
+    /// 圆点/gate 线位置与颜色正确，圆点保持普通大小且无第二外环，scissor 外的预览不得泄漏。
     #[test]
     fn velocity_preview_immediate_overlay_respects_origin_dpi_and_scissor() {
         use crate::test_support::{headless_render_state, read_rgba};
@@ -972,7 +962,6 @@ mod tests {
         let panel = velocity_panel(0.1);
         let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
         let preview_color = egui::Color32::from_rgb(40, 220, 80);
-        let ring_color = egui::Color32::from_rgb(250, 250, 250);
         let pack = |c: egui::Color32| {
             let [r, g, b, a] = c.to_array();
             yinhe_wgpu::pack_rgba(
@@ -1010,9 +999,7 @@ mod tests {
                             line_to: [180.0, 50.0],
                             radius: 3.0,
                             color: pack(preview_color),
-                            ring_color: pack(ring_color),
-                            flags: yinhe_wgpu::VelocityGhostInstance::FLAG_LINE
-                                | yinhe_wgpu::VelocityGhostInstance::FLAG_SELECTED,
+                            flags: yinhe_wgpu::VelocityGhostInstance::FLAG_LINE,
                         });
                         // 位于独立 scissor 之外的预览，应被裁掉。
                         out.push(yinhe_wgpu::VelocityGhostInstance {
@@ -1020,7 +1007,6 @@ mod tests {
                             line_to: [20.0, 50.0],
                             radius: 3.0,
                             color: pack(preview_color),
-                            ring_color: pack(ring_color),
                             flags: 0,
                         });
                     },
@@ -1092,10 +1078,10 @@ mod tests {
                 "ppp={ppp} gate 横线应连续到圆点右侧，实际 {:?}",
                 px(150.0, 50.0)
             );
+            let edge = px(120.0, 46.0);
             assert!(
-                near_white(px(120.0, 46.0)),
-                "ppp={ppp} 选中外环应显示对比色，实际 {:?}",
-                px(120.0, 46.0)
+                green(edge) && !near_white(edge),
+                "ppp={ppp} 圆点外应只有原有描边，不得再绘制第二圈对比色外环，实际 {edge:?}",
             );
             assert_eq!(
                 px(20.0, 50.0),
@@ -1363,7 +1349,6 @@ mod tests {
                 start_tick: 100,
                 length: 300,
                 velocity: 20,
-                selected: true,
             }];
             app.velocity_commit = true;
         }

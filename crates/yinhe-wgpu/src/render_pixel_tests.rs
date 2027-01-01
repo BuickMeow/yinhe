@@ -694,11 +694,8 @@ fn velocity_dot_quad_covers_full_antialias_footprint() {
         let scale_y = logical_h as f32 / phys_h as f32;
         let pad = yinhe_types::velocity_axis_pad(base_radius);
         let usable = (logical_h as f32 - pad * 2.0).max(0.0);
-        let r = if selected {
-            base_radius * 1.25
-        } else {
-            base_radius
-        };
+        // 选中只提亮颜色，不改变圆点半径。
+        let r = base_radius;
         let mut checked = 0usize;
         let mut max_diff = 0.0f32;
         let mut worst = None;
@@ -836,145 +833,130 @@ fn velocity_gate_line_keeps_endpoint_after_dot_quad_expansion() {
     );
 }
 
-fn ghost_alpha_reference(x: f32, y: f32, cx: f32, cy: f32, r: f32, selected: bool) -> f32 {
+fn ghost_alpha_reference(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
     let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
     let fill = (1.0 - {
         let t = ((d - (r - 0.5)) / 1.0).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }) * 0.9;
     let stroke = (1.0 - (d - r).abs()).clamp(0.0, 1.0);
-    let mut alpha = stroke + fill * (1.0 - stroke);
-    if selected {
-        let ring = (1.25 - (d - (r + 1.0)).abs()).clamp(0.0, 1.0);
-        alpha = ring + alpha * (1.0 - ring);
-    }
-    alpha
+    stroke + fill * (1.0 - stroke)
 }
 
-/// 选中 Ghost 外环在 velocity=1/127 与面板边界相交时仍完整落入可视区；
-/// 面板轴留白覆盖外环支撑范围，不能被面板边界裁掉。
+/// 拖动 Ghost 圆点在 velocity=1/127 与面板边界相交时仍完整落入可视区；
+/// 面板轴留白覆盖普通圆点的描边/抗锯齿范围，且不再为选中外环留白。
 #[test]
-fn velocity_ghost_selected_ring_not_clipped_at_panel_edges() {
+fn velocity_ghost_dot_not_clipped_at_panel_edges_and_has_no_second_ring() {
     let Some((device, queue)) = headless_device() else {
         return;
     };
     let format = TextureFormat::Rgba8UnormSrgb;
     let logical_w = 120u32;
     let base = pack_velocity_rgba([0.8, 0.5, 0.2, 1.0]);
-    let ring = pack_velocity_rgba([1.0, 1.0, 1.0, 1.0]);
     for dpi in [1.0f32, 2.0] {
         for logical_h in [40u32, 80, 100] {
             for velocity in [1u8, 127] {
-                for selected in [false, true] {
-                    let phys_w = (logical_w as f32 * dpi).round() as u32;
-                    let phys_h = (logical_h as f32 * dpi).round() as u32;
-                    let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
-                    let panel = yinhe_types::AutomationPanelView {
-                        panel_height: logical_h as f32,
-                        show_velocity: true,
-                        ..Default::default()
-                    };
-                    let cx = 40.37f32;
-                    let cy = panel.velocity_to_y(
+                let phys_w = (logical_w as f32 * dpi).round() as u32;
+                let phys_h = (logical_h as f32 * dpi).round() as u32;
+                let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+                let panel = yinhe_types::AutomationPanelView {
+                    panel_height: logical_h as f32,
+                    show_velocity: true,
+                    ..Default::default()
+                };
+                let cx = 40.37f32;
+                let cy = panel.velocity_to_y(
+                    yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
+                    f32::from(velocity),
+                );
+                let radius = yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP;
+                let overlay = renderer
+                    .prepare_immediate_velocity_overlay(
+                        &panel,
+                        logical_w,
+                        logical_h,
+                        0.0,
                         yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
-                        f32::from(velocity),
-                    );
-                    let radius = yinhe_types::velocity_marker_radius(
-                        yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
-                        selected,
-                    );
-                    let overlay = renderer
-                        .prepare_immediate_velocity_overlay(
-                            &panel,
-                            logical_w,
-                            logical_h,
-                            0.0,
-                            yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP,
-                            (phys_w, phys_h),
-                            (0, 0),
-                            |out| {
-                                out.push(crate::vertex::VelocityGhostInstance {
-                                    center: [cx, cy],
-                                    line_to: [cx, cy],
-                                    radius,
-                                    color: base,
-                                    ring_color: ring,
-                                    flags: if selected {
-                                        crate::vertex::VelocityGhostInstance::FLAG_SELECTED
-                                    } else {
-                                        0
-                                    },
-                                });
-                            },
-                        )
-                        .expect("Ghost overlay");
-                    let target = device.create_texture(&TextureDescriptor {
-                        label: Some("velocity_ghost_edge_target"),
-                        size: Extent3d {
-                            width: phys_w,
-                            height: phys_h,
-                            depth_or_array_layers: 1,
+                        (phys_w, phys_h),
+                        (0, 0),
+                        |out| {
+                            out.push(crate::vertex::VelocityGhostInstance {
+                                center: [cx, cy],
+                                line_to: [cx, cy],
+                                radius,
+                                color: base,
+                                flags: 0,
+                            });
                         },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: TextureDimension::D2,
-                        format,
-                        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-                        view_formats: &[],
+                    )
+                    .expect("Ghost overlay");
+                let target = device.create_texture(&TextureDescriptor {
+                    label: Some("velocity_ghost_edge_target"),
+                    size: Extent3d {
+                        width: phys_w,
+                        height: phys_h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = target.create_view(&Default::default());
+                let mut enc = device.create_command_encoder(&Default::default());
+                {
+                    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("velocity_ghost_edge_pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
                     });
-                    let view = target.create_view(&Default::default());
-                    let mut enc = device.create_command_encoder(&Default::default());
-                    {
-                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("velocity_ghost_edge_pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &view,
-                                resolve_target: None,
-                                depth_slice: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        overlay.paint(&mut pass);
-                    }
-                    queue.submit([enc.finish()]);
-                    let pixels = read_rgba(&device, &queue, &target, phys_w, phys_h);
-                    let scale_x = logical_w as f32 / phys_w as f32;
-                    let scale_y = logical_h as f32 / phys_h as f32;
-                    let mut max_diff = 0.0f32;
-                    let mut worst = None;
-                    for py in 0..phys_h {
-                        for px in 0..phys_w {
-                            let lx = (px as f32 + 0.5) * scale_x;
-                            let ly = (py as f32 + 0.5) * scale_y;
-                            let expected = ghost_alpha_reference(lx, ly, cx, cy, radius, selected);
-                            let actual = pixels[(py * phys_w + px) as usize][3] as f32 / 255.0;
-                            let diff = (expected - actual).abs();
-                            if diff > max_diff {
-                                max_diff = diff;
-                                worst = Some((px, py, expected, actual));
-                            }
+                    overlay.paint(&mut pass);
+                }
+                queue.submit([enc.finish()]);
+                let pixels = read_rgba(&device, &queue, &target, phys_w, phys_h);
+                let scale_x = logical_w as f32 / phys_w as f32;
+                let scale_y = logical_h as f32 / phys_h as f32;
+                let mut max_diff = 0.0f32;
+                let mut worst = None;
+                for py in 0..phys_h {
+                    for px in 0..phys_w {
+                        let lx = (px as f32 + 0.5) * scale_x;
+                        let ly = (py as f32 + 0.5) * scale_y;
+                        let expected = ghost_alpha_reference(lx, ly, cx, cy, radius);
+                        let actual = pixels[(py * phys_w + px) as usize][3] as f32 / 255.0;
+                        let diff = (expected - actual).abs();
+                        if diff > max_diff {
+                            max_diff = diff;
+                            worst = Some((px, py, expected, actual));
                         }
                     }
-                    assert!(
-                        max_diff <= 3.0 / 255.0,
-                        "dpi={dpi} h={logical_h} vel={velocity} selected={selected}                          外环在面板边界被裁切或 alpha 不符: max_diff={max_diff:.4} worst={worst:?}"
-                    );
                 }
+                assert!(
+                    max_diff <= 3.0 / 255.0,
+                    "dpi={dpi} h={logical_h} vel={velocity} 圆点在面板边界被裁切或出现额外外环: \
+                     max_diff={max_diff:.4} worst={worst:?}"
+                );
             }
         }
     }
 }
 
-/// 拖动 Ghost 的圆点/选中外环同样按完整 SDF 覆盖并匹配独立参考。
+/// 拖动 Ghost 的圆点按普通半径与单圈描边绘制，选中不放大且不出现第二外环。
 #[test]
-fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
+fn velocity_ghost_dot_matches_sdf_reference_without_selected_ring() {
     let Some((device, queue)) = headless_device() else {
         return;
     };
@@ -982,13 +964,7 @@ fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
     let logical_w = 120u32;
     let logical_h = 80u32;
     let base = pack_velocity_rgba([0.8, 0.5, 0.2, 1.0]);
-    let ring = pack_velocity_rgba([1.0, 1.0, 1.0, 1.0]);
-    for (dpi, selected) in [
-        (1.0f32, false),
-        (1.0f32, true),
-        (2.0f32, false),
-        (2.0f32, true),
-    ] {
+    for dpi in [1.0f32, 2.0] {
         let phys_w = (logical_w as f32 * dpi).round() as u32;
         let phys_h = (logical_h as f32 * dpi).round() as u32;
         let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
@@ -997,7 +973,7 @@ fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
             show_velocity: true,
             ..Default::default()
         };
-        let radius = if selected { 3.75 } else { 3.0 };
+        let radius = 3.0;
         let cx = 40.37f32;
         let cy = 35.61f32;
         let overlay = renderer
@@ -1015,12 +991,7 @@ fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
                         line_to: [cx, cy],
                         radius,
                         color: base,
-                        ring_color: ring,
-                        flags: if selected {
-                            crate::vertex::VelocityGhostInstance::FLAG_SELECTED
-                        } else {
-                            0
-                        },
+                        flags: 0,
                     });
                 },
             )
@@ -1070,7 +1041,7 @@ fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
             for px in 0..phys_w {
                 let lx = (px as f32 + 0.5) * scale_x;
                 let ly = (py as f32 + 0.5) * scale_y;
-                let expected = ghost_alpha_reference(lx, ly, cx, cy, radius, selected);
+                let expected = ghost_alpha_reference(lx, ly, cx, cy, radius);
                 let actual = pixels[(py * phys_w + px) as usize][3] as f32 / 255.0;
                 let diff = (expected - actual).abs();
                 if diff > max_diff {
@@ -1081,7 +1052,7 @@ fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
         }
         assert!(
             max_diff <= 3.0 / 255.0,
-            "Ghost dpi={dpi} selected={selected} alpha 与独立 SDF 参考不符: \
+            "Ghost dpi={dpi} alpha 与独立 SDF 参考不符（不得有第二外环）: \
              max_diff={max_diff:.4} worst={worst:?}"
         );
     }
