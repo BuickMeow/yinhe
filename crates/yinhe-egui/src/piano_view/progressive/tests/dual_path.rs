@@ -593,3 +593,58 @@ fn cpu_to_gpu_resumes_from_current_edited_document() {
         "CPU 期间清空工程后回 GPU 必须清空"
     );
 }
+
+/// 渐进绘制在途时切到 CPU：离开 GPU 丢弃未完成渐进/在途槽位与工作区，
+/// 旧批次结果不得覆盖 CPU 当前画面或残留到后续帧。
+#[test]
+fn gpu_to_cpu_during_inflight_progressive_discards_stale_work() {
+    let Some(mut state) = DualPathState::new((VIEW_W, VIEW_H), 2.0) else {
+        return;
+    };
+    // 构造足够多可见音符并强制 1 chunk 预算，使首帧进入渐进分批/在途。
+    let notes: Vec<(u8, u32, u32, u16, u8)> = (0..240u32)
+        .map(|i| {
+            let key = 48 + (i % 24) as u8;
+            let start = 4 + (i / 24) * 8;
+            (key, start, start + 6, 0, 80 + (i % 40) as u8)
+        })
+        .collect();
+    let midi = yinhe_test_helpers::make_midi(notes);
+    state.progressive.force_chunk_budget(1);
+    let gpu = state.prepare(Some(&midi), None, true, false);
+    assert!(gpu.cull_ready, "GPU 首帧应就绪");
+    assert!(
+        state.progressive.has_in_flight() || state.progressive.has_task_for_test(),
+        "强制小预算应产生在途渐进任务"
+    );
+    let gen_before = state.render_ctx.target_generation();
+
+    // 未等这批 GPU 工作完成就切回 CPU。
+    let cpu = state.prepare(Some(&midi), None, false, false);
+    assert_eq!(cpu.paint, PaintPlan::LegacyDraw);
+    assert_eq!(state.render_ctx.target_generation(), gen_before + 1);
+    assert_eq!(state.upload_sync.render_mode, Some(false));
+    assert!(
+        !state.progressive.has_in_flight(),
+        "离开 GPU 必须丢弃渐进在途引用"
+    );
+    assert!(!state.renderer.cull_ready());
+    assert_eq!(state.renderer.cull_workspace_stats().resident_bytes, 0);
+    // CPU 当前帧同步绘制；随后等待旧 GPU 队列自然结束，画面不得被旧结果改写。
+    let pixels = state.present_and_read(&cpu.paint);
+    assert!(note_red_count(&pixels) > 0, "CPU 当前文档应正常呈现");
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let after = state.present_and_read(&cpu.paint);
+    assert!(
+        note_red_count(&after) > 0,
+        "旧 GPU 结果不得清空/覆盖当前画面"
+    );
+    assert_eq!(
+        state.renderer.cull_workspace_stats().resident_bytes,
+        0,
+        "在途结束后工作区仍应为零常驻"
+    );
+}

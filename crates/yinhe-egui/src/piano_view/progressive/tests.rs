@@ -78,6 +78,10 @@ impl ProgressiveState {
         self.front_changed_at = Some(Instant::now());
     }
 
+    pub(crate) fn has_task_for_test(&self) -> bool {
+        self.task.is_some()
+    }
+
     pub(crate) fn partial_refresh_stats(&self) -> (u64, u64, u64, u64) {
         (
             self.metrics.partial_refreshes,
