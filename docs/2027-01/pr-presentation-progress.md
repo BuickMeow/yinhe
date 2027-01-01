@@ -94,9 +94,9 @@
 
 ### 本轮已执行
 
-- `cargo test -p yinhe-egui --bin yinhe-egui piano_view::progressive::tests -- --test-threads=1`：103 passed，0 failed（含新增 P0/P2/P3/P4 用例）。
+- `cargo test -p yinhe-egui --bin yinhe-egui piano_view::progressive::tests -- --test-threads=1`：105 passed，0 failed（含 P0/P2/P3/P4 用例及新增 LOD 摘要档 AR/Ghost 逐帧用例）。
 - `cargo test -p yinhe-wgpu --lib -- --test-threads=1`：210 passed，12 ignored。
-- `cargo test --release -p yinhe-egui --bin yinhe-egui piano_view::progressive::tests -- --test-threads=1`：103 passed，0 failed，4.14s（日志 `target/pr-presentation-release-tests.log`）。
+- `cargo test --release -p yinhe-egui --bin yinhe-egui piano_view::progressive::tests -- --test-threads=1`：105 passed，0 failed（日志 `target/pr-presentation-release-tests.log`）。
 - `cargo clippy -p yinhe-wgpu --all-targets --features test-support -- -D warnings`：通过。
 - `cargo clippy -p yinhe-egui --all-targets -- -D warnings`：通过。
 - `cargo fmt --all`：通过。
@@ -106,12 +106,93 @@
 - `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`（`Yinhe 0.1.0 Build 4516 (051c5b82c)`），日志 `target/pr-presentation-app.log`。
 - 附加回归：`arrange::scheduler::tests` 20 passed、`automation_panel::render::tests` 8 passed、`render_context::tests` 9 passed、`app::layout::tests` 9 passed。
 
+### 补充 LOD 真实摘要档逐帧回归（提交 `5f4f0893a`）
+
+- `lod_summary_ar_animation_tracks_frames_without_per_frame_realloc`：CPU/GPU 两路径在 `ppu=0.2`、`select_lod_summary_level(true, 0.2)=Some(4)`、`renderer.lod_block()==Some(16)`（真 16-tick 摘要档）下重放 AR 收起与中途反转逐帧像素，断言音符几何中心对齐、持续摘要档、容量不变时不重建目标、放行后收敛。
+- `lod_summary_ghost_hold_move_cancel_keeps_single_pixels`：同真实摘要档下验证静止按住（合成色等于空底图单 Ghost 参考色）、移动（旧位置无摘要残影、目标即时）、取消（源恢复、目标清空、不叠预览）、提交（目标持续一份并收敛），并检查旁观绿轨像素保留、全程 `lod_block()==Some(16)`。
+- 两条测试 CPU/GPU 两模式均通过；debug 全量 `piano_view::progressive::tests` 105 passed，release 同过滤 105 passed。
+
+### Tracy 分阶段归因（headless production，非前台 UI）
+
+本机 `tracy-capture`/`tracy-csvexport` 可用；无前台窗口状态下不冒充真实桌面 UI/采样/呈现采集，以下为真实 Broken World 44M 生产 `ProgressiveState`/`ArrScheduler`/`InstanceRenderer`/`Edit` 链路的 Tracy 归因（`--features tracy`，release）。
+
+- 场景 trace：`target/pr-presentation/tracy/candidate-scenarios/`（`capture.tracy` 152.56 KB，10.48 s，3,276 zones；`capture.events.csv`/`summary.txt`；`YIN_BENCH_FRAMES=120`，五场景）。
+  - `PR::Frame`：501 次，总 624.74 ms，mean 1,247 µs，P50 1,250 µs，P95 2,035 µs，P99 2,485 µs，max 4,128 µs。
+  - `PR::DrawRects`：381 次，总 505.30 ms，mean 1,326 µs，P50 1,500 µs，P95 1,853 µs，P99 2,293 µs，max 3,951 µs。
+  - `PR::DrawDetail`：76 次，total 58.26 ms，P50 703 µs，P95 1,215 µs，P99 2,236 µs，max 2,571 µs。
+  - `PR::PlanHorizontal`：422 次，total 34.02 ms，P50 93 µs，P95 172 µs，P99 190 µs；`PR::VisibleWork`：435 次，total 45.02 ms，P50 103 µs，P95 173 µs。
+  - `PR::DevicePoll`：501 次，total 1.99 ms，P50 3.4 µs，P95 8.3 µs，P99 12.2 µs。
+  - `GPU::Submit`：465 次，total 46.94 ms，P50 100 µs，P95 134 µs，P99 195 µs，max 492 µs（时间戳 GPU 真实耗时由场景日志输出，见下）。
+  - `AR::Scheduler`：246 次，P50 456 µs，P95 745 µs，P99 959 µs；`AR::Draw`：246 次，P50 446 µs，P95 725 µs，P99 953 µs。
+- 编辑/撤销 trace：`target/pr-presentation/tracy/candidate-raw/`（1.91 s，509 zones，85 个 PR 帧）。
+  - `PR::Upload`：85 次，total 1.20 ms，P50 2.3 µs，P95 21.5 µs，P99 333.8 µs，max 371.2 µs。
+  - `PR::PartialRefresh`：5 次，P50 206.9 µs，P95 1,353.7 µs；`PR::DrawRects`：49 次，P50 2,108 µs，P95 2,363 µs，P99 2,446 µs。
+  - `PR::Frame`：85 次，P50 1,730 µs，P95 2,564 µs，P99 3,529 µs，max 3,712 µs；`PR::DrawDetail`：6 次，P50 1,714 µs，max 3,234 µs。
+  - `Edit::PushUndo` 1 次 9.7 µs；`Edit::Undo` 2 次 mean 554 µs；`Edit::Redo` 1 次 552 µs；`PR::DevicePoll` P50 4.2 µs；`GPU::Submit` P50 104 µs。
+- 归因边界：headless trace 无 egui 窗口/真实输入采样/egui-wgpu present 与前台帧；`frame_mark` 在前台 present 路径，headless 仅 3 个 frame；`UI::Input`/`UI::Prepare`/`UI::Overlay` 等需真实桌面会话采集，故前台 Tracy 与窗口呈现仍列未测。未新增逐事件埋点；使用既有 `PR::*`/`AR::*`/`GPU::Submit`/`Edit::*` zones 与 GPU timestamp 读回。
+
+### 无 Tracy release 基线/候选同条件 5 轮交替复测
+
+- 条件：基线提交 `5093f2594`（独立 worktree 编译）、候选提交 `5f4f0893a`（release，无 Tracy）；macOS 27.3 / Apple M5 / 32GB / headless Metal；Broken World 44,444,444 音符、193 轨、可见 689,865；关闭 LOD 的 Raw；每轮奇偶交替顺序（1/3/5 base→cand，2/4 cand→base），两版本各 5 轮；日志 `target/pr-presentation/perf/{scenarios,raw,single}/`，汇总 `target/pr-presentation/perf/summary.txt`。
+- `scenarios`（`YIN_BENCH_FRAMES=30`，5 场景；中位数 [最小~最大]）：
+
+| 场景 | 指标 | 基线 `5093f2594` | 候选 `5f4f0893a` |
+|---|---|---|---|
+| pr_playback | gap P50/P95/P99 ms | 16.67/16.67/16.67 | 16.67/16.67/16.67 |
+| pr_playback | work_avg / gpu_total_avg ms | 6.15 / 3.47 | 5.65 / 3.38 |
+| pr_playback | tex/s; full/starts/partial | 61.1; 0/0/0 | 61.5; 0/0/0 |
+| pr_playback | preview_age_max ms | 0 | 0 |
+| pr_pan_forced_16 | gap P50/P95/P99 ms | 16.67/16.67/16.67 | 16.67/16.67/16.67 |
+| pr_pan_forced_16 | work_avg / gpu_total_avg ms | 2.26 / 0.47 | 2.10 / 0.50 |
+| pr_pan_forced_16 | partial; tex/s; preview_age_max ms | 23; 49.4; 416.69 | 23; 49.6; 415.56 |
+| pr_zoom_then_pan_forced | gap P50/P95/P99 ms | 16.67/16.67/16.67 | 16.67/16.67/16.67 |
+| pr_zoom_then_pan_forced | work_avg / gpu_total_avg ms | 1.99 / 0.15 | 1.88 / 0.13 |
+| pr_zoom_then_pan_forced | partial; tex/s; preview_age_max ms | 26; 53.8; 468.11 | 26; 53.6; 470.12 |
+| ar_pr_paused_manual_scroll | gap P50/P95/P99 ms | 16.67/16.67/16.67 | 16.67/16.67/16.67 |
+| ar_pr_paused_manual_scroll | work_avg / gpu_total_avg ms | 7.21 / 2.10 | 7.15 / 1.83 |
+| ar_pr_paused_manual_scroll | full/tex/s; preview_age_max ms | 30; 122.8; 0 | 30; 122.4; 0 |
+| ar_playback | gap P50/P95/P99 ms | 16.67/16.67/16.67 | 16.67/16.67/16.67 |
+| ar_playback | work_avg / gpu_total_avg ms | 3.09 / 0.44 | 3.09 / 0.44 |
+| ar_playback | full/tex/s | 30; 61.5 | 30; 62.0 |
+
+  所有场景两版本 `>16.67ms` 与 `>33.33ms` 比例均为 0.0%；候选 `pr_pan`/`pr_zoom` 的 `preview_age_max` 落在基线轮间波动内（+0.4~2.0ms，范围重叠）；工作量（full/starts/partial/tex）一致。bench 仅输出 gap P50/P95/P99，不单独输出 max frame gap；最长底图年龄以 `preview_age_max`/`content_age_max` 记录（`pr_zoom_then_pan_forced` 基线 468.11/483.28ms vs 候选 470.12/485.08ms）。
+
+- `raw_undo_scroll`（真实 Undo/Redo 后连续滚动；每轮 edit/undo/redo 各 8 次、undo_scroll/playback_follow 各 24 次）：
+
+| 阶段 | 基线中位 [min~max] ms | 候选中位 [min~max] ms |
+|---|---:|---:|
+| edit | 22.85 [21.41~23.37] | 22.77 [22.64~23.17] |
+| undo | 20.17 [19.41~21.89] | 20.46 [20.01~21.07] |
+| redo | 20.53 [19.79~21.58] | 20.15 [19.53~20.96] |
+| undo_scroll | 18.55 [18.02~18.63] | 18.26 [18.15~18.92] |
+| page_jump | 16.72 [16.25~20.37] | 16.93 [16.04~20.18] |
+| page_settle | 20.38 [19.98~21.51] | 20.89 [19.73~22.17] |
+| playback_follow | 18.68 [18.47~18.94] | 18.05 [17.94~18.89] |
+
+  工作量两版本均为 `full_redraws=0, tex_updates=53, partial 0→3, rects=3, chunks=3084, skipped=2`（基线第 4 轮出现 1 次 `full_redraws=2, tex_updates=52, skipped=1` 离群；候选 5 轮全部一致）。
+
+- `single_track_ab`（单轨首帧/编辑/撤销/隐藏/全轨对照；5 轮中位 [min~max]）：
+
+| 指标 | 基线 | 候选 |
+|---|---:|---:|
+| load_single total ms | 23.25 [22.89~23.51] | 23.76 [22.99~29.18] |
+| first_frame ms | 1.30 [1.28~1.40] | 1.38 [1.29~1.39] |
+| exact settle ms | 0.01 [0.01~0.02] | 0.01 [0.01~0.02] |
+| load_full total ms | 116.61 [114.20~118.65] | 114.66 [114.07~121.37] |
+| edit total/first_exact ms | 0.97 [0.92~4.54] | 0.99 [0.96~1.08] |
+| undo / redo ms | 0.85 / 0.84 | 0.89 / 0.82 |
+| hide / unhide ms | 0.66 / 0.66 | 0.68 / 0.64 |
+| full_edit total/first_exact ms | 7.07 [4.69~7.08] | 7.10 [4.02~7.14] |
+
+  两版本 `first_exact_ok=true`、`exact_ok=true`、`frames=1`、`full_redraws=0`；`load_bytes=6,608,016`、`load_full bytes=533,333,328`、编辑增量 bytes=12/copy=0 一致；RSS 样本基线 802.5MB / 候选 809.5MB，GPU 资源 533.7MB 相同（轮间波动范围内）。
+
 ### 状态分类
 
-- 通过（离屏像素/状态回归）：CPU/Raw 与 GPU/Raw 的 AR 收起/展开/反转/同时滚动逐帧像素与容量复用；Ghost 静止/移动/仅视口/提交/取消/真实选框手势；共同用例表与反例；慢生产者视口变换/不兼容投影；尺寸与模式往返、待上传载荷恢复、旧写入阻断；LOD 共享矩阵扩展（既有共享矩阵仍覆盖 CPU/GPU × LOD 开/关）。
-- 未测（不声称通过）：Windows 真机前台与驱动兼容；macOS 前台窗口动画/录屏逐帧、Tracy 分段与 GPU 真实时间、5 轮交替 release 端到端性能中位/最差/P50/P95/P99；1 亿音符真实工程端到端；真实音频播放驱动/播放跟随；Android/iOS 未改。
-- 失败：无（当前自动化）。
-- 受阻：前台/Tracy 环境缺失；主工作树 guard 因保护性未提交文件受阻，已用干净 worktree 提交快照通过替代验证。
+- 通过（离屏像素/状态回归）：CPU/Raw 与 GPU/Raw 的 AR 收起/展开/反转/同时滚动逐帧像素与容量复用；Ghost 静止/移动/仅视口/提交/取消/真实选框手势；共同用例表与反例；慢生产者视口变换/不兼容投影；尺寸与模式往返、待上传载荷恢复、旧写入阻断；LOD 开启且实际命中 16-tick 摘要档的 CPU/GPU AR 动画与 Ghost 按住/移动/取消/提交逐帧像素；既有共享矩阵覆盖 CPU/GPU × LOD 开/关。
+- 通过（headless 性能/归因）：Tracy 生产调度与编辑/撤销链路分阶段 zone（见上）；无 Tracy release 基线 `5093f2594` vs 候选 `5f4f0893a` 5 轮交替场景/Undo-Scroll/单轨 A-B 复测，工作量与收敛指标一致，无新增整帧重绘或持续退化。
+- 未测（不声称通过）：真实桌面前台 macOS/Windows 窗口逐帧动画与录屏、真实鼠标/触控板交互手感、前台 egui 输入/采样/present 与前台 Tracy；Windows 真机驱动兼容；1 亿音符真实工程端到端；真实音频设备播放跟随；Android/iOS 未改（不适用/未触达）。
+- 失败：无（当前自动化与 headless 性能）。
+- 受阻：前台窗口/Tracy UI present 采集与 Windows 设备不在当前可用环境；主工作树 guard 因保护性未提交文件受阻，已用干净 worktree 提交快照验证替代。
 - 不适用：移动端适配、裁剪算法、默认 GPU/旧配置、发布打包。
 
 ### 净变化与职责
