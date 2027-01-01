@@ -30,9 +30,22 @@ pub fn velocity_marker_radius(base_radius: f32, selected: bool) -> f32 {
 }
 
 /// 力度坐标的上下留白：按最大圆点半径留出空间，保证 velocity 1/127 完整可见。
+/// 移动端 Flutter 绘制与命中共用此留白（无额外 Ghost 外环）。
 #[inline]
 pub fn velocity_marker_pad(base_radius: f32) -> f32 {
     velocity_marker_radius(base_radius, true)
+}
+
+/// 选中态力度 Ghost 的额外 margin：顶点 quad 为圆点向外预留的空间，
+/// 同时覆盖「外环半径 r+1，描边 1.5px」的抗锯齿支撑（r+2.25）。
+/// 与 `shader.wgsl` 的 `VELOCITY_GHOST_MARGIN` 保持一致。
+pub const VELOCITY_GHOST_MARGIN: f32 = 2.5;
+
+/// 桌面力度轴上下留白：除了最大圆点半径，还要容纳选中 Ghost 外环，
+/// 避免 velocity=1/127 时外环被面板边界裁切。移动端不使用该函数。
+#[inline]
+pub fn velocity_axis_pad(base_radius: f32) -> f32 {
+    velocity_marker_radius(base_radius, true) + VELOCITY_GHOST_MARGIN
 }
 
 /// 持久化的锚点选框（音乐坐标）。
@@ -294,7 +307,7 @@ impl AutomationPanelView {
     /// 最大 marker 半径，内部走 `value_zoom`/`value_scroll` 的力度轴。
     #[inline]
     pub fn velocity_to_y(&self, base_radius: f32, velocity: f32) -> f32 {
-        let pad = velocity_marker_pad(base_radius);
+        let pad = velocity_axis_pad(base_radius);
         let usable = (self.panel_height - pad * 2.0).max(0.0);
         let t = (velocity - VELOCITY_MIN - self.value_scroll) * self.value_zoom / VELOCITY_SPAN;
         self.y_offset + pad + (1.0 - t) * usable
@@ -303,7 +316,7 @@ impl AutomationPanelView {
     /// 面板局部 Y → 力度值（1..=127，未 clamp 由调用方决定）。
     #[inline]
     pub fn velocity_from_y(&self, base_radius: f32, y: f32) -> f32 {
-        let pad = velocity_marker_pad(base_radius);
+        let pad = velocity_axis_pad(base_radius);
         let usable = (self.panel_height - pad * 2.0).max(0.0);
         if usable <= 0.0 {
             return VELOCITY_MIN;
@@ -540,14 +553,14 @@ mod anchor_rect_tests {
     }
     #[test]
     fn velocity_axis_round_trips_full_range_with_pad() {
-        use super::{AutomationPanelView, VELOCITY_MARKER_RADIUS_DESKTOP, velocity_marker_pad};
+        use super::{AutomationPanelView, VELOCITY_MARKER_RADIUS_DESKTOP, velocity_axis_pad};
         let panel = AutomationPanelView {
             panel_height: 80.0,
             value_zoom: 1.0,
             value_scroll: 0.0,
             ..Default::default()
         };
-        let pad = velocity_marker_pad(VELOCITY_MARKER_RADIUS_DESKTOP);
+        let pad = velocity_axis_pad(VELOCITY_MARKER_RADIUS_DESKTOP);
         for velocity in 1u8..=127 {
             let y = panel.velocity_to_y(VELOCITY_MARKER_RADIUS_DESKTOP, f32::from(velocity));
             assert!(y >= pad - 0.01 && y <= 80.0 - pad + 0.01);

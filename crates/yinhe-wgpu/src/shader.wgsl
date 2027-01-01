@@ -8,6 +8,8 @@ const MAX_SEL_RECTS: u32 = 32u;
 const VELOCITY_AA_MARGIN: f32 = 1.0;
 // 力度 gate 横线竖直方向 ±2 逻辑像素（AA 支撑到 ±1.5）。
 const VELOCITY_LINE_HALF_H: f32 = 2.0;
+// 力度选中 Ghost 外环 margin：与 yinhe_types::VELOCITY_GHOST_MARGIN 一致。
+const VELOCITY_GHOST_MARGIN: f32 = 2.5;
 // 填充色的力度淡化上限：力度 0 → 向背景方向混合 50%，力度 127 → 原色。
 // 方向随主题翻转（暗色向黑、亮色向白），保留色相。用于 PR 的深浅颜色模式；
 // 底部向上/从左向右模式改用 fill_ratio 几何填充（横纵向 PR 一致）。
@@ -725,10 +727,11 @@ fn vs_main_velocity(
     // 横线终点单独传入局部坐标，quad 为圆点扩大后 gate 仍精确止于音符终点。
     let line_end_local_x = line_end_x - quad_center_x;
 
-    // Y from velocity: 1..=127 全量程（含 vel=1），上下留出最大圆点半径，
-    // 与 `AutomationPanelView::velocity_to_y` 共用同一映射。
+    // Y from velocity: 1..=127 全量程（含 vel=1），上下留出选中圆点与
+    // 选中 Ghost 外环的完整抗锯齿范围，与 `AutomationPanelView::velocity_to_y`
+    // 共用同一映射。
     let panel_h = u.height;
-    let pad = u.velocity_marker_radius * 1.25;
+    let pad = u.velocity_marker_radius * 1.25 + VELOCITY_GHOST_MARGIN;
     let usable = max(panel_h - pad * 2.0, 0.0);
     let vel_f = f32(max(velocity, 1u) - 1u);
     let t = (vel_f - u.value_scroll) * u.value_zoom / 126.0;
@@ -1070,7 +1073,7 @@ fn vs_main_velocity_ghost(
 ) -> VelocityGhostOutput {
     var out: VelocityGhostOutput;
     let r = max(instance.radius, 0.0);
-    let margin = r + 2.5;
+    let margin = r + VELOCITY_GHOST_MARGIN;
     let has_line = (instance.flags & 1u) != 0u;
     let line_len = max(instance.line_to.x - instance.center.x, 0.0);
     let left = instance.center.x - margin;

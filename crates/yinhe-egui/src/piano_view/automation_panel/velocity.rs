@@ -2446,8 +2446,12 @@ mod tests {
         for velocity in [1u8, 127] {
             let markers = vec![marker(100, 50, velocity, 0, 60)];
             let y = panel.velocity_to_y(MARKER_RADIUS, f32::from(velocity));
-            assert!(y >= yinhe_types::velocity_marker_pad(MARKER_RADIUS));
-            assert!(y <= 80.0 - yinhe_types::velocity_marker_pad(MARKER_RADIUS) + 0.01);
+            let axis_pad = yinhe_types::velocity_axis_pad(MARKER_RADIUS);
+            assert!(y >= axis_pad);
+            assert!(y <= 80.0 - axis_pad + 0.01);
+            // 选中 Ghost 外环的完整抗锯齿支撑（半径+1、半宽1.5）也落在留白内。
+            let ring_support = yinhe_types::velocity_marker_radius(MARKER_RADIUS, true) + 2.25;
+            assert!(ring_support <= axis_pad + 0.001);
             assert!(
                 hit_test_velocity_marker(
                     &markers,
