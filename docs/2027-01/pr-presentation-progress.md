@@ -5,7 +5,7 @@
 - 开工 HEAD：`5093f259464d9595c4984d6df859de7bd0c80980`（`docs(PR): 明确双路径画面连续性与共同决策验收`），分支 `master`。原始基点固定为 `5093f2594`，后续区间均以它计算。
 - 平台：macOS 27.3（Darwin 27.3.0），Apple M5 arm64；桌面离屏测试 wgpu Metal 后端（headless Apple M5 GPU，测试夹具显式请求 `INDIRECT_FIRST_INSTANCE` 与可用时间戳特性）。
 - 已有差异（非本任务，保护不动）：`M TODOS.md`；未跟踪 `docs/2026-12/spec-mirinae-vision.md`、`docs/2026-12/spec-mirinae-vision-2.md`、`.miora` 文件。上轮 `pr-cull-progress.md` 仅作定位线索，不继承其通过结论。
-- 本任务提交：`1f7498a4e`（`fix(PR): 统一双路径呈现交接并修复动画与 Ghost 竞态`）。
+- 本任务提交：`1f7498a4e`（`fix(PR): 统一双路径呈现交接并修复动画与 Ghost 竞态`）、`5f4f0893a`（LOD 摘要档 AR/Ghost 逐帧回归）、`193429c8a`（P5 Tracy/性能验收记录）。
 - 仅改桌面 PR 呈现与共享渲染基础；未改移动端、裁剪算法、GPU 默认/旧配置、音频、工程格式、编辑语义与 `TODOS.md`。
 
 ## P0 基线、反例与取证
@@ -101,7 +101,7 @@
 - `cargo clippy -p yinhe-egui --all-targets -- -D warnings`：通过。
 - `cargo fmt --all`：通过。
 - `cargo xtask bench quick --no-history --rounds 3`：ok=true，workload_ok=true，16 用例 correctness/workload_ok 全部通过，全部 Undo/Redo `stats_rescan_notes=0`。
-- `cargo xtask guard --plan --base 5093f2594` 与 `cargo xtask guard --base 5093f2594`：干净 worktree（提交 `051c5b82c`，无用户未提交文件）通过；31 项全部通过（含架构/文档/fmt/clippy/PR/AR/AM/编辑/保存/移动端共享回归/bench-quick），报告 `/Users/jieneng/Documents/GitHub/yinhe/target/guard/run-1798821871-98757`，日志 `target/pr-presentation-guard-clean.log`。主工作树直接执行因保护性未提交文件受阻（报告 `target/guard/run-1798821739-97700`），不拿工作树冒充提交快照。
+- `cargo xtask guard --plan --base 5093f2594` 与 `cargo xtask guard --base 5093f2594`：干净 worktree（提交 `193429c8a`，含新增 LOD 测试，无用户未提交文件）通过；31 项全部通过（含架构/文档/fmt/clippy/PR/AR/AM/编辑/保存/移动端共享回归/bench-quick；egui-progressive 141 通过），报告 `/Users/jieneng/Documents/GitHub/yinhe/target/guard/run-1798823106-6625`，日志 `target/pr-presentation-guard-final.log`。此前干净快照 `051c5b82c` 报告 `target/guard/run-1798821871-98757` 亦通过；主工作树直接执行因保护性未提交文件受阻（报告 `target/guard/run-1798821739-97700`），不拿工作树冒充提交快照。
 - `cargo xtask quality --base 5093f2594`：完成；核心对象字段 `InstanceRenderer 31→32`（目的容量）、`ProgressiveState 25→25`、`Document 11→11`、`App 42→42`；源码行数 +2502，非空文件 +1（`gpu_view/presentation.rs`）；无新增循环/禁用边失败（日志 `target/pr-presentation-quality.log`）。
 - `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`（`Yinhe 0.1.0 Build 4516 (051c5b82c)`），日志 `target/pr-presentation-app.log`。
 - 附加回归：`arrange::scheduler::tests` 20 passed、`automation_panel::render::tests` 8 passed、`render_context::tests` 9 passed、`app::layout::tests` 9 passed。
