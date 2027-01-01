@@ -637,4 +637,54 @@ mod tests {
         // 已经贴着 0 时不能再往左。
         assert_eq!(clamp_delta_to_zero(-50, 0.0), 0);
     }
+    /// AM 力度框选写入的显式成员选区（扫描矩形覆盖全部键，但只有部分成员）
+    /// 被 AR 拖动/隐藏完整消费：非成员音符既不生成 ghost，也不被误隐藏。
+    #[test]
+    fn ar_move_uses_explicit_members_of_am_velocity_selection() {
+        let view = make_view(1.0);
+        let midi = yinhe_test_helpers::make_midi(vec![
+            (60, 100, 200, 0, 30),
+            (64, 100, 200, 0, 100),
+            (70, 100, 200, 0, 30),
+        ]);
+        let id_of = |key: u8| -> u32 {
+            midi.notes[key as usize]
+                .range(100, 101)
+                .next()
+                .expect("音符")
+                .id
+        };
+        let (a, b, c) = (id_of(60), id_of(64), id_of(70));
+        let mut selected = Selection::default();
+        // 与 AM 力度框选相同的扫描矩形形态：tick × 全键 × 目标轨。
+        selected.add_rect_track(0, 1000, 0, MAX_KEY, 0, 0);
+        selected.set_members([a, c]);
+        assert!(!selected.members_contains(b));
+        let (ghosts, hidden) = build_ghosts_for_move_selected(
+            &view,
+            1000.0,
+            50,
+            0,
+            false,
+            &selected,
+            Some(&midi),
+            &[true; 4],
+            4,
+        );
+        let keys: Vec<u8> = ghosts.iter().map(|g| g.2).collect();
+        assert_eq!(keys, vec![60, 70], "AR 只移动两个显式成员");
+        assert!(ghosts.iter().all(|g| g.0 == 150 && g.1 == 250));
+        assert_eq!(hidden.hidden_count(), 2, "只隐藏已移动的两个成员");
+        let inside_b = yinhe_types::Note {
+            id: b,
+            start_tick: 100,
+            end_tick: 200,
+            track: 0,
+            velocity: 100,
+        };
+        assert!(
+            !HiddenFilter::is_hidden(&hidden, &inside_b, 64),
+            "同扫描矩形内的非成员 B 不得被 AR 隐藏"
+        );
+    }
 }

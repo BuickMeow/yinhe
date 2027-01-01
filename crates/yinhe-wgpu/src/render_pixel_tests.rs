@@ -1069,3 +1069,165 @@ fn velocity_ghost_dot_and_selected_ring_match_sdf_reference() {
 fn pack_velocity_rgba(rgba: [f32; 4]) -> u32 {
     crate::pack_rgba(rgba[0], rgba[1], rgba[2], rgba[3])
 }
+
+/// 共享 Selection 成员态链路：PR GPU 只高亮成员（同矩形内非成员由排除表
+/// 剔除），AM 选中力度层只包含同一批成员。验证 AM 框选后 PR/AM 同步。
+#[test]
+fn pr_gpu_highlight_and_am_selected_overlay_share_explicit_members() {
+    use std::sync::Arc;
+    use yinhe_core::{NoteEvent, Selection, TrackData, YinModel};
+    let Some((device, queue)) = headless_device() else {
+        return;
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let (width, height) = (200u32, 200u32);
+    let mut model = YinModel {
+        tracks: vec![Arc::new(TrackData::new(0, 0))],
+        ..Default::default()
+    };
+    model.load_track_notes(vec![vec![
+        NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 100,
+            key: 60,
+            velocity: 30,
+        },
+        NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 100,
+            key: 62,
+            velocity: 100,
+        },
+        NoteEvent {
+            id: 0,
+            start_tick: 0,
+            end_tick: 100,
+            key: 64,
+            velocity: 30,
+        },
+    ]]);
+    model.rebuild();
+    let id_of = |key: u8| -> u32 {
+        model.notes[key as usize]
+            .range(0, 1)
+            .next()
+            .expect("音符")
+            .id
+    };
+    let (id_a, id_b, id_c) = (id_of(60), id_of(62), id_of(64));
+    // 与 AM 力度框选写入形态一致：扫描矩形覆盖 tick × 全键 × 目标轨，
+    // 真实成员由显式位图确定；B 与 A/C 同样落在矩形内但不是成员。
+    let mut selected = Selection::default();
+    selected.add_rect_track(0, 101, 0, yinhe_types::MAX_KEY, 0, 0);
+    selected.set_members([id_a, id_c]);
+    let exclude = yinhe_core::build_selection_exclude_set(&model, &selected);
+    assert!(exclude.contains(&yinhe_core::exclude_key(0, 62, 0)));
+    let (table, mask) = yinhe_core::build_exclude_table_gpu(&exclude);
+
+    let render_pr = |use_selection: bool| -> Vec<[u8; 4]> {
+        let mut renderer = InstanceRenderer::new(device.clone(), queue.clone(), format);
+        let mut uniforms = Uniforms {
+            width: width as f32,
+            height: height as f32,
+            scroll_x: 0.0,
+            scroll_y: 1240.0,
+            pixels_per_tick: 2.0,
+            key_height: 20.0,
+            keyboard_width: 0.0,
+            mode: 1,
+            note_outline: 1,
+            track_count: 1,
+            dark_theme: 1,
+            ..Default::default()
+        };
+        renderer.upload_track_colors(&[[0.15, 0.35, 0.75, 1.0]]);
+        if use_selection {
+            renderer.upload_selection(&crate::pianoroll::build_selection_uniform(&selected));
+            renderer.upload_selection_exclude(&table);
+            uniforms.sel_rect_count = 1;
+            uniforms.exclude_mask = mask;
+        } else {
+            renderer.upload_selection(&SelectionUniform {
+                rects: [[0; 4]; MAX_SEL_RECTS * 2],
+            });
+            renderer.upload_selection_exclude(&[]);
+        }
+        renderer.upload_uniforms(uniforms);
+        renderer.ensure_layers(1);
+        renderer.upload_note_layer(0, 0, |out| {
+            for key in [60u8, 62, 64] {
+                out.push(NoteInstance {
+                    start_tick: 0,
+                    end_tick: 100,
+                    packed: NoteInstance::pack(key, 0, 127),
+                });
+            }
+        });
+        let target = device.create_texture(&TextureDescriptor {
+            label: Some("pr_selection_shared_target"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        renderer.draw(&mut enc, &view, width, height);
+        queue.submit([enc.finish()]);
+        read_rgba(&device, &queue, &target, width, height)
+    };
+    let base_px = render_pr(false);
+    let sel_px = render_pr(true);
+    let brightness = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    let base_at = |x: u32, y: u32| base_px[(y * width + x) as usize];
+    let sel_at = |x: u32, y: u32| sel_px[(y * width + x) as usize];
+    // key60 y≈110、key62 y≈70、key64 y≈30，x=100 在音符内部。
+    let (a_y, b_y, c_y) = (110u32, 70u32, 30u32);
+    assert!(
+        brightness(sel_at(100, a_y)) > brightness(base_at(100, a_y)) + 30,
+        "成员 A 应在 PR GPU 高亮：base={:?} sel={:?}",
+        base_at(100, a_y),
+        sel_at(100, a_y)
+    );
+    assert!(
+        brightness(sel_at(100, c_y)) > brightness(base_at(100, c_y)) + 30,
+        "成员 C 应在 PR GPU 高亮：base={:?} sel={:?}",
+        base_at(100, c_y),
+        sel_at(100, c_y)
+    );
+    assert_eq!(
+        sel_at(100, b_y),
+        base_at(100, b_y),
+        "同矩形内非成员 B 必须被排除表从 PR 高亮剔除"
+    );
+
+    // 同一 Selection 在 AM 选中力度覆盖层只生成 A/C 两个圆点，B 不入选。
+    let mut bars = Vec::new();
+    let view = yinhe_types::AutomationPanelView {
+        panel_height: 100.0,
+        show_velocity: true,
+        ..Default::default()
+    };
+    crate::build_selected_velocity_bars(&mut bars, 200.0, &model, &view, &[true; 4], &selected);
+    let dots: Vec<_> = bars
+        .iter()
+        .filter(|b| b.reserved & 4 != 0 && b.key() != 0)
+        .collect();
+    assert_eq!(dots.len(), 2, "AM 选中覆盖层只应生成成员 A/C 圆点");
+    assert!(dots.iter().any(|b| b.key() == 60));
+    assert!(dots.iter().any(|b| b.key() == 64));
+    assert!(
+        !dots.iter().any(|b| b.key() == 62),
+        "非成员 B 不得进入 AM 选中层"
+    );
+    assert!(!selected.members_contains(id_b));
+}
