@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{AudioSettings, RECENT_FILES_LIMIT};
 
@@ -109,9 +109,13 @@ fn migrate_legacy_top_bar(json: &str, s: &mut AudioSettings) {
 
 impl AudioSettings {
     pub fn load() -> Self {
-        let path = config_path();
+        Self::load_from(&config_path())
+    }
+
+    /// 从指定配置文件加载（测试用隔离配置与 `load` 共用完整迁移/回退链路）。
+    pub(crate) fn load_from(path: &Path) -> Self {
         if path.exists() {
-            match std::fs::read_to_string(&path) {
+            match std::fs::read_to_string(path) {
                 Ok(json) => match serde_json::from_str::<AudioSettings>(&json) {
                     Ok(mut s) => {
                         let legacy_mode = serde_json::from_str::<serde_json::Value>(&json)
@@ -152,11 +156,15 @@ impl AudioSettings {
     }
 
     pub fn save(&self) {
-        let path = config_path();
+        self.save_to(&config_path());
+    }
+
+    /// 写入指定配置文件（与 `save` 共用原子写链路）。
+    pub(crate) fn save_to(&self, path: &Path) {
         match serde_json::to_string_pretty(self) {
             Ok(json) => {
                 // 原子写：设置文件损坏会回退默认值，丢掉最近文件/音色库/设备配置。
-                if let Err(e) = yinhe_yin::write_file_atomic(&path, json.as_bytes()) {
+                if let Err(e) = yinhe_yin::write_file_atomic(path, json.as_bytes()) {
                     tracing::error!("Failed to save settings: {}", e);
                 }
             }
@@ -326,5 +334,56 @@ mod tests {
             "theme_config": { "lightness": 0.2 }
         });
         assert_eq!(legacy_theme_mode(&new_save), None, "新配置不得被旧字段覆盖");
+    }
+    /// 隔离配置全链路：新建默认 GPU、缺字段默认 GPU、显式 true/false 保存重启
+    /// 原样保持一致，不触碰真实用户配置。
+    #[test]
+    fn use_gpu_cull_isolated_config_new_old_save_restart_chain() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "yinhe-pr-cull-settings-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp config dir");
+        let path = dir.join("yinhe_settings.json");
+
+        // 新建（尚无配置文件）：默认 GPU。
+        let fresh = AudioSettings::load_from(&path);
+        assert!(fresh.use_gpu_cull, "新配置默认 GPU 裁剪");
+        fresh.save_to(&path);
+        let reloaded = AudioSettings::load_from(&path);
+        assert!(reloaded.use_gpu_cull, "新配置保存重启仍为 GPU");
+
+        // 缺字段旧配置：默认 GPU，保存后补齐 true 且重启一致。
+        let mut value =
+            serde_json::to_value(AudioSettings::default()).expect("serialize default settings");
+        value
+            .as_object_mut()
+            .expect("settings object")
+            .remove("use_gpu_cull");
+        std::fs::write(&path, serde_json::to_string_pretty(&value).expect("json"))
+            .expect("write old config");
+        let old_missing = AudioSettings::load_from(&path);
+        assert!(old_missing.use_gpu_cull, "旧配置缺字段默认 GPU");
+        old_missing.save_to(&path);
+        assert!(AudioSettings::load_from(&path).use_gpu_cull);
+
+        // 显式 false 与显式 true 保存重启均原样保留。
+        for explicit in [false, true] {
+            let settings = AudioSettings {
+                use_gpu_cull: explicit,
+                ..Default::default()
+            };
+            settings.save_to(&path);
+            let back = AudioSettings::load_from(&path);
+            assert_eq!(
+                back.use_gpu_cull, explicit,
+                "显式 {explicit} 保存重启不得被默认值覆盖"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

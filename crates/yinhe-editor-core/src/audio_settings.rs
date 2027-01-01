@@ -74,6 +74,11 @@ fn default_lod_enabled() -> bool {
     true
 }
 
+/// 桌面默认使用 GPU 裁剪；旧配置里显式保存的 true/false 仍原样保留。
+fn default_use_gpu_cull() -> bool {
+    true
+}
+
 fn default_auto_save_enabled() -> bool {
     true
 }
@@ -255,6 +260,8 @@ pub struct AudioSettings {
     /// 采样插值方式（默认最近邻，与 xsynth 默认一致；见 [`Interpolation`]）。
     #[serde(default)]
     pub interpolation: Interpolation,
+    /// 是否启用 GPU 裁剪。缺字段（历史配置）按新默认 true；已有显式值原样尊重。
+    #[serde(default = "default_use_gpu_cull")]
     pub use_gpu_cull: bool,
     pub locale: String,
     pub theme_base: yinhe_theme::base::BaseColors,
@@ -350,7 +357,7 @@ impl Default for AudioSettings {
             quick_delete_mode: QuickDeleteMode::default(),
             clip_enabled: default_clip_enabled(),
             interpolation: Interpolation::default(),
-            use_gpu_cull: false,
+            use_gpu_cull: default_use_gpu_cull(),
             locale: "zh-CN".to_string(),
             theme_base: yinhe_theme::base::BaseColors::DARK,
             theme_preset: "graphite".to_string(),
@@ -874,5 +881,40 @@ mod theme_migration_tests {
         assert_eq!(back.custom_themes[0].id, 42);
         assert_eq!(back.custom_themes[0].config, Some(cfg));
         assert_eq!(back.theme_mode, ThemeMode::Light);
+    }
+    #[test]
+    fn use_gpu_cull_defaults_gpu_for_new_and_old_saves_but_keeps_explicit_values() {
+        // 新建配置 / 恢复默认：默认 GPU 裁剪。
+        assert!(AudioSettings::default().use_gpu_cull);
+
+        // 旧存档缺字段：按新默认 GPU。
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize default");
+        v.as_object_mut()
+            .expect("settings serializes to object")
+            .remove("use_gpu_cull");
+        let missing: AudioSettings =
+            serde_json::from_value(v).expect("old save without use_gpu_cull loads");
+        assert!(missing.use_gpu_cull, "缺字段必须默认 GPU 裁剪");
+
+        // 已有显式 false（历史 CPU 用户）与显式 true 原样保留。
+        let explicit_false: AudioSettings =
+            serde_json::from_value(serde_json::json!({"use_gpu_cull": false}))
+                .expect("explicit false loads");
+        assert!(!explicit_false.use_gpu_cull, "旧 false 不得被改成 true");
+        let explicit_true: AudioSettings =
+            serde_json::from_value(serde_json::json!({"use_gpu_cull": true}))
+                .expect("explicit true loads");
+        assert!(explicit_true.use_gpu_cull);
+
+        // 序列化再反序列化保持原值，不把默认 true 写回覆盖 false。
+        for value in [true, false] {
+            let settings = AudioSettings {
+                use_gpu_cull: value,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize");
+            let back: AudioSettings = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back.use_gpu_cull, value);
+        }
     }
 }
