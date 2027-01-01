@@ -2874,3 +2874,322 @@ fn gpu_empty_restore_blocks_late_cpu_writer_before_first_sample() {
     assert!(has_red_near(&cpu_back, red_center, 5));
     assert_eq!(green_pixel_count(&cpu_back), 0);
 }
+
+/// 按当前视图与屏幕上实际绘制的 uniforms 计算音符矩形几何中心（不含旧测试
+/// helper 的固定 +4 偏移），供 LOD 摘要块跨多块时精确比较像素位置。
+fn note_geometry_center(app: &CpuPrApp, start_tick: u32, end_tick: u32, key: u8) -> (u32, u32) {
+    let job = yinhe_wgpu::build_render_job(
+        app.viewport.0,
+        app.viewport.1,
+        &app.view,
+        &yinhe_core::Selection::default(),
+        &app.track_colors,
+        0.0,
+        false,
+        0,
+    );
+    let u = &job.uniforms;
+    let x0 = u.keyboard_width + (start_tick as f32 - u.tick_origin as f32) * u.pixels_per_tick
+        - u.scroll_x;
+    let x1 = u.keyboard_width + (end_tick as f32 - u.tick_origin as f32) * u.pixels_per_tick
+        - u.scroll_x;
+    let row = u.key_row(key) as f32;
+    let y =
+        (u.row_count.max(1) as f32 - 1.0 - row) * u.key_height - u.scroll_y + u.key_height * 0.5;
+    (
+        (app.content_origin.x + (x0 + x1) * 0.5).round() as u32,
+        (app.content_origin.y + y).round() as u32,
+    )
+}
+
+fn ghost_only_reference_pixel_lod(
+    gpu_mode: bool,
+    ppu: f64,
+    ghost: (u32, u32, u8, u16, u8),
+) -> [u8; 4] {
+    let mut harness = build_harness_custom(gpu_mode, true, (SCREEN_W, SCREEN_H));
+    {
+        let app = harness.state_mut();
+        app.view.base.pixels_per_tick = ppu;
+        app.midi = yinhe_test_helpers::make_midi(Vec::new());
+        app.revision += 1;
+        app.ghost_notes = vec![ghost];
+    }
+    let center = {
+        let app = harness.state();
+        note_geometry_center(app, ghost.0, ghost.1, ghost.2)
+    };
+    let image = wait_until(&mut harness, "LOD Ghost 参考", |app, image| {
+        app.render_ctx.has_displayable_frame() && red_pixel_count(image) > 0
+    });
+    center_pixel(&image, center)
+}
+
+fn run_ar_lod_capture_sequence(gpu_mode: bool, frames: &[(f32, f32, f32)]) {
+    const PPU: f64 = 0.2;
+    let mut harness = build_harness_custom(gpu_mode, true, (380.0, 360.0));
+    {
+        let app = harness.state_mut();
+        app.viewport = (320, frames[0].1.round() as u32);
+        app.capacity_viewport = Some((320, frames[0].2.round() as u32));
+        app.content_origin = egui::pos2(0.0, frames[0].0);
+        app.view.viewport_h = app.viewport.1 as f32;
+        app.view.key_height = 10.0;
+        app.view.base.scroll_y = 620.0;
+        app.view.base.pixels_per_tick = PPU;
+        let mut notes = vec![(60, 10, 310, 0, 100)];
+        for k in 40..=80u8 {
+            if k == 60 {
+                continue;
+            }
+            for t in 0..4u32 {
+                notes.push((k, 100 + t * 64, 150 + t * 64, 1, 80));
+            }
+        }
+        app.midi = yinhe_test_helpers::make_midi(notes);
+        app.revision += 1;
+        for rev in app.revs.iter_mut() {
+            *rev += 1;
+        }
+        if gpu_mode {
+            app.progressive.force_chunk_budget(1);
+        }
+        app.view
+            .clamp_scroll(app.viewport.0 as f32, app.viewport.1 as f32, 10_000.0);
+    }
+    let initial = wait_until(&mut harness, "LOD AR 初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && nearest_note_error(image, note_geometry_center(app, 10, 310, 60))
+                .is_some_and(|e| e <= 8.0)
+    });
+    let _ = initial;
+    assert_eq!(
+        harness.state().renderer.lod_block(),
+        Some(16),
+        "gpu={gpu_mode}: ppu=0.2 应实际选择 16 tick 摘要档"
+    );
+    assert_eq!(
+        yinhe_wgpu::select_lod_summary_level(true, PPU as f32),
+        Some(4)
+    );
+    if !gpu_mode {
+        harness.state().render_thread.set_test_paused(true);
+    }
+    let gen0 = harness.state().render_ctx.target_generation();
+    let mut prev_cap = frames[0].2.round() as u32;
+    let mut capacity_changes = 0u32;
+    for (i, &(top, h, cap)) in frames.iter().enumerate().skip(1) {
+        {
+            let app = harness.state_mut();
+            app.content_origin = egui::pos2(0.0, top);
+            app.viewport = (320, h.min(359.0) as u32);
+            app.capacity_viewport = Some((320, cap.min(359.0) as u32));
+            app.view
+                .clamp_scroll(app.viewport.0 as f32, app.viewport.1 as f32, 10_000.0);
+        }
+        let cap_i = cap.round() as u32;
+        if cap_i != prev_cap {
+            capacity_changes += 1;
+            prev_cap = cap_i;
+        }
+        let image = step_render(&mut harness);
+        let expected = note_geometry_center(harness.state(), 10, 310, 60);
+        let err = nearest_note_error(&image, expected);
+        assert!(
+            err.is_some_and(|e| e <= 8.0),
+            "gpu={gpu_mode} LOD 帧 {i}: 摘要档音符未对齐，expected={expected:?} err={err:?}"
+        );
+        assert_eq!(
+            harness.state().renderer.lod_block(),
+            Some(16),
+            "gpu={gpu_mode} LOD 帧 {i}: 动画期间应持续使用 16 tick 摘要档"
+        );
+        let gen_delta = harness
+            .state()
+            .render_ctx
+            .target_generation()
+            .wrapping_sub(gen0);
+        assert!(
+            gen_delta <= u64::from(capacity_changes),
+            "gpu={gpu_mode} LOD 帧 {i}: 容量未变却重建目标 gen_delta={gen_delta}"
+        );
+    }
+    if !gpu_mode {
+        harness.state().render_thread.set_test_paused(false);
+    }
+    let expected = note_geometry_center(harness.state(), 10, 310, 60);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut converged = false;
+    while Instant::now() < deadline {
+        let image = step_render(&mut harness);
+        if nearest_note_error(&image, expected).is_some_and(|e| e <= 8.0) {
+            converged = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(converged, "gpu={gpu_mode}: LOD AR 捕获序列结束后未收敛");
+}
+
+/// LOD 开启（实际命中 16 tick 摘要档）时，AR 收起与中途反转逐帧像素与容量复用。
+#[test]
+fn lod_summary_ar_animation_tracks_frames_without_per_frame_realloc() {
+    let collapse: Vec<(f32, f32, f32)> = AR_COLLAPSE_FRAMES
+        .iter()
+        .enumerate()
+        .map(|(i, &(top, h))| (top, h, if i == 0 { h } else { 226.0 }))
+        .collect();
+    for gpu_mode in [false, true] {
+        run_ar_lod_capture_sequence(gpu_mode, &collapse);
+        run_ar_lod_capture_sequence(gpu_mode, &AR_MID_REVERSAL_FRAMES);
+    }
+}
+
+/// LOD 开启（真实 16 tick 摘要档）时，Ghost 静止按住/移动/取消/提交逐帧像素：
+/// 源/目标恰一份，并非摘要旧底图残影，旁观轨颜色保留。
+#[test]
+fn lod_summary_ghost_hold_move_cancel_keeps_single_pixels() {
+    const PPU: f64 = 0.2;
+    let source_ghost = (10, 310, 60, 0, 100);
+    let target_ghost = (400, 700, 60, 0, 100);
+    for gpu_mode in [false, true] {
+        let ref_source = ghost_only_reference_pixel_lod(gpu_mode, PPU, source_ghost);
+        let mut harness = build_harness_custom(gpu_mode, true, (SCREEN_W, SCREEN_H));
+        {
+            let app = harness.state_mut();
+            app.view.base.pixels_per_tick = PPU;
+            app.midi =
+                yinhe_test_helpers::make_midi(vec![(60, 10, 310, 0, 100), (50, 100, 300, 1, 90)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+            app.revs[50] += 1;
+        }
+        let source_center = {
+            let app = harness.state();
+            note_geometry_center(app, 10, 310, 60)
+        };
+        let target_center = {
+            let app = harness.state();
+            note_geometry_center(app, 400, 700, 60)
+        };
+        let initial = wait_until(&mut harness, "LOD Ghost 初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 8)
+        });
+        let initial_red = red_pixel_count(&initial);
+        let initial_green = green_pixel_count(&initial);
+        assert!(initial_green > 0, "旁观绿轨应可见");
+        assert_eq!(harness.state().renderer.lod_block(), Some(16));
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(true);
+        }
+
+        // 1) 静止按住：源与 Ghost 同位置，只能是单个 Ghost 合成色。
+        {
+            let app = harness.state_mut();
+            let note = app.midi.notes[60].first().copied().expect("source");
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+            app.ghost_notes = vec![source_ghost];
+        }
+        let held = step_render(&mut harness);
+        assert!(
+            has_red_near(&held, source_center, 8),
+            "gpu={gpu_mode}: LOD 按住源位置应有一份"
+        );
+        assert_eq!(
+            center_pixel(&held, source_center),
+            ref_source,
+            "gpu={gpu_mode}: LOD 同位置应为单个 Ghost 合成色，不能双画"
+        );
+        assert!(harness.state().last_overlay);
+        assert_eq!(harness.state().renderer.lod_block(), Some(16));
+        assert!(red_pixel_count(&held) <= initial_red * 3 / 2 + 64);
+        assert!(green_pixel_count(&held) > 0, "旁观绿轨不得被隐藏/遮挡");
+
+        // 2) 移动：旧位置清空，目标立即出现；摘要底图不得残留源或旧目标。
+        harness.state_mut().ghost_notes = vec![target_ghost];
+        let moved = step_render(&mut harness);
+        assert!(
+            !has_red_near(&moved, source_center, 6),
+            "gpu={gpu_mode}: LOD 移动后旧位置不得残留摘要红块"
+        );
+        assert!(
+            has_red_near(&moved, target_center, 8),
+            "gpu={gpu_mode}: LOD 移动后目标 Ghost 未跟手"
+        );
+        assert!(harness.state().last_overlay);
+        assert_eq!(harness.state().renderer.lod_block(), Some(16));
+        assert!(green_pixel_count(&moved) > 0);
+
+        // 3) 取消：源恢复一份，目标不残留，不叠临时预览。
+        {
+            let app = harness.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+        }
+        let cancelled = step_render(&mut harness);
+        assert!(
+            has_red_near(&cancelled, source_center, 8),
+            "gpu={gpu_mode}: LOD 取消后源未恢复"
+        );
+        assert!(
+            !has_red_near(&cancelled, target_center, 6),
+            "gpu={gpu_mode}: LOD 取消后目标不得残留"
+        );
+        assert!(!harness.state().last_overlay);
+        assert_eq!(harness.state().renderer.lod_block(), Some(16));
+        assert!(green_pixel_count(&cancelled) > 0);
+
+        // 4) 再次按住移动后提交：目标持续一份并最终收敛。
+        {
+            let app = harness.state_mut();
+            let note = app.midi.notes[60].first().copied().expect("source");
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+            app.ghost_notes = vec![target_ghost];
+        }
+        let moving = step_render(&mut harness);
+        assert!(has_red_near(&moving, target_center, 8));
+        {
+            let app = harness.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+            app.midi =
+                yinhe_test_helpers::make_midi(vec![(60, 400, 700, 0, 100), (50, 100, 300, 1, 90)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        let committed = step_render(&mut harness);
+        assert!(
+            has_red_near(&committed, target_center, 8),
+            "gpu={gpu_mode}: LOD 提交目标不得消失"
+        );
+        assert!(
+            !has_red_near(&committed, source_center, 6),
+            "gpu={gpu_mode}: LOD 提交后源位置不得重现"
+        );
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(false);
+        }
+        let final_img = wait_until(&mut harness, "LOD 提交收敛", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && !app.last_overlay
+                && has_red_near(image, target_center, 8)
+                && !has_red_near(image, source_center, 6)
+        });
+        assert_eq!(harness.state().renderer.lod_block(), Some(16));
+        assert!(green_pixel_count(&final_img) > 0);
+    }
+}
