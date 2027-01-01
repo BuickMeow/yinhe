@@ -678,9 +678,13 @@ fn vs_main_velocity(
     let is_overlay = (instance.data.w & 1u) != 0u;
     let line_only = (instance.data.w & 2u) != 0u;
     let dot_only = (instance.data.w & 4u) != 0u;
-    let selected = in_selection_rects(tick, key, track)
+    // 合并横线实例的 packed key 为 0 且区间可能跨多个音符，无法用矩形/排除表
+    // 精确判断成员：基础层横线统一按普通色，选中覆盖层（bit0）统一按选中色。
+    // 圆点仍按真实 key/tick 与共享排除表精确过滤。
+    let dot_selected = in_selection_rects(tick, key, track)
         && !in_exclude_table(key | (track << 9u), tick)
         && selection_filter_passes(key, track, velocity, length);
+    let selected = select(dot_selected, is_overlay, line_only);
     // 合并线层属于基础层且覆盖多个音符，由 CPU 合并后统一绘制，不按代表音符
     // 的选择态整段丢弃；圆点/选中层仍按精确选择态过滤。
     if !line_only && ((is_overlay && !selected) || (!is_overlay && selected)) {
@@ -702,9 +706,11 @@ fn vs_main_velocity(
     // 圆点抗锯齿在 r±0.5 处非零，quad 必须额外留出覆盖范围；横线本身
     // 只有竖直方向 1.5px 抗锯齿，不能因圆点留白而把 gate 向左右拉长。
     let dot_extent = r + VELOCITY_AA_MARGIN;
+    // line_only 实例把 gate_px 置 0，横线终点必须直接取原始 length；
+    // 组合实例按 gate_px 止于音符终点，不能因圆点 quad 留白拉长。
     let line_end_x = select(
         marker_x + max(gate_px, 1.0),
-        marker_x + gate_px,
+        marker_x + max(f32(length) * ppu, 1.0),
         line_only,
     );
     let true_left = select(marker_x - dot_extent, marker_x, line_only);

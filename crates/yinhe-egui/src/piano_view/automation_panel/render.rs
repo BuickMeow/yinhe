@@ -2158,6 +2158,31 @@ mod tests {
         save(&before, "velocity-marquee-before.png");
 
         let x_of = |tick: f32| combo_w + tick;
+        // 真实力度层把 gate 横线拆成 reserved=2 的 line_only 实例：每个面板的
+        // A/C 圆点后都必须存在水平横线像素，防止再次退化成零长度。
+        let has_gate_line = |img: &image::RgbaImage, top: f32, velocity: f32| -> bool {
+            let y = top
+                + panel_for_mapping
+                    .velocity_to_y(yinhe_types::VELOCITY_MARKER_RADIUS_DESKTOP, velocity);
+            let y0 = (y.floor() as u32).saturating_sub(1);
+            let y1 = (y.ceil() as u32) + 1;
+            (y0..=y1).any(|py| {
+                (166u32..=206).any(|px| {
+                    let p = img.get_pixel(px, py).0;
+                    p[0] > 80 && p[0] > p[1].saturating_add(20)
+                })
+            })
+        };
+        for top in [first_top, second_top] {
+            assert!(
+                has_gate_line(&before, top, 30.0),
+                "top={top}: 力度 30 的 gate 横线应显示在圆点与终点之间"
+            );
+            assert!(
+                has_gate_line(&before, top, 40.0),
+                "top={top}: 力度 40 的 gate 横线应显示在圆点与终点之间"
+            );
+        }
         let y_of = |velocity: f32| {
             first_top
                 + panel_for_mapping

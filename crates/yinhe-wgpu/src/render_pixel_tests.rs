@@ -813,6 +813,27 @@ fn velocity_gate_line_keeps_endpoint_after_dot_quad_expansion() {
     let at = |x: u32, y: u32| px[(y * logical_w + x) as usize];
     assert_eq!(at(50, 50)[3], 0, "dot_only 不得画 gate 横线");
     assert!(at(20, 50)[3] > 0, "dot_only 仍应画圆点");
+
+    // line_only：真实力度层把横线拆成 reserved=2 的独立实例，虽然 gate_px=0，
+    // 仍必须按原始 length 画到音符终点；不能退化为起点零长度。
+    let line_only = crate::vertex::VelocityBarInstance {
+        reserved: 2,
+        ..combined
+    };
+    let px = render(&[line_only]);
+    let at = |x: u32, y: u32| px[(y * logical_w + x) as usize];
+    assert!(
+        at(50, 50)[3] > 200 && at(69, 50)[3] > 200,
+        "line_only 横线应覆盖圆点起点到 gate 终点：x50={:?} x69={:?}",
+        at(50, 50),
+        at(69, 50)
+    );
+    assert_eq!(at(70, 50)[3], 0, "line_only 横线不得越过音符终点");
+    assert_eq!(
+        at(20, 48)[3],
+        0,
+        "line_only 不应绘制圆点（y=48 位于圆点内、横线抗锯齿范围外）"
+    );
 }
 
 fn ghost_alpha_reference(x: f32, y: f32, cx: f32, cy: f32, r: f32, selected: bool) -> f32 {
