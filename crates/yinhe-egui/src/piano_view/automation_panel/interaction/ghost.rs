@@ -18,6 +18,7 @@ pub(crate) fn compute_ghost(ctx: &mut InteractionCtx<'_>) -> Option<AutomationGh
             start_tick: _,
             start_value: _,
         } => ctx.lane.map(|l| {
+            let cur_value = cur_value.clamp(0.0, ctx.value_cap);
             AutomationGhost::move_anchor(l, old_tick, cur_tick, cur_value, ctx.track_color)
         }),
         AutoDrag::DragControlPoint {
@@ -196,7 +197,7 @@ pub(crate) fn compute_drag_info(ctx: &InteractionCtx<'_>, has_ghost: bool) -> Op
         }),
         _ => ctx.mouse_info.map(|(p, tick, value)| HoverTooltip::Anchor {
             tick,
-            value,
+            value: value.clamp(0.0, ctx.value_cap),
             pos: p,
         }),
     }

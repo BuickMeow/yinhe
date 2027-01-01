@@ -74,7 +74,7 @@ pub(crate) fn handle_double_click(
                     track_idx: ctx.track_idx,
                     target: ctx.target.clone(),
                     tick,
-                    value: mouse_value,
+                    value: mouse_value.clamp(0.0, ctx.value_cap),
                     shape: ctx.target.default_shape(),
                 });
             }

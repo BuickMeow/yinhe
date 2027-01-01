@@ -181,7 +181,10 @@ pub(crate) fn handle_automation_interaction(
             crate::view_interaction::snap_tick(raw_tick, ctx.quantize, ctx.ppq, ctx.bar_line_data)
                 .max(0.0) as u32;
         let y_in_panel = p.y - panel_rect.min.y;
-        let value = panel.y_to_value(y_in_panel, max_val).clamp(0.0, value_cap);
+        // 保留未夹紧的鼠标值：拖动到面板外时继续计算增量，不能因指针/命中
+        // 锚点先触顶而阻断同组其他锚点；最终提交值在各拖动分支内夹紧到
+        // 0..=value_cap。
+        let value = panel.y_to_value(y_in_panel, max_val);
         (p, snapped_tick, value)
     });
 

@@ -123,6 +123,8 @@ pub(crate) fn commit_anchor_or_ctrl_release(
             start_value,
         }) => {
             if let Some((_, new_tick, new_value)) = mouse_info {
+                // 鼠标可以拖出面板继续移动，但锚点值最终仍限制在 [0, value_cap]。
+                let new_value = new_value.clamp(0.0, value_cap);
                 // 只有实际移动过才提交 Move（避免单击时锚点偏移到鼠标位置）
                 if new_tick != start_tick || new_value != start_value {
                     if let Some(lidx) = lane_idx {

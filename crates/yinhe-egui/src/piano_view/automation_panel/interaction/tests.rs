@@ -162,6 +162,65 @@ fn run_frame_full(
     (edits, marquee, sel_op, click_tick, ghost)
 }
 
+fn cc_panel() -> AutomationPanelView {
+    let mut panel = tempo_panel();
+    panel.selected_target = AutomationTarget::CC { controller: 7 };
+    panel
+}
+
+fn cc_lane(events: Vec<(u32, f32)>) -> AutomationLane {
+    AutomationLane {
+        target: AutomationTarget::CC { controller: 7 },
+        track: 0,
+        events: events
+            .into_iter()
+            .map(|(tick, value)| AutomationEvent {
+                id: 0,
+                tick,
+                value,
+                shape: SegmentShape::linear_curve(),
+            })
+            .collect(),
+    }
+}
+
+/// 非 Tempo 自动化目标（归一化 0..1）的交互帧。
+fn run_cc_frame_full(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    panel: &AutomationPanelView,
+    lane: &AutomationLane,
+    tool: Tool,
+) -> FrameFullResult {
+    let (mut edits, mut ghost) = (Vec::new(), None);
+    ctx.run_ui(raw, |ui| {
+        let mut info: Option<InfoContent> = None;
+        let mut right_tab: Option<RightTab> = None;
+        let (e, g, _di, _hi, _m, _so, _ct) = handle_automation_interaction(
+            ui,
+            panel_rect(),
+            panel_rect(),
+            panel,
+            std::slice::from_ref(lane),
+            None,
+            super::super::value::panel_max_val(panel, lane),
+            0,
+            None,
+            &edit_ctx_tool(tool),
+            ui.scope_id().with(0),
+            &[[0.8, 0.8, 0.8, 1.0]],
+            &mut info,
+            &mut right_tab,
+            false,
+        );
+        edits = e;
+        ghost = g;
+    })
+    .textures_delta
+    .clear();
+    (edits, None, None, None, ghost)
+}
+
 fn drag_event(pos: egui::Pos2) -> egui::RawInput {
     let mut raw = egui::RawInput::default();
     raw.events.push(egui::Event::PointerMoved(pos));
@@ -701,4 +760,131 @@ fn double_click_line_insert_clears_segment_drag() {
             "双击加点后拖拽状态应清除，鼠标移动不得产生 ghost（{tool:?}）"
         );
     }
+}
+
+/// 多选锚点拖出面板上方：命中锚点已到上限 1.0 后，其他锚点仍随鼠标继续上行，
+/// 最终各自夹在 0..1；不再因鼠标值和鼠标位置先触顶而阻断整组。
+#[test]
+fn select_move_anchors_continues_past_cap_when_dragged_outside_panel() {
+    let ctx = egui::Context::default();
+    let mut panel = cc_panel();
+    panel.set_anchor_members([1, 2, 3]);
+    let mut lane = cc_lane(vec![(100, 1.0), (200, 0.5), (300, 0.25)]);
+    for (i, e) in lane.events.iter_mut().enumerate() {
+        e.id = i as u32 + 1;
+    }
+    let press = egui::pos2(100.0, 0.0);
+    let outside = egui::pos2(100.0, -20.0);
+    let _ = run_cc_frame_full(&ctx, press_event(press), &panel, &lane, Tool::Select);
+    let (_, _, _, _, ghost) =
+        run_cc_frame_full(&ctx, drag_event(outside), &panel, &lane, Tool::Select);
+    assert!(ghost.is_some(), "拖出面板上方仍应有 ghost 预览");
+    let (edits, _, _, _, _) =
+        run_cc_frame_full(&ctx, release_event(outside), &panel, &lane, Tool::Select);
+    let moves = edits
+        .iter()
+        .find_map(|e| match e {
+            AutomationEdit::MoveBatch { moves, .. } => Some(moves.clone()),
+            _ => None,
+        })
+        .expect("松手应提交 MoveBatch");
+    let value_at = |tick: u32| {
+        moves
+            .iter()
+            .find(|(t, _, _)| *t == tick)
+            .map(|(_, _, v)| *v)
+            .expect("锚点移动")
+    };
+    assert!((value_at(100) - 1.0).abs() < 1e-5, "命中锚点夹在上限 1.0");
+    assert!(
+        (value_at(200) - 0.75).abs() < 1e-5,
+        "0.5 + 越界增量 0.25 = 0.75，实际 {}",
+        value_at(200)
+    );
+    assert!(
+        (value_at(300) - 0.5).abs() < 1e-5,
+        "0.25 + 越界增量 0.25 = 0.5，实际 {}",
+        value_at(300)
+    );
+}
+
+/// 单锚点拖出面板：预览与提交值仍夹在 0..1，不写出越界值。
+#[test]
+fn anchor_drag_outside_panel_clamps_to_value_cap() {
+    let ctx = egui::Context::default();
+    let panel = cc_panel();
+    let lane = cc_lane(vec![(100, 1.0)]);
+    let press = egui::pos2(100.0, 0.0);
+    let outside = egui::pos2(100.0, -20.0);
+    let _ = run_cc_frame_full(&ctx, press_event(press), &panel, &lane, Tool::Pencil);
+    let (_, _, _, _, ghost) =
+        run_cc_frame_full(&ctx, drag_event(outside), &panel, &lane, Tool::Pencil);
+    assert!(ghost.is_some(), "锚点拖出面板应有 ghost");
+    let (edits, _, _, _, _) =
+        run_cc_frame_full(&ctx, release_event(outside), &panel, &lane, Tool::Pencil);
+    let new_value = edits
+        .iter()
+        .find_map(|e| match e {
+            AutomationEdit::Move { new_value, .. } => Some(*new_value),
+            _ => None,
+        })
+        .expect("松手应提交 Move");
+    assert!(
+        (new_value - 1.0).abs() < 1e-5,
+        "拖出面板上方值仍夹到 1.0，实际 {new_value}"
+    );
+
+    // 从低值拖到面板下方：提交值夹到 0.0。
+    let ctx = egui::Context::default();
+    let lane = cc_lane(vec![(100, 0.25)]);
+    let press = egui::pos2(100.0, 60.0);
+    let outside = egui::pos2(100.0, 120.0);
+    let _ = run_cc_frame_full(&ctx, press_event(press), &panel, &lane, Tool::Pencil);
+    let _ = run_cc_frame_full(&ctx, drag_event(outside), &panel, &lane, Tool::Pencil);
+    let (edits, _, _, _, _) =
+        run_cc_frame_full(&ctx, release_event(outside), &panel, &lane, Tool::Pencil);
+    let new_value = edits
+        .iter()
+        .find_map(|e| match e {
+            AutomationEdit::Move { new_value, .. } => Some(*new_value),
+            _ => None,
+        })
+        .expect("松手应提交 Move");
+    assert!(
+        new_value.abs() < 1e-5,
+        "拖出面板下方值夹到 0.0，实际 {new_value}"
+    );
+}
+
+/// 线段拖动同样允许鼠标拖出面板：一端先到上限后另一端仍随增量继续到上限。
+#[test]
+fn segment_drag_outside_panel_continues_after_one_end_reaches_cap() {
+    let ctx = egui::Context::default();
+    let panel = cc_panel();
+    let mut lane = cc_lane(vec![(0, 1.0), (200, 0.5)]);
+    for e in &mut lane.events {
+        e.shape = SegmentShape::linear_curve();
+    }
+    let press = egui::pos2(100.0, 20.0);
+    let outside = egui::pos2(100.0, -20.0);
+    let _ = run_cc_frame_full(&ctx, press_event(press), &panel, &lane, Tool::Select);
+    let (_, _, _, _, ghost) =
+        run_cc_frame_full(&ctx, drag_event(outside), &panel, &lane, Tool::Select);
+    assert!(ghost.is_some(), "线段拖出面板应有 ghost");
+    let (edits, _, _, _, ghost) =
+        run_cc_frame_full(&ctx, release_event(outside), &panel, &lane, Tool::Select);
+    assert!(ghost.is_some(), "松手帧应保留 ghost");
+    let moves = edits
+        .iter()
+        .find_map(|e| match e {
+            AutomationEdit::MoveBatch { moves, .. } => Some(moves.clone()),
+            _ => None,
+        })
+        .expect("松手应提交 MoveBatch");
+    assert_eq!(moves.len(), 2);
+    assert!((moves[0].2 - 1.0).abs() < 1e-5, "左端夹到 1.0: {moves:?}");
+    assert!(
+        (moves[1].2 - 1.0).abs() < 1e-5,
+        "右端 0.5+0.5 应到 1.0，而不是被旧钳制停在 0.75: {moves:?}"
+    );
 }
