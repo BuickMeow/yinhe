@@ -14,6 +14,7 @@ use yinhe_types::{AutomationPanelView, NoteSource, VelocityEdit};
 use yinhe_wgpu::VelocityBarInstance;
 
 use super::types::VelocityHoverNote;
+use crate::tool::Tool;
 
 /// 笔划命中的像素容差（pt）：单击时也会命中 start 在 ±HIT_PX 内的力度条。
 const HIT_PX: f32 = 2.0;
@@ -27,6 +28,8 @@ type MarkerInteractionOut = (
     Option<VelocityPreview>,
     Option<VelocityHover>,
     Option<VelocityHoverNote>,
+    Option<egui::Rect>,
+    f32,
 );
 
 fn hover_note_from_pair(note: yinhe_types::Note, key: u8) -> VelocityHoverNote {
@@ -674,6 +677,256 @@ fn hit_test_original_dots(
         .collect()
 }
 
+/// 力度框选拖动状态：跨帧保存按下时的音乐坐标与手势身份。
+///
+/// 手势期间不物化选区，只在释放时一次性按原始音符分桶查询并写入共享
+/// `Selection`；因此 Esc / 切文档 / 目标失效可直接丢弃状态，旧选区不受影响。
+#[derive(Clone, Copy, Debug)]
+struct VelocityMarqueeDrag {
+    doc_id: u64,
+    revision: u64,
+    track: u16,
+    vertical: bool,
+    press_pos: egui::Pos2,
+    start_tick: f64,
+    /// 按下时的力度值（未 clamp 到 1..127，保留上下留白区的真实几何）。
+    start_velocity: f32,
+    selection_hash: u64,
+    /// 上一帧处理该手势的帧号：面板关闭/切页跳过若干帧后，重开首帧
+    /// 必须取消旧手势，不能把迟到的松手当成有效框选提交。
+    last_frame: u64,
+    /// 按下点附近原始音符候选（任意可见轨）是否非空：保留原有空白单击清空判定。
+    had_candidates: bool,
+    selection_active_at_press: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VelocityMarqueeMode {
+    Replace,
+    Add,
+    Subtract,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VelocityMarqueeBounds {
+    rect: egui::Rect,
+    tick_lo: f64,
+    tick_hi: f64,
+    /// `None` = SelectVertical：只按时间范围选，覆盖全部力度。
+    velocity: Option<(f32, f32)>,
+}
+
+/// 清理面板框选手势（工具切换、面板关闭等不再进入交互的场合）。
+pub(crate) fn clear_marquee_gesture(ui: &egui::Ui, panel_index: usize) {
+    let id = ui
+        .scope_id()
+        .with("velocity_marquee_drag")
+        .with(panel_index);
+    ui.ctx().data_mut(|d| {
+        d.remove::<VelocityMarqueeDrag>(id);
+    });
+}
+
+fn velocity_marquee_tick(panel: &AutomationPanelView, grid_area: egui::Rect, x: f32) -> f64 {
+    let ppu = panel.base.pixels_per_tick;
+    if !ppu.is_finite() || ppu <= 0.0 {
+        return 0.0;
+    }
+    let x_offset = f64::from(grid_area.min.x) - panel.base.scroll_x;
+    ((f64::from(x) - x_offset) / ppu).max(0.0)
+}
+
+fn velocity_marquee_value(panel: &AutomationPanelView, panel_rect: egui::Rect, y: f32) -> f32 {
+    let local_y = (y - panel_rect.min.y).clamp(0.0, panel_rect.height());
+    panel.velocity_from_y(MARKER_RADIUS, local_y)
+}
+
+fn velocity_marquee_screen_y(
+    panel: &AutomationPanelView,
+    panel_rect: egui::Rect,
+    value: f32,
+) -> f32 {
+    panel_rect.min.y + panel.velocity_to_y(MARKER_RADIUS, value)
+}
+
+/// 将当前指针（clamp 到内容区）映射成选框几何与世界坐标范围。
+fn velocity_marquee_bounds(
+    panel: &AutomationPanelView,
+    grid_area: egui::Rect,
+    panel_rect: egui::Rect,
+    drag: &VelocityMarqueeDrag,
+    cur_pos: egui::Pos2,
+) -> Option<VelocityMarqueeBounds> {
+    let ppu = panel.base.pixels_per_tick;
+    if !ppu.is_finite() || ppu <= 0.0 {
+        return None;
+    }
+    let clamped = cur_pos.clamp(grid_area.min, grid_area.max);
+    let cur_tick = velocity_marquee_tick(panel, grid_area, clamped.x);
+    let start_x = (f64::from(grid_area.min.x) + drag.start_tick * ppu - panel.base.scroll_x) as f32;
+    let x0 = start_x.min(clamped.x).max(grid_area.min.x);
+    let x1 = start_x.max(clamped.x).min(grid_area.max.x);
+    let tick_lo = drag.start_tick.min(cur_tick);
+    let tick_hi = drag.start_tick.max(cur_tick);
+    if drag.vertical {
+        return Some(VelocityMarqueeBounds {
+            rect: egui::Rect::from_min_max(
+                egui::pos2(x0, grid_area.min.y),
+                egui::pos2(x1.max(x0), grid_area.max.y),
+            ),
+            tick_lo,
+            tick_hi,
+            velocity: None,
+        });
+    }
+    let start_y = velocity_marquee_screen_y(panel, panel_rect, drag.start_velocity);
+    let y0 = start_y.min(clamped.y).max(grid_area.min.y);
+    let y1 = start_y.max(clamped.y).min(grid_area.max.y);
+    let cur_velocity = velocity_marquee_value(panel, panel_rect, clamped.y);
+    let v0 = drag.start_velocity.min(cur_velocity);
+    let v1 = drag.start_velocity.max(cur_velocity);
+    Some(VelocityMarqueeBounds {
+        rect: egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1.max(x0), y1.max(y0))),
+        tick_lo,
+        tick_hi,
+        velocity: Some((v0, v1)),
+    })
+}
+
+/// 遍历力度框选范围内满足条件的原始音符（按 key 桶区间查询，O(log n + V)）。
+///
+/// 判定依据是真实音符的 `(start_tick, velocity)` 中心点，不读渲染摘要或
+/// 已合并 marker；完全重叠且 id 不同的音符全部返回。`key_allowed` 应用
+/// PR 当前可编辑键限制，动态 `SelectionFilter` 不在此固化。
+fn visit_velocity_marquee_hits(
+    midi: &dyn NoteSource,
+    track: u16,
+    tick_lo: f64,
+    tick_hi: f64,
+    velocity: Option<(f32, f32)>,
+    key_allowed: impl Fn(u8) -> bool,
+    mut visit: impl FnMut(u8, &yinhe_types::Note),
+) {
+    if !tick_lo.is_finite() || !tick_hi.is_finite() || tick_hi < tick_lo {
+        return;
+    }
+    let lo_f = tick_lo.max(0.0);
+    let hi_f = tick_hi.max(0.0);
+    if lo_f > f64::from(u32::MAX) {
+        return;
+    }
+    let lo_u = lo_f.floor().min(f64::from(u32::MAX)) as u32;
+    let hi_inclusive = hi_f.floor().min(f64::from(u32::MAX)) as u32;
+    let hi_u = hi_inclusive.saturating_add(1);
+    for key in 0u8..=yinhe_types::MAX_KEY {
+        if !key_allowed(key) {
+            continue;
+        }
+        for note in midi.key_notes(key).range(lo_u, hi_u) {
+            let start = f64::from(note.start_tick);
+            if start > hi_f {
+                break;
+            }
+            if start < lo_f || note.track != track || note.id == 0 {
+                continue;
+            }
+            if let Some((v_lo, v_hi)) = velocity {
+                let v = f32::from(note.velocity);
+                if v < v_lo || v > v_hi {
+                    continue;
+                }
+            }
+            visit(key, note);
+        }
+    }
+}
+
+/// 把力度框选结果写入共享 `Selection`：成员始终按音符身份位图确定。
+///
+/// 选区矩形只作为后续批量扫描范围（tick 紧包围 × 全键 × 目标轨道），绝不把
+/// 力度范围伪装成 PR 音高矩形；PR/AR/其他 AM 面板看到的都是同一份成员。
+fn apply_velocity_marquee_selection(
+    midi: &dyn NoteSource,
+    selected: &mut Selection,
+    track: u16,
+    tick_lo: f64,
+    tick_hi: f64,
+    velocity: Option<(f32, f32)>,
+    mode: VelocityMarqueeMode,
+) -> bool {
+    let before = selected.state_hash();
+    let mut hits = yinhe_types::NoteBitsetBuilder::new();
+    let mut matched = 0u64;
+    let mut min_tick = u32::MAX;
+    let mut max_tick = 0u32;
+    {
+        let key_allowed = |key: u8| selected.key_editable(key);
+        visit_velocity_marquee_hits(
+            midi,
+            track,
+            tick_lo,
+            tick_hi,
+            velocity,
+            key_allowed,
+            |_, note| {
+                if hits.insert(note.id) {
+                    matched += 1;
+                    min_tick = min_tick.min(note.start_tick);
+                    max_tick = max_tick.max(note.start_tick);
+                }
+            },
+        );
+    }
+    match mode {
+        VelocityMarqueeMode::Replace => {
+            selected.clear_rects();
+            if matched > 0 {
+                let end = max_tick.saturating_add(1).max(min_tick.saturating_add(1));
+                if end > min_tick {
+                    selected.add_rect_track(min_tick, end, 0, yinhe_types::MAX_KEY, track, track);
+                }
+            }
+            selected.set_members_bitset(hits.build());
+        }
+        VelocityMarqueeMode::Add => {
+            if matched == 0 {
+                return false;
+            }
+            if !selected.has_explicit_members() {
+                if selected.rects.is_empty() {
+                    selected.set_members_bitset(yinhe_types::NoteBitset::default());
+                } else {
+                    selected.materialize_pending(midi);
+                }
+            }
+            let end = max_tick.saturating_add(1).max(min_tick.saturating_add(1));
+            if end > min_tick {
+                selected.add_rect_track(min_tick, end, 0, yinhe_types::MAX_KEY, track, track);
+            }
+            selected.add_members_bitset(hits.build());
+        }
+        VelocityMarqueeMode::Subtract => {
+            if matched == 0 {
+                return false;
+            }
+            if !selected.has_explicit_members() {
+                if selected.rects.is_empty() {
+                    return false;
+                }
+                selected.materialize_pending(midi);
+            }
+            if !selected.remove_members_bitset(&hits.build()) {
+                return false;
+            }
+            if selected.explicit_member_count() == Some(0) {
+                selected.clear_rects();
+                selected.set_members_bitset(yinhe_types::NoteBitset::default());
+            }
+        }
+    }
+    selected.state_hash() != before
+}
+
 /// Select 工具在力度区的 marker 交互：点选/拖动 marker。
 ///
 /// 与 Pencil 的笔划分开：Select 不画笔划，只改选区 + 拖动命中的 marker。
@@ -690,20 +943,29 @@ pub(crate) fn handle_velocity_marker_interaction(
     track_visible: &[bool],
     track_locked: &[bool],
     active_track: Option<u16>,
+    active_tool: Tool,
     selected: &mut Selection,
     track_colors: &[[f32; 4]],
     panel_index: usize,
     pr_sel_rect: &yinhe_editor_core::edit_state::SelRectState,
     pr_track_selected: &std::collections::HashSet<u16>,
+    doc_id: u64,
     revision: u64,
 ) -> MarkerInteractionOut {
     let drag_id = ui.scope_id().with("velocity_marker_drag").with(panel_index);
     let restore_id = drag_id.with("restore_selection");
+    let marquee_id = ui
+        .scope_id()
+        .with("velocity_marquee_drag")
+        .with(panel_index);
     let pos = ui.input(|i| i.pointer.hover_pos());
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     let down = ui.input(|i| i.pointer.primary_down());
     let released = ui.input(|i| i.pointer.primary_released());
     let in_grid = pos.is_some_and(|p| grid_area.contains(p));
+    let focused = ui.input(|i| i.focused);
+    let vertical = matches!(active_tool, Tool::SelectVertical);
+    let frame_nr = ui.ctx().cumulative_frame_nr();
 
     let mut drag: Option<MarkerDrag> = ui.ctx().data(|d| d.get_temp(drag_id));
     // 错过松手事件后，下一次按下必须重新命中。
@@ -712,9 +974,52 @@ pub(crate) fn handle_velocity_marker_interaction(
         ui.ctx().data_mut(|map| map.remove::<Selection>(restore_id));
         panel.dirty = true;
     }
+    let mut marquee: Option<VelocityMarqueeDrag> = ui.ctx().data(|d| d.get_temp(marquee_id));
+    let missed_frames = marquee.is_some_and(|m| frame_nr > m.last_frame.saturating_add(1));
+    if marquee.is_some() && (pressed || !focused || (!down && !released) || missed_frames) {
+        marquee = None;
+        ui.ctx().data_mut(|map| {
+            map.remove::<VelocityMarqueeDrag>(marquee_id);
+        });
+    }
+    if let Some(m) = &marquee {
+        let still_valid = m.doc_id == doc_id
+            && m.revision == revision
+            && m.vertical == vertical
+            && active_track == Some(m.track)
+            && track_visible.get(m.track as usize).copied().unwrap_or(true)
+            && !track_locked.get(m.track as usize).copied().unwrap_or(false)
+            && midi.is_some()
+            && m.selection_hash == selected.state_hash();
+        if !still_valid {
+            marquee = None;
+            ui.ctx().data_mut(|map| {
+                map.remove::<VelocityMarqueeDrag>(marquee_id);
+            });
+        }
+    }
+    if let Some(mut m) = marquee {
+        // 本帧仍由交互层处理：记录帧号，供下帧检测中间是否被隐藏/切页跳过。
+        m.last_frame = frame_nr;
+        ui.ctx().data_mut(|map| {
+            map.insert_temp(marquee_id, m);
+        });
+        marquee = Some(m);
+    }
+    let mut marquee_cancelled = false;
+    if marquee.is_some() && crate::escape::cancel_gesture_if_requested(ui.ctx(), true) {
+        marquee = None;
+        ui.ctx().data_mut(|map| {
+            map.remove::<VelocityMarqueeDrag>(marquee_id);
+        });
+        marquee_cancelled = true;
+        panel.dirty = true;
+        ui.ctx().request_repaint();
+    }
     // 命中优先查原始音符圆点（不依赖摘要是否保留该音），再回退到可见 marker
     // 的 gate 横线；这样 LOD 只改变视觉表达，不改变可编辑对象。
-    let raw_candidates_all: Vec<(yinhe_types::Note, u8)> = if in_grid && drag.is_none() {
+    let gesture_active = drag.is_some() || marquee.is_some();
+    let raw_candidates_all: Vec<(yinhe_types::Note, u8)> = if in_grid && !gesture_active {
         pos.map(|p| hit_test_original_dots(midi, track_visible, p, grid_area, panel_rect, panel))
             .unwrap_or_default()
     } else {
@@ -730,13 +1035,17 @@ pub(crate) fn handle_velocity_marker_interaction(
         None => Vec::new(),
     };
     let can_edit = active_track.is_some() && midi.is_some();
+    let can_marquee = active_track.is_some_and(|track| {
+        track_visible.get(track as usize).copied().unwrap_or(true)
+            && !track_locked.get(track as usize).copied().unwrap_or(false)
+    });
     let selection_active = VelocitySelection {
         pr_sel_rect,
         pr_track_selected,
         selected,
     }
     .is_active();
-    let hit: Option<(yinhe_types::Note, u8)> = if can_edit && in_grid && drag.is_none() {
+    let hit: Option<(yinhe_types::Note, u8)> = if can_edit && in_grid && !gesture_active {
         let raw_hit = if selection_active {
             // 已有选区：只认选区成员；未选中的重叠候选不能抢走目标或塌缩选区。
             raw_candidates.iter().copied().find(|(note, key)| {
@@ -769,8 +1078,10 @@ pub(crate) fn handle_velocity_marker_interaction(
     let mut edits = Vec::new();
     let mut preview = None;
     let mut tooltip = None;
+    let mut marquee_rect = None;
+    let mut auto_scroll_x = 0.0f32;
 
-    if pressed && in_grid && can_edit {
+    if pressed && in_grid && can_edit && !marquee_cancelled {
         let cycle_modifier = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         let cycled = if cycle_modifier && raw_candidates.len() > 1 {
             let current_idx = raw_candidates.iter().position(|(note, key)| {
@@ -873,11 +1184,144 @@ pub(crate) fn handle_velocity_marker_interaction(
                 });
                 panel.dirty = true;
             }
+        } else if can_marquee {
+            // 按在可操作圆点或 gate 横线上（即使未选中/被选区过滤）：保留原
+            // 选区，不启动框选也不塌缩；只有真正空白处才开始框选。
+            let on_active_marker = !raw_candidates.is_empty() || {
+                let empty_selected = Selection::default();
+                let empty_rect = yinhe_editor_core::edit_state::SelRectState::default();
+                let empty_tracks = std::collections::HashSet::new();
+                pos.is_some_and(|p| {
+                    hit_test_velocity_marker(
+                        markers,
+                        p,
+                        grid_area,
+                        panel_rect,
+                        panel,
+                        midi,
+                        &empty_selected,
+                        &empty_rect,
+                        &empty_tracks,
+                    )
+                    .and_then(|m| resolve_marker_note(midi, m))
+                    .is_some_and(|n| Some(n.track) == active_track)
+                })
+            };
+            if !on_active_marker {
+                // 空白处按下：记录手势起点，拖动框选；单击在松手时按原语义清空。
+                // 手势期间不改 Selection，Esc/切文档/目标失效可直接丢弃状态。
+                if let Some(track) = active_track {
+                    let p = pos.unwrap_or(panel_rect.center());
+                    let start_tick = velocity_marquee_tick(panel, grid_area, p.x);
+                    let start_velocity = velocity_marquee_value(panel, panel_rect, p.y);
+                    let selection = VelocitySelection {
+                        pr_sel_rect,
+                        pr_track_selected,
+                        selected,
+                    };
+                    marquee = Some(VelocityMarqueeDrag {
+                        doc_id,
+                        revision,
+                        track,
+                        vertical,
+                        press_pos: p,
+                        start_tick,
+                        start_velocity,
+                        selection_hash: selected.state_hash(),
+                        last_frame: frame_nr,
+                        had_candidates: !raw_candidates_all.is_empty(),
+                        selection_active_at_press: selection.is_active(),
+                    });
+                    if let Some(m) = marquee {
+                        ui.ctx().data_mut(|map| {
+                            map.insert_temp(marquee_id, m);
+                        });
+                    }
+                }
+            }
         } else if !selection_active || raw_candidates_all.is_empty() {
-            // 点空白清空选择；存在选区时按在未选中的 marker 上只保留原选区，
-            // 不塌缩、不开始拖动。
+            // 目标轨锁定/隐藏等不可框选时保留原有空白单击清空语义。
             selected.clear_rects();
             panel.dirty = true;
+        }
+    }
+
+    // 框选手势：拖动期间只算选框几何与自动滚动，释放时一次性按原始音符
+    // 采用/追加/减选共享 Selection；不逐帧扫描模型，也不在 Esc 时回滚数据。
+    if let Some(m) = marquee {
+        let mut end_marquee = false;
+        if let Some(p) = pos {
+            if down && !pressed {
+                let (dx, _dy) = crate::widgets::auto_scroll::delta(ui, grid_area, p);
+                if dx.is_finite() && dx != 0.0 {
+                    // panels 侧把 scroll_x_delta 从 scroll_x 中减去；取反向
+                    // 使拖到右缘时时间轴向右滚动（scroll_x 增大）。
+                    auto_scroll_x = -dx;
+                    ui.ctx().request_repaint();
+                }
+            }
+            let clamped = p.clamp(grid_area.min, grid_area.max);
+            let is_drag = (clamped - m.press_pos).length() >= super::constants::MARQUEE_THRESHOLD;
+            let bounds = velocity_marquee_bounds(panel, grid_area, panel_rect, &m, p);
+            if let Some(bounds) = bounds {
+                if is_drag {
+                    marquee_rect = Some(bounds.rect);
+                }
+                if released {
+                    if is_drag {
+                        let (cmd, shift) = ui.input(|i| {
+                            (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift)
+                        });
+                        let subtract = shift && cmd;
+                        let additive = !subtract && (shift || cmd);
+                        let mode = if subtract {
+                            VelocityMarqueeMode::Subtract
+                        } else if additive {
+                            VelocityMarqueeMode::Add
+                        } else {
+                            VelocityMarqueeMode::Replace
+                        };
+                        if let Some(midi_src) = midi {
+                            let changed = apply_velocity_marquee_selection(
+                                midi_src,
+                                selected,
+                                m.track,
+                                bounds.tick_lo,
+                                bounds.tick_hi,
+                                bounds.velocity,
+                                mode,
+                            );
+                            if changed {
+                                panel.dirty = true;
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    } else {
+                        // 空白单击：保留原有清空语义（带 Shift/Cmd 修饰时
+                        // 遵循 PR/AM 框选规范，不误清空选区）。
+                        let (cmd, shift) = ui.input(|i| {
+                            (i.modifiers.command || i.modifiers.ctrl, i.modifiers.shift)
+                        });
+                        if !cmd && !shift && (!m.selection_active_at_press || !m.had_candidates) {
+                            selected.clear_rects();
+                            panel.dirty = true;
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    end_marquee = true;
+                }
+            } else if released {
+                end_marquee = true;
+            }
+        } else if released {
+            end_marquee = true;
+        }
+        if end_marquee {
+            marquee_rect = None;
+            ui.ctx().data_mut(|map| {
+                map.remove::<VelocityMarqueeDrag>(marquee_id);
+            });
+            marquee = None;
         }
     }
 
@@ -1040,6 +1484,7 @@ pub(crate) fn handle_velocity_marker_interaction(
     }
 
     let dragging = drag.is_some();
+    let gesture_running = dragging || marquee.is_some();
     if let Some(d) = drag {
         ui.ctx().data_mut(|map| map.insert_temp(drag_id, d));
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -1050,7 +1495,7 @@ pub(crate) fn handle_velocity_marker_interaction(
         }
     }
 
-    let hover_note = if !dragging {
+    let hover_note = if !gesture_running {
         let hover_pair = raw_candidates_all
             .iter()
             .copied()
@@ -1084,7 +1529,14 @@ pub(crate) fn handle_velocity_marker_interaction(
         None
     };
 
-    (edits, preview, tooltip, hover_note)
+    (
+        edits,
+        preview,
+        tooltip,
+        hover_note,
+        marquee_rect,
+        auto_scroll_x,
+    )
 }
 
 #[cfg(test)]
@@ -1181,11 +1633,13 @@ mod tests {
                 &[true; 4],
                 &[],
                 Some(0),
+                Tool::Select,
                 &mut selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
                 0,
                 &pr_sel,
                 &tracks,
+                0,
                 0,
             );
         });
@@ -1567,7 +2021,7 @@ mod tests {
         let mut edits = Vec::new();
         let mut preview = None;
         let mut output = ctx.run_ui(raw, |ui| {
-            let (frame_edits, frame_preview, _, _) = handle_velocity_marker_interaction(
+            let (frame_edits, frame_preview, _, _, _, _) = handle_velocity_marker_interaction(
                 ui,
                 grid,
                 grid,
@@ -1577,11 +2031,13 @@ mod tests {
                 &[true; 4],
                 &[],
                 Some(0),
+                Tool::Select,
                 selected,
                 &[[0.8, 0.8, 0.8, 1.0]],
                 0,
                 pr_sel,
                 tracks,
+                0,
                 0,
             );
             edits = frame_edits;
@@ -1785,7 +2241,7 @@ mod tests {
             };
             let mut preview = None;
             let mut output = ctx.run_ui(raw, |ui| {
-                let (_, frame_preview, _, _) = handle_velocity_marker_interaction(
+                let (_, frame_preview, _, _, _, _) = handle_velocity_marker_interaction(
                     ui,
                     grid_area,
                     panel_rect,
@@ -1795,11 +2251,13 @@ mod tests {
                     &[true; 4],
                     &[],
                     Some(0),
+                    Tool::Select,
                     selected,
                     &[[0.8, 0.8, 0.8, 1.0]],
                     0,
                     &pr_sel,
                     &tracks,
+                    0,
                     0,
                 );
                 preview = frame_preview;
@@ -2094,7 +2552,7 @@ mod tests {
             let mut edits = Vec::new();
             let mut hover_note = None;
             let mut out = ctx.run_ui(raw, |ui| {
-                let (e, _, _, hover) = handle_velocity_marker_interaction(
+                let (e, _, _, hover, _, _) = handle_velocity_marker_interaction(
                     ui,
                     grid,
                     grid,
@@ -2104,11 +2562,13 @@ mod tests {
                     &[true; 4],
                     &[],
                     None,
+                    Tool::Select,
                     &mut selected,
                     &[[0.8, 0.8, 0.8, 1.0]],
                     0,
                     &pr_sel,
                     &tracks,
+                    0,
                     0,
                 );
                 edits = e;
@@ -2150,7 +2610,7 @@ mod tests {
             };
             let mut edits = Vec::new();
             let mut out = ctx.run_ui(raw, |ui| {
-                let (e, _, _, _) = handle_velocity_marker_interaction(
+                let (e, _, _, _, _, _) = handle_velocity_marker_interaction(
                     ui,
                     grid,
                     grid,
@@ -2160,11 +2620,13 @@ mod tests {
                     &[true; 4],
                     &[],
                     Some(0),
+                    Tool::Select,
                     &mut selected,
                     &[[0.8, 0.8, 0.8, 1.0]],
                     0,
                     &pr_sel,
                     &tracks,
+                    0,
                     0,
                 );
                 edits = e;
@@ -2413,7 +2875,7 @@ mod tests {
             };
             let mut out = (Vec::new(), None);
             let mut output = ctx.run_ui(raw, |ui| {
-                let (edits, preview, _, _) = handle_velocity_marker_interaction(
+                let (edits, preview, _, _, _, _) = handle_velocity_marker_interaction(
                     ui,
                     grid_area,
                     panel_rect,
@@ -2423,11 +2885,13 @@ mod tests {
                     &[true; 4],
                     &[],
                     Some(0),
+                    Tool::Select,
                     selected,
                     &[[0.8, 0.8, 0.8, 1.0]],
                     0,
                     &pr_sel,
                     &tracks,
+                    0,
                     0,
                 );
                 out = (edits, preview);
@@ -2501,7 +2965,7 @@ mod tests {
             };
             let mut out = (Vec::new(), None);
             let mut output = ctx.run_ui(raw, |ui| {
-                let (edits, preview, _, _) = handle_velocity_marker_interaction(
+                let (edits, preview, _, _, _, _) = handle_velocity_marker_interaction(
                     ui,
                     grid,
                     grid,
@@ -2511,11 +2975,13 @@ mod tests {
                     &[true; 4],
                     &[],
                     Some(0),
+                    Tool::Select,
                     selected,
                     &[[0.8, 0.8, 0.8, 1.0]],
                     0,
                     &pr_sel,
                     &tracks,
+                    0,
                     0,
                 );
                 out = (edits, preview);
@@ -2583,7 +3049,7 @@ mod tests {
             };
             let mut preview = None;
             let mut output = ctx.run_ui(raw, |ui| {
-                let (_, p, _, _) = handle_velocity_marker_interaction(
+                let (_, p, _, _, _, _) = handle_velocity_marker_interaction(
                     ui,
                     grid,
                     grid,
@@ -2593,11 +3059,13 @@ mod tests {
                     &[true; 4],
                     &[],
                     Some(0),
+                    Tool::Select,
                     selected,
                     &[[0.8, 0.8, 0.8, 1.0]],
                     0,
                     &pr_sel,
                     &tracks,
+                    0,
                     0,
                 );
                 preview = p;
@@ -2624,5 +3092,2175 @@ mod tests {
             "同 tick 力度大（y 小）的先画在底层：{m:?}"
         );
         assert!(m[2].center.x > m[0].center.x, "tick 升序排列");
+    }
+    // ── AM 力度框选测试基础设施 ────────────────────────────────────────────
+
+    #[derive(Default)]
+    struct MarqueeOut {
+        edits: Vec<(VelocityEdit, u32)>,
+        preview: Option<VelocityPreview>,
+        marquee_rect: Option<egui::Rect>,
+        auto_scroll_x: f32,
+        hover: Option<VelocityHoverNote>,
+    }
+
+    fn velocity_panel(
+        height: f32,
+        ppu: f64,
+        left_panel_width: f32,
+        scroll_x: f64,
+        value_zoom: f32,
+        value_scroll: f32,
+    ) -> AutomationPanelView {
+        let mut panel = AutomationPanelView {
+            panel_height: height,
+            show_velocity: true,
+            value_zoom,
+            value_scroll,
+            ..Default::default()
+        };
+        panel.base.pixels_per_tick = ppu;
+        panel.base.left_panel_width = left_panel_width;
+        panel.base.scroll_x = scroll_x;
+        panel
+    }
+
+    fn panel_rect_for(panel: &AutomationPanelView) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, panel.panel_height))
+    }
+
+    fn grid_area_for(panel: &AutomationPanelView) -> egui::Rect {
+        let panel_rect = panel_rect_for(panel);
+        egui::Rect::from_min_max(
+            egui::pos2(
+                panel_rect.min.x + panel.left_panel_width(),
+                panel_rect.min.y,
+            ),
+            panel_rect.max,
+        )
+    }
+
+    fn tick_screen_x(panel: &AutomationPanelView, tick: f64) -> f32 {
+        (f64::from(grid_area_for(panel).min.x) + tick * panel.base.pixels_per_tick
+            - panel.base.scroll_x) as f32
+    }
+
+    fn velocity_screen_y(panel: &AutomationPanelView, velocity: f32) -> f32 {
+        panel_rect_for(panel).min.y + panel.velocity_to_y(MARKER_RADIUS, velocity)
+    }
+
+    fn press_mods(pos: egui::Pos2, mods: egui::Modifiers) -> Vec<egui::Event> {
+        vec![
+            egui::Event::ModifiersChanged(mods),
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: mods,
+            },
+        ]
+    }
+
+    fn release_mods(pos: egui::Pos2, mods: egui::Modifiers) -> Vec<egui::Event> {
+        vec![
+            egui::Event::ModifiersChanged(mods),
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: mods,
+            },
+        ]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_marquee_full(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        panel: &mut AutomationPanelView,
+        markers: &[VelocityBarInstance],
+        src: Option<&dyn NoteSource>,
+        track_visible: &[bool],
+        track_locked: &[bool],
+        active_track: Option<u16>,
+        tool: Tool,
+        selected: &mut Selection,
+        pr_sel: &yinhe_editor_core::edit_state::SelRectState,
+        tracks: &std::collections::HashSet<u16>,
+        doc_id: u64,
+        revision: u64,
+        panel_index: usize,
+    ) -> MarqueeOut {
+        let grid = grid_area_for(panel);
+        let panel_rect = panel_rect_for(panel);
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut out = MarqueeOut::default();
+        let mut ui_out = ctx.run_ui(raw, |ui| {
+            let (edits, preview, _, hover, marquee_rect, auto_scroll_x) =
+                handle_velocity_marker_interaction(
+                    ui,
+                    grid,
+                    panel_rect,
+                    panel,
+                    markers,
+                    src,
+                    track_visible,
+                    track_locked,
+                    active_track,
+                    tool,
+                    selected,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    panel_index,
+                    pr_sel,
+                    tracks,
+                    doc_id,
+                    revision,
+                );
+            out = MarqueeOut {
+                edits,
+                preview,
+                marquee_rect,
+                auto_scroll_x,
+                hover,
+            };
+        });
+        ui_out.textures_delta.clear();
+        out
+    }
+
+    fn run_marquee(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        panel: &mut AutomationPanelView,
+        src: &dyn NoteSource,
+        selected: &mut Selection,
+        pr_sel: &yinhe_editor_core::edit_state::SelRectState,
+        tracks: &std::collections::HashSet<u16>,
+    ) -> MarqueeOut {
+        run_marquee_full(
+            ctx,
+            events,
+            panel,
+            &[],
+            Some(src),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            selected,
+            pr_sel,
+            tracks,
+            0,
+            0,
+            0,
+        )
+    }
+
+    #[test]
+    fn marquee_selects_exact_velocity_members_not_pr_key_rect() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 60.0, 0.0, 1.0, 0.0);
+        // A/重叠 A2/B 同 tick、同 key、同轨；C 同 tick/力度不同 key；D 长 gate
+        // 穿过选框但圆点在选框左侧；E 在隐藏轨。
+        let a = Note {
+            id: 10,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 30,
+            track: 0,
+        };
+        let b = Note {
+            id: 11,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 100,
+            track: 0,
+        };
+        let a2 = Note {
+            id: 12,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 30,
+            track: 0,
+        };
+        let c = Note {
+            id: 13,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 30,
+            track: 0,
+        };
+        let long_gate = Note {
+            id: 14,
+            start_tick: 20,
+            end_tick: 220,
+            velocity: 30,
+            track: 0,
+        };
+        let hidden = Note {
+            id: 15,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 30,
+            track: 1,
+        };
+        let src = MockSource::new([
+            (60, vec![a, b, a2]),
+            (66, vec![long_gate]),
+            (70, vec![c]),
+            (72, vec![hidden]),
+        ]);
+        let mut selected = Selection::default();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 45.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 18.0),
+        );
+        let _ = run_marquee(
+            &ctx,
+            pointer_press(start),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let drag = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(drag.marquee_rect.is_some(), "拖动中应显示实时选框");
+        assert!(drag.hover.is_none(), "框选拖动中不显示音符悬停高亮");
+        assert!(!selected.has_explicit_members(), "拖动中不物化选区");
+        let _ = run_marquee(
+            &ctx,
+            pointer_release(end),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(selected.explicit_member_count(), Some(3));
+        assert!(selected.members_contains(10), "A 应选中");
+        assert!(
+            selected.members_contains(12),
+            "完全重叠但不同 id 的 A2 也应选中"
+        );
+        assert!(selected.members_contains(13), "同力度不同 key 的 C 应选中");
+        assert!(
+            !selected.members_contains(11),
+            "同 tick/key 不同力度 B 不得选中"
+        );
+        assert!(
+            !selected.members_contains(14),
+            "长 gate 穿过选框但圆点在外的 D 不得选中"
+        );
+        assert!(!selected.members_contains(15), "隐藏轨 E 不得选中");
+        assert!(selected.has_explicit_members());
+        let (_, _, kl, kh, tl, th) = selected.rects[0];
+        assert_eq!((kl, kh, tl, th), (0, yinhe_types::MAX_KEY, 0, 0));
+        assert!(!(kl == 60 && kh == 60), "不得把力度框选伪装成 PR key 矩形");
+        // PR 高亮排除表：同扫描范围但非成员的 B 必须被排除，成员 A/A2/C 不被排除。
+        let exclude = yinhe_core::build_selection_exclude_set(&src, &selected);
+        let has_ex = |track: u16, key: u8, tick: u32| {
+            exclude.contains(&yinhe_core::exclude_key(track, key, tick))
+        };
+        assert!(has_ex(0, 60, 100), "B 应进入 PR 高亮排除表");
+        assert!(!has_ex(0, 70, 100), "成员 C 不应被排除");
+        assert!(selected.accepts_note(&a, 60));
+        assert!(selected.accepts_note(&c, 70));
+        assert!(
+            !selected.accepts_note(&b, 60),
+            "非成员 B 不得被 PR 接受为选中"
+        );
+    }
+
+    /// Raw 与 LOD 只影响渲染 marker；框选成员始终按原始音符身份一致。
+    #[test]
+    fn marquee_members_match_with_empty_lod_markers_and_raw_markers() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 60.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 21,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 30,
+            track: 0,
+        };
+        let b = Note {
+            id: 22,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 30,
+            track: 0,
+        };
+        let src = MockSource::key60(vec![a, b]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 45.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 18.0),
+        );
+        let markers = [marker(100, 50, 30, 0, 60)];
+        for markers_override in [&[][..], &markers[..]] {
+            let mut selected = Selection::default();
+            let mut run = |events: Vec<egui::Event>, selected: &mut Selection| {
+                run_marquee_full(
+                    &ctx,
+                    events,
+                    &mut panel,
+                    markers_override,
+                    Some(&src),
+                    &[true; 4],
+                    &[],
+                    Some(0),
+                    Tool::Select,
+                    selected,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                    0,
+                    0,
+                )
+            };
+            let _ = run(pointer_press(start), &mut selected);
+            let _ = run(vec![egui::Event::PointerMoved(end)], &mut selected);
+            let _ = run(pointer_release(end), &mut selected);
+            assert_eq!(selected.explicit_member_count(), Some(2));
+            assert!(selected.members_contains(21) && selected.members_contains(22));
+        }
+    }
+
+    #[test]
+    fn marquee_reverse_drag_and_select_vertical() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 60.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 51,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 30,
+            track: 0,
+        };
+        let b = Note {
+            id: 52,
+            start_tick: 200,
+            end_tick: 250,
+            velocity: 100,
+            track: 0,
+        };
+        let c = Note {
+            id: 53,
+            start_tick: 200,
+            end_tick: 250,
+            velocity: 60,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![a, b]), (64, vec![c])]);
+        let mut selected = Selection::default();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(
+            tick_screen_x(&panel, 220.0),
+            velocity_screen_y(&panel, 70.0),
+        );
+        let end = egui::pos2(
+            tick_screen_x(&panel, 150.0),
+            velocity_screen_y(&panel, 120.0),
+        );
+        let _ = run_marquee(
+            &ctx,
+            press_mods(start, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(end, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(
+            selected.explicit_member_count(),
+            Some(1),
+            "反向矩形只选中 B"
+        );
+        assert!(selected.members_contains(52));
+        assert!(!selected.members_contains(51) && !selected.members_contains(53));
+
+        // SelectVertical：只按时间范围选，覆盖全部力度，选框贯穿面板高度。
+        let mut selected = Selection::default();
+        let start = egui::pos2(
+            tick_screen_x(&panel, 220.0),
+            velocity_screen_y(&panel, 70.0),
+        );
+        let end = egui::pos2(
+            tick_screen_x(&panel, 150.0),
+            velocity_screen_y(&panel, 20.0),
+        );
+        let mut run = |events: Vec<egui::Event>, selected: &mut Selection| {
+            run_marquee_full(
+                &ctx,
+                events,
+                &mut panel,
+                &[],
+                Some(&src),
+                &[true; 4],
+                &[],
+                Some(0),
+                Tool::SelectVertical,
+                selected,
+                &pr_sel,
+                &tracks,
+                0,
+                0,
+                0,
+            )
+        };
+        let _ = run(press_mods(start, Default::default()), &mut selected);
+        let drag = run(vec![egui::Event::PointerMoved(end)], &mut selected);
+        let rect = drag.marquee_rect.expect("SelectVertical 应显示选框");
+        assert_eq!((rect.min.y, rect.max.y), (0.0, 80.0));
+        let _ = run(release_mods(end, Default::default()), &mut selected);
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(selected.members_contains(52) && selected.members_contains(53));
+        assert!(!selected.members_contains(51));
+    }
+
+    #[test]
+    fn marquee_blank_click_clears_and_modified_click_keeps() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 60.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 61,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let src = MockSource::key60(vec![a]);
+        let mut selected = Selection::default();
+        selected.add_rect_track(100, 151, 60, 60, 0, 0);
+        selected.set_members([61]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let blank = egui::pos2(
+            tick_screen_x(&panel, 400.0),
+            velocity_screen_y(&panel, 64.0),
+        );
+        // 修饰键点击空白不清空
+        let _ = run_marquee(
+            &ctx,
+            press_mods(blank, egui::Modifiers::SHIFT),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(blank, egui::Modifiers::SHIFT),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(selected.members_contains(61), "Shift 点击空白不清空选区");
+        let _ = run_marquee(
+            &ctx,
+            press_mods(blank, egui::Modifiers::COMMAND),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(blank, egui::Modifiers::COMMAND),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(selected.members_contains(61), "Cmd 点击空白不清空选区");
+        // 普通空白单击清空
+        let _ = run_marquee(
+            &ctx,
+            press_mods(blank, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let out = run_marquee(
+            &ctx,
+            release_mods(blank, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(out.marquee_rect, None, "单击不显示选框");
+        assert!(selected.rects.is_empty() && !selected.has_explicit_members());
+
+        // 空白拖动框选没有命中任何音符：写入显式空成员集，不能退回“未指定成员”。
+        let empty_start = egui::pos2(
+            tick_screen_x(&panel, 350.0),
+            velocity_screen_y(&panel, 70.0),
+        );
+        let empty_end = egui::pos2(
+            tick_screen_x(&panel, 450.0),
+            velocity_screen_y(&panel, 55.0),
+        );
+        let _ = run_marquee(
+            &ctx,
+            press_mods(empty_start, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(empty_end)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(empty_end, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(selected.explicit_member_count(), Some(0));
+        assert!(selected.has_explicit_members());
+        assert!(selected.rects.is_empty());
+    }
+
+    #[test]
+    fn marquee_modifiers_add_cmd_add_and_shift_cmd_subtract() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 60.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 71,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let b = Note {
+            id: 72,
+            start_tick: 300,
+            end_tick: 350,
+            velocity: 40,
+            track: 0,
+        };
+        let c = Note {
+            id: 73,
+            start_tick: 300,
+            end_tick: 350,
+            velocity: 100,
+            track: 0,
+        };
+        let src = MockSource::key60(vec![a, b, c]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let a_start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 45.0));
+        let a_end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 35.0),
+        );
+        let b_start = egui::pos2(
+            tick_screen_x(&panel, 280.0),
+            velocity_screen_y(&panel, 45.0),
+        );
+        let b_end = egui::pos2(
+            tick_screen_x(&panel, 320.0),
+            velocity_screen_y(&panel, 35.0),
+        );
+        let c_start = egui::pos2(
+            tick_screen_x(&panel, 280.0),
+            velocity_screen_y(&panel, 105.0),
+        );
+        let c_end = egui::pos2(
+            tick_screen_x(&panel, 320.0),
+            velocity_screen_y(&panel, 95.0),
+        );
+        let all_start = egui::pos2(
+            tick_screen_x(&panel, 50.0),
+            velocity_screen_y(&panel, 120.0),
+        );
+        let all_end = egui::pos2(
+            tick_screen_x(&panel, 400.0),
+            velocity_screen_y(&panel, 20.0),
+        );
+        let mut selected = Selection::default();
+        let mut drag_marquee = |selected: &mut Selection,
+                                start: egui::Pos2,
+                                end: egui::Pos2,
+                                mods: egui::Modifiers| {
+            let _ = run_marquee(
+                &ctx,
+                press_mods(start, mods),
+                &mut panel,
+                &src,
+                selected,
+                &pr_sel,
+                &tracks,
+            );
+            let _ = run_marquee(
+                &ctx,
+                vec![egui::Event::PointerMoved(end)],
+                &mut panel,
+                &src,
+                selected,
+                &pr_sel,
+                &tracks,
+            );
+            let _ = run_marquee(
+                &ctx,
+                release_mods(end, mods),
+                &mut panel,
+                &src,
+                selected,
+                &pr_sel,
+                &tracks,
+            );
+        };
+        drag_marquee(&mut selected, a_start, a_end, Default::default());
+        assert_eq!(selected.explicit_member_count(), Some(1));
+        assert!(selected.members_contains(71));
+
+        drag_marquee(&mut selected, b_start, b_end, egui::Modifiers::SHIFT);
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(selected.members_contains(71) && selected.members_contains(72));
+
+        drag_marquee(&mut selected, c_start, c_end, egui::Modifiers::COMMAND);
+        assert_eq!(selected.explicit_member_count(), Some(3));
+        assert!(selected.members_contains(73));
+
+        let subtract = egui::Modifiers {
+            shift: true,
+            command: true,
+            ..Default::default()
+        };
+        drag_marquee(&mut selected, b_start, b_end, subtract);
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(!selected.members_contains(72));
+        assert!(selected.members_contains(71) && selected.members_contains(73));
+
+        // 全减空：区分“显式空成员集”与未指定成员。
+        drag_marquee(&mut selected, all_start, all_end, subtract);
+        assert_eq!(selected.explicit_member_count(), Some(0));
+        assert!(selected.has_explicit_members());
+        assert!(selected.rects.is_empty(), "减空后不保留宽扫描矩形");
+    }
+
+    #[test]
+    fn marquee_respects_scroll_zoom_and_velocity_axis_extremes() {
+        let ctx = egui::Context::default();
+        // ppu=2、水平 scroll=200；value_zoom=2、value_scroll=30。
+        let mut panel = velocity_panel(100.0, 2.0, 60.0, 200.0, 2.0, 30.0);
+        let a = Note {
+            id: 81,
+            start_tick: 400,
+            end_tick: 450,
+            velocity: 60,
+            track: 0,
+        };
+        let b = Note {
+            id: 82,
+            start_tick: 300,
+            end_tick: 350,
+            velocity: 60,
+            track: 0,
+        };
+        let c = Note {
+            id: 83,
+            start_tick: 400,
+            end_tick: 450,
+            velocity: 50,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![b, a]), (64, vec![c])]);
+        let mut selected = Selection::default();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(
+            tick_screen_x(&panel, 380.0),
+            velocity_screen_y(&panel, 65.0),
+        );
+        let end = egui::pos2(
+            tick_screen_x(&panel, 420.0),
+            velocity_screen_y(&panel, 55.0),
+        );
+        assert!((start.x - (60.0 + 380.0 * 2.0 - 200.0)).abs() < 0.01);
+        let _ = run_marquee(
+            &ctx,
+            press_mods(start, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(end, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(selected.explicit_member_count(), Some(1));
+        assert!(selected.members_contains(81), "滚动缩放后只选中 A");
+
+        // 力度 1/127：分别在其真实圆点位置框选。
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let low = Note {
+            id: 84,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 1,
+            track: 0,
+        };
+        let high = Note {
+            id: 85,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 127,
+            track: 0,
+        };
+        let ext_src = MockSource::new([(60, vec![low]), (64, vec![high])]);
+        let mut selected = Selection::default();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 10.0));
+        let end = egui::pos2(tick_screen_x(&panel, 120.0), 79.5);
+        let _ = run_marquee(
+            &ctx,
+            press_mods(start, Default::default()),
+            &mut panel,
+            &ext_src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &ext_src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(end, Default::default()),
+            &mut panel,
+            &ext_src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(selected.explicit_member_count(), Some(1));
+        assert!(selected.members_contains(84), "应选中 velocity=1");
+        let mut selected = Selection::default();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), 0.5);
+        let end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 110.0),
+        );
+        let _ = run_marquee(
+            &ctx,
+            press_mods(start, Default::default()),
+            &mut panel,
+            &ext_src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &ext_src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(end, Default::default()),
+            &mut panel,
+            &ext_src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(selected.explicit_member_count(), Some(1));
+        assert!(selected.members_contains(85), "应选中 velocity=127");
+    }
+
+    #[test]
+    fn marquee_respects_active_track_lock_visibility_and_key_range() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 60.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 91,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let b = Note {
+            id: 92,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 1,
+        };
+        let k60 = Note {
+            id: 93,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let k64 = Note {
+            id: 94,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![a, k60]), (64, vec![k64]), (70, vec![b])]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 45.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 35.0),
+        );
+        let mut run_track =
+            |selected: &mut Selection, visible: &[bool], locked: &[bool], active: Option<u16>| {
+                let _ = run_marquee_full(
+                    &ctx,
+                    press_mods(start, Default::default()),
+                    &mut panel,
+                    &[],
+                    Some(&src),
+                    visible,
+                    locked,
+                    active,
+                    Tool::Select,
+                    selected,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                    0,
+                    0,
+                );
+                let _ = run_marquee_full(
+                    &ctx,
+                    vec![egui::Event::PointerMoved(end)],
+                    &mut panel,
+                    &[],
+                    Some(&src),
+                    visible,
+                    locked,
+                    active,
+                    Tool::Select,
+                    selected,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                    0,
+                    0,
+                );
+                run_marquee_full(
+                    &ctx,
+                    release_mods(end, Default::default()),
+                    &mut panel,
+                    &[],
+                    Some(&src),
+                    visible,
+                    locked,
+                    active,
+                    Tool::Select,
+                    selected,
+                    &pr_sel,
+                    &tracks,
+                    0,
+                    0,
+                    0,
+                )
+            };
+        // 活动轨 1：只选中轨 1 的 B，不误伤轨 0。
+        let mut selected = Selection::default();
+        let _ = run_track(&mut selected, &[true, true], &[], Some(1));
+        assert_eq!(selected.explicit_member_count(), Some(1));
+        assert!(selected.members_contains(92));
+        // 锁定轨：不产生选区。
+        let mut selected = Selection::default();
+        let _ = run_track(&mut selected, &[true, true], &[false, true], Some(1));
+        assert!(!selected.has_explicit_members() && selected.rects.is_empty());
+        // 隐藏活动轨：不产生选区。
+        let mut selected = Selection::default();
+        let _ = run_track(&mut selected, &[true, false], &[], Some(1));
+        assert!(!selected.has_explicit_members() && selected.rects.is_empty());
+        // 无可编辑目标：不产生选区。
+        let mut selected = Selection::default();
+        let _ = run_track(&mut selected, &[true, true], &[], None);
+        assert!(!selected.has_explicit_members() && selected.rects.is_empty());
+        // 可编辑键限制：只允许 key60，key64 不入选。
+        let mut min_model_sel = Selection::default();
+        let mut keys = yinhe_types::KeySet::EMPTY;
+        keys.insert(60);
+        min_model_sel.set_editable_keys(Some(keys));
+        let mut selected = min_model_sel;
+        let _ = run_track(&mut selected, &[true; 4], &[], Some(0));
+        assert!(selected.members_contains(91));
+        assert!(selected.members_contains(93));
+        assert!(!selected.members_contains(94), "隐藏键不应进入选区");
+    }
+
+    #[test]
+    fn pr_selection_to_am_and_multiple_panels_share_same_members() {
+        let ctx = egui::Context::default();
+        let panel0 = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let mut panel1 = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 111,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let c = Note {
+            id: 112,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![a]), (64, vec![c])]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        // PR 仅按 key60 选框 -> 物化 A；AM 面板高亮也只应包含 A。
+        let mut selected = Selection::default();
+        selected.add_rect_track(0, 201, 60, 60, 0, 0);
+        selected.materialize_pending(&src);
+        let mut bars = Vec::new();
+        yinhe_wgpu::build_selected_velocity_bars(
+            &mut bars, 800.0, &src, &panel0, &[true; 4], &selected,
+        );
+        let dots: Vec<_> = bars
+            .iter()
+            .filter(|b| b.reserved & 4 != 0 && b.key() != 0)
+            .collect();
+        assert_eq!(dots.len(), 1);
+        assert_eq!(dots[0].key(), 60);
+
+        // 面板 1 加选 C：共享同一 Selection，面板 0 也能渲染两个选中圆点。
+        let start = egui::pos2(
+            tick_screen_x(&panel1, 80.0),
+            velocity_screen_y(&panel1, 50.0),
+        );
+        let end = egui::pos2(
+            tick_screen_x(&panel1, 120.0),
+            velocity_screen_y(&panel1, 30.0),
+        );
+        let _ = run_marquee_full(
+            &ctx,
+            press_mods(start, egui::Modifiers::SHIFT),
+            &mut panel1,
+            &[],
+            Some(&src),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            1,
+        );
+        let _ = run_marquee_full(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel1,
+            &[],
+            Some(&src),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            1,
+        );
+        let _ = run_marquee_full(
+            &ctx,
+            release_mods(end, egui::Modifiers::SHIFT),
+            &mut panel1,
+            &[],
+            Some(&src),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            1,
+        );
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(selected.members_contains(111) && selected.members_contains(112));
+        let mut bars0 = Vec::new();
+        yinhe_wgpu::build_selected_velocity_bars(
+            &mut bars0, 800.0, &src, &panel0, &[true; 4], &selected,
+        );
+        let mut bars1 = Vec::new();
+        yinhe_wgpu::build_selected_velocity_bars(
+            &mut bars1, 800.0, &src, &panel1, &[true; 4], &selected,
+        );
+        let dots = |bars: &[VelocityBarInstance]| {
+            bars.iter()
+                .filter(|b| b.reserved & 4 != 0 && b.key() != 0)
+                .count()
+        };
+        assert_eq!(dots(&bars0), 2, "面板 0 应同步显示面板 1 加选的成员");
+        assert_eq!(dots(&bars1), 2);
+    }
+
+    #[test]
+    fn marquee_then_group_drag_modifies_only_selected_target_track() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 121,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let c = Note {
+            id: 122,
+            start_tick: 300,
+            end_tick: 380,
+            velocity: 40,
+            track: 0,
+        };
+        let bystander = Note {
+            id: 123,
+            start_tick: 700,
+            end_tick: 750,
+            velocity: 40,
+            track: 0,
+        };
+        let other_vel = Note {
+            id: 124,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 100,
+            track: 0,
+        };
+        let other_track = Note {
+            id: 125,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 1,
+        };
+        let mut notes60 = vec![a, other_track, other_vel, bystander];
+        notes60.sort_by_key(|n| n.start_tick);
+        let src = MockSource::new([(60, notes60), (64, vec![c])]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let mut selected = Selection::default();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 50.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 340.0),
+            velocity_screen_y(&panel, 30.0),
+        );
+        let _ = run_marquee(
+            &ctx,
+            press_mods(start, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(end, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(selected.members_contains(121) && selected.members_contains(122));
+        assert!(!selected.members_contains(125), "跨轨对象不入选");
+
+        let press_pos = egui::pos2(
+            tick_screen_x(&panel, 100.0),
+            velocity_screen_y(&panel, 40.0),
+        );
+        let drag_pos = egui::pos2(press_pos.x, velocity_screen_y(&panel, 60.0));
+        let _ = run_marquee(
+            &ctx,
+            press_mods(press_pos, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let drag = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(drag_pos)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(drag.marquee_rect, None, "按在可操作圆点上不启动框选");
+        let preview = drag.preview.expect("组拖应有预览");
+        assert_eq!(preview.markers.len(), 2, "预览只含选中目标轨成员");
+        assert!(preview.world.is_empty());
+        let release = run_marquee(
+            &ctx,
+            release_mods(drag_pos, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let release_preview = release.preview.expect("松手帧保留提交预览");
+        assert_eq!(release_preview.markers.len(), 2);
+        assert_eq!(release_preview.world.len(), 2);
+        assert_eq!(release.edits.len(), 2);
+        let ids: std::collections::HashSet<u32> = release.edits.iter().map(|(_, id)| *id).collect();
+        assert_eq!(ids, [121u32, 122].into_iter().collect());
+        for (edit, _) in &release.edits {
+            assert_eq!(edit.track, 0);
+            assert_eq!(edit.velocity, 60);
+        }
+    }
+
+    #[test]
+    fn marquee_selection_survives_undo_redo_and_scroll_zoom() {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, TrackData, YinModel};
+        use yinhe_editor_core::document::Document;
+
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let mut model = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 60,
+                velocity: 40,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 300,
+                end_tick: 380,
+                key: 64,
+                velocity: 40,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 700,
+                end_tick: 750,
+                key: 60,
+                velocity: 40,
+            },
+        ]]);
+        model.rebuild();
+        let mut doc = Document::empty();
+        doc.data.model = Arc::new(model);
+        let model_arc = doc.data.model.clone();
+        let id_at = |model: &YinModel, key: u8, tick: u32| -> u32 {
+            model.notes[key as usize]
+                .range(tick, tick + 1)
+                .next()
+                .expect("音符")
+                .id
+        };
+        let ids = (
+            id_at(&model_arc, 60, 100),
+            id_at(&model_arc, 64, 300),
+            id_at(&model_arc, 60, 700),
+        );
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 50.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 340.0),
+            velocity_screen_y(&panel, 30.0),
+        );
+        let _ = run_marquee_full(
+            &ctx,
+            press_mods(start, Default::default()),
+            &mut panel,
+            &[],
+            Some(model_arc.as_ref()),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut doc.edit.selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            0,
+        );
+        let _ = run_marquee_full(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &[],
+            Some(model_arc.as_ref()),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut doc.edit.selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            0,
+        );
+        let _ = run_marquee_full(
+            &ctx,
+            release_mods(end, Default::default()),
+            &mut panel,
+            &[],
+            Some(model_arc.as_ref()),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut doc.edit.selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(doc.edit.selected.explicit_member_count(), Some(2));
+        assert!(doc.edit.selected.members_contains(ids.0));
+        assert!(doc.edit.selected.members_contains(ids.1));
+        assert!(!doc.edit.selected.members_contains(ids.2));
+
+        // 框选后直接组拖 + 文档 undo/redo。
+        let press_pos = egui::pos2(
+            tick_screen_x(&panel, 100.0),
+            velocity_screen_y(&panel, 40.0),
+        );
+        let drag_pos = egui::pos2(press_pos.x, velocity_screen_y(&panel, 60.0));
+        let touch = model_arc.clone();
+        let _ = run_marquee_full(
+            &ctx,
+            press_mods(press_pos, Default::default()),
+            &mut panel,
+            &[],
+            Some(touch.as_ref()),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut doc.edit.selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            0,
+        );
+        let _ = run_marquee_full(
+            &ctx,
+            vec![egui::Event::PointerMoved(drag_pos)],
+            &mut panel,
+            &[],
+            Some(touch.as_ref()),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut doc.edit.selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            0,
+        );
+        let release = run_marquee_full(
+            &ctx,
+            release_mods(drag_pos, Default::default()),
+            &mut panel,
+            &[],
+            Some(touch.as_ref()),
+            &[true; 4],
+            &[],
+            Some(0),
+            Tool::Select,
+            &mut doc.edit.selected,
+            &pr_sel,
+            &tracks,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(release.edits.len(), 2);
+        let before = doc.capture_snapshot();
+        let action = doc
+            .set_notes_velocity_by_id(&release.edits)
+            .expect("组拖应产生一次历史");
+        doc.push_undo(action, "力度", before);
+        let vel = |doc: &Document, key: u8, tick: u32| {
+            doc.data.model.notes[key as usize]
+                .range(tick, tick + 1)
+                .next()
+                .expect("音符")
+                .velocity
+        };
+        assert_eq!(vel(&doc, 60, 100), 60);
+        assert_eq!(vel(&doc, 64, 300), 60);
+        assert_eq!(vel(&doc, 60, 700), 40, "旁观者不变");
+        assert!(doc.undo(), "undo 应恢复原力度");
+        assert_eq!(vel(&doc, 60, 100), 40);
+        assert_eq!(vel(&doc, 64, 300), 40);
+        assert_eq!(doc.edit.selected.explicit_member_count(), Some(2));
+        assert!(doc.edit.selected.members_contains(ids.0));
+        assert!(doc.edit.selected.members_contains(ids.1));
+        assert!(doc.redo(), "redo 应重放新力度");
+        assert_eq!(vel(&doc, 60, 100), 60);
+        assert_eq!(vel(&doc, 64, 300), 60);
+        assert_eq!(doc.edit.selected.explicit_member_count(), Some(2));
+
+        // Undo/Redo 后连续滚动、缩放，选区与当前力度仍一致，不出现旧层残留。
+        for (scroll_x, zoom, scroll_y) in [(0.0f64, 1.0f32, 0.0f32), (80.0, 2.0, 30.0)] {
+            panel.base.scroll_x = scroll_x;
+            panel.value_zoom = zoom;
+            panel.value_scroll = scroll_y;
+            let _ = run_marquee_full(
+                &ctx,
+                Vec::new(),
+                &mut panel,
+                &[],
+                Some(model_arc.as_ref()),
+                &[true; 4],
+                &[],
+                Some(0),
+                Tool::Select,
+                &mut doc.edit.selected,
+                &pr_sel,
+                &tracks,
+                0,
+                0,
+                0,
+            );
+            assert_eq!(doc.edit.selected.explicit_member_count(), Some(2));
+            let mut bars = Vec::new();
+            yinhe_wgpu::build_selected_velocity_bars(
+                &mut bars,
+                800.0,
+                doc.data.model.as_ref(),
+                &panel,
+                &[true; 4],
+                &doc.edit.selected,
+            );
+            let dots: Vec<_> = bars
+                .iter()
+                .filter(|b| b.reserved & 4 != 0 && b.key() != 0)
+                .collect();
+            assert_eq!(dots.len(), 2, "两个选中圆点；横线不重复计数");
+            assert!(dots.iter().all(|b| b.velocity() == 60));
+        }
+    }
+
+    #[test]
+    fn marquee_cancels_on_escape_doc_revision_tool_and_target_change() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let old = Note {
+            id: 131,
+            start_tick: 400,
+            end_tick: 450,
+            velocity: 64,
+            track: 0,
+        };
+        let a = Note {
+            id: 132,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![a]), (64, vec![old])]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 50.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 30.0),
+        );
+        let run = |events: Vec<egui::Event>,
+                   selected: &mut Selection,
+                   doc_id: u64,
+                   revision: u64,
+                   locked: &[bool],
+                   active: Option<u16>| {
+            run_marquee_full(
+                &ctx,
+                events,
+                &mut panel,
+                &[],
+                Some(&src),
+                &[true; 4],
+                locked,
+                active,
+                Tool::Select,
+                selected,
+                &pr_sel,
+                &tracks,
+                doc_id,
+                revision,
+                0,
+            )
+        };
+        let seed = |selected: &mut Selection| {
+            selected.add_rect_track(400, 451, 64, 64, 0, 0);
+            selected.set_members([131]);
+        };
+
+        // Esc：不提交，旧选区原样保留。
+        let mut selected = Selection::default();
+        seed(&mut selected);
+        let old_hash = selected.state_hash();
+        let mut run = run;
+        let _ = run(
+            press_mods(start, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let _ = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        crate::escape::request(&ctx);
+        let cancelled = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        assert_eq!(cancelled.marquee_rect, None);
+        assert_eq!(selected.state_hash(), old_hash, "Esc 后旧选区恢复");
+        let _ = run(
+            release_mods(end, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        assert_eq!(selected.state_hash(), old_hash);
+
+        // 文档切换：旧手势不得写入新文档。
+        let mut selected = Selection::default();
+        seed(&mut selected);
+        let old_hash = selected.state_hash();
+        let _ = run(
+            press_mods(start, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let _ = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let switched = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            1,
+            0,
+            &[],
+            Some(0),
+        );
+        assert_eq!(switched.marquee_rect, None);
+        let _ = run(
+            release_mods(end, Default::default()),
+            &mut selected,
+            1,
+            0,
+            &[],
+            Some(0),
+        );
+        assert_eq!(selected.state_hash(), old_hash);
+
+        // 文档 revision 变化（Undo/重载等）：取消旧手势。
+        let mut selected = Selection::default();
+        seed(&mut selected);
+        let old_hash = selected.state_hash();
+        let _ = run(
+            press_mods(start, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let _ = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let changed = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            7,
+            &[],
+            Some(0),
+        );
+        assert_eq!(changed.marquee_rect, None);
+        let _ = run(
+            release_mods(end, Default::default()),
+            &mut selected,
+            0,
+            7,
+            &[],
+            Some(0),
+        );
+        assert_eq!(selected.state_hash(), old_hash);
+
+        // 拖拽中目标轨锁定：取消，不写入。
+        let mut selected = Selection::default();
+        seed(&mut selected);
+        let old_hash = selected.state_hash();
+        let _ = run(
+            press_mods(start, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let _ = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let locked = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[true],
+            Some(0),
+        );
+        assert_eq!(locked.marquee_rect, None);
+        let _ = run(
+            release_mods(end, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[true],
+            Some(0),
+        );
+        assert_eq!(selected.state_hash(), old_hash);
+
+        // 工具切换（show_panels 清理手势）：松手也不写入。
+        let mut selected = Selection::default();
+        seed(&mut selected);
+        let old_hash = selected.state_hash();
+        let _ = run(
+            press_mods(start, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let _ = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        {
+            let raw = egui::RawInput::default();
+            let _ = ctx.run_ui(raw, |ui| clear_marquee_gesture(ui, 0));
+        }
+        let _ = run(
+            release_mods(end, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        assert_eq!(selected.state_hash(), old_hash);
+
+        // 面板关闭/切页跳过若干帧后重开：迟到的松手不得提交旧手势。
+        let mut selected = Selection::default();
+        seed(&mut selected);
+        let old_hash = selected.state_hash();
+        let _ = run(
+            press_mods(start, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        let _ = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        {
+            let raw = egui::RawInput::default();
+            let _ = ctx.run_ui(raw, |_ui| {});
+        }
+        let _ = run(
+            release_mods(end, Default::default()),
+            &mut selected,
+            0,
+            0,
+            &[],
+            Some(0),
+        );
+        assert_eq!(selected.state_hash(), old_hash);
+    }
+
+    #[test]
+    fn marquee_auto_scrolls_time_axis_at_edges() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 141,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let src = MockSource::key60(vec![a]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let mut selected = Selection::default();
+        let press = egui::pos2(300.0, velocity_screen_y(&panel, 64.0));
+        let near_right = egui::pos2(796.0, press.y);
+        let _ = run_marquee(
+            &ctx,
+            press_mods(press, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let out = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(near_right)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(
+            out.auto_scroll_x < 0.0,
+            "拖到右缘应输出负 delta（panels 侧会增大 scroll_x 前进时间），实际 {}",
+            out.auto_scroll_x
+        );
+        assert!(out.marquee_rect.is_some());
+        let _ = run_marquee(
+            &ctx,
+            release_mods(near_right, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+
+        let ctx = egui::Context::default();
+        let mut selected = Selection::default();
+        let near_left = egui::pos2(2.0, press.y);
+        let _ = run_marquee(
+            &ctx,
+            press_mods(press, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let out = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(near_left)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(
+            out.auto_scroll_x > 0.0,
+            "拖到左缘应输出正 delta（scroll_x 减小），实际 {}",
+            out.auto_scroll_x
+        );
+        let _ = run_marquee(
+            &ctx,
+            release_mods(near_left, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+    }
+
+    /// 大选区：拖动期间不扫描全曲、不物化成员，松手一次性按身份构建位图。
+    #[test]
+    fn marquee_large_selection_drag_and_commit_workload() {
+        use std::time::Instant;
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        const KEYS: usize = 100;
+        const PER_KEY: usize = 1000;
+        let mut buckets = Vec::with_capacity(KEYS);
+        for key in 0..KEYS {
+            let mut notes = Vec::with_capacity(PER_KEY);
+            for i in 0..PER_KEY {
+                let tick = i as u32;
+                notes.push(Note {
+                    id: key as u32 * 10_000 + i as u32 + 1,
+                    start_tick: tick,
+                    end_tick: tick + 40,
+                    velocity: 30 + ((i % 3) as u8) * 30,
+                    track: 0,
+                });
+            }
+            buckets.push((key as u8, notes));
+        }
+        let src = MockSource::new(buckets);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let mut selected = Selection::default();
+        let press = egui::pos2(99.0, velocity_screen_y(&panel, 110.0));
+        let release = egui::pos2(601.0, velocity_screen_y(&panel, 20.0));
+        let t = Instant::now();
+        let _ = run_marquee(
+            &ctx,
+            press_mods(press, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let t_press = t.elapsed().as_secs_f64() * 1000.0;
+        let frames = 30usize;
+        let mut max_drag_ms = 0.0f64;
+        let mut drag_total_ms = 0.0f64;
+        for f in 1..=frames {
+            let x = press.x + (release.x - press.x) * f as f32 / frames as f32;
+            let p = egui::pos2(
+                x,
+                press.y + (release.y - press.y) * f as f32 / frames as f32,
+            );
+            let t = Instant::now();
+            let out = run_marquee(
+                &ctx,
+                vec![egui::Event::PointerMoved(p)],
+                &mut panel,
+                &src,
+                &mut selected,
+                &pr_sel,
+                &tracks,
+            );
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            max_drag_ms = max_drag_ms.max(ms);
+            drag_total_ms += ms;
+            assert!(out.marquee_rect.is_some());
+            assert!(!selected.has_explicit_members(), "拖动帧不得物化大选区");
+            assert!(selected.rects.is_empty(), "拖动帧不得构建选区矩形");
+        }
+        let t = Instant::now();
+        let _ = run_marquee(
+            &ctx,
+            release_mods(release, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let release_ms = t.elapsed().as_secs_f64() * 1000.0;
+        // x ∈ [99, 601] 映射 tick 同区间（包含两端整数 tick）。
+        let expected = KEYS as u64 * 503;
+        assert_eq!(selected.explicit_member_count(), Some(expected));
+        let approx_bitset_bytes = expected.div_ceil(8);
+        println!(
+            "[velocity_marquee_large] notes={} selected={} press_ms={t_press:.3} \
+             drag_avg_ms={:.3} drag_max_ms={max_drag_ms:.3} release_ms={release_ms:.3} \
+             bitset_bytes~={approx_bitset_bytes}",
+            KEYS * PER_KEY,
+            expected,
+            drag_total_ms / frames as f64
+        );
+        // 松手后一次连续滚动/缩放帧不重复物化，选区成员保持。
+        let hash = selected.state_hash();
+        panel.base.scroll_x = 50.0;
+        panel.value_zoom = 1.5;
+        let out = run_marquee(
+            &ctx,
+            Vec::new(),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert!(out.marquee_rect.is_none());
+        assert_eq!(selected.state_hash(), hash);
+        assert_eq!(selected.explicit_member_count(), Some(expected));
+    }
+
+    #[test]
+    fn marquee_cancels_on_focus_loss() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let old = Note {
+            id: 135,
+            start_tick: 400,
+            end_tick: 450,
+            velocity: 64,
+            track: 0,
+        };
+        let a = Note {
+            id: 136,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![a]), (64, vec![old])]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let mut selected = Selection::default();
+        selected.add_rect_track(400, 451, 64, 64, 0, 0);
+        selected.set_members([135]);
+        let old_hash = selected.state_hash();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 50.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 30.0),
+        );
+        let _ = run_marquee(
+            &ctx,
+            press_mods(start, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let _ = run_marquee(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        let grid = grid_area_for(&panel);
+        let panel_rect = panel_rect_for(&panel);
+        let raw = egui::RawInput {
+            focused: false,
+            events: vec![egui::Event::PointerMoved(end)],
+            ..Default::default()
+        };
+        let mut ui_out = ctx.run_ui(raw, |ui| {
+            let _ = handle_velocity_marker_interaction(
+                ui,
+                grid,
+                panel_rect,
+                &mut panel,
+                &[],
+                Some(&src),
+                &[true; 4],
+                &[],
+                Some(0),
+                Tool::Select,
+                &mut selected,
+                &[[0.8, 0.8, 0.8, 1.0]],
+                0,
+                &pr_sel,
+                &tracks,
+                0,
+                0,
+            );
+        });
+        ui_out.textures_delta.clear();
+        let _ = run_marquee(
+            &ctx,
+            release_mods(end, Default::default()),
+            &mut panel,
+            &src,
+            &mut selected,
+            &pr_sel,
+            &tracks,
+        );
+        assert_eq!(selected.state_hash(), old_hash);
+    }
+    #[test]
+    fn marquee_add_subtract_materializes_rect_form_selection() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 151,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let c = Note {
+            id: 152,
+            start_tick: 100,
+            end_tick: 150,
+            velocity: 40,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![a]), (64, vec![c])]);
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let start = egui::pos2(tick_screen_x(&panel, 80.0), velocity_screen_y(&panel, 50.0));
+        let end = egui::pos2(
+            tick_screen_x(&panel, 120.0),
+            velocity_screen_y(&panel, 30.0),
+        );
+        // PR 矩形态（如全选）：key60 已有选区，成员尚未物化。
+        let mut selected = Selection::default();
+        selected.add_rect_track(0, 201, 60, 60, 0, 0);
+        assert!(!selected.has_explicit_members());
+        let mut run = |mods: egui::Modifiers, selected: &mut Selection| {
+            let _ = run_marquee(
+                &ctx,
+                press_mods(start, mods),
+                &mut panel,
+                &src,
+                selected,
+                &pr_sel,
+                &tracks,
+            );
+            let _ = run_marquee(
+                &ctx,
+                vec![egui::Event::PointerMoved(end)],
+                &mut panel,
+                &src,
+                selected,
+                &pr_sel,
+                &tracks,
+            );
+            let _ = run_marquee(
+                &ctx,
+                release_mods(end, mods),
+                &mut panel,
+                &src,
+                selected,
+                &pr_sel,
+                &tracks,
+            );
+        };
+        run(egui::Modifiers::SHIFT, &mut selected);
+        assert!(selected.has_explicit_members());
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(selected.members_contains(151), "原 PR 矩形成员 A 保留");
+        assert!(selected.members_contains(152), "新加选 C");
+        // 减选：从矩形态出发也会先物化再精确移除 C，A 保留。
+        let mut selected = Selection::default();
+        selected.add_rect_track(0, 201, 60, 64, 0, 0);
+        let subtract = egui::Modifiers {
+            shift: true,
+            command: true,
+            ..Default::default()
+        };
+        // 从矩形态选区出发对整个区域减选：必须先物化旧选区，再移除全部成员。
+        run(subtract, &mut selected);
+        assert_eq!(selected.explicit_member_count(), Some(0));
+        assert!(selected.has_explicit_members());
+    }
+
+    #[test]
+    fn marquee_does_not_start_on_unselected_gate_line() {
+        let ctx = egui::Context::default();
+        let mut panel = velocity_panel(80.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+        let a = Note {
+            id: 161,
+            start_tick: 100,
+            end_tick: 300,
+            velocity: 40,
+            track: 0,
+        };
+        let b = Note {
+            id: 162,
+            start_tick: 500,
+            end_tick: 550,
+            velocity: 80,
+            track: 0,
+        };
+        let src = MockSource::new([(60, vec![a]), (64, vec![b])]);
+        let markers = vec![marker(100, 200, 40, 0, 60)];
+        let mut selected = Selection::default();
+        selected.add_rect_track(500, 551, 64, 64, 0, 0);
+        selected.set_members([162]);
+        let old_hash = selected.state_hash();
+        let pr_sel = empty_sel();
+        let tracks = std::collections::HashSet::new();
+        let press = egui::pos2(
+            tick_screen_x(&panel, 250.0),
+            velocity_screen_y(&panel, 40.0),
+        );
+        let drag = egui::pos2(press.x, velocity_screen_y(&panel, 60.0));
+        let mut run = |events: Vec<egui::Event>, selected: &mut Selection| {
+            run_marquee_full(
+                &ctx,
+                events,
+                &mut panel,
+                &markers,
+                Some(&src),
+                &[true; 4],
+                &[],
+                Some(0),
+                Tool::Select,
+                selected,
+                &pr_sel,
+                &tracks,
+                0,
+                0,
+                0,
+            )
+        };
+        let _ = run(press_mods(press, Default::default()), &mut selected);
+        let out = run(vec![egui::Event::PointerMoved(drag)], &mut selected);
+        assert_eq!(out.marquee_rect, None, "按在未选中 gate 横线上不得启动框选");
+        let _ = run(release_mods(drag, Default::default()), &mut selected);
+        assert_eq!(selected.state_hash(), old_hash, "原选区保持不变");
     }
 }

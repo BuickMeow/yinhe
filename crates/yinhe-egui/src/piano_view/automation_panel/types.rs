@@ -163,4 +163,6 @@ pub(crate) struct PanelInteractionOut {
     pub(crate) marquee_rect: Option<egui::Rect>,
     /// Select 工具选区变更操作（应用到 panel.anchor_sel_rects）
     pub(crate) sel_op: Option<SelOp>,
+    /// 力度框选拖动到边缘时的水平自动滚动像素（正值=内容向右滚动/时间前进）。
+    pub(crate) auto_scroll_x: f32,
 }

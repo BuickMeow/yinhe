@@ -33,6 +33,7 @@ pub(crate) fn dispatch_edit_interaction(
     selected: &mut yinhe_core::Selection,
     markers: &[yinhe_wgpu::VelocityBarInstance],
     revision: u64,
+    doc_id: u64,
     cursor_tick: &mut Option<f64>,
 ) -> PanelInteractionOut {
     let mut out = PanelInteractionOut {
@@ -44,6 +45,7 @@ pub(crate) fn dispatch_edit_interaction(
         anchor_drag: None,
         marquee_rect: None,
         sel_op: None,
+        auto_scroll_x: 0.0,
     };
     let mut tooltip: Option<interaction::HoverTooltip> = None;
     if let Some(ctx) = edit_ctx {
@@ -85,7 +87,7 @@ pub(crate) fn dispatch_edit_interaction(
                 }
                 // Select / SelectVertical：只选择 + 拖动 marker，不画笔划。
                 Tool::Select | Tool::SelectVertical => {
-                    let (vel_edits, preview, tip, hover_note) =
+                    let (vel_edits, preview, tip, hover_note, marquee_rect, auto_scroll_x) =
                         velocity::handle_velocity_marker_interaction(
                             ui,
                             grid_area,
@@ -96,16 +98,20 @@ pub(crate) fn dispatch_edit_interaction(
                             track_visible,
                             track_locked,
                             ctx.active_track,
+                            ctx.active_tool,
                             selected,
                             track_colors,
                             panel_index,
                             pr_sel_rect,
                             pr_track_selected,
+                            doc_id,
                             revision,
                         );
                     out.velocity_edits = vel_edits;
                     out.preview = preview;
                     out.velocity_hover = hover_note;
+                    out.marquee_rect = marquee_rect;
+                    out.auto_scroll_x = auto_scroll_x;
                     tooltip = tip.map(|(tick, value, pos)| interaction::HoverTooltip::Anchor {
                         tick,
                         value,

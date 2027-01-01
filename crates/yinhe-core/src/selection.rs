@@ -510,6 +510,41 @@ impl Selection {
         }
     }
 
+    /// 把已构建的成员位图并入当前显式成员集（成员态或空选区可用）。
+    ///
+    /// `bits` 为空时不改变当前形态，避免把矩形态选区意外转成显式成员集；
+    /// 已有成员位图时逐 id 合并，不复制现有页。
+    pub fn add_members_bitset(&mut self, bits: NoteBitset) {
+        if bits.is_empty() {
+            return;
+        }
+        match self.members.as_mut() {
+            Some(existing) => bits.for_each_id(|id| {
+                existing.insert(id);
+            }),
+            None => self.members = Some(bits),
+        }
+        self.materialized_rects = self.rects.len();
+    }
+
+    /// 从显式成员集移除给定位图覆盖的成员，返回是否实际移除。
+    ///
+    /// 矩形态（无显式成员）不猜测成员身份，直接返回 false；调用方需要先
+    /// 按当前矩形物化再减选。保留矩形扫描范围，移除后为空由调用方收敛。
+    pub fn remove_members_bitset(&mut self, bits: &NoteBitset) -> bool {
+        let Some(existing) = self.members.as_mut() else {
+            return false;
+        };
+        let mut removed = false;
+        bits.for_each_id(|id| {
+            removed |= existing.remove(id);
+        });
+        if removed {
+            self.materialized_rects = self.rects.len();
+        }
+        removed
+    }
+
     /// 用给定 id 重建显式成员集（复制/粘贴后让选区跟随新音符）。
     pub fn set_members(&mut self, ids: impl IntoIterator<Item = u32>) {
         let mut builder = yinhe_types::NoteBitsetBuilder::new();
@@ -1470,5 +1505,50 @@ mod tests {
         assert!(allowed.contains(60) && !allowed.contains(61) && allowed.contains(62));
         // Key 63 不在矩形范围但属于可编辑键集；GPU builder 会再与矩形范围相交。
         assert!(allowed.contains(64));
+    }
+    /// 成员位图批量合并/移除：空位图不把矩形态意外转成成员态；
+    /// 移除仅针对显式成员，清空后由调用方收敛矩形（保持空选区与未指定区分）。
+    #[test]
+    fn add_and_remove_members_bitset_preserves_mode_and_counts() {
+        let mut sel = Selection::default();
+        sel.add_rect_track(0, 100, 60, 60, 0, 0);
+        let mut empty_builder = yinhe_types::NoteBitsetBuilder::new();
+        empty_builder.insert(0); // 哨兵忽略
+        sel.add_members_bitset(empty_builder.build());
+        assert!(!sel.has_explicit_members(), "空位图不改变矩形态");
+
+        let mut add = yinhe_types::NoteBitsetBuilder::new();
+        add.insert(1);
+        add.insert(2);
+        sel.add_members_bitset(add.build());
+        assert_eq!(sel.explicit_member_count(), Some(2));
+        let mut more = yinhe_types::NoteBitsetBuilder::new();
+        more.insert(2);
+        more.insert(3);
+        sel.add_members_bitset(more.build());
+        assert_eq!(sel.explicit_member_count(), Some(3));
+        assert!(sel.members_contains(1) && sel.members_contains(3));
+
+        let mut remove = yinhe_types::NoteBitsetBuilder::new();
+        remove.insert(1);
+        remove.insert(9);
+        let mut bits = yinhe_types::NoteBitsetBuilder::new();
+        bits.insert(1);
+        bits.insert(2);
+        bits.insert(3);
+        sel.set_members_bitset(bits.build());
+        let remove_bits = remove.build();
+        assert!(sel.remove_members_bitset(&remove_bits));
+        assert_eq!(sel.explicit_member_count(), Some(2));
+        assert!(!sel.members_contains(1) && sel.members_contains(2));
+        assert!(
+            !sel.remove_members_bitset(&remove_bits),
+            "重复移除不改变状态"
+        );
+
+        let mut rect_only = Selection::default();
+        rect_only.add_rect_track(0, 10, 0, 127, 0, 0);
+        assert!(!rect_only.remove_members_bitset(&remove_bits));
+        assert!(!rect_only.has_explicit_members(), "矩形态不做猜测删除");
     }
 }

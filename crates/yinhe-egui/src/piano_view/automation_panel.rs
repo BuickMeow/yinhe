@@ -204,6 +204,9 @@ pub fn show_panels(
             .get(i)
             .map(|(r, _)| r.velocity_markers())
             .unwrap_or(&[]);
+        if !matches!(active_tool, Tool::Select | Tool::SelectVertical) {
+            velocity::clear_marquee_gesture(ui, i);
+        }
         let out = dispatch_edit_interaction(
             ui,
             grid_area,
@@ -225,8 +228,10 @@ pub fn show_panels(
             edit.selected,
             markers,
             cfg.revision,
+            cfg.doc_id,
             edit.cursor_tick,
         );
+        feedback.scroll_x_delta += out.auto_scroll_x;
         let velocity_commit = !out.velocity_edits.is_empty();
         edits.extend(out.automation_edits);
         velocity_edits.extend(out.velocity_edits);
@@ -590,6 +595,7 @@ mod tests {
                 &mut selected,
                 &[],
                 0,
+                0,
                 &mut cursor_tick,
             )
             .automation_edits;
@@ -638,5 +644,148 @@ mod tests {
         remove_panel_and_sync(&mut panels, &mut show, 0);
         assert!(panels.is_empty());
         assert!(!show, "最后一个面板关闭后 show_panels 应自动为 false");
+    }
+    /// 真实 dispatch 链路集成：AM 空白拖动框选经过 dispatch_edit_interaction、
+    /// 力度交互、共享 Selection 更新，并产出可被渲染层消费的选中圆点/排除表。
+    #[test]
+    fn velocity_marquee_dispatch_updates_shared_selection_and_render_inputs() {
+        use std::sync::Arc;
+        use yinhe_core::{NoteEvent, TrackData, YinModel};
+        let ctx = egui::Context::default();
+        let mut panel = tempo_panel();
+        panel.show_velocity = true;
+        let mut model = YinModel {
+            tracks: vec![Arc::new(TrackData::new(0, 0))],
+            ..Default::default()
+        };
+        model.load_track_notes(vec![vec![
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 60,
+                velocity: 30,
+            },
+            NoteEvent {
+                id: 0,
+                start_tick: 100,
+                end_tick: 150,
+                key: 70,
+                velocity: 30,
+            },
+        ]]);
+        model.rebuild();
+        let ids = [model.notes[60][0].id, model.notes[70][0].id];
+        let lane = tempo_lane(vec![]);
+        let grid = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 80.0));
+        let start = egui::pos2(80.0, 40.0);
+        let end = egui::pos2(120.0, 60.0);
+        let mut selected = yinhe_core::Selection::default();
+        let pr_sel = yinhe_editor_core::edit_state::SelRectState::default();
+        let pr_tracks = std::collections::HashSet::new();
+        let mut cursor = None;
+        let mut run = |events: Vec<egui::Event>,
+                       panel: &mut AutomationPanelView,
+                       selected: &mut yinhe_core::Selection| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = None;
+            let mut ui_out = ctx.run_ui(raw, |ui| {
+                let edit_ctx = AutomationEditCtx {
+                    active_tool: Tool::Select,
+                    active_track: Some(0),
+                    can_edit_tempo: false,
+                    quantize: QuantizePreset::Fraction(1, 16),
+                    ppq: 480,
+                    bar_line_data: None,
+                };
+                let mut info: Option<InfoContent> = None;
+                let mut right_tab: Option<RightTab> = None;
+                out = Some(dispatch_edit_interaction(
+                    ui,
+                    grid,
+                    grid,
+                    panel,
+                    127.0,
+                    &[],
+                    &lane,
+                    Some(&model),
+                    &[true; 4],
+                    Some(&edit_ctx),
+                    0,
+                    &[[0.8, 0.8, 0.8, 1.0]],
+                    &mut info,
+                    &mut right_tab,
+                    &pr_sel,
+                    &pr_tracks,
+                    &[],
+                    selected,
+                    &[],
+                    7,
+                    17,
+                    &mut cursor,
+                ));
+            });
+            ui_out.textures_delta.clear();
+            out.unwrap()
+        };
+        let press = vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        let press_out = run(press, &mut panel, &mut selected);
+        assert!(!selected.has_explicit_members());
+        assert!(press_out.marquee_rect.is_none());
+        let drag_out = run(
+            vec![egui::Event::PointerMoved(end)],
+            &mut panel,
+            &mut selected,
+        );
+        let marquee = drag_out.marquee_rect.expect("真实 dispatch 应输出实时选框");
+        assert_eq!(marquee.min.x, 80.0);
+        assert_eq!(marquee.max.x, 120.0);
+        assert!(!selected.has_explicit_members(), "手势中不物化成员");
+        let release_out = run(
+            vec![
+                egui::Event::PointerMoved(end),
+                egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            &mut panel,
+            &mut selected,
+        );
+        assert!(
+            release_out.velocity_edits.is_empty(),
+            "框选不得修改 MIDI 力度"
+        );
+        assert!(release_out.automation_edits.is_empty());
+        assert_eq!(selected.explicit_member_count(), Some(2));
+        assert!(selected.members_contains(ids[0]));
+        assert!(selected.members_contains(ids[1]));
+        // 渲染反馈：排除表不含成员、选中层能产出两个选中圆点。
+        let exclude = yinhe_core::build_selection_exclude_set(&model, &selected);
+        assert!(exclude.is_empty());
+        let mut bars = Vec::new();
+        yinhe_wgpu::build_selected_velocity_bars(
+            &mut bars, 800.0, &model, &panel, &[true; 4], &selected,
+        );
+        let dots: Vec<_> = bars
+            .iter()
+            .filter(|b| b.reserved & 4 != 0 && b.key() != 0)
+            .collect();
+        assert_eq!(dots.len(), 2);
+        assert!(dots.iter().any(|b| b.key() == 60));
+        assert!(dots.iter().any(|b| b.key() == 70));
     }
 }

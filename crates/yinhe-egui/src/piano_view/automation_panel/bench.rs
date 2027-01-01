@@ -150,6 +150,7 @@ fn am_combo_and_tempo_bench() {
                 &mut selected,
                 &[],
                 0,
+                0,
                 &mut cursor,
             );
         });

@@ -463,7 +463,7 @@ fn marker_events(
         #[cfg(feature = "tracy")]
         let _span = tracy_client::span!("AMVelBench::Interaction");
         let t = Instant::now();
-        let (e, p, _, _) = handle_velocity_marker_interaction(
+        let (e, p, _, _, _, _) = handle_velocity_marker_interaction(
             ui,
             grid_area,
             panel_rect,
@@ -473,11 +473,13 @@ fn marker_events(
             track_visible,
             &empty_locked,
             active_track,
+            crate::tool::Tool::Select,
             selected,
             &[[0.8, 0.8, 0.8, 1.0]],
             0,
             &pr_sel,
             &empty_tracks,
+            0,
             0,
         );
         measured = t.elapsed().as_secs_f64() * 1000.0;
