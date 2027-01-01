@@ -813,6 +813,12 @@ mod tests {
         assert!(!ctx.has_retired());
         assert!(ctx.has_displayable_frame());
         let front_id = ctx.preview_texture_id();
+        // 模式切换换代：不重建纹理/不丢弃可展示画面，只让旧目标代次失效。
+        let gen_before = ctx.target_generation();
+        ctx.begin_new_target_identity();
+        assert_eq!(ctx.target_generation(), gen_before.wrapping_add(1));
+        assert!(ctx.has_displayable_frame());
+        assert_eq!(ctx.preview_texture_id(), front_id);
         ctx.ensure_size(100, 70);
         ctx.sync_document(1);
         assert!(ctx.sync_document(2), "文档变化必须报告切换");

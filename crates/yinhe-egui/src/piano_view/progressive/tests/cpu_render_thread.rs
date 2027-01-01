@@ -39,7 +39,18 @@ fn test_view(viewport: (u32, u32)) -> PianoRollView {
 }
 
 fn note_center_at(viewport: (u32, u32), scroll_x: f64, tick: u32, key: u8) -> (u32, u32) {
+    note_center_full(viewport, 2.0, scroll_x, tick, key)
+}
+
+fn note_center_full(
+    viewport: (u32, u32),
+    ppu: f64,
+    scroll_x: f64,
+    tick: u32,
+    key: u8,
+) -> (u32, u32) {
     let mut view = test_view(viewport);
+    view.base.pixels_per_tick = ppu;
     view.base.scroll_x = scroll_x;
     let job = yinhe_wgpu::build_render_job(
         viewport.0,
@@ -80,6 +91,10 @@ fn is_note_red(p: [u8; 4]) -> bool {
     p[0] > 70 && p[0] > p[1].saturating_add(20) && p[0] > p[2].saturating_add(20)
 }
 
+fn red_pixel_count(image: &image::RgbaImage) -> usize {
+    image.pixels().filter(|p| is_note_red(p.0)).count()
+}
+
 fn has_red_near(image: &image::RgbaImage, center: (u32, u32), radius: i32) -> bool {
     let w = image.width() as i32;
     let h = image.height() as i32;
@@ -118,6 +133,7 @@ struct CpuPrApp {
     doc_id: u64,
     viewport: (u32, u32),
     use_gpu_cull: bool,
+    lod_enabled: bool,
     last_overlay: bool,
     woke: Arc<AtomicBool>,
     wake_count: Arc<AtomicUsize>,
@@ -179,7 +195,7 @@ impl eframe::App for CpuPrApp {
             0,
             0.75,
             self.use_gpu_cull,
-            false,
+            self.lod_enabled,
             false,
             None,
             false,
@@ -207,6 +223,17 @@ impl eframe::App for CpuPrApp {
 }
 
 fn build_harness() -> egui_kittest::Harness<'static, CpuPrApp> {
+    build_harness_for_mode(false)
+}
+
+fn build_harness_for_mode(use_gpu_cull: bool) -> egui_kittest::Harness<'static, CpuPrApp> {
+    build_harness_for_mode_lod(use_gpu_cull, false)
+}
+
+fn build_harness_for_mode_lod(
+    use_gpu_cull: bool,
+    lod_enabled: bool,
+) -> egui_kittest::Harness<'static, CpuPrApp> {
     egui_kittest::Harness::builder()
         .wgpu()
         .with_size(egui::vec2(SCREEN_W, SCREEN_H))
@@ -266,7 +293,8 @@ fn build_harness() -> egui_kittest::Harness<'static, CpuPrApp> {
                 revision: 1,
                 doc_id: 1,
                 viewport: (VIEW_W, VIEW_H),
-                use_gpu_cull: false,
+                use_gpu_cull,
+                lod_enabled,
                 last_overlay: false,
                 woke,
                 wake_count,
@@ -1190,4 +1218,287 @@ fn cpu_gpu_cpu_same_state_switch_resubmits_same_fingerprint() {
         submitted_before + 1,
         "同状态切回 CPU 只重新提交当前一帧"
     );
+}
+
+/// 共享场景矩阵（Raw、LOD 关闭）：同一输入序列与断言分别跑 CPU/GPU 两条
+/// 路径，覆盖冷首显与静止、连续改尺寸滚动、缩放跳转、切页/空工程/全隐藏、
+/// Ghost 预览提交与撤销重做后立即滚动。
+#[test]
+fn shared_cpu_gpu_raw_scenarios_keep_pixels_and_convergence() {
+    for (gpu_mode, lod_enabled) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mode = match (gpu_mode, lod_enabled) {
+            (false, false) => "CPU/Raw",
+            (true, false) => "GPU/Raw",
+            (false, true) => "CPU/LOD",
+            (true, true) => "GPU/LOD",
+        };
+        let mut harness = build_harness_for_mode_lod(gpu_mode, lod_enabled);
+        let initial_center = note_center((VIEW_W, VIEW_H), 10, 60);
+
+        // 1) 冷首显与静止：无需额外输入出现正确音符，空闲无重复提交/换代。
+        let first = wait_until(&mut harness, &format!("{mode} 冷首显"), |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
+        });
+        assert!(
+            has_red_near(&first, initial_center, 5),
+            "{mode}: 冷首显无音符"
+        );
+        let gen_idle = harness.state().render_ctx.target_generation();
+        if gpu_mode {
+            assert_eq!(harness.state().upload_sync.render_mode, Some(true));
+            for _ in 0..3 {
+                let _ = step_render(&mut harness);
+            }
+            assert_eq!(harness.state().render_ctx.target_generation(), gen_idle);
+            assert!(harness.state().renderer.cull_ready());
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+            for _ in 0..3 {
+                let _ = step_render(&mut harness);
+            }
+            let submitted = harness.state().render_thread.test_submitted_jobs();
+            for _ in 0..3 {
+                let _ = step_render(&mut harness);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+            for _ in 0..2 {
+                let _ = step_render(&mut harness);
+            }
+            assert_eq!(
+                harness.state().render_thread.test_submitted_jobs(),
+                submitted,
+                "CPU: 静止不得重复提交"
+            );
+            assert_eq!(harness.state().render_ctx.target_generation(), gen_idle);
+        }
+
+        // 2) 连续改尺寸和滚动：预览始终合法，停稳后旧纹理退出并追平最终视口。
+        harness.state_mut().render_thread.set_test_paused(true);
+        for (i, &viewport) in [(360u32, 220u32), (340, 210), (VIEW_W, VIEW_H)]
+            .iter()
+            .enumerate()
+        {
+            harness.state_mut().viewport = viewport;
+            harness.state_mut().view.base.scroll_x = i as f64 * 2.0;
+            let _ = step_render(&mut harness);
+            assert!(
+                harness.state().render_ctx.has_displayable_frame(),
+                "{mode}: 尺寸变化期间必须有合法预览"
+            );
+        }
+        harness.state_mut().render_thread.set_test_paused(false);
+        harness.state_mut().view.base.scroll_x = 5.0;
+        let final_center = note_center_at((VIEW_W, VIEW_H), 5.0, 10, 60);
+        let resized = wait_until(
+            &mut harness,
+            &format!("{mode} 尺寸滚动收敛"),
+            |app, image| !app.render_ctx.has_retired() && has_red_near(image, final_center, 5),
+        );
+        assert!(
+            has_red_near(&resized, final_center, 5),
+            "{mode}: 尺寸滚动未收敛"
+        );
+
+        // 3) 播放中缩放/跳转：UI 帧保持可展示，底图最终追平新投影。
+        harness.state_mut().view.base.pixels_per_tick = 1.0;
+        harness.state_mut().view.base.scroll_x = 10.0;
+        let _ = step_render(&mut harness);
+        assert!(
+            harness.state().render_ctx.has_displayable_frame(),
+            "{mode}: 缩放中必须持续可展示"
+        );
+        harness.state_mut().view.base.pixels_per_tick = 4.0;
+        harness.state_mut().view.base.scroll_x = 8.0;
+        let zoomed_center = note_center_full((VIEW_W, VIEW_H), 4.0, 8.0, 10, 60);
+        let zoomed = wait_until(
+            &mut harness,
+            &format!("{mode} 缩放收敛"),
+            |app, image| {
+                app.render_ctx.has_displayable_frame() && has_red_near(image, zoomed_center, 5)
+            },
+        );
+        assert!(
+            has_red_near(&zoomed, zoomed_center, 5),
+            "{mode}: 缩放未收敛"
+        );
+        // 低倍率进入摘要档（LOD 开启时），再恢复原始层。
+        harness.state_mut().view.base.pixels_per_tick = 0.1;
+        harness.state_mut().view.base.scroll_x = 0.0;
+        let summary_center = note_center_full((VIEW_W, VIEW_H), 0.1, 0.0, 10, 60);
+        let summary = wait_until(
+            &mut harness,
+            &format!("{mode} 低倍率摘要档"),
+            |_app, image| has_red_near(image, summary_center, 5),
+        );
+        assert!(
+            has_red_near(&summary, summary_center, 5),
+            "{mode}: 低倍率未绘制"
+        );
+        harness.state_mut().view.base.pixels_per_tick = 2.0;
+        harness.state_mut().view.base.scroll_x = 0.0;
+        let _ = wait_until(
+            &mut harness,
+            &format!("{mode} 视口复位"),
+            |_app, image| has_red_near(image, initial_center, 5),
+        );
+
+        // 4) 切页、空工程、全隐藏再恢复。
+        {
+            let app = harness.state_mut();
+            app.doc_id = 2;
+            app.revision = 3;
+            app.revs = [0u64; yinhe_types::KEY_COUNT];
+            app.revs[60] = 7;
+            app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+        }
+        let new_center = note_center((VIEW_W, VIEW_H), 60, 60);
+        let switched = wait_until(&mut harness, &format!("{mode} 切页"), |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && has_red_near(image, new_center, 5)
+                && !has_red_near(image, initial_center, 4)
+        });
+        assert!(has_red_near(&switched, new_center, 5));
+        assert!(!has_red_near(&switched, initial_center, 4));
+
+        {
+            let app = harness.state_mut();
+            app.midi = yinhe_test_helpers::make_midi(Vec::new());
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        let empty_img = wait_until(
+            &mut harness,
+            &format!("{mode} 空工程清空"),
+            |_app, image| red_pixel_count(image) == 0,
+        );
+        assert_eq!(red_pixel_count(&empty_img), 0, "{mode}: 空工程残留音符");
+
+        {
+            let app = harness.state_mut();
+            app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        let restored = wait_until(
+            &mut harness,
+            &format!("{mode} 空工程恢复"),
+            |_app, image| has_red_near(image, new_center, 5),
+        );
+        assert!(has_red_near(&restored, new_center, 5));
+
+        {
+            let app = harness.state_mut();
+            let note = app.midi.notes[60].first().copied().expect("note");
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+        }
+        let hidden = wait_until(&mut harness, &format!("{mode} 全隐藏"), |_app, image| {
+            red_pixel_count(image) == 0
+        });
+        assert_eq!(red_pixel_count(&hidden), 0, "{mode}: 全隐藏残留音符");
+        harness.state_mut().hidden.clear();
+        let unhidden = wait_until(
+            &mut harness,
+            &format!("{mode} 取消隐藏"),
+            |_app, image| has_red_near(image, new_center, 5),
+        );
+        assert!(has_red_near(&unhidden, new_center, 5));
+
+        // 5) Ghost 预览、提交、撤销/重做后立即滚动再到最终收敛。
+        let source_center = note_center((VIEW_W, VIEW_H), 60, 60);
+        let ghost_target = 100u32;
+        let target_center = note_center((VIEW_W, VIEW_H), ghost_target, 60);
+        {
+            let app = harness.state_mut();
+            let note = app.midi.notes[60].first().copied().expect("source note");
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+            app.ghost_notes = vec![(ghost_target, ghost_target + 30, 60, 0, 90)];
+        }
+        let dragging = wait_until(
+            &mut harness,
+            &format!("{mode} Ghost 预览"),
+            |app, image| {
+                app.last_overlay
+                    && has_red_near(image, target_center, 5)
+                    && !has_red_near(image, source_center, 4)
+            },
+        );
+        assert!(has_red_near(&dragging, target_center, 5));
+
+        // 松手提交：模型接受目标音符，底图与 Ghost 交接无空档/残影。
+        {
+            let app = harness.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+            app.midi =
+                yinhe_test_helpers::make_midi(vec![(60, ghost_target, ghost_target + 30, 0, 90)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        let committed = wait_until(
+            &mut harness,
+            &format!("{mode} Ghost 提交"),
+            |_app, image| {
+                has_red_near(image, target_center, 5) && !has_red_near(image, source_center, 4)
+            },
+        );
+        assert!(has_red_near(&committed, target_center, 5));
+        assert!(!has_red_near(&committed, source_center, 4));
+
+        // 撤销回源位置，并立即滚动：第一次正确画面与最终收敛都检查。
+        {
+            let app = harness.state_mut();
+            app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+            app.view.base.scroll_x = 6.0;
+        }
+        let scrolled_source = note_center_at((VIEW_W, VIEW_H), 6.0, 60, 60);
+        let scrolled_target = note_center_at((VIEW_W, VIEW_H), 6.0, ghost_target, 60);
+        let undone = wait_until(
+            &mut harness,
+            &format!("{mode} 撤销后滚动"),
+            |app, image| {
+                app.render_ctx.has_displayable_frame()
+                    && has_red_near(image, scrolled_source, 5)
+                    && !has_red_near(image, scrolled_target, 4)
+            },
+        );
+        assert!(has_red_near(&undone, scrolled_source, 5));
+        assert!(!has_red_near(&undone, scrolled_target, 4));
+
+        // 重做后继续滚动到下一视口，再停下追平。
+        {
+            let app = harness.state_mut();
+            app.midi =
+                yinhe_test_helpers::make_midi(vec![(60, ghost_target, ghost_target + 30, 0, 90)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        for i in 0..4 {
+            harness.state_mut().view.base.scroll_x = 6.0 + i as f64;
+            let _ = step_render(&mut harness);
+        }
+        harness.state_mut().view.base.scroll_x = 10.0;
+        let final_target_center = note_center_at((VIEW_W, VIEW_H), 10.0, ghost_target, 60);
+        let redone = wait_until(
+            &mut harness,
+            &format!("{mode} 重做滚动"),
+            |_app, image| has_red_near(image, final_target_center, 5),
+        );
+        assert!(has_red_near(&redone, final_target_center, 5));
+    }
 }
