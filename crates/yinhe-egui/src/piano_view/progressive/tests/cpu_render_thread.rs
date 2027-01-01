@@ -8,7 +8,7 @@ use crate::render_context::RenderContext;
 use crate::render_context::UiWake;
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use yinhe_types::{HiddenNoteEntry, HiddenNotes, PianoRollView, TimelineViewBase};
 use yinhe_wgpu::{InstanceRenderer, RenderThreadHandle};
@@ -38,8 +38,9 @@ fn test_view(viewport: (u32, u32)) -> PianoRollView {
     }
 }
 
-fn note_center(viewport: (u32, u32), tick: u32, key: u8) -> (u32, u32) {
-    let view = test_view(viewport);
+fn note_center_at(viewport: (u32, u32), scroll_x: f64, tick: u32, key: u8) -> (u32, u32) {
+    let mut view = test_view(viewport);
+    view.base.scroll_x = scroll_x;
     let job = yinhe_wgpu::build_render_job(
         viewport.0,
         viewport.1,
@@ -56,6 +57,23 @@ fn note_center(viewport: (u32, u32), tick: u32, key: u8) -> (u32, u32) {
     let y =
         (u.row_count.max(1) as f32 - 1.0 - row) * u.key_height - u.scroll_y + u.key_height * 0.5;
     (x as u32, y as u32)
+}
+
+fn note_center(viewport: (u32, u32), tick: u32, key: u8) -> (u32, u32) {
+    note_center_at(viewport, 0.0, tick, key)
+}
+
+/// 扫描音符中心行附近，返回红色音符最左像素 x（用于识别实际呈现位置）。
+fn red_left_edge(image: &image::RgbaImage, center_y: u32) -> Option<u32> {
+    let w = image.width();
+    for y in center_y.saturating_sub(3)..=(center_y + 3).min(image.height().saturating_sub(1)) {
+        for x in 0..w {
+            if is_note_red(image.get_pixel(x, y).0) {
+                return Some(x);
+            }
+        }
+    }
+    None
 }
 
 fn is_note_red(p: [u8; 4]) -> bool {
@@ -101,6 +119,7 @@ struct CpuPrApp {
     viewport: (u32, u32),
     last_overlay: bool,
     woke: Arc<AtomicBool>,
+    wake_count: Arc<AtomicUsize>,
 }
 
 impl eframe::App for CpuPrApp {
@@ -196,6 +215,8 @@ fn build_harness() -> egui_kittest::Harness<'static, CpuPrApp> {
             let render_ctx = RenderContext::from_render_state(Arc::new(wgpu_state), VIEW_W, VIEW_H);
             let woke = Arc::new(AtomicBool::new(false));
             let woke2 = Arc::clone(&woke);
+            let wake_count = Arc::new(AtomicUsize::new(0));
+            let wake_count2 = Arc::clone(&wake_count);
             let ctx = cc.egui_ctx.clone();
             let handle = RenderThreadHandle::spawn(
                 device.clone(),
@@ -206,6 +227,7 @@ fn build_harness() -> egui_kittest::Harness<'static, CpuPrApp> {
                 VIEW_H,
                 Some(Box::new(move || {
                     woke2.store(true, Ordering::Release);
+                    wake_count2.fetch_add(1, Ordering::AcqRel);
                     ctx.request_repaint();
                 })),
             );
@@ -237,6 +259,7 @@ fn build_harness() -> egui_kittest::Harness<'static, CpuPrApp> {
                 viewport: (VIEW_W, VIEW_H),
                 last_overlay: false,
                 woke,
+                wake_count,
             }
         })
 }
@@ -297,7 +320,7 @@ fn cpu_render_thread_size_change_keeps_retired_preview_until_rendered() {
         );
         assert!(
             !app.render_thread
-                .is_target_rendered(app.render_ctx.target_generation())
+                .is_target_submitted(app.render_ctx.target_generation(), app.doc_id)
         );
     }
     // 旧纹理按新 rect 拉伸显示：旧音符中心按 360/320、220/200 映射后仍可见。
@@ -531,4 +554,381 @@ fn cpu_render_thread_cancel_restores_source_preview_without_gap() {
     });
     assert!(has_red_near(&restored, source_center, 5));
     assert!(!has_red_near(&restored, target_center, 4));
+}
+
+/// 尺寸切换后连续改变视口：新目标一旦有合法提交画面就接管，不能等待
+/// “最新内容指纹”命中（连续滚动每帧指纹都不同）。接管后旧尺寸纹理释放，
+/// 多个已提交位置真正呈现，停下后追平最终视口。
+#[test]
+fn cpu_render_thread_continuous_scroll_after_resize_adopts_submitted_target() {
+    let mut harness = build_harness();
+    let old_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, old_center, 5)
+    });
+    let old_id = harness.state().render_ctx.preview_texture_id();
+
+    harness.state().render_thread.set_test_paused(true);
+    harness.state_mut().viewport = (360, 220);
+    let pending = step_render(&mut harness);
+    assert_eq!(
+        harness.state().render_ctx.preview_texture_id(),
+        old_id,
+        "新尺寸未提交前仍显示旧尺寸预览"
+    );
+    assert!(
+        harness.state().render_ctx.has_displayable_frame(),
+        "旧预览在交接期间必须保持可展示"
+    );
+    let scaled_old = (
+        (old_center.0 as f32 * 360.0 / VIEW_W as f32) as u32,
+        (old_center.1 as f32 * 220.0 / VIEW_H as f32) as u32,
+    );
+    assert!(has_red_near(&pending, scaled_old, 8));
+
+    harness.state().render_thread.set_test_paused(false);
+    let y = note_center((360, 220), 10, 60).1;
+    let mut positions = std::collections::HashSet::new();
+    let mut adopted = false;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    for i in 0..80u32 {
+        // 每帧都换不同视口，避免当前内容指纹恰好等于刚完成的任务。
+        harness.state_mut().view.base.scroll_x = f64::from(i) * 0.1;
+        let image = step_render(&mut harness);
+        if harness.state().render_ctx.preview_texture_id() != old_id {
+            adopted = true;
+            if let Some(x) = red_left_edge(&image, y) {
+                positions.insert(x);
+            }
+            if positions.len() >= 2 {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "连续滚动等待超时");
+    }
+    assert!(
+        adopted,
+        "连续改尺寸/滚动时，新目标有合法提交画面就应接管，不能等最新指纹命中"
+    );
+    assert!(
+        positions.len() >= 2,
+        "接管后至少两个不同已提交位置应真正呈现，实际 {positions:?}"
+    );
+    assert!(
+        !harness.state().render_ctx.has_retired(),
+        "接管后旧尺寸纹理必须退出"
+    );
+
+    // 停止输入后必须追平最终视口位置。
+    let final_scroll = harness.state().view.base.scroll_x;
+    let final_center = note_center_at((360, 220), final_scroll, 10, 60);
+    let expected_left = final_center.0.saturating_sub(4);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut converged = false;
+    while Instant::now() < deadline {
+        let image = step_render(&mut harness);
+        if has_red_near(&image, final_center, 3)
+            && red_left_edge(&image, y).is_some_and(|x| x.abs_diff(expected_left) <= 2)
+        {
+            converged = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(converged, "停下后必须追平最终视口位置");
+}
+
+/// 新文档（旧纹理已被切文档清空）首次提交：不依赖 UI 主动 poll、截图、
+/// 定时重绘或输入，有效提交本身必须触发 UI 唤醒；随后正常 UI 处理能显示
+/// 正确像素。空闲后不得继续重复提交或自唤醒。
+#[test]
+fn cpu_render_thread_first_frame_wakes_ui_on_submission_before_completion() {
+    let mut harness = build_harness();
+    let old_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "旧文档首帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, old_center, 5)
+    });
+    // 让旧任务的完成回调先落地，避免干扰新文档的唤醒计数。
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_after_submit(true);
+    harness.state().wake_count.store(0, Ordering::Release);
+    {
+        let app = harness.state_mut();
+        app.doc_id = 2;
+        app.revision = 3;
+        app.revs = [0u64; yinhe_types::KEY_COUNT];
+        app.revs[60] = 7;
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+    }
+    // 只跑一帧 UI：切文档清空旧画面并只发出新文档的一个任务；之后不调用
+    // render/readback/poll，也不再 step，只等待提交唤醒。
+    harness.step();
+    assert!(
+        !harness.state().render_ctx.has_displayable_frame(),
+        "切文档立即阻断旧画面，新文档提交前没有可展示纹理"
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while harness.state().wake_count.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        harness.state().wake_count.load(Ordering::Acquire) > 0,
+        "有效提交必须在 GPU 完成回调注册/触发之前主动唤醒 UI"
+    );
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before + 1,
+        "新文档只应提交一帧任务"
+    );
+
+    // 此时渲染线程仍暂停在提交后、完成回调注册前；UI 收到唤醒后的正常帧
+    // 必须能展示已提交的画面。
+    let center = note_center((VIEW_W, VIEW_H), 60, 60);
+    let shown = step_render(&mut harness);
+    assert!(
+        has_red_near(&shown, center, 5),
+        "提交后应直接出现新文档音符"
+    );
+    assert!(!has_red_near(&shown, old_center, 4), "不得残留旧文档音符");
+    assert!(harness.state().render_ctx.has_displayable_frame());
+
+    // 放行完成回调路径，随后在无输入情况下观察空闲：不得重复提交或自唤醒。
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_after_submit(false);
+    let _ = wait_until(&mut harness, "完成后稳定", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center, 5)
+    });
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    let wakes = harness.state().wake_count.load(Ordering::Acquire);
+    let submitted = harness.state().render_thread.test_submitted_jobs();
+    std::thread::sleep(Duration::from_millis(80));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    assert_eq!(
+        harness.state().wake_count.load(Ordering::Acquire),
+        wakes,
+        "静止空闲时不得重复自唤醒"
+    );
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted,
+        "静止空闲时不得重复提交任务"
+    );
+}
+
+fn wait_before_job_paused(harness: &egui_kittest::Harness<'_, CpuPrApp>) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !harness.state().render_thread.test_before_job_waiting() {
+        assert!(Instant::now() < deadline, "渲染线程未在任务处理前暂停");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// 尺寸链 A→B→C：旧尺寸任务晚到时不得提交写入新目标，预览持续有效，
+/// 最终只由 C 任务接管并释放旧纹理。
+#[test]
+fn cpu_render_thread_resize_chain_rejects_superseded_target_jobs() {
+    let mut harness = build_harness();
+    let center_a = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "A 首帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center_a, 5)
+    });
+    let id_a = harness.state().render_ctx.preview_texture_id();
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+
+    harness.state().render_thread.set_test_paused(true);
+    harness.state_mut().viewport = (360, 220);
+    let _ = step_render(&mut harness);
+    wait_before_job_paused(&harness);
+    // 线程持有 B 任务时把目标直接推进到 C 代次（尚未发送 C 任务）。
+    {
+        let app = harness.state_mut();
+        app.render_ctx.ensure_size(340, 210);
+        let generation = app.render_ctx.target_generation();
+        let (aw, ah) = app.render_ctx.actual_size();
+        app.viewport = (340, 210);
+        app.render_thread.update_target(
+            app.render_ctx.preview_view().clone(),
+            aw,
+            ah,
+            generation,
+            app.doc_id,
+        );
+    }
+    assert_eq!(
+        harness.state().render_ctx.preview_texture_id(),
+        id_a,
+        "C 目标尚未提交前必须继续显示 A 预览"
+    );
+    harness.state().render_thread.set_test_paused(false);
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before,
+        "被取代的 B 任务不得提交写入 C 目标"
+    );
+    assert_eq!(
+        harness.state().render_ctx.preview_texture_id(),
+        id_a,
+        "无新画面提交时 A 预览保持"
+    );
+
+    let center_c = note_center((340, 210), 10, 60);
+    let shown = wait_until(&mut harness, "C 接管", |app, image| {
+        app.render_ctx.preview_texture_id() != id_a
+            && app.render_ctx.has_displayable_frame()
+            && has_red_near(image, center_c, 5)
+    });
+    assert!(has_red_near(&shown, center_c, 5));
+    assert!(!harness.state().render_ctx.has_retired());
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before + 1,
+        "只有当前 C 目标任务提交"
+    );
+}
+
+/// 同尺寸切文档：共享同一个目标视图时，暂停在队列里的旧文档任务即使
+/// 代次相同也不得提交写入新文档画面；只提交新文档任务并清掉旧像素。
+#[test]
+fn cpu_render_thread_same_size_document_switch_rejects_pending_old_doc_job() {
+    let mut harness = build_harness();
+    let old_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "旧文档首帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, old_center, 5)
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    let generation = harness.state().render_ctx.target_generation();
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+
+    harness.state().render_thread.set_test_paused(true);
+    // 旧文档视图变化，发出一个旧文档任务并让线程取走暂停在检查前。
+    harness.state_mut().view.base.scroll_x = 2.0;
+    let _ = step_render(&mut harness);
+    wait_before_job_paused(&harness);
+
+    // 同尺寸切到新文档：代次不变，目标视图复用。
+    {
+        let app = harness.state_mut();
+        app.doc_id = 2;
+        app.view.base.scroll_x = 0.0;
+        let (aw, ah) = app.render_ctx.actual_size();
+        app.render_thread.update_target(
+            app.render_ctx.preview_view().clone(),
+            aw,
+            ah,
+            generation,
+            app.doc_id,
+        );
+        app.render_ctx.sync_document(app.doc_id);
+    }
+    harness.state().render_thread.set_test_paused(false);
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before,
+        "旧文档任务不得写入复用中的同尺寸新目标"
+    );
+    assert_eq!(
+        harness.state().render_ctx.target_generation(),
+        generation,
+        "同尺寸切换不重建目标"
+    );
+
+    {
+        let app = harness.state_mut();
+        app.revision = 3;
+        app.revs = [0u64; yinhe_types::KEY_COUNT];
+        app.revs[60] = 7;
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+    }
+    let switched = step_render(&mut harness);
+    assert!(
+        !has_red_near(&switched, old_center, 4),
+        "切文档首帧不得继续显示旧文档"
+    );
+    let new_center = note_center((VIEW_W, VIEW_H), 60, 60);
+    let shown = wait_until(&mut harness, "新文档首帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, new_center, 5)
+    });
+    assert!(has_red_near(&shown, new_center, 5));
+    assert!(!has_red_near(&shown, old_center, 4));
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before + 1,
+        "旧文档任务被拒绝，只提交新文档帧"
+    );
+}
+
+/// 回到原尺寸后内容指纹与初始相同但目标代次已变化，必须重新提交渲染；
+/// 静止空闲重复帧由去重阻止重复提交与自唤醒。
+#[test]
+fn cpu_render_thread_same_fingerprint_rerequest_and_idle_no_repeat() {
+    let mut harness = build_harness();
+    let center_a = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "A 首帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center_a, 5)
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+    let wakes_before = harness.state().wake_count.load(Ordering::Acquire);
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before,
+        "静止相同指纹帧不得重复提交"
+    );
+    assert_eq!(
+        harness.state().wake_count.load(Ordering::Acquire),
+        wakes_before,
+        "静止相同指纹帧不得自唤醒"
+    );
+
+    // A → B → A：回到初始尺寸，内容指纹恢复相同，但代次已变化。
+    harness.state_mut().viewport = (360, 220);
+    let center_b = note_center((360, 220), 10, 60);
+    let _ = wait_until(&mut harness, "B 首帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center_b, 5)
+    });
+    let id_b = harness.state().render_ctx.preview_texture_id();
+    harness.state_mut().viewport = (VIEW_W, VIEW_H);
+    let shown = wait_until(&mut harness, "A2 首帧", |app, image| {
+        app.render_ctx.preview_texture_id() != id_b
+            && app.render_ctx.has_displayable_frame()
+            && has_red_near(image, center_a, 5)
+    });
+    assert!(has_red_near(&shown, center_a, 5));
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before + 2,
+        "相同内容指纹在不同目标代次下必须重新提交"
+    );
 }

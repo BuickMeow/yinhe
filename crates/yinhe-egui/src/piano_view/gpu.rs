@@ -442,7 +442,13 @@ pub(crate) fn upload_and_prepare(
         if let Some(rt) = render_thread {
             let (aw, ah) = render_ctx.actual_size();
             let target_generation = render_ctx.target_generation();
-            rt.update_target(render_ctx.preview_view().clone(), aw, ah, target_generation);
+            rt.update_target(
+                render_ctx.preview_view().clone(),
+                aw,
+                ah,
+                target_generation,
+                doc_id,
+            );
             job.exclude_table = exclude_table.to_vec();
             let mut notes_instances = Vec::new();
             let notes_cache_key = if let Some(midi) = midi {
@@ -492,16 +498,18 @@ pub(crate) fn upload_and_prepare(
                 doc_id,
             };
             let content_key = render_job.fingerprint();
-            // 先轮询一次，让已提交 GPU 工作的完成回调落地，再判断当前内容
-            // 是否已可展示；随后送回新任务并在完成时由 render thread 唤醒。
+            // 区分三种事实：合法画面已提交（可展示并结束尺寸交接）、当前内容
+            // 已追平（Ghost 交接精确判定）、GPU 已完成（保留在 handle 内）。
+            // 连续滚动/缩放每帧指纹都不同，不能等最新指纹命中才接管新目标。
             render_ctx.poll_device();
-            let rendered = rt.is_content_rendered(target_generation, content_key);
-            render_ctx.apply_presentation(if rendered {
+            let submitted = rt.is_target_submitted(target_generation, doc_id);
+            let content_submitted = rt.is_content_submitted(target_generation, doc_id, content_key);
+            render_ctx.apply_presentation(if submitted {
                 crate::render_context::Presentation::Ready
             } else {
                 crate::render_context::Presentation::Pending
             });
-            cpu_render_facts = Some((render_ctx.has_displayable_frame(), rendered));
+            cpu_render_facts = Some((render_ctx.has_displayable_frame(), content_submitted));
             rt.send_job(render_job);
         } else {
             cpu_render_facts = Some((render_ctx.has_displayable_frame(), true));

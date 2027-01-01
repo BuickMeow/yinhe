@@ -116,9 +116,19 @@ struct SharedState {
     width: u32,
     height: u32,
     target_generation: u64,
+    target_doc_id: u64,
+    /// 最近一次对当前目标代次/文档成功 `queue.submit` 的画面事实：
+    /// 同队列顺序保证随后 egui 采样看到这帧合法画面，不等待 GPU 完成回调。
+    submitted_generation: u64,
+    submitted_doc_id: u64,
+    submitted_content_key: Option<u64>,
+    /// GPU 工作完成回调记录（计时/精确内容判断保留使用，不作为首帧唤醒依据）。
     rendered_generation: u64,
+    rendered_doc_id: u64,
     completed_content_key: Option<u64>,
     wake: Option<ThreadWake>,
+    #[cfg(feature = "test-support")]
+    submitted_jobs: u64,
 }
 
 /// Handle to the render thread from the UI side.
@@ -126,6 +136,9 @@ pub struct RenderThreadHandle {
     job_tx: std::sync::mpsc::Sender<RenderJob>,
     running: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
+    /// 串行化“确认目标仍匹配 + queue.submit”与 `update_target`：
+    /// 避免最后检查后目标已切换仍把旧任务写入复用中的新目标。
+    target_lock: Arc<Mutex<()>>,
     last_sent: Mutex<Option<(u64, u64)>>,
     #[cfg(feature = "test-support")]
     test_pause: Arc<TestPause>,
@@ -135,33 +148,53 @@ pub struct RenderThreadHandle {
 #[derive(Default)]
 struct TestPause {
     paused: Mutex<bool>,
+    after_submit: Mutex<bool>,
+    waiting_before_job: std::sync::atomic::AtomicBool,
     cv: std::sync::Condvar,
 }
 
 #[cfg(feature = "test-support")]
 impl TestPause {
-    fn wait_while_paused(&self) {
-        let mut paused = match self.paused.lock() {
+    fn wait_while(mutex: &Mutex<bool>, cv: &std::sync::Condvar) {
+        let mut paused = match mutex.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         while *paused {
-            paused = match self.cv.wait(paused) {
+            paused = match cv.wait(paused) {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
         }
     }
 
-    fn set(&self, paused: bool) {
-        let mut state = match self.paused.lock() {
+    fn set_flag(mutex: &Mutex<bool>, cv: &std::sync::Condvar, paused: bool) {
+        let mut state = match mutex.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         *state = paused;
         if !paused {
-            self.cv.notify_all();
+            cv.notify_all();
         }
+    }
+
+    fn wait_while_paused(&self) {
+        self.waiting_before_job.store(true, Ordering::Release);
+        Self::wait_while(&self.paused, &self.cv);
+        self.waiting_before_job.store(false, Ordering::Release);
+    }
+
+    fn wait_while_paused_after_submit(&self) {
+        Self::wait_while(&self.after_submit, &self.cv);
+    }
+
+    fn set(&self, paused: bool) {
+        Self::set_flag(&self.paused, &self.cv, paused);
+    }
+
+    fn set_after_submit(&self, paused: bool) {
+        Self::set_flag(&self.after_submit, &self.cv, paused);
     }
 }
 
@@ -191,13 +224,22 @@ impl RenderThreadHandle {
             width: initial_width,
             height: initial_height,
             target_generation: 0,
+            target_doc_id: 0,
+            submitted_generation: 0,
+            submitted_doc_id: 0,
+            submitted_content_key: None,
             rendered_generation: 0,
+            rendered_doc_id: 0,
             completed_content_key: None,
             wake,
+            #[cfg(feature = "test-support")]
+            submitted_jobs: 0,
         }));
+        let target_lock = Arc::new(Mutex::new(()));
 
         let running_clone = Arc::clone(&running);
         let shared_clone = Arc::clone(&shared);
+        let target_lock_thread = Arc::clone(&target_lock);
         #[cfg(feature = "test-support")]
         let test_pause = Arc::new(TestPause::default());
         #[cfg(feature = "test-support")]
@@ -245,9 +287,15 @@ impl RenderThreadHandle {
                     }
 
                     let job_generation = job.target_generation;
+                    let job_doc_id = job.doc_id;
                     let job_content_key = job.fingerprint();
-                    let state = shared_clone.lock().unwrap();
-                    if state.target_generation != job_generation {
+                    let state = match shared_clone.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    if state.target_generation != job_generation
+                        || state.target_doc_id != job_doc_id
+                    {
                         drop(state);
                         continue;
                     }
@@ -282,17 +330,48 @@ impl RenderThreadHandle {
                             label: Some("render_thread_frame"),
                         });
                     renderer.draw(&mut encoder, &target_view, width, height);
+                    // 与 update_target 共用目标锁：确认代次与文档仍匹配后立即提交，
+                    // 旧文档/旧尺寸任务不得写进正在复用的目标视图。锁只覆盖提交，
+                    // 不覆盖上传/绘制/GPU 完成；queue.submit 触发的旧完成回调只锁
+                    // shared，不会反序等待 target_lock。
+                    let target_guard = match target_lock_thread.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
                     {
-                        // 提交前再核对目标代次：并发缩放产生的旧任务不得写进新目标/交接预览。
                         let state = match shared_clone.lock() {
                             Ok(g) => g,
                             Err(p) => p.into_inner(),
                         };
-                        if state.target_generation != job_generation {
+                        if state.target_generation != job_generation
+                            || state.target_doc_id != job_doc_id
+                        {
                             continue;
                         }
                     }
                     queue.submit(std::iter::once(encoder.finish()));
+                    let wake = {
+                        let mut state = match shared_clone.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        state.submitted_generation = job_generation;
+                        state.submitted_doc_id = job_doc_id;
+                        state.submitted_content_key = Some(job_content_key);
+                        #[cfg(feature = "test-support")]
+                        {
+                            state.submitted_jobs = state.submitted_jobs.saturating_add(1);
+                        }
+                        state.wake.clone()
+                    };
+                    drop(target_guard);
+                    // 提交即完成“合法画面已入队”：同队列顺序保证后续 egui 采样可展示，
+                    // 不依赖 GPU 完成回调或 UI 主动 poll。锁外唤醒。
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                    #[cfg(feature = "test-support")]
+                    test_pause_thread.wait_while_paused_after_submit();
                     let shared_done = Arc::clone(&shared_clone);
                     queue.on_submitted_work_done(move || {
                         let wake = {
@@ -300,10 +379,13 @@ impl RenderThreadHandle {
                                 Ok(g) => g,
                                 Err(p) => p.into_inner(),
                             };
-                            if state.target_generation != job_generation {
+                            if state.target_generation != job_generation
+                                || state.target_doc_id != job_doc_id
+                            {
                                 return;
                             }
                             state.rendered_generation = job_generation;
+                            state.rendered_doc_id = job_doc_id;
                             state.completed_content_key = Some(job_content_key);
                             state.wake.clone()
                         };
@@ -322,6 +404,7 @@ impl RenderThreadHandle {
             job_tx,
             running,
             shared,
+            target_lock,
             last_sent: Mutex::new(None),
             #[cfg(feature = "test-support")]
             test_pause,
@@ -344,39 +427,87 @@ impl RenderThreadHandle {
         let _ = self.job_tx.send(job);
     }
 
-    /// Update the target texture view (called by `RenderContext` on resize).
-    pub fn update_target(&self, view: wgpu::TextureView, width: u32, height: u32, generation: u64) {
+    /// Update the target texture view / document identity (called by `RenderContext`
+    /// on resize and by the view when the active document changes). Same generation
+    /// keeps the target view but still updates the document identity so in-flight
+    /// jobs from the previous document are rejected instead of writing the reused
+    /// target view.
+    pub fn update_target(
+        &self,
+        view: wgpu::TextureView,
+        width: u32,
+        height: u32,
+        generation: u64,
+        doc_id: u64,
+    ) {
+        let _target_guard = match self.target_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
         let mut state = match self.shared.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        if state.target_generation == generation {
+        let generation_changed = state.target_generation != generation;
+        let doc_changed = state.target_doc_id != doc_id;
+        if !generation_changed && !doc_changed {
             return;
         }
-        state.target_view = view;
-        state.width = width;
-        state.height = height;
-        state.target_generation = generation;
+        if generation_changed {
+            state.target_view = view;
+            state.width = width;
+            state.height = height;
+            state.target_generation = generation;
+        }
+        state.target_doc_id = doc_id;
     }
 
-    /// 当前目标代次是否已经提交过画面（用于尺寸交接确认）。
-    pub fn is_target_rendered(&self, generation: u64) -> bool {
-        let state = match self.shared.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        state.target_generation == generation && state.rendered_generation == generation
-    }
-
-    /// 当前目标代次且内容指纹对应的任务是否已完成并可展示。
-    pub fn is_content_rendered(&self, generation: u64, content_key: u64) -> bool {
+    /// 当前目标代次/文档是否已经成功提交过一帧合法画面（`queue.submit` 已入队）。
+    /// 同队列顺序保证随后 egui 采样看到它，不要求最新内容指纹或 GPU 完成回调。
+    pub fn is_target_submitted(&self, generation: u64, doc_id: u64) -> bool {
         let state = match self.shared.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         state.target_generation == generation
+            && state.target_doc_id == doc_id
+            && state.submitted_generation == generation
+            && state.submitted_doc_id == doc_id
+    }
+
+    /// 当前目标代次/文档最近成功提交的内容指纹是否与本帧请求一致（内容追平）。
+    pub fn is_content_submitted(&self, generation: u64, doc_id: u64, content_key: u64) -> bool {
+        let state = match self.shared.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        state.target_generation == generation
+            && state.target_doc_id == doc_id
+            && state.submitted_generation == generation
+            && state.submitted_doc_id == doc_id
+            && state.submitted_content_key == Some(content_key)
+    }
+
+    /// 当前目标代次/文档且内容指纹对应的任务是否已经 GPU 完成。
+    pub fn is_content_rendered(&self, generation: u64, doc_id: u64, content_key: u64) -> bool {
+        let state = match self.shared.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        state.target_generation == generation
+            && state.target_doc_id == doc_id
             && state.rendered_generation == generation
+            && state.rendered_doc_id == doc_id
             && state.completed_content_key == Some(content_key)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn test_submitted_jobs(&self) -> u64 {
+        let state = match self.shared.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        state.submitted_jobs
     }
 
     #[cfg(feature = "test-support")]
@@ -384,11 +515,26 @@ impl RenderThreadHandle {
         self.test_pause.set(paused);
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn test_before_job_waiting(&self) -> bool {
+        self.test_pause.waiting_before_job.load(Ordering::Acquire)
+    }
+
+    /// 暂停在 `queue.submit` 之后、完成回调注册之前：用于验证提交即唤醒
+    /// 与展示不依赖 GPU 完成回调。
+    #[cfg(feature = "test-support")]
+    pub fn set_test_paused_after_submit(&self, paused: bool) {
+        self.test_pause.set_after_submit(paused);
+    }
+
     /// Shut down the render thread.
     pub fn shutdown(&self) {
         self.running.store(false, Ordering::Release);
         #[cfg(feature = "test-support")]
-        self.test_pause.set(false);
+        {
+            self.test_pause.set(false);
+            self.test_pause.set_after_submit(false);
+        }
     }
 }
 

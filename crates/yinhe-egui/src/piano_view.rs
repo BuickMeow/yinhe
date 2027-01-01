@@ -312,7 +312,13 @@ pub fn show(
         // 目标视口用纹理实际尺寸（超 GPU 上限时被裁剪，视口必须一致）
         let (aw, ah) = render_ctx.actual_size();
         let generation = render_ctx.target_generation();
-        rt.update_target(render_ctx.preview_view().clone(), aw, ah, generation);
+        rt.update_target(
+            render_ctx.preview_view().clone(),
+            aw,
+            ah,
+            generation,
+            doc_id,
+        );
     }
     #[cfg(feature = "tracy")]
     let ui_input_span = tracy_client::span!("UI::Input");
