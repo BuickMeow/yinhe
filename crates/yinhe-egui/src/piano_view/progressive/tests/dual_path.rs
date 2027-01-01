@@ -53,6 +53,7 @@ struct DualPathState {
     view: PianoRollView,
     track_visible: Vec<bool>,
     track_selected: HashSet<u16>,
+    selected: yinhe_core::Selection,
     track_colors: Vec<[f32; 4]>,
     hidden: HiddenNotes,
     revs: [u64; KEY_COUNT],
@@ -85,6 +86,7 @@ impl DualPathState {
             view: test_view(viewport, ppu),
             track_visible: vec![true, true],
             track_selected: HashSet::new(),
+            selected: yinhe_core::Selection::default(),
             track_colors: vec![[0.85, 0.25, 0.2, 1.0], [0.25, 0.75, 0.35, 1.0]],
             hidden: HiddenNotes::default(),
             revs: [0; KEY_COUNT],
@@ -115,7 +117,7 @@ impl DualPathState {
             &self.view,
             midi,
             None,
-            &yinhe_core::Selection::default(),
+            &self.selected,
             &self.track_visible,
             &self.track_selected,
             None,
@@ -306,4 +308,288 @@ fn gpu_not_ready_falls_back_without_switching_mode_then_clears_empty() {
     assert_ne!(restored.paint, PaintPlan::LegacyDraw);
     let pixels = state.read_front_polled();
     assert!(note_red_count(&pixels) > 0, "恢复音符应重新由 GPU 路径绘制");
+}
+
+/// 一次真实 GPU→CPU 切换释放 cull 专属资源（Raw/摘要/工作区/绑定）与上传
+/// 同步记录，但保留力度摘要/自动化曲线；稳定帧不重复清理；重复互切无持续增长。
+#[test]
+fn pr_mode_switch_releases_gpu_resources_once_and_preserves_non_cull_state() {
+    use yinhe_wgpu::{
+        AutomationCurveInput, AutomationCurvePlan, VelocitySnapshot, VelocitySummary,
+        VelocityViewWindow,
+    };
+
+    let Some(mut state) = DualPathState::new((VIEW_W, VIEW_H), 2.0) else {
+        return;
+    };
+    let midi = red_note_midi();
+    let gpu = state.prepare(Some(&midi), None, true, false);
+    assert!(gpu.cull_ready, "GPU 首帧应完成全量上传");
+    assert_eq!(state.upload_sync.render_mode, Some(true));
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let _ = state.prepare(Some(&midi), None, true, false);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+
+    // 放入非 cull 状态（力度摘要/自动化曲线）与局部工作区分配。
+    let window: VelocityViewWindow = VelocitySummary::view_window(0.1, 0, 100).expect("力度摘要档");
+    let snapshot = VelocitySnapshot::new(
+        42,
+        window,
+        VelocitySummary::build(&midi, &state.track_visible),
+    );
+    state
+        .renderer
+        .set_velocity_summary_shared(Some(Arc::new(snapshot)));
+    let plan = AutomationCurvePlan::new(7, 0, 100, 2.0);
+    let curve_gen = {
+        let update = state.renderer.update_automation_curves(
+            plan,
+            |window| AutomationCurveInput {
+                window,
+                anchor_scale: 1.0,
+                dark_mode: false,
+                lanes: Vec::new(),
+            },
+            None,
+        );
+        assert!(update.sync_built, "自动化曲线应同步建立快照");
+        state.renderer.automation_curve_generation()
+    };
+    assert!(curve_gen > 0);
+    let workspace_before = state.renderer.cull_workspace_stats();
+    assert!(
+        workspace_before.resident_bytes > 0,
+        "GPU 帧应分配局部工作区，实际 {workspace_before:?}"
+    );
+    let gen0 = state.render_ctx.target_generation();
+
+    // GPU → CPU：清理一次（直接走模式切换助手，避免测试桩 midi_arc=None
+    // 触发力度摘要管理器的既有 AM 收起清理）。
+    crate::piano_view::gpu::ensure_pr_render_mode(
+        &mut state.renderer,
+        &mut state.render_ctx,
+        &mut state.progressive,
+        &mut state.ghost_handoff,
+        &mut state.upload_sync,
+        None,
+        1,
+        false,
+    );
+    assert_eq!(state.upload_sync.render_mode, Some(false));
+    assert_eq!(state.render_ctx.target_generation(), gen0 + 1);
+    assert!(!state.renderer.cull_ready(), "离开 GPU 应释放 Raw 资源");
+    assert!(!state.renderer.summary_ready(), "离开 GPU 应释放摘要资源");
+    let workspace_after = state.renderer.cull_workspace_stats();
+    assert_eq!(workspace_after.allocations, 0, "工作区逻辑分配应释放");
+    assert_eq!(workspace_after.resident_bytes, 0, "工作区常驻应清零");
+    assert_eq!(workspace_after.in_flight_slots, 0);
+    assert!(
+        !state.render_ctx.back_buffer_stats().0,
+        "离开 GPU 应释放渐进后缓冲"
+    );
+    assert_eq!(state.upload_sync.done_key, 0);
+    assert_eq!(state.upload_sync.done_revision, 0);
+    assert_eq!(state.upload_sync.done_hidden_keys, [0; KEY_COUNT / 64]);
+    assert!(
+        state.renderer.velocity_snapshot().is_some(),
+        "释放 cull 不得清掉力度摘要"
+    );
+    assert_eq!(
+        state.renderer.automation_curve_generation(),
+        curve_gen,
+        "释放 cull 不得重置自动化曲线"
+    );
+
+    // 稳定 CPU 帧不得重复清理同步记录或目标代次。
+    state.upload_sync.done_key = 0xDEAD;
+    state.upload_sync.done_revision = 77;
+    let gen1 = state.render_ctx.target_generation();
+    let cpu = state.prepare(Some(&midi), None, false, false);
+    assert_eq!(cpu.paint, PaintPlan::LegacyDraw);
+    let _ = state.prepare(Some(&midi), None, false, false);
+    assert_eq!(state.upload_sync.done_key, 0xDEAD);
+    assert_eq!(state.upload_sync.done_revision, 77);
+    assert_eq!(state.render_ctx.target_generation(), gen1);
+
+    // 重复往返：每次 GPU 重新就绪、每次 CPU 清理到零常驻，不累积。
+    for round in 0..4 {
+        let gpu = state.prepare(Some(&midi), None, true, false);
+        assert!(gpu.cull_ready, "第 {round} 轮 GPU 资源应重新就绪");
+        assert_eq!(state.upload_sync.render_mode, Some(true));
+        let _ = state
+            .wgpu_state
+            .device
+            .poll(wgpu::PollType::wait_indefinitely());
+        let _ = state.prepare(Some(&midi), None, true, false);
+        let _ = state
+            .wgpu_state
+            .device
+            .poll(wgpu::PollType::wait_indefinitely());
+        assert!(
+            state.renderer.cull_workspace_stats().resident_bytes > 0,
+            "第 {round} 轮 GPU 应重新分配工作区"
+        );
+        let _ = state.prepare(Some(&midi), None, false, false);
+        let stats = state.renderer.cull_workspace_stats();
+        assert_eq!(stats.resident_bytes, 0, "第 {round} 轮 CPU 应释放工作区");
+        assert_eq!(stats.allocations, 0);
+        assert!(!state.renderer.cull_ready());
+        assert_eq!(state.renderer.automation_curve_generation(), curve_gen);
+    }
+}
+
+/// CPU 期间真实编辑/隐藏/轨道显隐/选区变化（且增量日志被清空）后回 GPU：
+/// 必须从当前文档与修订完整重建，画面反映最新状态而非旧 cull 缓存。
+#[test]
+fn cpu_to_gpu_resumes_from_current_edited_document() {
+    let Some(mut state) = DualPathState::new((VIEW_W, VIEW_H), 2.0) else {
+        return;
+    };
+    let midi_old = red_note_midi();
+    let gpu = state.prepare(Some(&midi_old), None, true, false);
+    assert!(gpu.cull_ready);
+    let mut pixels = state.read_front_polled();
+    assert!(note_red_count(&pixels) > 0, "初始 GPU 帧应有音符");
+
+    // 切到 CPU，期间编辑音符位置、隐藏/恢复、切轨并清空增量日志。
+    let _ = state.prepare(Some(&midi_old), None, false, false);
+    assert_eq!(state.upload_sync.render_mode, Some(false));
+    let midi_new = yinhe_test_helpers::make_midi(vec![(60, 120, 160, 0, 100)]);
+    state.revision += 1;
+    state.revs[60] += 1;
+    let _ = state.prepare(Some(&midi_new), None, false, false);
+    // 模拟 CPU 分支已清空且未产出 GPU 增量日志：回 GPU 不得复用旧 key 缓存。
+    state.upload_sync.done_revision = 999;
+    state.upload_sync.done_key = 0x1111;
+
+    // 隐藏音符 + 换选区 + 轨道显隐写入后回 GPU，画面须与当前状态一致。
+    let mut hidden = HiddenNotes::default();
+    let note = midi_new.notes[60].first().copied().expect("moved note");
+    hidden.insert_entry(yinhe_types::HiddenNoteEntry::from_note(
+        note.id,
+        60,
+        note.start_tick,
+        note.end_tick,
+        note.track,
+        note.velocity,
+    ));
+    state.hidden = hidden;
+    state.selected.add_rect(100, 200, 48, 72);
+    let gpu_hidden = state.prepare(Some(&midi_new), None, true, false);
+    assert!(gpu_hidden.cull_ready, "隐藏后回 GPU 仍应完成当前版本上传");
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let _ = state.prepare(Some(&midi_new), None, true, false);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    pixels = state.read_front_polled();
+    assert_eq!(
+        note_red_count(&pixels),
+        0,
+        "回 GPU 后必须反映 CPU 期间的隐藏编辑，不得画旧缓存"
+    );
+
+    // 恢复隐藏并切到 CPU 再切回 GPU：恢复位置正确（旧位置不得残留，新位置出现）。
+    let _ = state.prepare(Some(&midi_new), None, false, false);
+    state.hidden = HiddenNotes::default();
+    state.revision += 1;
+    state.revs[60] += 1;
+    let _ = state.prepare(Some(&midi_new), None, false, false);
+    let restored = state.prepare(Some(&midi_new), None, true, false);
+    assert!(restored.cull_ready);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let _ = state.prepare(Some(&midi_new), None, true, false);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    pixels = state.read_front_polled();
+    assert!(note_red_count(&pixels) > 0, "恢复隐藏后音符应重新出现");
+
+    // 轨道显隐变化（切轨）：隐藏轨后回 GPU 不再显示，恢复后显示。
+    let _ = state.prepare(Some(&midi_new), None, false, false);
+    state.track_visible[0] = false;
+    let hidden_track = state.prepare(Some(&midi_new), None, true, false);
+    pixels = if hidden_track.paint == PaintPlan::LegacyDraw {
+        state.present_and_read(&hidden_track.paint)
+    } else {
+        let _ = state
+            .wgpu_state
+            .device
+            .poll(wgpu::PollType::wait_indefinitely());
+        let _ = state.prepare(Some(&midi_new), None, true, false);
+        let _ = state
+            .wgpu_state
+            .device
+            .poll(wgpu::PollType::wait_indefinitely());
+        state.read_front_polled()
+    };
+    assert_eq!(
+        note_red_count(&pixels),
+        0,
+        "隐藏轨道后回 GPU 不得显示该轨音符"
+    );
+    let _ = state.prepare(Some(&midi_new), None, false, false);
+    state.track_visible[0] = true;
+    let shown_track = state.prepare(Some(&midi_new), None, true, false);
+    assert!(shown_track.cull_ready);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let _ = state.prepare(Some(&midi_new), None, true, false);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    pixels = state.read_front_polled();
+    assert!(note_red_count(&pixels) > 0, "恢复轨道后回 GPU 应显示音符");
+
+    // 撤销分支（模型回到旧位置但修订继续前进）后空工程：及时清空。
+    let _ = state.prepare(Some(&midi_new), None, false, false);
+    state.revision += 1;
+    state.revs[60] += 1;
+    let _ = state.prepare(Some(&midi_old), None, false, false);
+    let undone = state.prepare(Some(&midi_old), None, true, false);
+    assert!(undone.cull_ready);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let _ = state.prepare(Some(&midi_old), None, true, false);
+    let _ = state
+        .wgpu_state
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    pixels = state.read_front_polled();
+    assert!(note_red_count(&pixels) > 0, "撤销后旧位置音符应显示");
+
+    let _ = state.prepare(Some(&midi_old), None, false, false);
+    let empty = yinhe_test_helpers::make_midi(Vec::new());
+    state.revision += 1;
+    state.revs[60] += 1;
+    let cleared = state.prepare(Some(&empty), None, true, false);
+    let pixels = if cleared.paint == PaintPlan::LegacyDraw {
+        state.present_and_read(&cleared.paint)
+    } else {
+        state.read_front_polled()
+    };
+    assert_eq!(
+        note_red_count(&pixels),
+        0,
+        "CPU 期间清空工程后回 GPU 必须清空"
+    );
 }

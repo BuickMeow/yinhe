@@ -209,6 +209,8 @@ impl eframe::App for App {
         }
 
         self.handle_document_switch(ui.ctx());
+        let use_gpu_cull = self.settings.audio().use_gpu_cull;
+        self.gpu.sync_pr_render_mode(use_gpu_cull);
 
         // ── Conductor 颜色随主文字切换 + 刷新 AM 曲线 GPU（烘焙色需重建）──
         let cur_conductor = crate::theme::conductor_color_f32();

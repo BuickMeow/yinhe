@@ -40,6 +40,9 @@ pub(crate) struct UploadSyncState {
     /// 当前 GPU 原始层已包含哪些轨道的音符（隐藏轨道也保留，避免反复重传）。
     /// 初始只上传可见轨；切到从未上传的轨道时增量重建其有音符的 key。
     pub uploaded_tracks: Vec<bool>,
+    /// 上一次实际渲染使用的裁剪模式（`use_gpu_cull`）。`None` 表示尚未渲染或
+    /// 文档切换刚重置同步状态；只在 `Some(prev) != current` 时执行一次模式切换清理。
+    pub render_mode: Option<bool>,
 }
 
 impl Default for UploadSyncState {
@@ -53,11 +56,21 @@ impl Default for UploadSyncState {
             done_region_revisions: [0; KEY_COUNT],
             done_hidden_entries: None,
             uploaded_tracks: Vec::new(),
+            render_mode: None,
         }
     }
 }
 
 impl UploadSyncState {
+    /// 真实模式切换时复位 GPU 上传版本/显隐快照/轨道记录，保留当前模式标记；
+    /// 避免切换后沿用旧增量日志或旧版本（CPU 期间日志可能已清空）。
+    pub(crate) fn reset_for_mode_switch(&mut self, mode: bool) {
+        *self = Self {
+            render_mode: Some(mode),
+            ..Self::default()
+        };
+    }
+
     /// 整轮上传（含摘要/显隐重建）全部成功后提交版本。
     pub(crate) fn commit(
         &mut self,
@@ -286,6 +299,7 @@ mod tests {
             done_region_revisions: [0; KEY_COUNT],
             done_hidden_entries: None,
             uploaded_tracks: Vec::new(),
+            render_mode: None,
         }
     }
 

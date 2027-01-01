@@ -117,6 +117,7 @@ struct CpuPrApp {
     revision: u64,
     doc_id: u64,
     viewport: (u32, u32),
+    use_gpu_cull: bool,
     last_overlay: bool,
     woke: Arc<AtomicBool>,
     wake_count: Arc<AtomicUsize>,
@@ -177,7 +178,7 @@ impl eframe::App for CpuPrApp {
             false,
             0,
             0.75,
-            false,
+            self.use_gpu_cull,
             false,
             false,
             None,
@@ -265,6 +266,7 @@ fn build_harness() -> egui_kittest::Harness<'static, CpuPrApp> {
                 revision: 1,
                 doc_id: 1,
                 viewport: (VIEW_W, VIEW_H),
+                use_gpu_cull: false,
                 last_overlay: false,
                 woke,
                 wake_count,
@@ -938,5 +940,254 @@ fn cpu_render_thread_same_fingerprint_rerequest_and_idle_no_repeat() {
         harness.state().render_thread.test_submitted_jobs(),
         submitted_before + 2,
         "相同内容指纹在不同目标代次下必须重新提交"
+    );
+}
+
+/// 真实 CPU↔GPU 互切：一次切换换代目标身份并清理一次；暂停中的旧 CPU
+/// 任务不得写入 GPU 复用的目标；GPU 期间编辑后切回 CPU 必须恢复当前文档。
+#[test]
+fn cpu_gpu_mode_switch_isolates_inflight_jobs_and_recovers_edits() {
+    let mut harness = build_harness();
+    let initial_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始 CPU 帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
+    });
+    let y = note_center((VIEW_W, VIEW_H), 10, 60).1;
+    let gen0 = harness.state().render_ctx.target_generation();
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+
+    // 暂停渲染线程并发出一个旧 CPU 任务（视口 scroll=2）。
+    harness.state().render_thread.set_test_paused(true);
+    harness.state_mut().view.base.scroll_x = 2.0;
+    let _ = step_render(&mut harness);
+    wait_before_job_paused(&harness);
+
+    // 当前要求视口改为 scroll=12 并切到 GPU：GPU 立即按当前视口绘制，
+    // 模式切换换代目标身份，旧 CPU 任务不得再提交写入同一纹理。
+    harness.state_mut().view.base.scroll_x = 12.0;
+    harness.state_mut().use_gpu_cull = true;
+    let gpu_image = step_render(&mut harness);
+    {
+        let app = harness.state();
+        assert_eq!(
+            app.render_ctx.target_generation(),
+            gen0 + 1,
+            "一次真实模式切换应换代目标身份"
+        );
+        assert_eq!(app.upload_sync.render_mode, Some(true));
+        assert!(app.renderer.cull_ready(), "首次 GPU 上传应就绪");
+        assert_eq!(
+            app.render_thread.test_submitted_jobs(),
+            submitted_before,
+            "暂停中的旧 CPU 任务不得提交"
+        );
+    }
+    let expected_left = note_center_at((VIEW_W, VIEW_H), 12.0, 10, 60)
+        .0
+        .saturating_sub(4);
+    let gpu_edge = red_left_edge(&gpu_image, y).expect("GPU 帧应有音符");
+    assert!(
+        gpu_edge.abs_diff(expected_left) <= 2,
+        "GPU 帧应按当前视口 scroll=12 呈现，实际 left={gpu_edge} 期望约 {expected_left}"
+    );
+
+    // 放行渲染线程：旧代次任务被拒绝，目标代次与提交计数不变。
+    harness.state().render_thread.set_test_paused(false);
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before,
+        "旧 CPU 任务恢复后也不得写入新目标"
+    );
+    let gen_gpu = harness.state().render_ctx.target_generation();
+    let stable = step_render(&mut harness);
+    assert_eq!(
+        harness.state().render_ctx.target_generation(),
+        gen_gpu,
+        "稳定 GPU 帧不得重复清理或换代"
+    );
+    let stable_edge = red_left_edge(&stable, y).expect("稳定 GPU 帧应有音符");
+    assert!(
+        stable_edge.abs_diff(expected_left) <= 2,
+        "稳定帧保持当前 GPU 画面"
+    );
+
+    // GPU 期间编辑音符到新位置；随后切回 CPU，CPU 窗口必须按新修订重建。
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+        app.revision += 1;
+        app.revs[60] += 1;
+    }
+    let edited_image = step_render(&mut harness);
+    let edited_center = note_center((VIEW_W, VIEW_H), 60, 60);
+    let edited_edge = red_left_edge(&edited_image, y);
+    assert!(
+        edited_edge.is_some_and(|x| x > 120),
+        "GPU 期间编辑后应显示新位置，实际 {edited_edge:?}"
+    );
+
+    harness.state_mut().use_gpu_cull = false;
+    let switched = step_render(&mut harness);
+    {
+        let app = harness.state();
+        assert_eq!(app.render_ctx.target_generation(), gen_gpu + 1);
+        assert_eq!(app.upload_sync.render_mode, Some(false));
+        assert!(!app.renderer.cull_ready(), "离开 GPU 应释放 cull Raw");
+        assert!(!app.renderer.summary_ready(), "离开 GPU 应释放摘要");
+        assert_eq!(
+            app.renderer.cull_workspace_stats().resident_bytes,
+            0,
+            "离开 GPU 工作区常驻归零"
+        );
+        assert_eq!(app.upload_sync.done_key, 0);
+        // CPU→GPU→CPU 首帧：CPU 任务已异步提交；当前可能仍显示旧 GPU 画面，
+        // 不得把旧 GPU 画面误记为 CPU 已追平（内容指纹由 CPU 提交事实决定）。
+    }
+    let _ = switched;
+    let shown = wait_until(&mut harness, "切回 CPU 新位置", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && has_red_near(image, edited_center, 5)
+            && !has_red_near(image, initial_center, 4)
+    });
+    assert!(has_red_near(&shown, edited_center, 5));
+    assert!(!has_red_near(&shown, initial_center, 4));
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before + 1,
+        "切回 CPU 只提交当前文档的一帧任务"
+    );
+}
+
+/// 编辑手势进行中切换 CPU/GPU：保留目标 Ghost、隐藏源不双影，取消后源恢复
+/// 且目标不残留；两个方向都不得丢失预览或把旧底图当新目标。
+#[test]
+fn cpu_gpu_mode_switch_mid_gesture_keeps_ghost_and_cancel_rules() {
+    let mut harness = build_harness();
+    let source_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let target_center = note_center((VIEW_W, VIEW_H), 60, 60);
+    let _ = wait_until(&mut harness, "初始 CPU 帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 5)
+    });
+
+    let begin_drag = |app: &mut CpuPrApp| {
+        let note = app.midi.notes[60].first().copied().expect("source note");
+        app.hidden.insert_entry(HiddenNoteEntry::from_note(
+            note.id,
+            60,
+            note.start_tick,
+            note.end_tick,
+            note.track,
+            note.velocity,
+        ));
+        app.ghost_notes = vec![(60, 90, 60, 0, 100)];
+    };
+    let cancel_drag = |app: &mut CpuPrApp| {
+        app.hidden.clear();
+        app.ghost_notes.clear();
+    };
+
+    // CPU 拖动中 → 切 GPU：目标 Ghost 继续显示，隐藏源不出现双影。
+    begin_drag(harness.state_mut());
+    let _ = wait_until(&mut harness, "CPU 拖动预览", |app, image| {
+        app.last_overlay
+            && has_red_near(image, target_center, 5)
+            && !has_red_near(image, source_center, 4)
+    });
+    harness.state_mut().use_gpu_cull = true;
+    let gpu_drag = wait_until(&mut harness, "GPU 拖动预览", |app, image| {
+        app.upload_sync.render_mode == Some(true)
+            && app.last_overlay
+            && has_red_near(image, target_center, 5)
+            && !has_red_near(image, source_center, 4)
+    });
+    assert!(has_red_near(&gpu_drag, target_center, 5));
+    assert!(!has_red_near(&gpu_drag, source_center, 4));
+
+    // GPU 拖动中取消：源恢复、目标 Ghost 消失。
+    cancel_drag(harness.state_mut());
+    let gpu_cancel = wait_until(&mut harness, "GPU 取消恢复", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && !app.last_overlay
+            && has_red_near(image, source_center, 5)
+            && !has_red_near(image, target_center, 4)
+    });
+    assert!(has_red_near(&gpu_cancel, source_center, 5));
+
+    // GPU 拖动中 → 切 CPU：保留目标 Ghost 与取消规则。
+    begin_drag(harness.state_mut());
+    let _ = wait_until(&mut harness, "GPU 再次拖动预览", |app, image| {
+        app.last_overlay
+            && has_red_near(image, target_center, 5)
+            && !has_red_near(image, source_center, 4)
+    });
+    harness.state_mut().use_gpu_cull = false;
+    let cpu_drag = wait_until(&mut harness, "切回 CPU 拖动预览", |app, image| {
+        app.upload_sync.render_mode == Some(false)
+            && app.last_overlay
+            && has_red_near(image, target_center, 5)
+            && !has_red_near(image, source_center, 4)
+    });
+    assert!(has_red_near(&cpu_drag, target_center, 5));
+    cancel_drag(harness.state_mut());
+    let cpu_cancel = wait_until(&mut harness, "切回 CPU 取消恢复", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && !app.last_overlay
+            && has_red_near(image, source_center, 5)
+            && !has_red_near(image, target_center, 4)
+    });
+    assert!(has_red_near(&cpu_cancel, source_center, 5));
+}
+
+/// 同尺寸、同文档、同视口下直接互切：每次切换各区代一次，旧预览不被当作
+/// 新模式已追平；GPU→CPU 后相同内容指纹必须按新代次重新提交，不被去重吞掉。
+#[test]
+fn cpu_gpu_cpu_same_state_switch_resubmits_same_fingerprint() {
+    let mut harness = build_harness();
+    let center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始 CPU 帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center, 5)
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    let gen0 = harness.state().render_ctx.target_generation();
+    let doc0 = harness.state().doc_id;
+    let scroll0 = harness.state().view.base.scroll_x;
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+
+    // 不改尺寸/文档/视口，直接 CPU → GPU。
+    harness.state_mut().use_gpu_cull = true;
+    let _ = wait_until(&mut harness, "同状态切 GPU", |app, image| {
+        app.upload_sync.render_mode == Some(true)
+            && app.renderer.cull_ready()
+            && app.render_ctx.target_generation() == gen0 + 1
+            && has_red_near(image, center, 5)
+    });
+    assert_eq!(harness.state().doc_id, doc0);
+    assert_eq!(harness.state().view.base.scroll_x, scroll0);
+
+    // 不改任何状态，直接 GPU → CPU：相同内容指纹按新代次重新提交。
+    harness.state_mut().use_gpu_cull = false;
+    let _ = wait_until(&mut harness, "同状态切回 CPU", |app, image| {
+        app.upload_sync.render_mode == Some(false)
+            && app.render_ctx.target_generation() == gen0 + 2
+            && !app.renderer.cull_ready()
+            && has_red_near(image, center, 5)
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while harness.state().render_thread.test_submitted_jobs() == submitted_before {
+        assert!(
+            Instant::now() < deadline,
+            "GPU→CPU 后相同内容指纹必须重新提交，不能被旧去重键跳过"
+        );
+        let _ = step_render(&mut harness);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before + 1,
+        "同状态切回 CPU 只重新提交当前一帧"
     );
 }

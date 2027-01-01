@@ -466,9 +466,21 @@ impl RenderContext {
         (self.width, self.height)
     }
 
-    /// 目标代次：每次实际重建纹理（`recreate_target`）递增；尺寸未变不递增。
+    /// 目标代次：每次实际重建纹理（`recreate_target`）或一次真实渲染模式切换
+    /// （复用同一纹理但隔离旧任务/旧完成事实）递增。
     pub fn target_generation(&self) -> u64 {
         self.target_generation
+    }
+
+    /// 开始新的目标身份：不重建纹理、不丢弃当前可展示画面，只递增代次，
+    /// 使旧模式/旧目标的在途任务和提交事实不再匹配当前目标。
+    pub(crate) fn begin_new_target_identity(&mut self) {
+        self.target_generation = self.target_generation.wrapping_add(1);
+    }
+
+    /// 当前绑定的文档身份（尚未渲染过任何文档时为 None）。
+    pub(crate) fn document_id(&self) -> Option<u64> {
+        self.document_id
     }
 
     /// 当前应显示纹理的 egui id：尺寸交接期间仍是上一张有效画面。

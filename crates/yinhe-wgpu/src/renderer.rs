@@ -1063,12 +1063,13 @@ impl InstanceRenderer {
     }
 
     /// 开始一次按 key 流式上传：先释放旧原始/摘要资源，避免新旧两份并存。
+    /// 只清理 cull 层，保留力度摘要/自动化曲线等非 cull 状态。
     pub fn begin_streaming_cull_upload(&mut self) {
         if self.cull_stream_flush_inflight {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
             self.cull_stream_flush_inflight = false;
         }
-        self.clear_cull();
+        self.clear_cull_only();
     }
 
     /// 流式上传单 key 原始音符（保留全部轨道，仅过滤 hidden）。返回 false 表示失败。
@@ -1168,7 +1169,7 @@ impl InstanceRenderer {
         self.lod_enabled = enabled;
         if enabled {
             // 关闭期间没有维护摘要；重新开启时强制全量上传重建。
-            self.clear_cull();
+            self.clear_cull_only();
         } else {
             // 关闭时释放全部摘要档位显存，原始层不动。
             self.cull.clear_summaries();
@@ -1354,6 +1355,18 @@ impl InstanceRenderer {
         self.velocity_summary.clear();
         self.velocity_layer_geometry = None;
         self.automation_curves.reset();
+    }
+
+    /// 模式切换离开 GPU 裁剪时释放 cull 专属资源：Raw、摘要、工作区与键绑定，
+    /// 并清掉状态栏档位；保留力度摘要与自动化曲线状态，不等待 GPU（已提交
+    /// 命令由 wgpu 在完成前保活底层资源，逻辑计数立即释放）。
+    pub fn release_cull_resources(&mut self) {
+        self.clear_cull_only();
+    }
+
+    fn clear_cull_only(&mut self) {
+        self.cull.clear_cull();
+        self.last_lod_block = None;
     }
 
     /// Draw all layers into the given render target.

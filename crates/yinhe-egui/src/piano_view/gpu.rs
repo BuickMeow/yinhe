@@ -116,6 +116,49 @@ fn selected_tracks_have_notes(
     })
 }
 
+/// 处理一次真实裁剪模式切换（稳定帧与首次绑定不清理）：
+/// - 目标身份换代，旧 CPU 线程任务/旧渐进结果不得写入或冒充新模式画面；
+/// - 释放 GPU cull 专属资源（离开 GPU 时降低显存占用，回到 GPU 时按当前
+///   文档与修订全量重建，不依赖 CPU 期间可能已清空的增量日志）；
+/// - 清理渐进状态、后缓冲、Ghost 交接与上传同步记录，并同步渲染线程目标。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ensure_pr_render_mode(
+    renderer: &mut yinhe_wgpu::InstanceRenderer,
+    render_ctx: &mut crate::render_context::RenderContext,
+    progressive: &mut ProgressiveState,
+    ghost_handoff: &mut GhostHandoff,
+    upload_sync: &mut gpu_upload::UploadSyncState,
+    render_thread: Option<&yinhe_wgpu::RenderThreadHandle>,
+    doc_id: u64,
+    use_gpu_cull: bool,
+) {
+    match upload_sync.render_mode {
+        None => {
+            upload_sync.render_mode = Some(use_gpu_cull);
+        }
+        Some(prev) if prev == use_gpu_cull => {}
+        Some(_) => {
+            upload_sync.reset_for_mode_switch(use_gpu_cull);
+            render_ctx.begin_new_target_identity();
+            render_ctx.release_back();
+            progressive.invalidate_texture();
+            ghost_handoff.clear();
+            renderer.release_cull_resources();
+            if let Some(rt) = render_thread {
+                let (aw, ah) = render_ctx.actual_size();
+                let generation = render_ctx.target_generation();
+                rt.update_target(
+                    render_ctx.preview_view().clone(),
+                    aw,
+                    ah,
+                    generation,
+                    doc_id,
+                );
+            }
+        }
+    }
+}
+
 /// 上传并准备 GPU 数据（原 `piano_view.rs` 241-376 段）。
 ///
 /// 参数覆盖任务要求的全集：`pianoroll, render_ctx, render_thread, view, midi,
@@ -184,6 +227,20 @@ pub(crate) fn upload_and_prepare(
         z_selected.insert(t);
     }
 
+    // 切文档立即阻断旧文档纹理展示，等待新文档首帧提交。
+    render_ctx.sync_document(doc_id);
+    // CPU/GPU 真实切换只清理一次：必须在读取 cull 状态与上传之前完成，
+    // 隔离目标身份并释放 cull/渐进/Ghost/上传同步记录。
+    ensure_pr_render_mode(
+        pianoroll,
+        render_ctx,
+        progressive,
+        ghost_handoff,
+        upload_sync,
+        render_thread,
+        doc_id,
+        use_gpu_cull,
+    );
     // LOD 开关同步到主 renderer（决定 GPU cull 路径是否选摘要层）。
     let lod_changed = pianoroll.lod_enabled() != lod_enabled;
     pianoroll.set_lod_enabled(lod_enabled);
@@ -291,8 +348,6 @@ pub(crate) fn upload_and_prepare(
     let mut repaint = false;
     let mut version = None;
     let mut cpu_render_facts: Option<(bool, bool)> = None;
-    // 切文档立即阻断旧文档纹理展示，等待新文档首帧提交。
-    render_ctx.sync_document(doc_id);
     let mut job = yinhe_wgpu::build_render_job(
         w,
         h,
@@ -431,8 +486,6 @@ pub(crate) fn upload_and_prepare(
         paint = out.paint;
         repaint = out.repaint;
     } else {
-        render_ctx.release_back();
-        progressive.invalidate_texture();
         // CPU 路径只构建当前窗口实例，不触发 GPU 全曲驻留上传/扫描。
         // 有渲染线程时交给它异步上传绘制；线程不可用时同一份任务同步上传
         // 交给 present_paint_plan(LegacyDraw) 本帧绘制，不能假装切换了模式。

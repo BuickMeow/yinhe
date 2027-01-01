@@ -1400,6 +1400,7 @@ impl RawUndoDriver {
             done_region_revisions: model.region_revisions,
             done_hidden_entries: Some(std::sync::Arc::from([])),
             uploaded_tracks: vec![true; model.tracks.len()],
+            render_mode: Some(true),
         };
         let mut doc = yinhe_editor_core::Document::empty();
         doc.data.model = Arc::clone(&model);
