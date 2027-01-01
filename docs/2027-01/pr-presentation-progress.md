@@ -101,9 +101,9 @@
 - `cargo clippy -p yinhe-egui --all-targets -- -D warnings`：通过。
 - `cargo fmt --all`：通过。
 - `cargo xtask bench quick --no-history --rounds 3`：ok=true，workload_ok=true，16 用例 correctness/workload_ok 全部通过，全部 Undo/Redo `stats_rescan_notes=0`。
-- `cargo xtask guard --base 5093f2594`：主工作树因保护性未提交文件（`TODOS.md`、外部未跟踪文档）受阻，不拿工作树结果冒充提交快照；待在干净 worktree 复验提交区间并记录报告路径。
+- `cargo xtask guard --plan --base 5093f2594` 与 `cargo xtask guard --base 5093f2594`：干净 worktree（提交 `051c5b82c`，无用户未提交文件）通过；31 项全部通过（含架构/文档/fmt/clippy/PR/AR/AM/编辑/保存/移动端共享回归/bench-quick），报告 `/Users/jieneng/Documents/GitHub/yinhe/target/guard/run-1798821871-98757`，日志 `target/pr-presentation-guard-clean.log`。主工作树直接执行因保护性未提交文件受阻（报告 `target/guard/run-1798821739-97700`），不拿工作树冒充提交快照。
 - `cargo xtask quality --base 5093f2594`：完成；核心对象字段 `InstanceRenderer 31→32`（目的容量）、`ProgressiveState 25→25`、`Document 11→11`、`App 42→42`；源码行数 +2502，非空文件 +1（`gpu_view/presentation.rs`）；无新增循环/禁用边失败（日志 `target/pr-presentation-quality.log`）。
-- `cargo xtask app`：待收尾执行后更新。
+- `cargo xtask app`：生成 `target/release/bundle/osx/Yinhe.app`（`Yinhe 0.1.0 Build 4516 (051c5b82c)`），日志 `target/pr-presentation-app.log`。
 - 附加回归：`arrange::scheduler::tests` 20 passed、`automation_panel::render::tests` 8 passed、`render_context::tests` 9 passed、`app::layout::tests` 9 passed。
 
 ### 状态分类
@@ -111,7 +111,7 @@
 - 通过（离屏像素/状态回归）：CPU/Raw 与 GPU/Raw 的 AR 收起/展开/反转/同时滚动逐帧像素与容量复用；Ghost 静止/移动/仅视口/提交/取消/真实选框手势；共同用例表与反例；慢生产者视口变换/不兼容投影；尺寸与模式往返、待上传载荷恢复、旧写入阻断；LOD 共享矩阵扩展（既有共享矩阵仍覆盖 CPU/GPU × LOD 开/关）。
 - 未测（不声称通过）：Windows 真机前台与驱动兼容；macOS 前台窗口动画/录屏逐帧、Tracy 分段与 GPU 真实时间、5 轮交替 release 端到端性能中位/最差/P50/P95/P99；1 亿音符真实工程端到端；真实音频播放驱动/播放跟随；Android/iOS 未改。
 - 失败：无（当前自动化）。
-- 受阻：前台/Tracy 条件缺失；干净 worktree guard 待收尾。
+- 受阻：前台/Tracy 环境缺失；主工作树 guard 因保护性未提交文件受阻，已用干净 worktree 提交快照通过替代验证。
 - 不适用：移动端适配、裁剪算法、默认 GPU/旧配置、发布打包。
 
 ### 净变化与职责
