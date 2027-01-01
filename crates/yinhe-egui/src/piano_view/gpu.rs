@@ -18,6 +18,7 @@ use crate::gpu_view::{ContentSignature, PaintPlan};
 
 /// GPU 准备阶段的输出：含覆盖层本帧的绘制计划。
 pub(crate) struct GpuPrepared {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub cull_ready: bool,
     pub theme: yinhe_theme::GpuTheme,
     pub paint: PaintPlan,
@@ -266,14 +267,10 @@ pub(crate) fn upload_and_prepare(
     let theme = pianoroll.theme().clone();
     let cull_ready = use_gpu_cull && pianoroll.cull_ready();
     // CPU 渲染路径主 renderer 不执行 draw()，LOD 状态无人写入（状态栏恒显示 0）。
-    // 这里用与 GPU 路径同一档位公式回写；无条件写（含 None）防止切回 GPU 路径前残留旧档位。
+    // 用两条路径共用的档位规则回写（LOD 关闭恒 None，不降精度）；
+    // 无条件写（含 None）防止切回 GPU 路径前残留旧档位。
     if !cull_ready {
-        let block = if lod_enabled {
-            yinhe_wgpu::select_summary_level(view.base.pixels_per_tick as f32)
-                .map(|level| yinhe_wgpu::SUMMARY_BLOCK_TICKS[level])
-        } else {
-            None
-        };
+        let block = yinhe_wgpu::lod_summary_block(lod_enabled, view.base.pixels_per_tick as f32);
         pianoroll.set_lod_block(block);
     }
     tracing::debug!(
@@ -287,10 +284,10 @@ pub(crate) fn upload_and_prepare(
     // 桌面 egui 在进入原始层前已上传图集；移动端永不置位。
     let note_labels_enabled = note_label_atlas.is_some()
         && !view.is_vertical()
-        && !(lod_enabled
-            && yinhe_wgpu::select_summary_level(view.base.pixels_per_tick as f32).is_some());
+        && yinhe_wgpu::select_lod_summary_level(lod_enabled, view.base.pixels_per_tick as f32)
+            .is_none();
 
-    let mut paint = PaintPlan::LegacyDraw;
+    let paint;
     let mut repaint = false;
     let mut version = None;
     let mut cpu_render_facts: Option<(bool, bool)> = None;
@@ -436,9 +433,41 @@ pub(crate) fn upload_and_prepare(
     } else {
         render_ctx.release_back();
         progressive.invalidate_texture();
-        // 异步 render_thread 路径：新帧完成前保留旧目标/尺寸交接预览；
-        // 文档身份变化时 sync_document 已先阻断旧内容。
-        render_ctx.apply_presentation(crate::render_context::Presentation::Pending);
+        // CPU 路径只构建当前窗口实例，不触发 GPU 全曲驻留上传/扫描。
+        // 有渲染线程时交给它异步上传绘制；线程不可用时同一份任务同步上传
+        // 交给 present_paint_plan(LegacyDraw) 本帧绘制，不能假装切换了模式。
+        job.exclude_table = exclude_table.to_vec();
+        let mut notes_instances = Vec::new();
+        let notes_cache_key = if let Some(midi) = midi {
+            let source_tag = midi_arc
+                .map(|a| std::sync::Arc::as_ptr(a) as usize as u64)
+                .unwrap_or(0);
+            let changed = note_cache.update(&yinhe_wgpu::NoteCacheParams {
+                midi,
+                view,
+                width: w as f32,
+                height: h as f32,
+                track_visible,
+                track_selected: &z_selected,
+                hidden_notes,
+                hidden_hash,
+                selection: Some(selected),
+                note_revisions,
+                lod_enabled,
+                source_tag,
+            });
+            if changed {
+                notes_instances = note_cache.take_instances();
+            }
+            note_cache.cache_key()
+        } else {
+            1
+        };
+        let note_layers = vec![yinhe_wgpu::NoteLayerData {
+            instances: notes_instances,
+            cache_key: notes_cache_key,
+            force: false,
+        }];
         if let Some(rt) = render_thread {
             let (aw, ah) = render_ctx.actual_size();
             let target_generation = render_ctx.target_generation();
@@ -449,38 +478,6 @@ pub(crate) fn upload_and_prepare(
                 target_generation,
                 doc_id,
             );
-            job.exclude_table = exclude_table.to_vec();
-            let mut notes_instances = Vec::new();
-            let notes_cache_key = if let Some(midi) = midi {
-                let source_tag = midi_arc
-                    .map(|a| std::sync::Arc::as_ptr(a) as usize as u64)
-                    .unwrap_or(0);
-                let changed = note_cache.update(&yinhe_wgpu::NoteCacheParams {
-                    midi,
-                    view,
-                    width: w as f32,
-                    height: h as f32,
-                    track_visible,
-                    track_selected: &z_selected,
-                    hidden_notes,
-                    hidden_hash,
-                    selection: Some(selected),
-                    note_revisions,
-                    lod_enabled,
-                    source_tag,
-                });
-                if changed {
-                    notes_instances = note_cache.take_instances();
-                }
-                note_cache.cache_key()
-            } else {
-                1
-            };
-            let note_layers = vec![yinhe_wgpu::NoteLayerData {
-                instances: notes_instances,
-                cache_key: notes_cache_key,
-                force: false,
-            }];
             let render_job = yinhe_wgpu::RenderJob {
                 width: job.width,
                 height: job.height,
@@ -510,31 +507,44 @@ pub(crate) fn upload_and_prepare(
                 crate::render_context::Presentation::Pending
             });
             cpu_render_facts = Some((render_ctx.has_displayable_frame(), content_submitted));
+            paint = PaintPlan::Present;
             rt.send_job(render_job);
         } else {
-            cpu_render_facts = Some((render_ctx.has_displayable_frame(), true));
+            // 同步兜底沿用主 renderer 的 legacy 绘制：上传本帧 uniforms/实例层，
+            // 呈现仍走公共 PaintPlan（LegacyDraw 在本帧同步绘制并完成 Ready）。
+            pianoroll.upload_uniforms(overlay_uniforms);
+            pianoroll.ensure_layers(note_layers.len());
+            for (index, layer) in note_layers.into_iter().enumerate() {
+                let key = if layer.force { 0 } else { layer.cache_key };
+                pianoroll.upload_owned_notes(index, key, layer.instances);
+            }
+            if let Some(atlas) = note_label_atlas.as_ref() {
+                pianoroll.upload_note_label_atlas(atlas);
+            }
+            paint = PaintPlan::LegacyDraw;
+            cpu_render_facts = Some((true, true));
         }
     }
 
     // 松手交接：当前帧没有音符 Ghost 时，若上一帧预览内容已被模型接受、
     // 源音符在底图隐藏且底图尚未追平当前数据版本，则沿用最后一份 Ghost；
     // 底图一旦完整呈现当前数据版本立即撤掉，取消/拒绝/切页立即失效。
-    let ghost_facts = if cull_ready {
-        GhostHandoffFacts {
-            doc_id,
-            display_active: matches!(paint, PaintPlan::Preview(_) | PaintPlan::Horizontal(_)),
-            hidden_empty: hidden_notes.is_empty_hidden(),
-            front_shows_data: version.is_some_and(|v| progressive.front_shows_raw_data(v.data)),
-        }
+    let (display_active, front_shows_data) = if cull_ready {
+        (
+            matches!(
+                paint,
+                PaintPlan::Preview(_) | PaintPlan::Horizontal(_) | PaintPlan::LegacyDraw
+            ),
+            version.is_some_and(|v| progressive.front_shows_raw_data(v.data)),
+        )
     } else {
-        let (display_active, front_shows_data) =
-            cpu_render_facts.unwrap_or((render_ctx.has_displayable_frame(), false));
-        GhostHandoffFacts {
-            doc_id,
-            display_active,
-            hidden_empty: hidden_notes.is_empty_hidden(),
-            front_shows_data,
-        }
+        cpu_render_facts.unwrap_or((render_ctx.has_displayable_frame(), false))
+    };
+    let ghost_facts = GhostHandoffFacts {
+        doc_id,
+        display_active,
+        hidden_empty: hidden_notes.is_empty_hidden(),
+        front_shows_data,
     };
     if !cull_ready && !hidden_notes.is_empty_hidden() {
         ghost_handoff.remember_hidden_sources(hidden_notes);

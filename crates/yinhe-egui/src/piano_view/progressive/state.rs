@@ -77,10 +77,11 @@ impl ProgressiveState {
                 repaint: false,
             };
         }
+        // 文档失效统一由 RenderContext::sync_document 决策（切文档立即 Cleared，
+        // 交接预览也不能继续显示）；渐进状态只丢弃自己的旧文档帧/任务/后缓冲。
+        let _ = req.render_ctx.sync_document(ctx.doc_id);
         if self.doc_id.is_some_and(|d| d != ctx.doc_id) {
             req.render_ctx.release_back();
-            // 切换文档必须立即丢弃旧文档纹理，交接预览也不能继续显示。
-            req.render_ctx.apply_presentation(Presentation::Cleared);
             self.clear_frame();
         }
         self.doc_id = Some(ctx.doc_id);

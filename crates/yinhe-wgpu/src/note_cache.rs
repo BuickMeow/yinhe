@@ -18,7 +18,7 @@ use yinhe_core::Selection;
 use yinhe_types::{KEY_COUNT, NoteSource, PianoRollView};
 
 use crate::layer_cache_key;
-use crate::pianoroll::{SUMMARY_BLOCK_TICKS, build_key_notes_in_range, select_summary_level};
+use crate::pianoroll::{build_key_notes_in_range, lod_summary_block};
 use crate::vertex::NoteInstance;
 
 /// 预取窗口（tick 已量化到视口跨度，滚动在窗口内不会改变它）。
@@ -206,12 +206,7 @@ impl NoteLayerCache {
             self.source_tag = p.source_tag;
         }
         let plan = plan_window(p.view, p.width, p.height);
-        let summary_level = if p.lod_enabled {
-            select_summary_level(p.view.base.pixels_per_tick as f32)
-        } else {
-            None
-        };
-        let summary_block = summary_level.map(|i| SUMMARY_BLOCK_TICKS[i]);
+        let summary_block = lod_summary_block(p.lod_enabled, p.view.base.pixels_per_tick as f32);
         let (lo, hi) = p
             .view
             .visible_main_range(p.view.main_axis_len(p.width, p.height));
@@ -432,6 +427,7 @@ fn mix_u64(mut value: u64) -> u64 {
 mod tests {
     use super::*;
     use crate::build_key_notes_in_range;
+    use crate::pianoroll::select_summary_level;
     use yinhe_test_helpers::make_midi;
     use yinhe_types::TimelineViewBase;
 

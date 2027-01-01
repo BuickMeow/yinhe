@@ -12,6 +12,6 @@ pub use prepare::{
 pub use summary::{
     SUMMARY_BLOCK_TICKS, SUMMARY_LEVEL_COUNT, SUMMARY_MAX_PX, build_key_summaries_from_source,
     build_key_summary, build_key_summary_from_source, build_key_summary_in_range, build_summaries,
-    build_summaries_from_source, build_summary, build_summary_from_source, select_summary_level,
-    select_summary_level_in,
+    build_summaries_from_source, build_summary, build_summary_from_source, lod_summary_block,
+    select_lod_summary_level, select_summary_level, select_summary_level_in,
 };

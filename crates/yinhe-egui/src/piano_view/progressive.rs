@@ -683,10 +683,7 @@ fn natural_summary_level(
     uniforms: &Uniforms,
     lod_enabled: bool,
 ) -> Option<usize> {
-    if !lod_enabled {
-        return None;
-    }
-    let best = yinhe_wgpu::select_summary_level(uniforms.pixels_per_tick)?;
+    let best = yinhe_wgpu::select_lod_summary_level(lod_enabled, uniforms.pixels_per_tick)?;
     (best..SUMMARY_BLOCK_TICKS.len()).find(|&level| renderer.summary_level_ready(level))
 }
 

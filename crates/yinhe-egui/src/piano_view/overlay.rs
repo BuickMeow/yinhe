@@ -56,7 +56,6 @@ pub(crate) fn draw_overlays(
     midi: Option<&dyn yinhe_types::NoteSource>,
     tpb: Option<u32>,
     grid_rect: egui::Rect,
-    cull_ready: bool,
     render_ctx: &mut crate::render_context::RenderContext,
     pianoroll: &mut yinhe_wgpu::InstanceRenderer,
     pw: u32,
@@ -127,21 +126,18 @@ pub(crate) fn draw_overlays(
         );
     }
 
-    // Paint wgpu content into the content_rect (notes only — grid moved to egui)
-    // render_ctx::paint
-    if cull_ready {
-        crate::gpu_view::present_paint_plan(
-            paint_plan,
-            pianoroll,
-            render_ctx,
-            (pw, ph),
-            "pianoroll_frame",
-            painter,
-            content_rect,
-        );
-    } else {
-        render_ctx.paint_texture_only(pw, ph, painter, content_rect);
-    }
+    // Paint wgpu content into the content_rect (notes only — grid moved to egui)。
+    // 两条裁剪路径共用同一呈现入口：已提交的异步/渐进画面只展示，旧路径
+    // LegacyDraw 由 RenderContext::paint 同步绘制。
+    crate::gpu_view::present_paint_plan(
+        paint_plan,
+        pianoroll,
+        render_ctx,
+        (pw, ph),
+        "pianoroll_frame",
+        painter,
+        content_rect,
+    );
 
     // 即时叠加层（Ghost/擦除预览/悬停）合成在底图之上、键盘/选框/播放头之下。
     if let Some(overlay) = ghost_overlay {

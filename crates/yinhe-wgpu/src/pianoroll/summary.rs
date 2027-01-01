@@ -37,6 +37,20 @@ pub fn select_summary_level(ppu: f32) -> Option<usize> {
     select_summary_level_in(&SUMMARY_BLOCK_TICKS, ppu)
 }
 
+/// PR 当前是否采用 LOD 摘要及档位索引：LOD 关闭恒为 `None`，不得降精度。
+/// CPU 窗口构建、GPU 渐进选层、状态栏与音名标签共用这一条选择规则。
+pub fn select_lod_summary_level(lod_enabled: bool, ppu: f32) -> Option<usize> {
+    if !lod_enabled {
+        return None;
+    }
+    select_summary_level(ppu)
+}
+
+/// 当前帧实际使用的 LOD 块宽（状态栏报告与摘要构建共用）；关闭 LOD 恒为 None。
+pub fn lod_summary_block(lod_enabled: bool, ppu: f32) -> Option<u32> {
+    select_lod_summary_level(lod_enabled, ppu).map(|level| SUMMARY_BLOCK_TICKS[level])
+}
+
 /// 按调用方提供的块宽列表（从粗到细）选择摘要档位。
 /// 供档位集实验与选择状态栏/摘要层共用，不隐式引入额外分支。
 pub fn select_summary_level_in(blocks: &[u32], ppu: f32) -> Option<usize> {
@@ -1082,6 +1096,20 @@ mod tests {
             select_summary_level_in(&[1024, 256, 64, 16], 0.00001),
             Some(0)
         );
+    }
+
+    #[test]
+    fn lod_summary_selection_respects_switch_and_reports_block() {
+        assert_eq!(lod_summary_block(true, 0.0004), Some(4096));
+        assert_eq!(lod_summary_block(true, 0.02), Some(64));
+        assert_eq!(lod_summary_block(true, 2.5), None);
+        assert_eq!(
+            lod_summary_block(false, 0.0004),
+            None,
+            "关闭 LOD 后不得降精度使用摘要档"
+        );
+        assert_eq!(select_lod_summary_level(false, 0.0004), None);
+        assert_eq!(select_lod_summary_level(true, 0.0004), Some(0));
     }
 
     #[test]

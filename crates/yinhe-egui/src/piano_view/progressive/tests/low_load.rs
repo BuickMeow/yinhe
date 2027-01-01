@@ -113,7 +113,7 @@ pub(super) fn compare_plan_with_reference(
     let sx = f64::from(viewport.0) / f64::from(uniforms.width);
     let px0 = (f64::from(uniforms.keyboard_width) * sx).ceil() as u32;
     let sampled = match paint {
-        PaintPlan::Preview(_) => raw.to_vec(),
+        PaintPlan::Preview(_) | PaintPlan::Present => raw.to_vec(),
         PaintPlan::Horizontal(display) => {
             let (s, uncovered) = sample_horizontal_display(display, uniforms, viewport, raw);
             assert_eq!(uncovered, 0, "横向循环合成不应出现未覆盖内容像素");
@@ -210,6 +210,7 @@ fn low_load_pan_zoom_and_reverse_finish_in_one_schedule() {
                         PaintPlan::Preview(_) => "Preview",
                         PaintPlan::Horizontal(_) => "Horizontal",
                         PaintPlan::LegacyDraw => "Legacy",
+                        PaintPlan::Present => "Present",
                         PaintPlan::Blank => "Blank",
                     },
                     state.horizontal_test_status(),

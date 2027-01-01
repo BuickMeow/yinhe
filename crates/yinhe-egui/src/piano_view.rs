@@ -558,7 +558,6 @@ pub fn show(
             &mut t_prepare_end,
         )
     };
-    let cull_ready = prepared.cull_ready;
     let theme = prepared.theme;
     if prepared.repaint {
         ui.ctx().request_repaint();
@@ -637,7 +636,6 @@ pub fn show(
         midi,
         tpb,
         grid_rect,
-        cull_ready,
         render_ctx,
         pianoroll,
         pw,

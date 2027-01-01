@@ -188,7 +188,15 @@ impl eframe::App for CpuPrApp {
         self.last_overlay = prepared.ghost_overlay.is_some();
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(20, 20, 20));
-        self.render_ctx.paint_texture_only(pw, ph, painter, rect);
+        crate::gpu_view::present_paint_plan(
+            &prepared.paint,
+            &mut self.renderer,
+            &mut self.render_ctx,
+            (pw, ph),
+            "cpu_render_thread_test",
+            painter,
+            rect,
+        );
         if let Some(overlay) = &prepared.ghost_overlay {
             crate::immediate_overlay::paint(painter, rect, overlay);
         }

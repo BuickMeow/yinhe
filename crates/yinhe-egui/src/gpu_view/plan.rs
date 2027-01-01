@@ -11,6 +11,9 @@ use crate::render_context::RenderContext;
 pub(crate) enum PaintPlan {
     /// 沿用旧路径：由呈现层同步绘制并显示。
     LegacyDraw,
+    /// 异步/外部渲染器已提交纹理：只采样展示当前 `RenderContext` 画面，
+    /// 本帧不再同步绘制（CPU `render_thread` 与 GPU 渐进已提交共用的呈现入口）。
+    Present,
     /// 当前纹理按 placement 重投影显示，缺失区域由 ClampToEdge 自动补齐。
     Preview(TexturePlacement),
     /// 横向纯平移：单纹理循环寻址合成，只补画新增列。
@@ -47,6 +50,9 @@ pub(crate) fn present_paint_plan(
             rect,
             true,
         ),
+        PaintPlan::Present => {
+            render_ctx.paint_texture_only(requested.0, requested.1, painter, rect);
+        }
         PaintPlan::Preview(placement) => placement.paint(render_ctx, painter, rect),
         PaintPlan::Horizontal(display) => display.paint(render_ctx, painter, rect),
         PaintPlan::Blank => {}
