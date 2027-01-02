@@ -22,7 +22,7 @@
 | P4 | 通过（自动回归）；未测（真实分离窗/前台） | `de9993f85` | 首页搜索/分类/最近/快捷键/禁用原因/右键固定/显式执行/临时页/侧栏定位 |
 | P5 | 通过（自动回归）；未测（真实听感/分离窗） | `de9993f85` | 三处共享属性/统计/任务页、侧栏承载五任务、独占正文、任务宿主返回、保护唯一承载页 |
 | P6 | 通过（自动回归/菜单同步） | `de9993f85` | 统一自定义窗口、三容器实时预览、搜索勾选/排序/分组/跨组、重置确认、取消/提交/写失败 |
-| P7 | 进行中（自动/离屏/性能/Tracy完成；guard/quality/app 收尾） | — | 自动回归 1328/702、性能日志、Raw、Tracy、截图完成；真实前台未测 |
+| P7 | 通过（自动/离屏/性能/Tracy/guard/quality）；未测（真实前台） | `bcaeed501` 等 | 自动回归、性能、Raw、Tracy、截图、guard、quality 均完成；app 由最终收尾产出 |
 
 ## 未测/缺口
 
@@ -86,6 +86,9 @@
 - Raw 关闭 LOD 实测（`cargo test --release -p yinhe-egui --bin yinhe-egui single_track_ab_bench -- --ignored --nocapture`，`target/panel-system/raw-single.log`，44,444,444 notes/193 tracks，Apple M5，默认 `lod_enabled=false`）：解析 606ms；单轨加载 31.57ms（upload 25.11ms、首帧 3.52ms、1 帧精确）、单音符编辑 12.55ms、Undo 1.28ms、Redo 0.71ms、隐藏/恢复 0.84/5.95ms；全轨加载 186.27ms，全轨编辑 10.37ms，RSS 798.5MB / GPU 资源 531.6MB。
 - Tracy 自动阶段样本（headless release `--features tracy`，非真实前台）：`target/panel-system/tracy-panel/`（capture.tracy 7.8KB / capture.csv / capture.frames.csv，3 帧 / 101 zones，`Panel::HomeQuery` 41 次 mean 1.45ms、`Panel::GroupAnimation` 60 次 mean 1.45ms max 1.69ms）；`target/panel-system/tracy-hud/`（12.5KB，3 帧 / 85 zones，`HUD::TaskStart` 4、`TaskTune` 24、`TaskWindowGhost` 28、`TaskApply` 4、`TaskUndo` 4、`TaskRedo` 4、`CollapseAnimation` 1，`Edit::PushUndo/Undo/Redo` 各 4；无逐音符埋点）。仅为任务/动画/首页阶段归因，不替代真实前台点击或帧分位。
 - 离屏截图夹具重跑通过（`target/panel-system/hud-screenshots.log`）：`target/edit-hud/followup-*.png`（收起开始/中段/反向、深浅任务面板、窄窗长德语；纯 HUD 渲染夹具，未覆盖新版首页/多组/自定义窗口的真实前台同状态对照）。
+- guard（干净 detached worktree，HEAD `bcaeed501`，`--base cfce24e87`，先 `--plan` 后执行；日志 `target/panel-system/guard-plan.log` / `guard-final.log`，报告 `target/guard/run-1798901690-72687`）：总体通过；架构/架构审计/文档/fmt/clippy/编辑/菜单/桌面/核心/移动核心/保存重开/bench quick 等全部通过，`bench-quick` 16 用例 correctness/workload 全过且 Undo/Redo 重扫为 0；`synth-sfz-samples` 缺 `YINHE_TEST_SFZ` 标未测，未计入通过。构建 161.2s、测试 84.1s，远低于单项 120s 限制。
+- quality（`cargo xtask quality --base cfce24e87`，日志 `target/panel-system/quality-final.log`）：通过；报告记录核心 App/Document/InstanceRenderer/ProgressiveState 字段数均 +0，源码行数（含测试）479915 → 489226（+9311），注释/列表仅作指标不设门槛。
+- 最终应用：在最终提交 HEAD 执行 `cargo xtask app` 产出 `target/release/bundle/osx/Yinhe.app`（具体版本名见交付说明，因版本由 HEAD 动态计算）。
 
 ## 三条用户故事回放（自动状态 + 未测边界）
 
