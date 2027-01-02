@@ -25,6 +25,8 @@ mod split_parameterized;
 mod tools;
 mod transform;
 
+pub use duplicate::{RepeatExtentParams, RiffExtentStats, riff_ghost_notes_in_window};
+
 pub use humanize::{
     humanize_preview_note, humanize_preview_note_with_tempo, humanize_preview_notes,
 };
@@ -32,7 +34,9 @@ pub use move_resize::{note_min_gate, resize_note_bounds, translate_note_tick};
 pub use overlap_remover::{
     analyze_overlap_removal_on_model, analyze_overlap_removal_on_model_cancellable,
 };
-pub use quantize_selection::{QuantizeNotesParams, quantize_note};
+pub use quantize_selection::{
+    QuantizeGridContext, QuantizeNotesParams, quantize_note, quantize_note_with_context,
+};
 pub use split_parameterized::{
     SplitMode, SplitNotesParams, SplitParamError, count_split_result_notes, split_note_pieces,
     split_preview_notes,

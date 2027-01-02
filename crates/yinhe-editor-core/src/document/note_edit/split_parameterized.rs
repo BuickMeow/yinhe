@@ -146,6 +146,33 @@ impl Document {
     ) -> Result<Option<UndoAction>, SplitParamError> {
         params.validate()?;
         let originals = self.editable_selected_notes();
+        self.split_originals(originals, params)
+    }
+
+    /// 精确任务锁定成员后应用：作用于给定显式选区，不再按动态轨道状态重新过滤。
+    pub fn split_notes_in_selection(
+        &mut self,
+        selection: &yinhe_core::Selection,
+        params: &SplitNotesParams,
+    ) -> Result<Option<UndoAction>, SplitParamError> {
+        params.validate()?;
+        let originals = self.split_originals_in_selection(selection);
+        self.split_originals(originals, params)
+    }
+
+    fn split_originals_in_selection(&self, selection: &yinhe_core::Selection) -> Vec<(Note, u8)> {
+        let mut out = Vec::new();
+        batch_ops::for_each_selected(&self.data.model, selection, |note, key| {
+            out.push((*note, key));
+        });
+        out
+    }
+
+    fn split_originals(
+        &mut self,
+        originals: Vec<(Note, u8)>,
+        params: &SplitNotesParams,
+    ) -> Result<Option<UndoAction>, SplitParamError> {
         if originals.is_empty() {
             return Ok(None);
         }

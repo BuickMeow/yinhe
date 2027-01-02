@@ -1,6 +1,10 @@
 //! 复制：原地复制（源保留）与 Alt 拖动复制（选区跟随副本）。
+//! Riff 精确任务与拖动共用平铺裁剪/重叠判定/区域生成规则。
 
 use std::sync::Arc;
+
+use yinhe_core::Selection;
+use yinhe_types::{MirinaeRegion, Note};
 
 use crate::batch_ops;
 use crate::document::{Document, RepeatTile, repeat_tiles_x};
@@ -24,88 +28,66 @@ struct RepeatExtent {
     extent_y: i64,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_repeat_note(
-    model: &yinhe_core::YinModel,
-    new_by_key: &mut std::collections::HashMap<u8, Vec<yinhe_types::Note>>,
-    allow_overlap: bool,
-    new_key: u8,
-    new_track: u16,
-    new_start: i64,
-    new_end: i64,
-    velocity: u8,
-) {
-    let start = new_start.max(0);
-    let mut end = new_end.max(0);
-    if end <= start {
-        return;
-    }
-    let max_tick = i64::from(u32::MAX);
-    if start > max_tick {
-        return;
-    }
-    end = end.min(max_tick);
-    if end <= start {
-        return;
-    }
-    let start = start as u32;
-    let end = end as u32;
-    if !allow_overlap && batch_ops::has_overlapping_note(model, new_track, new_key, start, end) {
-        return;
-    }
-    new_by_key
-        .entry(new_key)
-        .or_default()
-        .push(yinhe_types::Note {
-            id: 0,
-            start_tick: start,
-            end_tick: end,
-            velocity,
-            track: new_track,
-        });
+/// 精确 Riff 任务的延伸参数（选区周期 + 双轴延伸量）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeatExtentParams {
+    pub sel_start: i64,
+    pub sel_end: i64,
+    pub extent_ticks: i64,
+    pub key_start: i64,
+    pub key_end: i64,
+    pub extent_keys: i64,
 }
 
-/// 把一个源音符复制到 `(xt, yt)` 对应的格子，按部分窗口裁剪。
+/// Riff 精确统计结果（不物化音符副本）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RiffExtentStats {
+    /// 新增普通音符数量。
+    pub added_notes: u64,
+    /// 新增 MIRINAE 区域数量。
+    pub added_regions: u64,
+    /// 新增区域的生成量总和（按当前 PPQ 统计）。
+    pub added_region_generated: u64,
+}
+
+/// 把一个源音符复制到 `(xt, yt)` 对应格子的结果；越界/裁剪为空/重叠跳过时返回 None。
 #[allow(clippy::too_many_arguments)]
-fn copy_cell(
+fn copy_cell_target(
     model: &yinhe_core::YinModel,
-    new_by_key: &mut std::collections::HashMap<u8, Vec<yinhe_types::Note>>,
     allow_overlap: bool,
     axis: FillAxis,
     num_tracks: usize,
-    note: &yinhe_types::Note,
+    note: &Note,
     old_key: u8,
     xt: RepeatTile,
     yt: RepeatTile,
     width: i64,
-) {
-    // 纵向：note 的 key/track 必须落在源窗口内；最后一段只取前/后若干行。
+) -> Option<(u8, u16, u32, u32, u8)> {
     let note_y = match axis {
         FillAxis::Key => i64::from(old_key),
         FillAxis::Track => i64::from(note.track),
     };
     if note_y < yt.src_start || note_y >= yt.src_start + yt.len {
-        return;
+        return None;
     }
     let new_y = yt.dst_start + (note_y - yt.src_start);
     let (new_key, new_track) = match axis {
         FillAxis::Key => {
             if !(0..=i64::from(yinhe_types::MAX_KEY)).contains(&new_y) {
-                return;
+                return None;
             }
             (new_y as u8, note.track)
         }
         FillAxis::Track => {
             if new_y < 0 || new_y as usize >= num_tracks {
-                return;
+                return None;
             }
             if model.tracks[new_y as usize].kind != yinhe_core::TrackKind::Midi {
-                return;
+                return None;
             }
             (old_key, new_y as u16)
         }
     };
-    // 横向：完整周期复制整条音符，部分周期按源窗口裁剪。
     let full = xt.len == width;
     let src_lo = if full { i64::MIN } else { xt.src_start };
     let src_hi = if full {
@@ -116,19 +98,316 @@ fn copy_cell(
     let src_start = i64::from(note.start_tick).max(src_lo);
     let src_end = i64::from(note.end_tick).min(src_hi);
     if src_end <= src_start {
-        return;
+        return None;
     }
     let offset = xt.dst_start - xt.src_start;
-    push_repeat_note(
-        model,
-        new_by_key,
-        allow_overlap,
-        new_key,
-        new_track,
-        src_start + offset,
-        src_end + offset,
-        note.velocity,
-    );
+    let start = (src_start + offset).max(0);
+    let mut end = (src_end + offset).max(0);
+    if end <= start {
+        return None;
+    }
+    let max_tick = i64::from(u32::MAX);
+    if start > max_tick {
+        return None;
+    }
+    end = end.min(max_tick);
+    if end <= start {
+        return None;
+    }
+    let start = start as u32;
+    let end = end as u32;
+    if !allow_overlap && batch_ops::has_overlapping_note(model, new_track, new_key, start, end) {
+        return None;
+    }
+    Some((new_key, new_track, start, end, note.velocity))
+}
+
+/// 生成横向/纵向平铺瓦片（第 0 项始终是原选区，其余为延伸段）。
+fn build_repeat_tiles(
+    sel_start: i64,
+    sel_end: i64,
+    extent_x: i64,
+    y_start: i64,
+    y_end: i64,
+    extent_y: i64,
+) -> Option<(i64, i64, Vec<RepeatTile>, Vec<RepeatTile>)> {
+    let width = sel_end - sel_start;
+    let y_span = y_end - y_start;
+    if width <= 0 || y_span <= 0 {
+        return None;
+    }
+    let mut x_tiles = Vec::with_capacity(4);
+    x_tiles.push(RepeatTile {
+        src_start: sel_start,
+        dst_start: sel_start,
+        len: width,
+    });
+    x_tiles.extend(repeat_tiles_x(sel_start, sel_end, extent_x));
+    let mut y_tiles = Vec::with_capacity(4);
+    y_tiles.push(RepeatTile {
+        src_start: y_start,
+        dst_start: y_start,
+        len: y_span,
+    });
+    y_tiles.extend(repeat_tiles_x(y_start, y_end, extent_y));
+    Some((width, y_span, x_tiles, y_tiles))
+}
+
+/// 遍历选区音符经瓦片平铺后产生的所有新音符副本（不物化，供提交/统计共用）。
+#[allow(clippy::too_many_arguments)]
+fn for_each_repeat_note_copy(
+    model: &yinhe_core::YinModel,
+    selection: &Selection,
+    allow_overlap: bool,
+    axis: FillAxis,
+    num_tracks: usize,
+    x_tiles: &[RepeatTile],
+    y_tiles: &[RepeatTile],
+    width: i64,
+    y_start: i64,
+    mut visit: impl FnMut(u8, u16, u32, u32, u8),
+) {
+    let Some((x_origin, x_rest)) = x_tiles.split_first() else {
+        return;
+    };
+    batch_ops::for_each_selected(model, selection, |note, old_key| {
+        for &yt in y_tiles.iter() {
+            let y_origin = yt.src_start == y_start && yt.dst_start == y_start;
+            if y_origin {
+                for &xt in x_rest {
+                    if let Some((k, tr, s, e, v)) = copy_cell_target(
+                        model,
+                        allow_overlap,
+                        axis,
+                        num_tracks,
+                        note,
+                        old_key,
+                        xt,
+                        yt,
+                        width,
+                    ) {
+                        visit(k, tr, s, e, v);
+                    }
+                }
+                continue;
+            }
+            if let Some((k, tr, s, e, v)) = copy_cell_target(
+                model,
+                allow_overlap,
+                axis,
+                num_tracks,
+                note,
+                old_key,
+                *x_origin,
+                yt,
+                width,
+            ) {
+                visit(k, tr, s, e, v);
+            }
+            for &xt in x_rest {
+                if let Some((k, tr, s, e, v)) = copy_cell_target(
+                    model,
+                    allow_overlap,
+                    axis,
+                    num_tracks,
+                    note,
+                    old_key,
+                    xt,
+                    yt,
+                    width,
+                ) {
+                    visit(k, tr, s, e, v);
+                }
+            }
+        }
+    });
+}
+
+/// 遍历选中区域经瓦片平铺产生的所有副本候选（已翻译、未分配新 id；提交/统计共用）。
+#[allow(clippy::too_many_arguments)]
+fn for_each_repeat_region_candidate(
+    model: &yinhe_core::YinModel,
+    selection: &Selection,
+    track_locked: &[bool],
+    axis: FillAxis,
+    num_tracks: usize,
+    x_tiles: &[RepeatTile],
+    y_tiles: &[RepeatTile],
+    mut visit: impl FnMut(MirinaeRegion),
+) {
+    for id in selection.region_members() {
+        let Some(source) = model.region(*id) else {
+            continue;
+        };
+        let Some((start_tick, start_key)) = source.geometry.start_point() else {
+            continue;
+        };
+        if !start_tick.is_finite() || !start_key.is_finite() {
+            continue;
+        }
+        let Some((rough_min_t, rough_max_t, rough_min_k, rough_max_k)) =
+            source.geometry.rough_bounds()
+        else {
+            continue;
+        };
+        for (yi, yt) in y_tiles.iter().enumerate() {
+            let in_y_window = match axis {
+                FillAxis::Key => {
+                    start_key >= yt.src_start as f64 && start_key < (yt.src_start + yt.len) as f64
+                }
+                FillAxis::Track => {
+                    source.track >= yt.src_start as u16
+                        && source.track < (yt.src_start + yt.len) as u16
+                }
+            };
+            if !in_y_window {
+                continue;
+            }
+            let dy = yt.dst_start - yt.src_start;
+            for (xi, xt) in x_tiles.iter().enumerate() {
+                if xi == 0 && yi == 0 {
+                    continue;
+                }
+                if start_tick < xt.src_start as f64 || start_tick >= (xt.src_start + xt.len) as f64
+                {
+                    continue;
+                }
+                let dx = xt.dst_start - xt.src_start;
+                let mut copy = source.clone();
+                copy.id = yinhe_types::RegionId::UNASSIGNED;
+                let new_min_t = rough_min_t + dx as f64;
+                let new_max_t = rough_max_t + dx as f64;
+                if new_min_t < 0.0 || new_max_t > f64::from(u32::MAX) {
+                    continue;
+                }
+                copy.translate(dx as f64, 0.0);
+                match axis {
+                    FillAxis::Key => {
+                        let new_min_k = rough_min_k + dy as f64;
+                        let new_max_k = rough_max_k + dy as f64;
+                        if new_min_k < 0.0 || new_max_k > f64::from(yinhe_types::MAX_KEY) {
+                            continue;
+                        }
+                        copy.translate(0.0, dy as f64);
+                    }
+                    FillAxis::Track => {
+                        let new_track = source.track as i64 + dy;
+                        if new_track < 0 || new_track >= num_tracks as i64 {
+                            continue;
+                        }
+                        let new_track = new_track as usize;
+                        if model.tracks[new_track].kind != yinhe_core::TrackKind::Midi
+                            || track_locked.get(new_track).copied().unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        copy.track = new_track as u16;
+                    }
+                }
+                visit(copy);
+            }
+        }
+    }
+}
+
+/// 当前视口窗口内的 Riff 新增音符 ghost（只遍历命中窗口的源音符/瓦片，不物化全部副本）。
+///
+/// `originals` 必须按 `(key, start_tick, id)` 排序；`max_note_len` 为源音符最大长度，
+/// 用于覆盖从窗口左侧延伸进视口的长音符。返回 `(start,end,key,track,velocity)`。
+#[allow(clippy::too_many_arguments)]
+pub fn riff_ghost_notes_in_window(
+    model: &yinhe_core::YinModel,
+    allow_overlap: bool,
+    originals: &[(Note, u8)],
+    max_note_len: u32,
+    params: RepeatExtentParams,
+    key_lo: u8,
+    key_hi: u8,
+    tick_lo: u32,
+    tick_hi: u32,
+) -> Vec<(u32, u32, u8, u16, u8)> {
+    let mut out = Vec::new();
+    if tick_lo >= tick_hi || key_lo > key_hi || originals.is_empty() {
+        return out;
+    }
+    let Some((width, _y_span, x_tiles, y_tiles)) = build_repeat_tiles(
+        params.sel_start,
+        params.sel_end,
+        params.extent_ticks,
+        params.key_start,
+        params.key_end,
+        params.extent_keys,
+    ) else {
+        return out;
+    };
+    let num_tracks = model.tracks.len();
+    let max_len = i128::from(max_note_len);
+    for (yi, &yt) in y_tiles.iter().enumerate() {
+        let dy = yt.dst_start - yt.src_start;
+        let src_key_lo = (i64::from(key_lo) - dy).max(yt.src_start).max(0);
+        let src_key_hi = (i64::from(key_hi) - dy)
+            .min(yt.src_start + yt.len - 1)
+            .min(i64::from(yinhe_types::MAX_KEY));
+        if src_key_lo > src_key_hi {
+            continue;
+        }
+        for (xi, &xt) in x_tiles.iter().enumerate() {
+            if xi == 0 && yi == 0 {
+                continue;
+            }
+            let dx = xt.dst_start - xt.src_start;
+            let full = xt.len == width;
+            let tile_src_hi = if full {
+                i64::MAX
+            } else {
+                xt.src_start + xt.len
+            };
+            let target_lo = i128::from(tick_lo) - i128::from(dx);
+            let target_hi = i128::from(tick_hi) - i128::from(dx);
+            let scan_lo = target_lo - max_len;
+            let mut scan_hi = target_hi;
+            if !full {
+                scan_hi = scan_hi.min(i128::from(tile_src_hi));
+            }
+            if scan_hi <= 0 || scan_lo >= i128::from(u32::MAX) {
+                continue;
+            }
+            for sk in src_key_lo..=src_key_hi {
+                let sk_u8 = sk as u8;
+                let key_start_idx = originals.partition_point(|(_, k)| *k < sk_u8);
+                let key_end_idx = originals.partition_point(|(_, k)| *k <= sk_u8);
+                if key_start_idx >= key_end_idx {
+                    continue;
+                }
+                let slice = &originals[key_start_idx..key_end_idx];
+                let lo_idx = slice.partition_point(|(n, _)| i128::from(n.start_tick) < scan_lo);
+                let hi_idx = slice.partition_point(|(n, _)| i128::from(n.start_tick) < scan_hi);
+                if lo_idx >= hi_idx {
+                    continue;
+                }
+                for (note, old_key) in &slice[lo_idx..hi_idx] {
+                    if let Some((new_key, new_track, start, end, velocity)) = copy_cell_target(
+                        model,
+                        allow_overlap,
+                        FillAxis::Key,
+                        num_tracks,
+                        note,
+                        *old_key,
+                        xt,
+                        yt,
+                        width,
+                    ) && start < tick_hi
+                        && end > tick_lo
+                        && new_key >= key_lo
+                        && new_key <= key_hi
+                    {
+                        out.push((start, end, new_key, new_track, velocity));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Document {
@@ -176,6 +455,7 @@ impl Document {
         key_end: i64,
         extent_keys: i64,
     ) -> Option<UndoAction> {
+        let allow_overlap = self.edit.allow_overlapping_notes;
         self.repeat_selected_extent_impl(
             RepeatExtent {
                 sel_start,
@@ -186,6 +466,27 @@ impl Document {
                 extent_y: extent_keys,
             },
             FillAxis::Key,
+            allow_overlap,
+        )
+    }
+
+    /// 精确 Riff 任务入口：以锁定的 allow_overlap 语义在当前选区上提交（选区由调用方锁定）。
+    pub fn repeat_selected_keys_extent_with_overlap(
+        &mut self,
+        params: RepeatExtentParams,
+        allow_overlap: bool,
+    ) -> Option<UndoAction> {
+        self.repeat_selected_extent_impl(
+            RepeatExtent {
+                sel_start: params.sel_start,
+                sel_end: params.sel_end,
+                extent_x: params.extent_ticks,
+                y_start: params.key_start,
+                y_end: params.key_end,
+                extent_y: params.extent_keys,
+            },
+            FillAxis::Key,
+            allow_overlap,
         )
     }
 
@@ -199,6 +500,7 @@ impl Document {
         row_end: i64,
         extent_rows: i64,
     ) -> Option<UndoAction> {
+        let allow_overlap = self.edit.allow_overlapping_notes;
         self.repeat_selected_extent_impl(
             RepeatExtent {
                 sel_start,
@@ -209,13 +511,72 @@ impl Document {
                 extent_y: extent_rows,
             },
             FillAxis::Track,
+            allow_overlap,
         )
+    }
+
+    /// 精确统计 Riff 新增普通音符/区域/区域生成量：与提交共用瓦片裁剪/重叠/越界/区域规则，
+    /// 不物化任何音符副本。
+    pub fn repeat_keys_extent_stats(
+        &self,
+        selection: &Selection,
+        params: RepeatExtentParams,
+        allow_overlap: bool,
+    ) -> RiffExtentStats {
+        let mut stats = RiffExtentStats::default();
+        if !selection.has_any_object() || (params.extent_ticks == 0 && params.extent_keys == 0) {
+            return stats;
+        }
+        let Some((width, _y_span, x_tiles, y_tiles)) = build_repeat_tiles(
+            params.sel_start,
+            params.sel_end,
+            params.extent_ticks,
+            params.key_start,
+            params.key_end,
+            params.extent_keys,
+        ) else {
+            return stats;
+        };
+        let model = &self.data.model;
+        let num_tracks = model.tracks.len();
+        for_each_repeat_note_copy(
+            model,
+            selection,
+            allow_overlap,
+            FillAxis::Key,
+            num_tracks,
+            &x_tiles,
+            &y_tiles,
+            width,
+            params.key_start,
+            |_, _, _, _, _| {
+                stats.added_notes = stats.added_notes.saturating_add(1);
+            },
+        );
+        let ppq = model.meta.ppq;
+        for_each_repeat_region_candidate(
+            model,
+            selection,
+            &self.edit.track_locked,
+            FillAxis::Key,
+            num_tracks,
+            &x_tiles,
+            &y_tiles,
+            |copy| {
+                stats.added_regions = stats.added_regions.saturating_add(1);
+                let (generated, _, _) = copy.generated_stats(ppq);
+                stats.added_region_generated =
+                    stats.added_region_generated.saturating_add(generated);
+            },
+        );
+        stats
     }
 
     fn repeat_selected_extent_impl(
         &mut self,
         extent: RepeatExtent,
         axis: FillAxis,
+        allow_overlap: bool,
     ) -> Option<UndoAction> {
         let RepeatExtent {
             sel_start,
@@ -228,175 +589,55 @@ impl Document {
         if !self.edit.selected.has_any_object() || (extent_x == 0 && extent_y == 0) {
             return None;
         }
-        let width = sel_end - sel_start;
-        let y_span = y_end - y_start;
-        if width <= 0 || y_span <= 0 {
-            return None;
-        }
-        let allow_overlap = self.edit.allow_overlapping_notes;
+        let (width, _y_span, x_tiles, y_tiles) =
+            build_repeat_tiles(sel_start, sel_end, extent_x, y_start, y_end, extent_y)?;
         let num_tracks = self.data.model.tracks.len();
-        let mut x_tiles = Vec::with_capacity(4);
-        x_tiles.push(RepeatTile {
-            src_start: sel_start,
-            dst_start: sel_start,
-            len: width,
-        });
-        x_tiles.extend(repeat_tiles_x(sel_start, sel_end, extent_x));
-        let mut y_tiles = Vec::with_capacity(4);
-        y_tiles.push(RepeatTile {
-            src_start: y_start,
-            dst_start: y_start,
-            len: y_span,
-        });
-        y_tiles.extend(repeat_tiles_x(y_start, y_end, extent_y));
 
         // 区域对象按同一组瓦片平移；每个瓦片副本分配独立 RegionId。
         // 部分尾段只复制起点落在该源窗口内的区域，保持与音符 Riff 相近的裁剪边界。
-        let region_candidates: Vec<yinhe_types::MirinaeRegion> = {
+        let region_candidates: Vec<MirinaeRegion> = {
             let model = &self.data.model;
-            let track_locked = &self.edit.track_locked;
             let mut candidates = Vec::new();
-            for id in self.edit.selected.region_members() {
-                let Some(source) = model.region(*id) else {
-                    continue;
-                };
-                let Some((start_tick, start_key)) = source.geometry.start_point() else {
-                    continue;
-                };
-                if !start_tick.is_finite() || !start_key.is_finite() {
-                    continue;
-                }
-                let Some((rough_min_t, rough_max_t, rough_min_k, rough_max_k)) =
-                    source.geometry.rough_bounds()
-                else {
-                    continue;
-                };
-                for (yi, yt) in y_tiles.iter().enumerate() {
-                    let in_y_window = match axis {
-                        FillAxis::Key => {
-                            start_key >= yt.src_start as f64
-                                && start_key < (yt.src_start + yt.len) as f64
-                        }
-                        FillAxis::Track => {
-                            source.track >= yt.src_start as u16
-                                && source.track < (yt.src_start + yt.len) as u16
-                        }
-                    };
-                    if !in_y_window {
-                        continue;
-                    }
-                    let dy = yt.dst_start - yt.src_start;
-                    for (xi, xt) in x_tiles.iter().enumerate() {
-                        if xi == 0 && yi == 0 {
-                            continue;
-                        }
-                        if start_tick < xt.src_start as f64
-                            || start_tick >= (xt.src_start + xt.len) as f64
-                        {
-                            continue;
-                        }
-                        let dx = xt.dst_start - xt.src_start;
-                        let mut copy = source.clone();
-                        copy.id = yinhe_types::RegionId::UNASSIGNED;
-                        let new_min_t = rough_min_t + dx as f64;
-                        let new_max_t = rough_max_t + dx as f64;
-                        if new_min_t < 0.0 || new_max_t > f64::from(u32::MAX) {
-                            continue;
-                        }
-                        copy.translate(dx as f64, 0.0);
-                        match axis {
-                            FillAxis::Key => {
-                                let new_min_k = rough_min_k + dy as f64;
-                                let new_max_k = rough_max_k + dy as f64;
-                                if new_min_k < 0.0 || new_max_k > f64::from(yinhe_types::MAX_KEY) {
-                                    continue;
-                                }
-                                copy.translate(0.0, dy as f64);
-                            }
-                            FillAxis::Track => {
-                                let new_track = source.track as i64 + dy;
-                                if new_track < 0 || new_track >= num_tracks as i64 {
-                                    continue;
-                                }
-                                let new_track = new_track as usize;
-                                if model.tracks[new_track].kind != yinhe_core::TrackKind::Midi
-                                    || track_locked.get(new_track).copied().unwrap_or(false)
-                                {
-                                    continue;
-                                }
-                                copy.track = new_track as u16;
-                            }
-                        }
-                        candidates.push(copy);
-                    }
-                }
-            }
+            for_each_repeat_region_candidate(
+                model,
+                &self.edit.selected,
+                &self.edit.track_locked,
+                axis,
+                num_tracks,
+                &x_tiles,
+                &y_tiles,
+                |copy| candidates.push(copy),
+            );
             candidates
         };
 
         let model_before = self.data.model.clone();
-        type RepeatResult = (
-            Vec<(yinhe_types::Note, u8)>,
-            Vec<yinhe_types::MirinaeRegion>,
-        );
+        type RepeatResult = (Vec<(Note, u8)>, Vec<MirinaeRegion>);
         let outcome = (|| -> Option<RepeatResult> {
-            let after_notes: Vec<(yinhe_types::Note, u8)> = {
+            let after_notes: Vec<(Note, u8)> = {
                 let model = &self.data.model;
-                let mut new_by_key: std::collections::HashMap<u8, Vec<yinhe_types::Note>> =
+                let mut new_by_key: std::collections::HashMap<u8, Vec<Note>> =
                     std::collections::HashMap::new();
-                batch_ops::for_each_selected(model, &self.edit.selected, |note, old_key| {
-                    let (x_origin, x_tiles) = (x_tiles.first(), &x_tiles[1..]);
-                    for &yt in y_tiles.iter() {
-                        let y_origin = yt.src_start == y_start && yt.dst_start == y_start;
-                        // 原选区本身不复制；只处理至少一个轴有偏移的格子。
-                        if y_origin {
-                            for &xt in x_tiles {
-                                copy_cell(
-                                    model,
-                                    &mut new_by_key,
-                                    allow_overlap,
-                                    axis,
-                                    num_tracks,
-                                    note,
-                                    old_key,
-                                    xt,
-                                    yt,
-                                    width,
-                                );
-                            }
-                            continue;
-                        }
-                        // y 方向有偏移：x=0 的整列 + 横向延伸段。
-                        if let Some(xt) = x_origin {
-                            copy_cell(
-                                model,
-                                &mut new_by_key,
-                                allow_overlap,
-                                axis,
-                                num_tracks,
-                                note,
-                                old_key,
-                                *xt,
-                                yt,
-                                width,
-                            );
-                        }
-                        for &xt in x_tiles {
-                            copy_cell(
-                                model,
-                                &mut new_by_key,
-                                allow_overlap,
-                                axis,
-                                num_tracks,
-                                note,
-                                old_key,
-                                xt,
-                                yt,
-                                width,
-                            );
-                        }
-                    }
-                });
+                for_each_repeat_note_copy(
+                    model,
+                    &self.edit.selected,
+                    allow_overlap,
+                    axis,
+                    num_tracks,
+                    &x_tiles,
+                    &y_tiles,
+                    width,
+                    y_start,
+                    |new_key, new_track, start_tick, end_tick, velocity| {
+                        new_by_key.entry(new_key).or_default().push(Note {
+                            id: 0,
+                            start_tick,
+                            end_tick,
+                            velocity,
+                            track: new_track,
+                        });
+                    },
+                );
                 if new_by_key.is_empty() && region_candidates.is_empty() {
                     return None;
                 }

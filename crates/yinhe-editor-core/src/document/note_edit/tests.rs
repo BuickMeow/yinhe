@@ -17,6 +17,7 @@ mod move_resize;
 mod overlap_remover;
 mod quantize_selection;
 mod random_diff;
+mod riff_task;
 mod scale_mode;
 mod split_parameterized;
 mod tools;

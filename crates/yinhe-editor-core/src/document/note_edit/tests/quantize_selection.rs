@@ -210,3 +210,70 @@ fn quantize_preserves_overlap_duplicate_identity_and_undo_redo_branch() {
         "原 110 音符 50% → 115: {half:?}"
     );
 }
+
+#[test]
+fn quantize_never_emits_zero_length_or_wraps_at_model_max() {
+    // 异常零长度音符：量化后至少 1 tick。
+    let zero = yinhe_types::Note {
+        id: 1,
+        start_tick: 110,
+        end_tick: 110,
+        velocity: 100,
+        track: 0,
+    };
+    let got = quantize_note(zero, &q_params(120, true, false, 100));
+    assert_eq!((got.start_tick, got.end_tick), (120, 121));
+    let len_only = quantize_note(zero, &q_params(120, false, true, 100));
+    assert_eq!((len_only.start_tick, len_only.end_tick), (110, 230));
+
+    // 模型上界附近：宽位运算夹在合法 u32 范围，不回绕、不零长度。
+    let edge = yinhe_types::Note {
+        id: 1,
+        start_tick: u32::MAX - 10,
+        end_tick: u32::MAX,
+        velocity: 100,
+        track: 0,
+    };
+    let got = quantize_note(edge, &q_params(120, true, true, 100));
+    assert!(got.start_tick < got.end_tick);
+    assert_eq!(got.end_tick, u32::MAX);
+    assert!(got.start_tick >= edge.start_tick || got.start_tick == u32::MAX - 120);
+}
+
+#[test]
+fn quantize_project_grid_tie_at_bar_boundary_prefers_later() {
+    // 3/4 拍号 ppq=480：小节 0..1440，1/4 档 120；小节边界 1440 合法候选。
+    // 网格 120 + 3/4 下每小节 12 格整除，没有残差；用 7 tick 网格测跨拍号原点变化：
+    // 第 2 小节起点 1440 是 7 的倍数（1440/7 不整除），新小节网格以 1440 为原点。
+    let mut doc = make_doc_with_note();
+    let model = Arc::make_mut(&mut doc.data.model);
+    Arc::make_mut(&mut model.conductor).time_sig = vec![yinhe_types::TimeSigEvent {
+        tick: 0,
+        numerator: 3,
+        denominator: 2,
+    }];
+    doc.edit.quantize_pianoroll = crate::quantize::QuantizePreset::Absolute(512);
+    let grid = crate::document::note_edit::QuantizeGridContext::from_model(&doc.data.model);
+    let params = QuantizeNotesParams {
+        interval: 512,
+        quantize_start: true,
+        quantize_length: false,
+        strength: 100,
+    };
+    let note = |start: u32| yinhe_types::Note {
+        id: 1,
+        start_tick: start,
+        end_tick: start + 10,
+        velocity: 100,
+        track: 0,
+    };
+    // 小节 2 起点 1440：1450 距 1440=10，距 1952=502 → 1440（不是全局 512 倍数 1536）。
+    let after = crate::document::note_edit::quantize_note_with_context(note(1450), &params, &grid);
+    assert_eq!(after.start_tick, 1440);
+    // 等距：1440..1952 中点 1696，距两端相等 → 取较晚 1952。
+    let tie = crate::document::note_edit::quantize_note_with_context(note(1696), &params, &grid);
+    assert_eq!(tie.start_tick, 1952);
+    // 小节边界 1440 前一点（上一小节网格 1024/1536 越界），最近为小节边界 1440。
+    let prev = crate::document::note_edit::quantize_note_with_context(note(1430), &params, &grid);
+    assert_eq!(prev.start_tick, 1440);
+}

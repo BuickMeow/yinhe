@@ -67,6 +67,29 @@ pub fn warp_tick(t0: f64, t1: f64, bend: f32, tick: u32) -> u32 {
     }
 }
 
+/// 前后 10% 跨度的派生读数（百分比，正值为前疏后密方向）。
+///
+/// 与 `warp_fraction` 同源：`front = f(0.1)`、`back = 1 - f(0.9)`，
+/// 拖动 tooltip 与精确任务面板共用，不各自估算。
+pub fn warp_front_back_percent(bend: f32) -> (i32, i32) {
+    let front = (warp_fraction(bend, 0.1) * 100.0).round() as i32;
+    let back = ((1.0 - warp_fraction(bend, 0.9)) * 100.0).round() as i32;
+    (front, back)
+}
+
+/// 实际时间映射采样：横轴为原时间归一化 x，纵轴为结果时间归一化 y。
+///
+/// 两端固定且包含首尾；弯曲值非法时退化为中性对角线。
+pub fn warp_curve_samples(bend: f32, samples: usize) -> Vec<[f64; 2]> {
+    let count = samples.max(2);
+    (0..count)
+        .map(|i| {
+            let x = i as f64 / (count - 1) as f64;
+            [x, warp_fraction(bend, x)]
+        })
+        .collect()
+}
+
 /// 力度拖动 dy → 力度增量；上拉（dy 负）为正向。
 pub fn velocity_delta_from_dy(dy: f32) -> i16 {
     ((-dy / FULL_DRAG_PX) * VELOCITY_FULL_RANGE)
@@ -165,5 +188,70 @@ mod tests {
         assert_eq!(velocity_delta_from_dy(10.0), -11);
         assert_eq!(velocity_delta_from_dy(-FULL_DRAG_PX), 126);
         assert_eq!(velocity_delta_from_dy(FULL_DRAG_PX), -126);
+    }
+
+    #[test]
+    fn front_back_readouts_and_curve_samples_follow_real_mapping() {
+        for bend in [0.0, 8.0, -8.0, FULL_BEND, -FULL_BEND] {
+            let (front, back) = warp_front_back_percent(bend);
+            let samples = warp_curve_samples(bend, 33);
+            assert_eq!(samples.len(), 33);
+            assert!((samples[0][0] - 0.0).abs() < 1e-12);
+            assert!((samples[0][1] - 0.0).abs() < 1e-12);
+            assert!((samples[32][0] - 1.0).abs() < 1e-12);
+            assert!((samples[32][1] - 1.0).abs() < 1e-12);
+            let f01 = warp_fraction(bend, 0.1);
+            let f09 = warp_fraction(bend, 0.9);
+            assert_eq!(front, (f01 * 100.0).round() as i32);
+            assert_eq!(back, ((1.0 - f09) * 100.0).round() as i32);
+            // 采样逐点等于真实映射，不画示意曲线。
+            for (i, p) in samples.iter().enumerate() {
+                let x = i as f64 / 32.0;
+                assert!((p[1] - warp_fraction(bend, x)).abs() < 1e-12);
+                assert!((p[1] - x).abs() < 1e-12 || bend.abs() > 1e-6);
+            }
+        }
+        let (front0, back0) = warp_front_back_percent(0.0);
+        assert_eq!((front0, back0), (10, 10), "中性值前后 10% 保持");
+        let (front_down, back_down) = warp_front_back_percent(FULL_BEND);
+        let (front_up, back_up) = warp_front_back_percent(-FULL_BEND);
+        assert!(
+            front_down < 50 && back_down > 50,
+            "正弯曲前密后疏: {front_down}/{back_down}"
+        );
+        assert!(
+            front_up > 50 && back_up < 50,
+            "负弯曲前疏后密: {front_up}/{back_up}"
+        );
+        assert_eq!(front_down, back_up, "正反弯曲严格镜像");
+        assert_eq!(back_down, front_up);
+    }
+
+    #[test]
+    fn warp_note_edges_extreme_span_and_neutral_equivalence() {
+        // 中性：范围内原样返回；越界按原命令夹到选框。
+        for (s, e) in [(100u32, 101u32), (100, 200), (200, 499)] {
+            assert_eq!(warp_note(100.0, 500.0, 0.0, s, e), (s, e));
+        }
+        assert_eq!(warp_note(100.0, 500.0, 0.0, 0, 1000), (100, 500));
+        // 极短跨度 1 tick：两端固定且保持合法非零长度。
+        assert_eq!(warp_note(10.0, 11.0, FULL_BEND, 10, 11), (10, 11));
+        // 跨度非法/反向/非有限：原样返回。
+        assert_eq!(warp_note(10.0, 10.0, FULL_BEND, 5, 8), (5, 8));
+        assert_eq!(warp_note(20.0, 10.0, FULL_BEND, 5, 8), (5, 8));
+        assert_eq!(warp_note(0.0, 100.0, f32::NAN, 5, 8), (5, 8));
+        // 端点固定；同 tick 重音映射后仍同 tick（不合并）。
+        let (a0, a1) = warp_note(100.0, 500.0, FULL_BEND, 100, 150);
+        let (b0, b1) = warp_note(100.0, 500.0, FULL_BEND, 100, 150);
+        assert_eq!((a0, a1), (b0, b1));
+        assert_eq!(a0, 100);
+        let (z0, z1) = warp_note(100.0, 500.0, FULL_BEND, 500, 520);
+        assert_eq!((z0, z1), (499, 500), "右端起点不越过 t1-1，gate 至少 1");
+        // 越界输入 clamp 到 [t0, t1]。
+        let (o0, o1) = warp_note(100.0, 500.0, -FULL_BEND, 0, 1000);
+        assert_eq!((o0, o1), (100, 500));
+        // 极大跨度不 panic。
+        let (m0, m1) = warp_note(0.0, f64::from(u32::MAX), FULL_BEND, u32::MAX - 2, u32::MAX);
+        assert!(m0 <= m1);
     }
 }

@@ -41,9 +41,10 @@ pub use config::{ProjectSfConfig, SfEntry};
 pub use document::automation_edit::AnchorField;
 pub use document::note_edit::{
     FlipAxis, HumanizeDistribution, HumanizeGateUnit, HumanizeParams, HumanizeTimingUnit,
-    NoteField, QuantizeNotesParams, SplitMode, SplitNotesParams, SplitParamError,
-    count_split_result_notes, humanize_preview_note, humanize_preview_note_with_tempo,
-    humanize_preview_notes, quantize_note, split_note_pieces, split_preview_notes,
+    NoteField, QuantizeGridContext, QuantizeNotesParams, RepeatExtentParams, RiffExtentStats,
+    SplitMode, SplitNotesParams, SplitParamError, count_split_result_notes, humanize_preview_note,
+    humanize_preview_note_with_tempo, humanize_preview_notes, quantize_note,
+    quantize_note_with_context, riff_ghost_notes_in_window, split_note_pieces, split_preview_notes,
 };
 pub use document::note_edit::{
     analyze_overlap_removal_on_model, analyze_overlap_removal_on_model_cancellable,
