@@ -29,10 +29,14 @@ pub(crate) struct CpuDisplayedFrame {
     pub hidden_keys: HiddenKeyMask,
     /// 生成该像素的 RenderJob 指纹（仅用于判断新提交是否带来新画面）。
     pub content_key: u64,
+    /// 实际采样纹理所属的暂存目标 token 与发布 epoch。
+    pub target_token: u64,
+    pub target_epoch: u64,
 }
 
 impl CpuDisplayedFrame {
     pub(crate) fn presented(&self, current_generation: u64) -> PresentedTexture {
+        debug_assert!(self.target_token != 0 && self.target_epoch != 0);
         PresentedTexture {
             content: self.content,
             scene: self.scene,

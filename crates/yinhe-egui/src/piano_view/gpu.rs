@@ -584,6 +584,7 @@ pub(crate) fn upload_and_prepare(
         let cpu_capacity = frame_info.capacity;
         let uv_max = frame_info.uv_max;
         let mut notes_instances = Vec::new();
+        let mut payload_attached = true;
         let notes_cache_key = if let Some(midi) = midi {
             let source_tag = midi_arc
                 .map(|a| std::sync::Arc::as_ptr(a) as usize as u64)
@@ -607,10 +608,17 @@ pub(crate) fn upload_and_prepare(
             }
             let cache_key = note_cache.cache_key();
             let layer_present = render_thread.is_none_or(|rt| rt.note_layer_uploaded(0, cache_key));
-            if !changed && !layer_present {
-                // 上一任务可能被模式/尺寸换代丢弃而未上传；从分键桶恢复载荷，
+            if changed {
+                payload_attached = true;
+            } else if !layer_present {
+                // 上一任务可能被模式/尺寸换代丢弃或上传途中被拒；从分键桶恢复载荷，
                 // 不重建模型、不扫描音符，也不把空层缓存为该窗口键。
                 notes_instances = note_cache.cached_instances();
+                payload_attached = true;
+            } else {
+                // 渲染线程已真实持有同键层：本任务可省略完整载荷，由线程侧在
+                // 真正执行时核对自身层键，不匹配则丢弃并请求重发。
+                payload_attached = false;
             }
             cache_key
         } else {
@@ -620,12 +628,15 @@ pub(crate) fn upload_and_prepare(
             instances: notes_instances,
             cache_key: notes_cache_key,
             force: false,
+            payload_attached,
         }];
         let has_render_thread = render_thread.is_some();
         let mut cpu_render_key: Option<u64> = None;
         if let Some(rt) = render_thread {
-            // 1) 绑定当前暂存目标；token/代次/文档变化才换代 epoch，避免每帧清空提交事实。
+            // 1) 准备当前可写目标；token/代次/文档变化才换代 epoch，避免每帧清空提交事实。
+            let mut staging_token = None;
             if let Some((view_handle, token)) = render_ctx.ensure_staging_target() {
+                staging_token = Some(token);
                 let key = (token, target_generation, doc_id);
                 if upload_sync.cpu_staging_target != Some(key) {
                     rt.update_target_with_capacity(
@@ -639,23 +650,34 @@ pub(crate) fn upload_and_prepare(
                     upload_sync.cpu_staging_target = Some(key);
                 }
             }
-            // 2) 后缓冲已提交且内容与当前请求一致：提升为前缓冲并释放 retired。
-            if let Some(meta) = rt.submitted_meta() {
-                let meta_current = meta.generation == target_generation
-                    && meta.doc_id == doc_id
-                    && meta.data_sig == data_sig
-                    && meta.hidden_hash == hidden_hash
-                    && meta.hidden_empty == hidden_empty;
-                let missing = upload_sync.cpu_display.as_ref().is_none_or(|d| {
-                    d.content.doc_id != doc_id
-                        || d.target_generation != target_generation
-                        || render_ctx.has_retired()
+            // 2) 同一临界区内核验最新提交、撤销旧写权并交接下一可写目标；
+            //    仅当真实提交事实属于当前请求且带来新画面时才封存交换。
+            if let Some(expected_token) = staging_token {
+                #[cfg(test)]
+                rt.run_test_before_seal_hook();
+                let current_display_key = upload_sync.cpu_display.as_ref().and_then(|d| {
+                    (d.content.doc_id == doc_id
+                        && d.target_generation == target_generation
+                        && !render_ctx.has_retired())
+                    .then_some(d.content_key)
                 });
-                let newer = upload_sync
-                    .cpu_display
-                    .as_ref()
-                    .is_none_or(|d| d.content_key != meta.content_key);
-                if meta_current && (missing || newer) && render_ctx.swap_front_and_back_keep() {
+                let missing = current_display_key.is_none();
+                let sealed = rt.seal_and_handover(
+                    target_generation,
+                    doc_id,
+                    expected_token,
+                    |meta| {
+                        let content_current = meta.generation == target_generation
+                            && meta.doc_id == doc_id
+                            && meta.data_sig == data_sig
+                            && meta.hidden_hash == hidden_hash
+                            && meta.hidden_empty == hidden_empty;
+                        content_current
+                            && (missing || current_display_key != Some(meta.content_key))
+                    },
+                    || render_ctx.swap_staging_target(expected_token),
+                );
+                if let Some(meta) = sealed {
                     let scene = crate::gpu_view::ViewParams::from_uniforms(&meta.uniforms);
                     upload_sync.cpu_display = Some(CpuDisplayedFrame {
                         content: PresentedContent::new(
@@ -669,11 +691,15 @@ pub(crate) fn upload_and_prepare(
                         scene,
                         viewport: meta.viewport,
                         uv_max: meta.uv_max,
-                        target_generation,
+                        target_generation: meta.generation,
                         hidden_keys: meta.hidden_keys,
                         content_key: meta.content_key,
+                        target_token: meta.target_token,
+                        target_epoch: meta.target_epoch,
                     });
                     render_ctx.apply_presentation(crate::render_context::Presentation::Ready);
+                    #[cfg(test)]
+                    rt.run_test_after_seal_hook();
                 }
             }
             // 交换后暂存目标是旧前缓冲，重新绑定写入目标。

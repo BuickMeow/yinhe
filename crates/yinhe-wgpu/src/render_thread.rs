@@ -7,7 +7,9 @@
 //! the texture through the shared presentation plan.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(feature = "test-support")]
+use std::time::{Duration, Instant};
 
 use crate::renderer::InstanceRenderer;
 use crate::vertex::Uniforms;
@@ -111,6 +113,10 @@ pub struct NoteLayerData {
     pub cache_key: u64,
     /// If true, always upload (ignore cache).
     pub force: bool,
+    /// `true` 表示 `instances` 是该 cache_key 的完整载荷（即使为空也是真实
+    /// 空窗口）；`false` 表示 UI 依据共享层键省略了载荷，渲染线程仅在自身
+    /// 实际持有同键时才可跳过上传，否则必须丢弃并请求 UI 恢复载荷。
+    pub payload_attached: bool,
 }
 
 impl NoteLayerData {
@@ -121,9 +127,10 @@ impl NoteLayerData {
             && !previous.force
             && self.cache_key != 0
             && self.cache_key == previous.cache_key
-            && self.instances.is_empty()
+            && !self.payload_attached
         {
             self.instances = previous.instances;
+            self.payload_attached = previous.payload_attached;
         }
     }
 }
@@ -143,6 +150,8 @@ pub struct SubmittedFrameMeta {
     pub viewport: (u32, u32),
     pub uv_max: (f32, f32),
     pub uniforms: Uniforms,
+    /// 发布该提交时绑定的暂存目标纹理 token（与 epoch 共同唯一标识写入目标）。
+    pub target_token: u64,
 }
 
 type ThreadWake = Arc<dyn Fn() + Send + Sync>;
@@ -182,18 +191,40 @@ pub struct RenderThreadHandle {
     /// 串行化“确认目标仍匹配 + queue.submit”与 `update_target`：
     /// 避免最后检查后目标已切换仍把旧任务写入复用中的新目标。
     target_lock: Arc<Mutex<()>>,
-    last_sent: Mutex<Option<(u64, u64)>>,
+    last_sent: Arc<Mutex<Option<(u64, u64)>>>,
     #[cfg(feature = "test-support")]
     test_pause: Arc<TestPause>,
+    #[cfg(feature = "test-support")]
+    test_before_seal_hook: Arc<Mutex<TestHandleHookSlot>>,
+    #[cfg(feature = "test-support")]
+    test_after_seal_hook: Arc<Mutex<TestHandleHookSlot>>,
 }
+
+#[cfg(feature = "test-support")]
+type TestHandleHook = Box<dyn Fn(&RenderThreadHandle) + Send + Sync>;
+#[cfg(feature = "test-support")]
+type TestHandleHookSlot = Option<TestHandleHook>;
 
 #[cfg(feature = "test-support")]
 #[derive(Default)]
 struct TestPause {
     paused: Mutex<bool>,
     after_submit: Mutex<bool>,
+    before_commit: Mutex<bool>,
     waiting_before_job: std::sync::atomic::AtomicBool,
     cv: std::sync::Condvar,
+    before_commit_cv: std::sync::Condvar,
+    signals: Mutex<TestSignals>,
+    signal_cv: Condvar,
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+struct TestSignals {
+    waiting_before_commit: bool,
+    submitted_jobs: u64,
+    commit_completed: u64,
+    commit_rejections: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -232,12 +263,79 @@ impl TestPause {
         Self::wait_while(&self.after_submit, &self.cv);
     }
 
+    fn wait_while_paused_before_commit(&self) {
+        self.update_signal(|s| s.waiting_before_commit = true);
+        Self::wait_while(&self.before_commit, &self.before_commit_cv);
+        self.update_signal(|s| s.waiting_before_commit = false);
+    }
+
     fn set(&self, paused: bool) {
         Self::set_flag(&self.paused, &self.cv, paused);
     }
 
     fn set_after_submit(&self, paused: bool) {
         Self::set_flag(&self.after_submit, &self.cv, paused);
+    }
+
+    fn set_before_commit(&self, paused: bool) {
+        Self::set_flag(&self.before_commit, &self.before_commit_cv, paused);
+    }
+
+    fn update_signal(&self, f: impl FnOnce(&mut TestSignals)) {
+        let mut state = match self.signals.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        f(&mut state);
+        self.signal_cv.notify_all();
+    }
+
+    fn signal_snapshot(&self) -> (bool, u64, u64, u64) {
+        let state = match self.signals.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        (
+            state.waiting_before_commit,
+            state.submitted_jobs,
+            state.commit_completed,
+            state.commit_rejections,
+        )
+    }
+
+    fn wait_signal(&self, what: &str, mut done: impl FnMut(&TestSignals) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut state = match self.signals.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        while !done(&state) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                panic!("等待测试信号超时: {what}");
+            }
+            let (next, timeout) = match self.signal_cv.wait_timeout(state, left) {
+                Ok(v) => v,
+                Err(p) => p.into_inner(),
+            };
+            state = next;
+            if timeout.timed_out() && !done(&state) {
+                panic!("等待测试信号超时: {what}");
+            }
+        }
+        true
+    }
+
+    fn wait_submitted_jobs_at_least(&self, target: u64) {
+        self.wait_signal("submitted_jobs", |s| s.submitted_jobs >= target);
+    }
+
+    fn wait_commit_completed_at_least(&self, target: u64) {
+        self.wait_signal("commit_completed", |s| s.commit_completed >= target);
+    }
+
+    fn wait_before_commit_waiting(&self) {
+        self.wait_signal("before_commit_waiting", |s| s.waiting_before_commit);
     }
 }
 
@@ -281,10 +379,12 @@ impl RenderThreadHandle {
             submitted_jobs: 0,
         }));
         let target_lock = Arc::new(Mutex::new(()));
+        let last_sent = Arc::new(Mutex::new(None));
 
         let running_clone = Arc::clone(&running);
         let shared_clone = Arc::clone(&shared);
         let target_lock_thread = Arc::clone(&target_lock);
+        let last_sent_thread = Arc::clone(&last_sent);
         #[cfg(feature = "test-support")]
         let test_pause = Arc::new(TestPause::default());
         #[cfg(feature = "test-support")]
@@ -358,8 +458,48 @@ impl RenderThreadHandle {
 
                     // Ensure enough layers
                     let total_layers = job.note_layers.len();
+                    let missing_payload = job.note_layers.iter().enumerate().any(|(index, nl)| {
+                        !nl.force
+                            && nl.cache_key != 0
+                            && !nl.payload_attached
+                            && renderer.note_layer_cache_key(index) != Some(nl.cache_key)
+                    });
+                    if missing_payload {
+                        // UI 省略载荷时依据的层键已过期（曾被拒任务或合帧改写）：
+                        // 不得用空数组覆盖层，清空共享层键与去重键并唤醒 UI 重发。
+                        let wake = {
+                            let mut state = match shared_clone.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            state.note_layer_keys.clear();
+                            state.wake.clone()
+                        };
+                        if let Ok(mut last) = last_sent_thread.lock() {
+                            *last = None;
+                        }
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                        continue;
+                    }
                     renderer.ensure_layers(total_layers);
 
+                    // 即将改写渲染器音符层：先把共享层键标成未知，防止 UI 在
+                    // 上传途中按旧键省略载荷；随后无论最终提交与否都记录渲染器
+                    // 的真实层键，避免被拒任务的层内容与提交事实混淆。
+                    {
+                        let mut state = match shared_clone.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        if state.note_layer_keys.len() < total_layers {
+                            state.note_layer_keys.resize(total_layers, None);
+                        }
+                        for slot in state.note_layer_keys.iter_mut().take(total_layers) {
+                            *slot = None;
+                        }
+                    }
                     // Upload note layers (cache_key=0 means force)
                     for (layer_idx, nl) in job.note_layers.into_iter().enumerate() {
                         let cache_key = nl.cache_key;
@@ -380,6 +520,16 @@ impl RenderThreadHandle {
                         });
                     renderer.set_target_capacity(cap_w, cap_h);
                     renderer.draw(&mut encoder, &target_view, job.viewport.0, job.viewport.1);
+                    #[cfg(feature = "test-support")]
+                    test_pause_thread.wait_while_paused_before_commit();
+                    if !running_clone.load(Ordering::Relaxed) {
+                        let mut state = match shared_clone.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        state.note_layer_keys = layer_keys;
+                        break;
+                    }
                     // 与 update_target 共用目标锁：确认代次与文档仍匹配后立即提交，
                     // 旧文档/旧尺寸任务不得写进正在复用的目标视图。锁只覆盖提交，
                     // 不覆盖上传/绘制/GPU 完成；queue.submit 触发的旧完成回调只锁
@@ -388,17 +538,30 @@ impl RenderThreadHandle {
                         Ok(g) => g,
                         Err(p) => p.into_inner(),
                     };
-                    {
+                    let target_ok = {
                         let state = match shared_clone.lock() {
                             Ok(g) => g,
                             Err(p) => p.into_inner(),
                         };
-                        if state.target_generation != job_generation
-                            || state.target_doc_id != job_doc_id
-                            || state.target_epoch != job.target_epoch
+                        state.target_generation == job_generation
+                            && state.target_doc_id == job_doc_id
+                            && state.target_epoch == job.target_epoch
+                    };
+                    if !target_ok {
                         {
-                            continue;
+                            let mut state = match shared_clone.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            state.note_layer_keys = layer_keys;
                         }
+                        drop(target_guard);
+                        #[cfg(feature = "test-support")]
+                        test_pause_thread.update_signal(|s| {
+                            s.commit_completed = s.commit_completed.saturating_add(1);
+                            s.commit_rejections = s.commit_rejections.saturating_add(1);
+                        });
+                        continue;
                     }
                     queue.submit(std::iter::once(encoder.finish()));
                     let wake = {
@@ -422,6 +585,7 @@ impl RenderThreadHandle {
                             viewport: job.viewport,
                             uv_max: job.uv_max,
                             uniforms: job.uniforms,
+                            target_token: state.target_token,
                         });
                         #[cfg(feature = "test-support")]
                         {
@@ -430,6 +594,11 @@ impl RenderThreadHandle {
                         state.wake.clone()
                     };
                     drop(target_guard);
+                    #[cfg(feature = "test-support")]
+                    test_pause_thread.update_signal(|s| {
+                        s.submitted_jobs = s.submitted_jobs.saturating_add(1);
+                        s.commit_completed = s.commit_completed.saturating_add(1);
+                    });
                     // 提交即完成“合法画面已入队”：同队列顺序保证后续 egui 采样可展示，
                     // 不依赖 GPU 完成回调或 UI 主动 poll。锁外唤醒。
                     if let Some(wake) = wake {
@@ -449,9 +618,13 @@ impl RenderThreadHandle {
             running,
             shared,
             target_lock,
-            last_sent: Mutex::new(None),
+            last_sent,
             #[cfg(feature = "test-support")]
             test_pause,
+            #[cfg(feature = "test-support")]
+            test_before_seal_hook: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "test-support")]
+            test_after_seal_hook: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -578,13 +751,67 @@ impl RenderThreadHandle {
             .is_some_and(|key| *key == Some(cache_key))
     }
 
-    /// 最近一次成功提交的内容事实（含目标 epoch，调用方确认仍绑定当前暂存视图）。
-    pub fn submitted_meta(&self) -> Option<SubmittedFrameMeta> {
-        let state = match self.shared.lock() {
+    /// 在唯一临界区内完成：核验当前目标身份与最新提交（同一 token/epoch/
+    /// generation/doc 且通过调用方资格判定）→ 撤销旧目标写权并交接给 `handover`
+    /// 准备的下一个可写目标 → 清空旧提交事实。`handover` 在锁内只允许做与
+    /// RenderContext 交换等不重入本句柄的无阻塞操作，返回下一个可写目标的
+    /// `(view, token)`；返回 None 时不改变任何状态且不交换。
+    /// 返回值是本次真实发布事实，调用方必须按它绑定实际采样纹理。
+    pub fn seal_and_handover<A, H>(
+        &self,
+        expected_generation: u64,
+        expected_doc_id: u64,
+        expected_token: u64,
+        accept: A,
+        handover: H,
+    ) -> Option<SubmittedFrameMeta>
+    where
+        A: FnOnce(&SubmittedFrameMeta) -> bool,
+        H: FnOnce() -> Option<(wgpu::TextureView, u64)>,
+    {
+        let target_guard = match self.target_lock.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        state.submitted_meta
+        let meta = {
+            let mut state = match self.shared.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if state.target_generation != expected_generation
+                || state.target_doc_id != expected_doc_id
+                || state.target_token != expected_token
+            {
+                return None;
+            }
+            let meta = state.submitted_meta?;
+            if meta.generation != expected_generation
+                || meta.doc_id != expected_doc_id
+                || meta.target_epoch != state.target_epoch
+                || meta.target_token != expected_token
+            {
+                return None;
+            }
+            if !accept(&meta) {
+                return None;
+            }
+            let (next_view, next_token) = handover()?;
+            state.target_view = next_view;
+            state.target_token = next_token;
+            // 同一代次下交换前后暂存目标：推进 epoch 封存旧目标并阻断其中
+            // 所有在途任务写入；旧提交事实随旧目标一起失效。
+            state.target_epoch = state.target_epoch.wrapping_add(1);
+            state.submitted_generation = 0;
+            state.submitted_doc_id = 0;
+            state.submitted_meta = None;
+            meta
+        };
+        // 目标身份已交接：旧去重键不再代表新暂存目标。
+        if let Ok(mut last) = self.last_sent.lock() {
+            *last = None;
+        }
+        drop(target_guard);
+        Some(meta)
     }
 
     /// 当前目标视图 epoch；仅用于诊断与测试。
@@ -636,6 +863,73 @@ impl RenderThreadHandle {
         self.test_pause.set_after_submit(paused);
     }
 
+    /// 暂停在 GPU 编码完成之后、最终目标校验与 queue.submit 之前（空实例等
+    /// 已上传）。用于确定性控制“旧任务已画/已上传但尚未提交”的交错。
+    #[cfg(feature = "test-support")]
+    pub fn set_test_paused_before_commit(&self, paused: bool) {
+        self.test_pause.set_before_commit(paused);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn wait_test_before_commit_waiting(&self) {
+        self.test_pause.wait_before_commit_waiting();
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn wait_test_submitted_jobs_at_least(&self, target: u64) {
+        self.test_pause.wait_submitted_jobs_at_least(target);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn wait_test_commit_completed_at_least(&self, target: u64) {
+        self.test_pause.wait_commit_completed_at_least(target);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn test_signal_snapshot(&self) -> (bool, u64, u64, u64) {
+        self.test_pause.signal_snapshot()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_test_before_seal_hook(&self, hook: TestHandleHookSlot) {
+        *self
+            .test_before_seal_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = hook;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_test_after_seal_hook(&self, hook: TestHandleHookSlot) {
+        *self
+            .test_after_seal_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = hook;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn run_test_before_seal_hook(&self) {
+        let hook = self
+            .test_before_seal_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn run_test_after_seal_hook(&self) {
+        let hook = self
+            .test_after_seal_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
+    }
+
     /// Shut down the render thread.
     pub fn shutdown(&self) {
         self.running.store(false, Ordering::Release);
@@ -643,6 +937,7 @@ impl RenderThreadHandle {
         {
             self.test_pause.set(false);
             self.test_pause.set_after_submit(false);
+            self.test_pause.set_before_commit(false);
         }
     }
 }
@@ -659,6 +954,7 @@ fn coalescing_preserves_pending_upload_only_for_same_cached_layer() {
         cache_key: key,
         force,
         instances: vec![],
+        payload_attached: false,
     };
     let full = |key| NoteLayerData {
         instances: vec![crate::vertex::NoteInstance {
@@ -666,11 +962,13 @@ fn coalescing_preserves_pending_upload_only_for_same_cached_layer() {
             end_tick: 8,
             packed: 0,
         }],
+        payload_attached: true,
         ..layer(key, false)
     };
     let mut same = layer(2, false);
     same.inherit_pending(full(2));
     assert_eq!(same.instances.len(), 1);
+    assert!(same.payload_attached);
     let mut newest = full(2);
     newest.instances[0].start_tick = 3;
     newest.inherit_pending(same);

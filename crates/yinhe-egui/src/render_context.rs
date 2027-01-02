@@ -626,6 +626,24 @@ impl RenderContext {
         (target.width, target.height)
     }
 
+    /// 封存交接：仅当后缓冲 token 与已核验的提交目标一致时，把后缓冲提升
+    /// 为前缓冲并把旧前缓冲作为下一个暂存目标返回 `(view, token)`。不修改
+    /// 共享提交状态；调用方在渲染线程临界区内完成写权交接，随后按返回的
+    /// 呈现事实接管纹理。
+    pub(crate) fn swap_staging_target(
+        &mut self,
+        expected_back_token: u64,
+    ) -> Option<(wgpu::TextureView, u64)> {
+        if self.back.as_ref()?.token != expected_back_token {
+            return None;
+        }
+        if !self.swap_front_and_back_keep() {
+            return None;
+        }
+        let back = self.back.as_ref()?;
+        Some((back.view.clone(), back.token))
+    }
+
     /// 把已提交的暂存后缓冲提升为前缓冲并保留旧前缓冲作为下一暂存目标。
     /// 不释放任一纹理，避免连续帧反复分配；调用方随后按呈现结论决定
     /// retired 预览是否释放。

@@ -8,6 +8,7 @@ use crate::render_context::RenderContext;
 use crate::render_context::UiWake;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use yinhe_types::{HiddenNoteEntry, HiddenNotes, PianoRollView, TimelineViewBase};
@@ -823,6 +824,61 @@ fn cpu_render_thread_first_frame_wakes_ui_on_submission_before_completion() {
         submitted,
         "静止空闲时不得重复提交任务"
     );
+}
+
+fn cpu_data_sig_for(app: &CpuPrApp, hidden_hash: u64) -> u64 {
+    let note_sig = yinhe_core::note_geometry_signature(&app.revs, None);
+    let tv_hash = yinhe_wgpu::hash_bools(&app.track_visible);
+    let mut sig = ContentSignature::new();
+    sig.u64(app.doc_id);
+    sig.u64(note_sig);
+    sig.u64(tv_hash);
+    sig.u64(hidden_hash);
+    sig.bool(app.lod_enabled);
+    sig.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cpu_job(
+    app: &CpuPrApp,
+    view: &PianoRollView,
+    track_colors: &[[f32; 4]],
+    instances: Vec<yinhe_wgpu::NoteInstance>,
+    cache_key: u64,
+    force: bool,
+    data_sig: u64,
+    hidden_hash: u64,
+    hidden_empty: bool,
+    hidden_keys: [u64; 4],
+) -> yinhe_wgpu::RenderJob {
+    let (w, h) = app.viewport;
+    let frame = app.render_ctx.frame_info((w, h));
+    let base = yinhe_wgpu::build_render_job(w, h, view, &app.selected, track_colors, 0.0, false, 0);
+    yinhe_wgpu::RenderJob {
+        width: base.width,
+        height: base.height,
+        uniforms: base.uniforms,
+        track_colors: base.track_colors,
+        selection: base.selection,
+        exclude_table: base.exclude_table,
+        note_layers: vec![yinhe_wgpu::NoteLayerData {
+            instances,
+            cache_key,
+            force,
+            payload_attached: true,
+        }],
+        note_label_atlas: None,
+        target_generation: app.render_ctx.target_generation(),
+        doc_id: app.doc_id,
+        data_sig,
+        style_sig: 0,
+        hidden_hash,
+        hidden_empty,
+        hidden_keys,
+        viewport: frame.actual,
+        uv_max: frame.uv_max,
+        target_epoch: 0,
+    }
 }
 
 fn wait_before_job_paused(harness: &egui_kittest::Harness<'_, CpuPrApp>) {
@@ -3192,4 +3248,413 @@ fn lod_summary_ghost_hold_move_cancel_keeps_single_pixels() {
         assert_eq!(harness.state().renderer.lod_block(), Some(16));
         assert!(green_pixel_count(&final_img) > 0);
     }
+}
+
+/// C1 反例（B 先提交）：UI 准备接管 A 元数据时，同目标 B 先行提交且场景
+/// 不同；接管必须绑定实际提交的 B 场景与像素，不能把 B 纹理标成 A。
+#[test]
+fn cpu_handoff_b_submitted_before_seal_uses_actual_scene_and_pixels() {
+    let mut harness = build_harness();
+    let base_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, base_center, 5)
+    });
+
+    // A：仅投影与 B 不同（同数据/隐藏集合）。
+    let submitted_a = harness.state().render_thread.test_submitted_jobs() + 1;
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_after_submit(true);
+    harness.state_mut().view.base.scroll_x = 4.0;
+    let _ = step_render(&mut harness);
+    harness
+        .state()
+        .render_thread
+        .wait_test_submitted_jobs_at_least(submitted_a);
+
+    // B：更晚提交的合法投影（scroll_x=28），由测试钩子在 UI 封存前送入同一目标。
+    harness.state_mut().view.base.scroll_x = 28.0;
+    let view_b = harness.state().view.clone();
+    let colors_b: Vec<[f32; 4]> = harness.state().track_colors.clone();
+    let hidden_hash = yinhe_wgpu::hash_hidden(&harness.state().hidden);
+    let hidden_keys = crate::piano_view::gpu_upload::hidden_key_mask(&harness.state().hidden);
+    let data_sig = cpu_data_sig_for(harness.state(), hidden_hash);
+    let cache_key = harness.state().note_cache.cache_key();
+    let job_b = build_cpu_job(
+        harness.state(),
+        &view_b,
+        &colors_b,
+        Vec::new(),
+        cache_key,
+        false,
+        data_sig,
+        hidden_hash,
+        true,
+        hidden_keys,
+    );
+    let expected_scene = crate::gpu_view::ViewParams::from_uniforms(&job_b.uniforms);
+    let expected_center = note_center_for_view(&view_b, (VIEW_W, VIEW_H), 10, 60);
+    let before_b = submitted_a;
+    let slot = Arc::new(Mutex::new(Some(job_b)));
+    let slot_hook = Arc::clone(&slot);
+    harness
+        .state()
+        .render_thread
+        .set_test_before_seal_hook(Some(Box::new(move |handle| {
+            handle.set_test_paused_after_submit(false);
+            if let Some(job) = slot_hook.lock().unwrap().take() {
+                handle.send_job(job);
+            }
+            handle.wait_test_submitted_jobs_at_least(before_b + 1);
+        })));
+
+    let image = step_render(&mut harness);
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        before_b + 1,
+        "B 必须在 UI 封存前真实提交"
+    );
+    assert!(
+        has_red_near(&image, expected_center, 5),
+        "最终像素必须落在实际提交的 B 投影位置 {expected_center:?}"
+    );
+    let displayed = harness
+        .state()
+        .upload_sync
+        .cpu_display
+        .expect("应绑定已封存的 B 纹理事实");
+    assert!(
+        displayed.scene.bits_eq(&expected_scene),
+        "显示事实必须来自实际提交的 B 场景，不能沿用 A"
+    );
+    assert_eq!(displayed.content.data, data_sig);
+    assert!(
+        harness.state().render_thread.test_submitted_jobs() == before_b + 1,
+        "静止接管后不得重复提交"
+    );
+}
+
+/// C1 反例（B 先提交，数据/隐藏版本不同）：B 不满足当前请求，接管必须放弃
+/// 该次交换并保留合法前台，随后当前请求继续推进收敛，不能把 B 像素标成 A。
+#[test]
+fn cpu_handoff_b_mismatched_version_keeps_legal_front_and_converges() {
+    let mut harness = build_harness();
+    let base_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, base_center, 5)
+    });
+
+    // 当前请求 A：红音符移动到 tick60。
+    let submitted_a = harness.state().render_thread.test_submitted_jobs() + 1;
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_after_submit(true);
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+        app.revision += 1;
+        app.revs[60] += 1;
+    }
+    let _ = step_render(&mut harness);
+    harness
+        .state()
+        .render_thread
+        .wait_test_submitted_jobs_at_least(submitted_a);
+
+    // B：不同数据版本与隐藏集合、绿色、同位置，封存前提交。
+    let view_b = harness.state().view.clone();
+    let green_colors = vec![[0.2, 0.85, 0.3, 1.0], [0.25, 0.75, 0.35, 1.0]];
+    let note_sig = yinhe_core::note_geometry_signature(&harness.state().revs, None);
+    let tv_hash = yinhe_wgpu::hash_bools(&harness.state().track_visible);
+    let mut sig = ContentSignature::new();
+    sig.u64(harness.state().doc_id);
+    sig.u64(note_sig ^ 0x55aa);
+    sig.u64(tv_hash);
+    sig.u64(0x1234);
+    sig.bool(harness.state().lod_enabled);
+    let data_sig_b = sig.finish();
+    let instances_b = yinhe_wgpu::build_key_notes_in_range(
+        &harness.state().midi,
+        60,
+        0,
+        u32::MAX,
+        &HiddenNotes::default(),
+        &harness.state().track_visible,
+        None,
+        None,
+    );
+    let job_b = build_cpu_job(
+        harness.state(),
+        &view_b,
+        &green_colors,
+        instances_b,
+        0x00b0_0000_0000_0001,
+        false,
+        data_sig_b,
+        0x1234,
+        false,
+        hidden_keys_with_key(60),
+    );
+    let before_b = submitted_a;
+    let slot = Arc::new(Mutex::new(Some(job_b)));
+    let slot_hook = Arc::clone(&slot);
+    harness
+        .state()
+        .render_thread
+        .set_test_before_seal_hook(Some(Box::new(move |handle| {
+            handle.set_test_paused_after_submit(false);
+            if let Some(job) = slot_hook.lock().unwrap().take() {
+                handle.send_job(job);
+            }
+            handle.wait_test_submitted_jobs_at_least(before_b + 1);
+        })));
+
+    // UI 当前请求仍是 A（红色 tick60）。
+    let before_frame = step_render(&mut harness);
+    assert!(
+        harness.state().render_thread.test_submitted_jobs() > before_b,
+        "B 已在封存前真实提交"
+    );
+    assert_eq!(
+        green_pixel_count(&before_frame),
+        0,
+        "不满足当前请求的 B 画面不得被接管上屏"
+    );
+    let expected_center = note_center((VIEW_W, VIEW_H), 60, 60);
+    assert!(
+        !has_red_near(&before_frame, expected_center, 4),
+        "旧合法前台仍是初始 tick10，不应冒充已收敛 A"
+    );
+    // 当前 A 请求继续推进：如果上一帧省略的载荷因层键被改写而未执行，
+    // 下一 UI 帧必须恢复载荷并重新提交，随后收敛为红色 tick60。
+    let _ = step_render(&mut harness);
+    harness
+        .state()
+        .render_thread
+        .wait_test_submitted_jobs_at_least(before_b + 2);
+    let converged = step_render(&mut harness);
+    assert!(
+        has_red_near(&converged, expected_center, 5),
+        "拒绝 B 后当前 A 请求必须继续提交并收敛"
+    );
+    assert_eq!(green_pixel_count(&converged), 0, "B 绿色不得残留");
+}
+
+fn hidden_keys_with_key(key: u8) -> [u64; 4] {
+    let mut keys = [0u64; 4];
+    keys[key as usize / 64] |= 1u64 << (key as usize % 64);
+    keys
+}
+
+/// C1 反例（UI 先封存）：B 已上传/绘制但暂停在最终提交前，UI 先封存 A 并
+/// 交接写权；随后放行 B，旧写入必须被拒，不能污染已选中的前缓冲。
+#[test]
+fn cpu_handoff_ui_seals_before_old_writer_cannot_overwrite_selected_texture() {
+    let mut harness = build_harness();
+    let base_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, base_center, 5)
+    });
+
+    // A：红音符移动到 tick60；提交后暂停在 submit 后，让 UI 下一帧封存 A。
+    let submitted_a = harness.state().render_thread.test_submitted_jobs() + 1;
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_after_submit(true);
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+        app.revision += 1;
+        app.revs[60] += 1;
+    }
+    let _ = step_render(&mut harness);
+    harness
+        .state()
+        .render_thread
+        .wait_test_submitted_jobs_at_least(submitted_a);
+
+    // B：绿色、不同数据版本/目标层；先暂停在最终提交前并确认已上传/已编码。
+    let view_b = harness.state().view.clone();
+    let green_colors = vec![[0.2, 0.85, 0.3, 1.0], [0.25, 0.75, 0.35, 1.0]];
+    let note_sig = yinhe_core::note_geometry_signature(&harness.state().revs, None);
+    let tv_hash = yinhe_wgpu::hash_bools(&harness.state().track_visible);
+    let mut sig = ContentSignature::new();
+    sig.u64(harness.state().doc_id);
+    sig.u64(note_sig ^ 0x7777);
+    sig.u64(tv_hash);
+    sig.u64(0x5678);
+    sig.bool(harness.state().lod_enabled);
+    let data_sig_b = sig.finish();
+    let instances_b = yinhe_wgpu::build_key_notes_in_range(
+        &harness.state().midi,
+        60,
+        0,
+        u32::MAX,
+        &HiddenNotes::default(),
+        &harness.state().track_visible,
+        None,
+        None,
+    );
+    let job_b = build_cpu_job(
+        harness.state(),
+        &view_b,
+        &green_colors,
+        instances_b,
+        0x00b0_0000_0000_0002,
+        false,
+        data_sig_b,
+        0x5678,
+        false,
+        hidden_keys_with_key(60),
+    );
+    let (_, _, completed_before_b, _) = harness.state().render_thread.test_signal_snapshot();
+    let before_release_submits = harness.state().render_thread.test_submitted_jobs();
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_before_commit(true);
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_after_submit(false);
+    harness.state().render_thread.send_job(job_b);
+    harness
+        .state()
+        .render_thread
+        .wait_test_before_commit_waiting();
+
+    let after_seal_target = completed_before_b + 1;
+    harness
+        .state()
+        .render_thread
+        .set_test_after_seal_hook(Some(Box::new(move |handle| {
+            handle.set_test_paused_before_commit(false);
+            handle.wait_test_commit_completed_at_least(after_seal_target);
+        })));
+    // 同帧有即时 Ghost 预览：封存/旧写拒绝后底图与 Ghost 都必须保持正确。
+    harness.state_mut().ghost_notes = vec![(100, 130, 64, 0, 100)];
+    let ghost_center = note_center((VIEW_W, VIEW_H), 100, 64);
+
+    let image = step_render(&mut harness);
+    let expected_center = note_center((VIEW_W, VIEW_H), 60, 60);
+    assert!(harness.state().last_overlay, "当前 Ghost 必须保持可见");
+    assert!(
+        has_red_near(&image, ghost_center, 6),
+        "封存竞态下 Ghost 位置像素必须正确"
+    );
+    assert!(
+        has_red_near(&image, expected_center, 5),
+        "封存后应为 A 红色目标纹理，旧 B 写入不得覆盖"
+    );
+    assert_eq!(green_pixel_count(&image), 0, "旧 B 绿色不得写入已选前缓冲");
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        before_release_submits,
+        "UI 先封存后旧 B 任务不得再提交"
+    );
+    let (_, _, _, rejections) = harness.state().render_thread.test_signal_snapshot();
+    assert!(rejections >= 1, "旧 B 应在最终目标校验被拒");
+    let displayed = harness.state().upload_sync.cpu_display.expect("A 已封存");
+    assert_eq!(
+        displayed.content.data,
+        cpu_data_sig_for(
+            harness.state(),
+            yinhe_wgpu::hash_hidden(&harness.state().hidden)
+        )
+    );
+    // 放行后续帧：静止无重复提交。
+    let settled = step_render(&mut harness);
+    assert!(has_red_near(&settled, expected_center, 5));
+    assert_eq!(green_pixel_count(&settled), 0);
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        before_release_submits,
+        "静止后不得重复提交"
+    );
+}
+
+/// C1 反例（层键恢复）：A 已提交；B 已上传新窗口层却因换代被拒；再请求 A
+/// 时不得把 A 当作已上传而发送空层覆盖有效渲染内容。
+#[test]
+fn cpu_handoff_rejected_upload_does_not_erase_recoverable_layer() {
+    let mut harness = build_harness();
+    let initial_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
+    });
+    let key_a = harness.state().note_cache.cache_key();
+    assert_ne!(key_a, 0);
+    let instances_a = harness.state().note_cache.instances_for_keys(&[60]);
+    assert!(!instances_a.is_empty(), "A 键应保留分键载荷");
+
+    // 准备 B 任务：不同层键（新窗口风格载荷，绿色）。暂停在最终提交前，使其
+    // 已经上传进 renderer 但尚未提交。
+    let view_b = harness.state().view.clone();
+    let green_colors = vec![[0.2, 0.85, 0.3, 1.0], [0.25, 0.75, 0.35, 1.0]];
+    let job_b = build_cpu_job(
+        harness.state(),
+        &view_b,
+        &green_colors,
+        instances_a.clone(),
+        0x00b0_0000_0000_0003,
+        false,
+        cpu_data_sig_for(harness.state(), 0x9999),
+        0x9999,
+        false,
+        hidden_keys_with_key(60),
+    );
+    let (_, _, completed_before_b, _) = harness.state().render_thread.test_signal_snapshot();
+    let submitted_before_b = harness.state().render_thread.test_submitted_jobs();
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_before_commit(true);
+    harness.state().render_thread.send_job(job_b);
+    harness
+        .state()
+        .render_thread
+        .wait_test_before_commit_waiting();
+
+    // 真实目标换代：旧 B 的最终校验必须失败，renderer 层已被 B 改写。
+    {
+        let app = harness.state_mut();
+        app.render_ctx.ensure_size(VIEW_W + 16, VIEW_H + 16);
+        let generation = app.render_ctx.target_generation();
+        let (aw, ah) = app.render_ctx.actual_size();
+        app.render_thread.update_target(
+            app.render_ctx.preview_view().clone(),
+            aw,
+            ah,
+            generation,
+            app.doc_id,
+        );
+    }
+    harness
+        .state()
+        .render_thread
+        .set_test_paused_before_commit(false);
+    harness
+        .state()
+        .render_thread
+        .wait_test_commit_completed_at_least(completed_before_b + 1);
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before_b,
+        "B 因换代不得提交"
+    );
+
+    // 当前仍请求 A：UI 应恢复 A 的分键载荷并重新提交，画面不得空白。
+    let _ = step_render(&mut harness);
+    harness
+        .state()
+        .render_thread
+        .wait_test_submitted_jobs_at_least(submitted_before_b + 1);
+    let shown = step_render(&mut harness);
+    assert!(
+        has_red_near(&shown, initial_center, 5),
+        "被拒 B 改写层后，再请求 A 必须恢复有效载荷而非空层"
+    );
 }
