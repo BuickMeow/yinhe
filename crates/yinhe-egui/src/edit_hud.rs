@@ -1660,13 +1660,24 @@ mod tests {
         let out_dir = std::path::PathBuf::from("target/edit-hud");
         let _ = std::fs::create_dir_all(&out_dir);
         let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 420.0));
-        for (name, base, context, target) in [
+        let task_doc = doc_with_two_notes();
+        let mut task = HumanizeTask::start(
+            &task_doc,
+            egui::ViewportId::ROOT,
+            task_doc.edit.selected.clone(),
+            task_doc.edit.sel_rect.clone(),
+        )
+        .expect("humanize task");
+        task.velocity = 12;
+        task.refresh_preview(&task_doc.data.model);
+        for (name, base, context, target, task) in [
             (
                 "h1-hud-resting-dark",
                 BaseColors::DARK,
                 HudContext::Resting {
                     project_notes: 123456,
                 },
+                None,
                 None,
             ),
             (
@@ -1686,6 +1697,7 @@ mod tests {
                     },
                 },
                 Some(()),
+                None,
             ),
             (
                 "h2-hud-region-defaults-dark",
@@ -1703,6 +1715,7 @@ mod tests {
                     fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
                 },
                 Some(()),
+                None,
             ),
             (
                 "h2-hud-regions-light",
@@ -1732,6 +1745,14 @@ mod tests {
                     fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
                 },
                 Some(()),
+                None,
+            ),
+            (
+                "h3-hud-humanize-dark",
+                BaseColors::DARK,
+                HudContext::Humanize { target_count: 2 },
+                None,
+                Some(task),
             ),
         ] {
             struct ShotState {
@@ -1772,7 +1793,10 @@ mod tests {
                     },
                     ShotState {
                         prefs: EditHudPreferences::default(),
-                        host: EditHudHost::default(),
+                        host: EditHudHost {
+                            humanize_task: task,
+                            ..Default::default()
+                        },
                         context,
                         target: target.map(|_| crate::selection::note_fields::FieldTargetKey {
                             doc_id: 1,
