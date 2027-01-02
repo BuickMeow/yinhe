@@ -6,8 +6,10 @@
 //! submits GPU commands asynchronously. The UI thread then displays
 //! the texture through the shared presentation plan.
 
+#[cfg(feature = "test-support")]
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 #[cfg(feature = "test-support")]
 use std::time::{Duration, Instant};
 

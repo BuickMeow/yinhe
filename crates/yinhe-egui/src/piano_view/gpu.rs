@@ -650,7 +650,7 @@ pub(crate) fn upload_and_prepare(
             } else if !layer_present {
                 // 上一任务可能被模式/尺寸换代丢弃或上传途中被拒；从分键桶恢复载荷，
                 // 不重建模型、不扫描音符，也不把空层缓存为该窗口键。
-                notes_instances = note_cache.cached_instances();
+                notes_instances = note_cache.cached_instances(&z_selected);
                 payload_attached = true;
             } else {
                 // 渲染线程已真实持有同键层：本任务可省略完整载荷，由线程侧在

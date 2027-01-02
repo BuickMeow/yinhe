@@ -161,6 +161,22 @@ pub struct NoteLayerCache {
     visible_keys: Vec<u8>,
 }
 
+/// 分键桶统一拼装：桶内保持规范顺序存储，不复制整窗缓存；摘要层按 key
+/// 使用当前置顶轨集合重排，Raw 保持原有顺序。整窗、恢复、局部取键与补画
+/// 全部走这一份逻辑。
+fn append_key_bucket(
+    out: &mut Vec<NoteInstance>,
+    bucket: &KeyBucket,
+    summary: bool,
+    track_selected: &HashSet<u16>,
+) {
+    let start = out.len();
+    out.extend_from_slice(&bucket.instances);
+    if summary {
+        crate::pianoroll::instances::sort_key_z_order_selected(&mut out[start..], track_selected);
+    }
+}
+
 impl NoteLayerCache {
     pub fn new(layer_tag: u64) -> Self {
         Self {
@@ -190,8 +206,9 @@ impl NoteLayerCache {
     }
 
     /// 从已构建的分键桶恢复完整窗口实例（不重建、不扫描模型）。
-    /// 用于任务被目标换代丢弃后恢复尚未上传消费的载荷，避免空数组缓存旧键。
-    pub fn cached_instances(&self) -> Vec<NoteInstance> {
+    /// 用于任务被目标换代丢弃后恢复尚未上传消费的载荷，避免空数组缓存旧键；
+    /// 与正常整窗使用同一分键拼装逻辑和当前置顶轨事实。
+    pub fn cached_instances(&self, track_selected: &HashSet<u16>) -> Vec<NoteInstance> {
         let total: usize = self
             .visible_keys
             .iter()
@@ -199,9 +216,10 @@ impl NoteLayerCache {
             .map(|bucket| bucket.instances.len())
             .sum();
         let mut out = Vec::with_capacity(total);
+        let summary = self.last_summary.is_some();
         for &key in &self.visible_keys {
             if let Some(Some(bucket)) = self.buckets.get(key as usize) {
-                out.extend_from_slice(&bucket.instances);
+                append_key_bucket(&mut out, bucket, summary, track_selected);
             }
         }
         out
@@ -256,21 +274,26 @@ impl NoteLayerCache {
             {
                 return None;
             }
-            out.extend_from_slice(&bucket.instances);
+            append_key_bucket(&mut out, bucket, summary_block.is_some(), p.track_selected);
         }
         any.then_some(out)
     }
 
     /// 按 key 取已缓存桶的实例快照（用于局部补画只重传受影响行，
-    /// 不扫描模型或重建其他 key）。
-    pub fn instances_for_keys(&self, keys: &[u8]) -> Vec<NoteInstance> {
+    /// 不扫描模型或重建其他 key）；摘要按同一分键拼装逻辑使用当前置顶轨。
+    pub fn instances_for_keys(
+        &self,
+        keys: &[u8],
+        track_selected: &HashSet<u16>,
+    ) -> Vec<NoteInstance> {
         let mut unique: Vec<u8> = keys.to_vec();
         unique.sort_unstable();
         unique.dedup();
         let mut out = Vec::new();
+        let summary = self.last_summary.is_some();
         for key in unique {
             if let Some(Some(bucket)) = self.buckets.get(key as usize) {
-                out.extend_from_slice(&bucket.instances);
+                append_key_bucket(&mut out, bucket, summary, track_selected);
             }
         }
         out
@@ -456,19 +479,20 @@ impl NoteLayerCache {
         self.visible_keys = visible_keys.clone();
         if rebuilt || layout_changed || order_changed {
             self.flat.clear();
-            let buckets = visible_keys
+            let total: usize = visible_keys
                 .iter()
-                .filter_map(|&key| self.buckets[key as usize].as_ref());
-            self.flat
-                .reserve_exact(buckets.clone().map(|b| b.instances.len()).sum());
-            for bucket in buckets {
-                let start = self.flat.len();
-                self.flat.extend_from_slice(&bucket.instances);
-                if summary_block.is_some() {
-                    // 摘要段沿用原始层的同 key z-order：未选中轨按起点顺序在下，
-                    // 选中轨按轨号降序分组置顶；不新增摘要段、不增加显存。
-                    crate::pianoroll::instances::sort_key_z_order_selected(
-                        &mut self.flat[start..],
+                .filter_map(|&key| self.buckets[key as usize].as_ref())
+                .map(|b| b.instances.len())
+                .sum();
+            self.flat.reserve_exact(total);
+            // 摘要段沿用原始层的同 key z-order：未选中轨按起点顺序在下，
+            // 选中轨按轨号降序分组置顶；整窗/恢复/局部共用同一份拼装逻辑。
+            for &key in &visible_keys {
+                if let Some(bucket) = self.buckets[key as usize].as_ref() {
+                    append_key_bucket(
+                        &mut self.flat,
+                        bucket,
+                        summary_block.is_some(),
                         p.track_selected,
                     );
                 }
@@ -1003,6 +1027,152 @@ mod tests {
             vec![(0, 1), (500, 1), (40, 2), (20, 0)],
             "多选中轨按轨号降序排在未选中轨之后"
         );
+    }
+
+    #[test]
+    fn summary_assembly_uses_same_key_order_for_flat_recovery_keys_and_patch() {
+        let model = make_midi(vec![
+            (60, 0, 300, 2, 100),
+            (60, 20, 100, 1, 100),
+            (60, 40, 120, 0, 100),
+            (62, 0, 40, 0, 100),
+        ]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 0.1;
+        view.base.scroll_y = 600.0;
+        assert_eq!(lod_summary_block(true, 0.1), Some(16));
+        let mut cache = NoteLayerCache::new(1);
+        let visible = vec![true, true, true];
+        let selection = Selection::default();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        let mut mask = [0u64; KEY_COUNT / 64];
+        mask[0] |= 1u64 << 60;
+        mask[0] |= 1u64 << 62;
+        let extract = |instances: &[NoteInstance]| -> Vec<(u32, u16)> {
+            instances
+                .iter()
+                .map(|n| (n.start_tick(), n.track()))
+                .collect()
+        };
+        let expected = [
+            (HashSet::new(), vec![(0, 2), (20, 1), (40, 0), (0, 0)]),
+            (
+                [2u16].into_iter().collect(),
+                vec![(20, 1), (40, 0), (0, 2), (0, 0)],
+            ),
+            (
+                [1u16, 2].into_iter().collect(),
+                vec![(40, 0), (0, 2), (20, 1), (0, 0)],
+            ),
+            (
+                [0u16, 1, 2].into_iter().collect(),
+                vec![(0, 2), (20, 1), (40, 0), (0, 0)],
+            ),
+        ];
+        let mut first = true;
+        for (selected, want) in expected {
+            let changed = update_cache(
+                &mut cache, &model, &view, &visible, &selection, &selected, &hidden, &revisions,
+            );
+            if first {
+                assert!(changed);
+                first = false;
+            } else {
+                assert!(changed, "切换置顶轨只允许重排，不重扫模型");
+                assert!(cache.dirty_keys().is_empty(), "仅置顶轨变化不得重建分键桶");
+            }
+            assert_eq!(extract(cache.instances()), want, "正常整窗顺序");
+            let taken = cache.take_instances();
+            assert_eq!(extract(&taken), want, "刚构建扁平层顺序");
+            let cached = cache.cached_instances(&selected);
+            assert_eq!(extract(&cached), want, "丢弃后恢复顺序");
+            let keys = cache.instances_for_keys(&[60, 62], &selected);
+            assert_eq!(extract(&keys), want, "局部取键顺序");
+            let params = NoteCacheParams {
+                midi: &model,
+                view: &view,
+                width: 1000.0,
+                height: 100.0,
+                track_visible: &visible,
+                track_selected: &selected,
+                hidden_notes: &hidden,
+                hidden_hash: crate::hash_hidden(&hidden),
+                selection: Some(&selection),
+                note_revisions: &revisions,
+                lod_enabled: true,
+                source_tag: 7,
+            };
+            let patched = cache
+                .patch_instances_for_scene(&params, &mask, 0, 300)
+                .expect("摘要补画应可使用当前新鲜桶");
+            assert_eq!(extract(&patched), want, "隐藏补行顺序");
+        }
+    }
+
+    #[test]
+    fn raw_assembly_keeps_selected_order_without_summary_rewrite() {
+        let model = make_midi(vec![
+            (60, 0, 300, 2, 100),
+            (60, 20, 100, 1, 100),
+            (60, 40, 120, 0, 100),
+            (62, 0, 40, 0, 100),
+        ]);
+        let mut view = make_view();
+        view.base.pixels_per_tick = 2.0;
+        view.base.scroll_y = 600.0;
+        assert_eq!(lod_summary_block(false, 2.0), None);
+        let mut cache = NoteLayerCache::new(1);
+        let visible = vec![true, true, true];
+        let selection = Selection::default();
+        let hidden = HashSet::new();
+        let revisions = [0u64; KEY_COUNT];
+        let extract = |instances: &[NoteInstance]| -> Vec<(u32, u16)> {
+            instances
+                .iter()
+                .map(|n| (n.start_tick(), n.track()))
+                .collect()
+        };
+        for (selected, want) in [
+            (HashSet::new(), vec![(0, 2), (20, 1), (40, 0), (0, 0)]),
+            (
+                [2u16].into_iter().collect(),
+                vec![(20, 1), (40, 0), (0, 2), (0, 0)],
+            ),
+            (
+                [1u16, 2].into_iter().collect(),
+                vec![(40, 0), (0, 2), (20, 1), (0, 0)],
+            ),
+        ] {
+            let params = NoteCacheParams {
+                midi: &model,
+                view: &view,
+                width: 1000.0,
+                height: 100.0,
+                track_visible: &visible,
+                track_selected: &selected,
+                hidden_notes: &hidden,
+                hidden_hash: crate::hash_hidden(&hidden),
+                selection: Some(&selection),
+                note_revisions: &revisions,
+                lod_enabled: false,
+                source_tag: 7,
+            };
+            assert!(cache.update(&params));
+            assert_eq!(extract(cache.instances()), want, "Raw 正常顺序");
+            let taken = cache.take_instances();
+            assert_eq!(extract(&taken), want);
+            assert_eq!(
+                extract(&cache.cached_instances(&selected)),
+                want,
+                "Raw 恢复"
+            );
+            assert_eq!(
+                extract(&cache.instances_for_keys(&[60, 62], &selected)),
+                want,
+                "Raw 局部取键"
+            );
+        }
     }
 
     #[test]

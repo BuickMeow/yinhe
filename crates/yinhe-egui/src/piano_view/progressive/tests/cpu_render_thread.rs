@@ -2906,6 +2906,10 @@ fn is_note_green(p: [u8; 4]) -> bool {
     p[1] > 70 && p[1] > p[0].saturating_add(20) && p[1] > p[2].saturating_add(20)
 }
 
+fn is_note_blue(p: [u8; 4]) -> bool {
+    p[2] > 70 && p[2] > p[0].saturating_add(20) && p[2] > p[1].saturating_add(20)
+}
+
 fn green_pixel_count(image: &image::RgbaImage) -> usize {
     image.pixels().filter(|p| is_note_green(p.0)).count()
 }
@@ -3682,7 +3686,10 @@ fn cpu_handoff_rejected_upload_does_not_erase_recoverable_layer() {
         .style;
     let key_a = harness.state().note_cache.cache_key();
     assert_ne!(key_a, 0);
-    let instances_a = harness.state().note_cache.instances_for_keys(&[60]);
+    let instances_a = harness
+        .state()
+        .note_cache
+        .instances_for_keys(&[60], &harness.state().track_selected);
     assert!(!instances_a.is_empty(), "A 键应保留分键载荷");
 
     // 准备 B 任务：不同层键（新窗口风格载荷，绿色）。暂停在最终提交前，使其
@@ -4171,4 +4178,114 @@ fn cpu_pending_task_dedupes_same_request_and_wakes_after_completion() {
         sent_after,
         "静止后不得重复发送任务"
     );
+}
+
+/// C3：真实 16-tick 摘要档下，正常整窗、丢弃恢复、CPU/GPU 互切恢复与隐藏
+/// 补行都使用同一分键置顶顺序；顶层像素随置顶轨变化且旁观键不受影响。
+#[test]
+fn lod_summary_selected_track_order_survives_recovery_switch_and_hidden_patch() {
+    let mut harness = build_harness_for_mode_lod(false, true);
+    {
+        let app = harness.state_mut();
+        app.view.base.pixels_per_tick = 0.2;
+        app.midi = yinhe_test_helpers::make_midi(vec![
+            (60, 0, 300, 2, 100),
+            (60, 20, 100, 1, 100),
+            (60, 40, 120, 0, 100),
+            (62, 0, 40, 0, 100),
+        ]);
+        app.revision += 1;
+        app.revs[60] = 1;
+        app.revs[62] = 1;
+        app.track_visible = vec![true; 4];
+        app.track_colors = vec![
+            [0.85, 0.25, 0.2, 1.0],
+            [0.2, 0.85, 0.3, 1.0],
+            [0.2, 0.35, 0.9, 1.0],
+            [0.75, 0.75, 0.25, 1.0],
+        ];
+        app.track_selected.clear();
+    }
+    let probe = note_geometry_center(harness.state(), 20, 100, 60);
+    let bystander = note_geometry_center(harness.state(), 0, 40, 62);
+    let initial = wait_until(&mut harness, "摘要置顶初始", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && app.renderer.lod_block() == Some(16)
+            && is_note_red(center_pixel(image, probe))
+            && is_note_red(center_pixel(image, bystander))
+    });
+    assert!(is_note_red(center_pixel(&initial, probe)));
+    assert_eq!(harness.state().renderer.lod_block(), Some(16));
+
+    // 置顶 track 2：长蓝段盖住绿/红段。
+    harness.state_mut().track_selected.clear();
+    harness.state_mut().track_selected.insert(2);
+    let blue = wait_until(&mut harness, "摘要单选置顶", |app, image| {
+        app.renderer.lod_block() == Some(16)
+            && app.render_ctx.has_displayable_frame()
+            && is_note_blue(center_pixel(image, probe))
+            && is_note_red(center_pixel(image, bystander))
+    });
+    assert!(is_note_blue(center_pixel(&blue, probe)));
+
+    // 多选 {1,2}：选中组按轨号降序分组，track 1 在最上层。
+    harness.state_mut().track_selected.insert(1);
+    let green = wait_until(&mut harness, "摘要多选置顶", |app, image| {
+        app.renderer.lod_block() == Some(16)
+            && app.render_ctx.has_displayable_frame()
+            && is_note_green(center_pixel(image, probe))
+            && is_note_red(center_pixel(image, bystander))
+    });
+    assert!(is_note_green(center_pixel(&green, probe)));
+
+    // 回到单选 track 2，准备隐藏同 key 的 track 0 红段验证补行排序。
+    harness.state_mut().track_selected.clear();
+    harness.state_mut().track_selected.insert(2);
+    let _ = wait_until(&mut harness, "摘要单选复位", |app, image| {
+        app.renderer.lod_block() == Some(16) && is_note_blue(center_pixel(image, probe))
+    });
+    let red_note = harness.state().midi.notes[60]
+        .iter()
+        .find(|n| n.track == 0)
+        .copied()
+        .expect("track0 红音符");
+    {
+        let app = harness.state_mut();
+        app.hidden.insert_entry(HiddenNoteEntry::from_note(
+            red_note.id,
+            60,
+            red_note.start_tick,
+            red_note.end_tick,
+            red_note.track,
+            red_note.velocity,
+        ));
+    }
+    harness.state().render_thread.set_test_paused(true);
+    let patched = step_render(&mut harness);
+    assert_eq!(harness.state().renderer.lod_block(), Some(16));
+    assert!(
+        is_note_blue(center_pixel(&patched, probe)),
+        "CPU 摘要隐藏补行必须按当前置顶轨拼装，而不是原始桶顺序"
+    );
+    assert!(is_note_red(center_pixel(&patched, bystander)));
+
+    // CPU→GPU→CPU 互切：中间 GPU 仅等待当前文档可展示并重建层；切回 CPU
+    // 时暂停中的旧任务被换代丢弃，必须从分键桶恢复同一置顶顺序。
+    harness.state_mut().use_gpu_cull = true;
+    let _ = wait_until(&mut harness, "摘要切 GPU", |app, _image| {
+        app.upload_sync.render_mode == Some(true)
+            && app.renderer.lod_block() == Some(16)
+            && app.render_ctx.has_displayable_frame()
+    });
+    harness.state_mut().use_gpu_cull = false;
+    let _ = step_render(&mut harness);
+    harness.state().render_thread.set_test_paused(false);
+    let cpu = wait_until(&mut harness, "摘要 CPU 切回恢复", |app, image| {
+        app.upload_sync.render_mode == Some(false)
+            && app.renderer.lod_block() == Some(16)
+            && app.render_ctx.has_displayable_frame()
+            && is_note_blue(center_pixel(image, probe))
+            && is_note_red(center_pixel(image, bystander))
+    });
+    assert!(is_note_blue(center_pixel(&cpu, probe)));
 }
