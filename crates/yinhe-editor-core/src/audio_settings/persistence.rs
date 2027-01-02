@@ -156,22 +156,22 @@ impl AudioSettings {
     }
 
     pub fn save(&self) {
-        self.save_to(&config_path());
+        if let Err(e) = self.try_save() {
+            tracing::error!("Failed to save settings: {}", e);
+        }
     }
 
-    /// 写入指定配置文件（与 `save` 共用原子写链路）。
-    pub(crate) fn save_to(&self, path: &Path) {
-        match serde_json::to_string_pretty(self) {
-            Ok(json) => {
-                // 原子写：设置文件损坏会回退默认值，丢掉最近文件/音色库/设备配置。
-                if let Err(e) = yinhe_yin::write_file_atomic(path, json.as_bytes()) {
-                    tracing::error!("Failed to save settings: {}", e);
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to serialize settings: {}", e);
-            }
-        }
+    /// 写盘并返回错误（自定义面板窗口完成提交失败时保留事务与用户可恢复状态）。
+    pub fn try_save(&self) -> Result<(), String> {
+        self.try_save_to(&config_path())
+    }
+
+    pub(crate) fn try_save_to(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        // 原子写：设置文件损坏会回退默认值，丢掉最近文件/音色库/设备配置。
+        yinhe_yin::write_file_atomic(path, json.as_bytes())
+            .map_err(|e| format!("Failed to save settings: {e}"))
     }
 
     pub fn push_recent_file(&mut self, path: &str) -> bool {
@@ -213,6 +213,7 @@ impl AudioSettings {
 mod tests {
     use super::super::*;
     use super::{legacy_theme_mode, migrate_legacy_top_bar, migrate_legacy_view_switches};
+    use crate::right_panel_layout::PanelKind;
 
     #[test]
     fn recent_files_dedup_cap_and_remove() {
@@ -352,7 +353,7 @@ mod tests {
         // 新建（尚无配置文件）：默认 GPU。
         let fresh = AudioSettings::load_from(&path);
         assert!(fresh.use_gpu_cull, "新配置默认 GPU 裁剪");
-        fresh.save_to(&path);
+        fresh.try_save_to(&path).unwrap();
         let reloaded = AudioSettings::load_from(&path);
         assert!(reloaded.use_gpu_cull, "新配置保存重启仍为 GPU");
 
@@ -367,7 +368,7 @@ mod tests {
             .expect("write old config");
         let old_missing = AudioSettings::load_from(&path);
         assert!(old_missing.use_gpu_cull, "旧配置缺字段默认 GPU");
-        old_missing.save_to(&path);
+        old_missing.try_save_to(&path).unwrap();
         assert!(AudioSettings::load_from(&path).use_gpu_cull);
 
         // 显式 false 与显式 true 保存重启均原样保留。
@@ -376,7 +377,7 @@ mod tests {
                 use_gpu_cull: explicit,
                 ..Default::default()
             };
-            settings.save_to(&path);
+            settings.try_save_to(&path).unwrap();
             let back = AudioSettings::load_from(&path);
             assert_eq!(
                 back.use_gpu_cull, explicit,
@@ -384,6 +385,32 @@ mod tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_save_returns_error_and_keeps_original_file_when_target_unwritable() {
+        let dir =
+            std::env::temp_dir().join(format!("yinhe_settings_write_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("yinhe_settings.json");
+        let mut settings = AudioSettings::default();
+        settings.try_save_to(&path).expect("初始保存成功");
+        let original = std::fs::read_to_string(&path).expect("读取原配置");
+        // 目标路径被替换成目录：原子写必然失败，原配置文件必须保持可读不受损。
+        let blocked = dir.join("blocked.json");
+        std::fs::create_dir_all(&blocked).expect("目录占位");
+        settings
+            .layout
+            .edit_hud
+            .groups
+            .add_tab(PanelKind::Summary, 0);
+        assert!(
+            settings.try_save_to(&blocked).is_err(),
+            "写盘失败必须返回 Err 供调用方保留事务"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::right_panel_layout::{RightPanelLayout, SIDE_POOL_SCHEMA_VERSION, default_left_layout};
+use crate::right_panel_layout::{
+    RightPanelLayout, SIDE_POOL_SCHEMA_VERSION, default_hud_layout, default_left_layout,
+};
 
 /// 单个底部面板的「浮动窗口」状态（跨会话持久化）。
 ///
@@ -43,6 +45,10 @@ pub struct EditHudPreferences {
     pub hidden: bool,
     /// 无目标时显示一行“工程音符”；可在视图菜单关闭（不吞掉主动收起的小按钮）。
     pub show_resting: bool,
+    /// HUD 多组布局（持久化业务页；首页/变换/添加是临时导航，不写入）。
+    pub groups: RightPanelLayout,
+    /// 最近使用（稳定目录身份，最多 6 项；失效项加载时过滤）。
+    pub recent_items: Vec<String>,
 }
 
 impl Default for EditHudPreferences {
@@ -53,6 +59,8 @@ impl Default for EditHudPreferences {
             collapsed: false,
             hidden: false,
             show_resting: true,
+            groups: default_hud_layout(),
+            recent_items: Vec::new(),
         }
     }
 }
@@ -91,6 +99,10 @@ struct EditHudPreferencesRaw {
     show_resting: bool,
     #[serde(default)]
     hud_v2: Option<bool>,
+    #[serde(default)]
+    groups: Option<RightPanelLayout>,
+    #[serde(default)]
+    recent_items: Option<Vec<String>>,
 }
 
 fn hud_show_resting_default() -> bool {
@@ -107,6 +119,8 @@ impl Serialize for EditHudPreferences {
             hidden: bool,
             show_resting: bool,
             hud_v2: bool,
+            groups: &'a RightPanelLayout,
+            recent_items: &'a Vec<String>,
         }
         Wire {
             corner: &self.corner,
@@ -115,6 +129,8 @@ impl Serialize for EditHudPreferences {
             hidden: self.hidden,
             show_resting: self.show_resting,
             hud_v2: true,
+            groups: &self.groups,
+            recent_items: &self.recent_items,
         }
         .serialize(serializer)
     }
@@ -124,12 +140,20 @@ impl<'de> Deserialize<'de> for EditHudPreferences {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = EditHudPreferencesRaw::deserialize(deserializer)?;
         let _ = raw.hud_v2;
+        let mut groups = raw.groups.unwrap_or_else(default_hud_layout);
+        groups.sanitize();
+        let mut recent_items = raw.recent_items.unwrap_or_default();
+        recent_items.retain(|id| !id.is_empty());
+        recent_items.dedup();
+        recent_items.truncate(6);
         let mut prefs = EditHudPreferences {
             corner: raw.corner,
             fixed: raw.fixed,
             collapsed: raw.collapsed,
             hidden: raw.hidden,
             show_resting: raw.show_resting,
+            groups,
+            recent_items,
         };
         if !raw.hud_v2.unwrap_or(false) && prefs.hidden {
             // 旧版只有眼睛/菜单共用的 hidden；升级后统一恢复为角落小按钮。
@@ -267,6 +291,36 @@ impl LayoutSettings {
     pub fn any_view(&self) -> bool {
         self.show_arrange || self.show_pianoroll_in_arrange || self.show_mixer_panel
     }
+
+    /// 面板布局迁移与规范化（幂等）：
+    /// v0 旧版左右独立布局只迁移一次（补齐旧默认面板）；v1→v2 仅规范化，
+    /// 不复活用户主动删除的标签；每次加载都局部修复非法权重/活动下标/重复项。
+    pub fn migrate_panel_layout(&mut self) -> bool {
+        use crate::right_panel_layout::{
+            SIDE_POOL_SCHEMA_VERSION, migrate_side_pools, normalize_side_pools,
+        };
+        let mut changed = false;
+        if self.side_pool_layout_version == 0 {
+            changed |=
+                migrate_side_pools(&mut self.left_panel_layout, &mut self.right_panel_layout);
+            self.side_pool_layout_version = 1;
+        }
+        if self.side_pool_layout_version < SIDE_POOL_SCHEMA_VERSION {
+            let _ = normalize_side_pools(&mut self.left_panel_layout, &mut self.right_panel_layout);
+            self.side_pool_layout_version = SIDE_POOL_SCHEMA_VERSION;
+            changed = true;
+        } else if self.side_pool_layout_version > SIDE_POOL_SCHEMA_VERSION {
+            // 来自更新版本：不降级覆盖布局，只做非破坏性规范化，保留能够理解的部分。
+            changed |=
+                normalize_side_pools(&mut self.left_panel_layout, &mut self.right_panel_layout);
+        } else {
+            changed |=
+                normalize_side_pools(&mut self.left_panel_layout, &mut self.right_panel_layout);
+        }
+        // HUD 持久化组只做局部修复（未知/重复/非法权重），不补默认标签。
+        changed |= self.edit_hud.groups.sanitize();
+        changed
+    }
 }
 
 impl Default for LayoutSettings {
@@ -341,6 +395,8 @@ mod meter_layout_tests {
             collapsed: true,
             hidden: true,
             show_resting: false,
+            groups: default_hud_layout(),
+            recent_items: vec!["panel.summary".into()],
         };
         let layout = LayoutSettings {
             edit_hud: custom.clone(),

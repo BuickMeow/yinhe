@@ -40,6 +40,23 @@ pub struct SoftSynthStatusView {
     pub output_abnormal_samples: u64,
 }
 
+/// 面板自定义窗口的来源/目标容器。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PanelContainer {
+    Left,
+    #[default]
+    Right,
+    Hud,
+}
+
+/// 打开自定义面板窗口时的三容器布局快照（取消/Esc/遮罩完整恢复）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelLayoutSnapshot {
+    pub left: crate::right_panel_layout::RightPanelLayout,
+    pub right: crate::right_panel_layout::RightPanelLayout,
+    pub hud: crate::right_panel_layout::RightPanelLayout,
+}
+
 /// 设置窗口与设备枚举的临时状态，随进程生命周期存活。
 #[derive(Debug, Clone, Default)]
 pub struct SettingsUiSession {
@@ -61,6 +78,16 @@ pub struct SettingsUiSession {
     pub top_bar_customize_original: Option<Vec<String>>,
     /// 自定义顶部栏搜索词。
     pub top_bar_customize_search: String,
+    /// 统一「自定义面板」窗口是否打开。
+    pub show_panel_customize: bool,
+    /// 自定义面板窗口默认选中的来源容器。
+    pub panel_customize_source: PanelContainer,
+    /// 自定义面板搜索词。
+    pub panel_customize_search: String,
+    /// 打开自定义面板窗口前的三容器布局快照。
+    pub panel_customize_original: Option<PanelLayoutSnapshot>,
+    /// 最近一次自定义面板写盘失败信息（保留窗口与布局供重试/取消）。
+    pub panel_customize_error: Option<String>,
     /// 可用输出设备（运行时刷新）。
     pub available_devices: Vec<String>,
     /// 可用录音输入设备（运行时刷新）。
