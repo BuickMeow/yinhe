@@ -199,4 +199,22 @@
 - 回归：H1/H2 套件（`edit_hud::` 28 passed + 1 ignored、`region_tool` 3、`pen_` 39、`i18n_tests` 6、core `hud_`/`mirinae_edit`/`region_draft`/`humanize` 非零通过）；`cargo xtask bench quick --no-history --rounds 3` 与 `bench edit --rounds 3` 通过（日志 `target/edit-hud/h3-bench-quick.log`、`target/edit-hud/h3-bench-edit.log`）。
 - 未测：真人逐对切换任务/手势预览的录像与听感；真实前台帧分位/Tracy 交互归因与关闭 Tracy release 五轮交替见下节。
 
-## 最终验证记录（待补全）
+## 最终验证记录
+
+### 自动回归、guard 与质量
+- 干净临时 worktree（`2d1bffaf6`，无并行会话未提交文件污染）执行：
+  - `cargo xtask guard --plan --base 38f3b35a3 --profile editor`，日志 `target/edit-hud/h3-guard-plan.log`，比较端点 `38f3b35a3 → 2d1bffaf6`，实际运行快照 commit。
+  - `cargo xtask guard --base 38f3b35a3 --profile editor`：总体状态通过；51 项通过（含 fmt/clippy/architecture/文档/核心/编辑/音频/保存/Flutter 桥/移动核心/GPU 条件项等），`synth-sfz-samples` 因缺 `YINHE_TEST_SFZ` 样本未测，`bench-quick`/`bench-edit` 由 perf profile 另行覆盖；报告 `target/guard/run-1798871843-15415/report.md`，日志 `target/edit-hud/h3-guard-run.log`（构建 94.1s，检查 69.6s）。
+  - `cargo xtask guard --base 38f3b35a3 --profile perf`：`bench-quick`（16 用例）与 `bench-edit`（14 用例）通过，correctness/workload 全通过且所有 Undo/Redo `stats_rescan_notes=0`；报告 `target/guard/run-1798872017-18437/report.md`，日志 `target/edit-hud/h3-guard-perf.log`。
+- `cargo xtask quality --base 38f3b35a3` 退出码 0，日志 `target/edit-hud/h3-quality.log`：`HumanizeDialogState` 实现 1→0（旧模态删除），新增 `HumanizeTask`/`RegionParamSummary`/`FieldTargetKey`/`GradientMode`/`NumberKind` 各 1 处；`mirinae_edit.rs` 508→1071 行（区域参数/定向编辑 API 与测试），`region_tool/editing.rs` 881→1052 行；`Document`/`App` 直接字段 34/52→34/52 未增加；多参数豁免 353→357。保留复杂性说明：`edit_hud/humanize.rs` 承载任务状态+UI+生命周期（约 958 行，测试拆至 `humanize_tests.rs` 约 590 行），未再抽万能任务框架；区域与任务面板各自独立内容模块，共用浮岛容器。
+- `cargo fmt --all` 已执行；相关 crate `cargo clippy`（`-D warnings`）通过；测试均非零用例，未削弱断言。
+
+### 性能与 Tracy
+- release 基线对比（Apple M5，1,000,000 notes / 16 tracks，`cargo xtask bench quick --no-history --rounds 5`，日志 `target/edit-hud/h3-bench-quick-5.log`）：`ok=true`、`workload_ok=true`、全部 Undo/Redo `stats_rescan_notes=0`；中位/最差 `undo_single 0.014/0.019ms`、`redo_single 0.014/0.015ms`、`undo_100 1.090/1.687ms`、`redo_100 0.947/1.032ms`、`undo_3000 0.084/0.096ms`、`redo_3000 0.292/0.298ms`、`move_single_commit 0.008/0.027ms`、`selection_materialize 1.861/2.153ms`、`midi_export_1m 8.826/10.388ms`、`midi_parse_1m 6.669/7.080ms`。与 H0 基线（`target/edit-hud/h0-bench-quick-base.log`：selection_materialize 1.837ms、export 8.972ms、parse 6.948ms、undo_100 1.298ms）同量级，无工作量退化。3 轮首测日志 `target/edit-hud/h3-bench-quick.log` 与 `h3-bench-edit.log`（`ok=true`）保留，首测波动大于 5 轮中位。
+- Tracy 采集尝试：`cargo xtask tracy --seconds 8 --out target/edit-hud/tracy`（日志 `target/edit-hud/h3-tracy.log`）成功采集启动空闲阶段：66 帧、342 zones，`capture.frames.csv` 统计 median 114.5ms / p99 1.19s（首帧/启动离群值）；`capture.csv` 见 `UI::Frame` 等阶段。由于未加载真实 MIDI、未执行 HUD 手势/撤销重做/缩放滚动且无人操作试听，**交互阶段 Tracy 归因、前台帧 P50/P95/P99/最长帧、关闭 Tracy release 五轮交替复测与听感均未测**，不得把启动空闲样本当作交互验收；需要真人在前台操作 MIDI 后复采。
+
+### 交付与未测
+- `cargo xtask app` 已成功生成 `target/release/bundle/osx/Yinhe.app`（见 `target/edit-hud/h3-app-build.log`；最终以本记录提交后的重建版本为准）。
+- 可试用路径：PR 工具栏/编辑菜单/快捷键/右键音符打开类人化浮岛任务；PR 选中普通音符看属性；区域工具空白进入新建默认值、单击起草稿/拖拽画区域、选中/多选区域或混合选区调整网格/占空比/渐变；视图菜单恢复隐藏 HUD。
+- 真实前台人眼视觉/焦点链/分离窗重并/真实音频试听/移动端均未测；`target/edit-hud/*.png` 离屏截图未人工目检；量化选中音符待决策。
+- 外部并行改动保护：`TODOS.md` 与未跟踪 `docs/2026-12/spec-mirinae-vision*.md`、`查AM力度部分ghost的绘制引擎.miora` 未纳入提交、未修改。
