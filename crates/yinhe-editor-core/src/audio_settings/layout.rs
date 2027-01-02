@@ -16,6 +16,48 @@ pub struct FloatPanelState {
     pub rect: Option<[f32; 4]>,
 }
 
+/// 编辑 HUD 吸附的四个角落（相对钢琴卷帘有效绘图区，不含屏幕绝对坐标）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditHudCorner {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// 桌面编辑 HUD 的本地 UI 偏好（跨会话持久化，不写进工程）。
+///
+/// 只保存用户显式选择的位置/固定/折叠/显隐偏好；任务、临时目标、随机种子与
+/// 未提交文本不在此结构内。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditHudPreferences {
+    /// 吸附角落；面板无绝对屏幕坐标，窗口缩放/分离重并后按该角重新定位。
+    pub corner: EditHudCorner,
+    /// 固定位置：锁定当前角落，禁止通过标题拖动改变；不锁定选区/目标。
+    pub fixed: bool,
+    /// 折叠为标题行：保留目标名与数量。
+    pub collapsed: bool,
+    /// 整体隐藏；由视图菜单独立勾选项恢复。
+    pub hidden: bool,
+    /// 无目标时显示一行“工程音符”；可在视图菜单关闭。
+    pub show_resting: bool,
+}
+
+impl Default for EditHudPreferences {
+    fn default() -> Self {
+        Self {
+            corner: EditHudCorner::TopRight,
+            fixed: false,
+            collapsed: false,
+            hidden: false,
+            show_resting: true,
+        }
+    }
+}
+
 /// 主输出表模块种类。顺序/宽度由用户拖拽调整并持久化。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,6 +164,9 @@ pub struct LayoutSettings {
     pub left_panel_open: bool,
     /// 左栏多栏选项卡布局（默认图层/事件/历史）。
     pub left_panel_layout: RightPanelLayout,
+    /// 桌面编辑 HUD 偏好（角落/固定/折叠/显隐/静息行）。
+    #[serde(default)]
+    pub edit_hud: EditHudPreferences,
 }
 
 /// `mix_height_auto` 的 serde 默认值：旧配置文件没有该字段时默认开启自动高度。
@@ -168,6 +213,7 @@ impl Default for LayoutSettings {
             left_panel_width: 260.0,
             left_panel_open: false,
             left_panel_layout: default_left_layout(),
+            edit_hud: EditHudPreferences::default(),
         }
     }
 }
@@ -196,6 +242,31 @@ mod meter_layout_tests {
         let v: LayoutSettings =
             serde_json::from_str(r#"{"meter_modules":[]}"#).expect("空布局应可读");
         assert!(v.meter_modules.is_empty());
+    }
+
+    #[test]
+    fn edit_hud_preferences_default_for_old_saves_and_roundtrip() {
+        // 旧配置缺少 edit_hud 字段：默认右上角、未固定/未折叠/可见/显示静息行。
+        let old: LayoutSettings =
+            serde_json::from_str(r#"{"right_panel_width":300.0}"#).expect("旧配置应可读");
+        assert_eq!(old.edit_hud, EditHudPreferences::default());
+        assert_eq!(old.edit_hud.corner, EditHudCorner::TopRight);
+        assert!(old.edit_hud.show_resting);
+
+        let custom = EditHudPreferences {
+            corner: EditHudCorner::BottomLeft,
+            fixed: true,
+            collapsed: true,
+            hidden: true,
+            show_resting: false,
+        };
+        let layout = LayoutSettings {
+            edit_hud: custom.clone(),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&layout).expect("序列化");
+        let back: LayoutSettings = serde_json::from_str(&text).expect("反序列化");
+        assert_eq!(back.edit_hud, custom);
     }
 
     #[test]
