@@ -36,7 +36,23 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: 安装桌面构建依赖
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config \
+            libvulkan1 mesa-vulkan-drivers vulkan-tools
+      - name: 检查离屏渲染所需的 Vulkan 设备
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 无物理 GPU 的 runner 使用 Mesa Lavapipe，egui_kittest 优先选择 CPU 适配器。
+          XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/yinhe-xdg.XXXXXX")"
+          export XDG_RUNTIME_DIR
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          vulkaninfo --summary | tee "$RUNNER_TEMP/yinhe-vulkan.txt"
+          if ! grep -Eq '^[[:space:]]*GPU[0-9]+:' "$RUNNER_TEMP/yinhe-vulkan.txt"; then
+            echo "::error::Vulkan 未枚举到设备，请检查 Mesa Lavapipe 驱动"
+            exit 1
+          fi
       - name: 计算比较基点
         id: range
         shell: bash
