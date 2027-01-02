@@ -6,6 +6,11 @@
 //! 桌面 egui 与移动端都按 note id 隐藏；旧的 `(track, start_tick, key)`
 //! 位置集合实现仅留给对照测试/基准，避免同位置重音被误隐藏。
 //! 两者通过 [`HiddenFilter`] 统一给 wgpu 的实例构建使用。
+//!
+//! MIRINAE 区域生成音符没有普通音符 id（合并流中固定 `id == 0`），无法按
+//! 身份隐藏；它们按 `(key, track, start, end, velocity)` 几何元组隐藏，
+//! 且只作用于 `id == 0` 的生成音符，普通音符（`id > 0`）永不按几何命中，
+//! 同位置重音/旁观普通音符不会被误隐藏。
 
 use std::collections::HashSet;
 
@@ -129,10 +134,42 @@ fn mix_id(id: u32) -> u64 {
     u64::from(id).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
+/// 区域生成音符的几何身份：`(key, track, start_tick, end_tick, velocity)`。
+type RegionNoteKey = (u8, u16, u32, u32, u8);
+
+fn region_note_key(entry: &HiddenNoteEntry) -> RegionNoteKey {
+    (
+        entry.key,
+        entry.track,
+        entry.start_tick,
+        entry.end_tick,
+        entry.velocity,
+    )
+}
+
+fn mix_region_note(key: RegionNoteKey) -> u64 {
+    let (k, track, start, end, velocity) = key;
+    let mut h = u64::from(k).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h = h.wrapping_add(u64::from(track).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
+    h = h.wrapping_add(u64::from(start).wrapping_mul(0x1656_67B1_9E37_79F9));
+    h = h.wrapping_add(u64::from(end).wrapping_mul(0x27D4_EB2F_1656_67C5));
+    h = h.wrapping_add(u64::from(velocity).wrapping_mul(0x9E37_79B9_85EB_CA77));
+    // 混合后折叠，避免简单线性组合在常见的小整数几何上相撞/抵消为 0。
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    h
+}
+
 /// 按 note id 位图表示的隐藏集合（移动端）。
+///
+/// 普通音符按 id 位图隐藏；区域生成音符（`id == 0`）按几何元组隐藏，
+/// 两类条目共用同一份 `entries`（带几何条目）与 key 掩码/计数/指纹，
+/// 消费端无需区分来源。
 #[derive(Clone, Default)]
 pub struct HiddenNotes {
     bits: NoteBitset,
+    region_notes: HashSet<RegionNoteKey>,
     keys: [u64; KEY_WORDS],
     hash: u64,
     count: u64,
@@ -153,8 +190,21 @@ impl HiddenNotes {
     }
 
     /// 带完整音符几何的隐藏条目（GPU 局部切换隐藏位用）。
+    ///
+    /// `id == 0` 表示区域生成音符：没有几何的身份条目无法定位生成音符，
+    /// 直接忽略；带几何的条目按几何元组去重加入区域通道（见模块文档）。
     pub fn insert_entry(&mut self, entry: HiddenNoteEntry) {
         if entry.id == 0 {
+            if entry.geometry_valid && self.region_notes.insert(region_note_key(&entry)) {
+                self.count += 1;
+                self.hash = self
+                    .hash
+                    .wrapping_add(mix_region_note(region_note_key(&entry)));
+                self.entries.push(entry);
+            }
+            if entry.geometry_valid {
+                self.keys[entry.key as usize / 64] |= 1u64 << (entry.key % 64);
+            }
             return;
         }
         if self.bits.insert(entry.id) {
@@ -191,6 +241,7 @@ impl HiddenNotes {
 
     pub fn clear(&mut self) {
         self.bits.clear();
+        self.region_notes.clear();
         self.keys = [0u64; KEY_WORDS];
         self.hash = 0;
         self.count = 0;
@@ -212,7 +263,18 @@ impl HiddenNotes {
 }
 
 impl HiddenFilter for HiddenNotes {
-    fn is_hidden(&self, note: &Note, _key: u8) -> bool {
+    fn is_hidden(&self, note: &Note, key: u8) -> bool {
+        if note.id == 0 {
+            // 区域生成音符没有身份，只能按几何元组命中；普通同几何音符
+            // （id > 0）走位图通道，不会被这里误伤。
+            return self.region_notes.contains(&(
+                key,
+                note.track,
+                note.start_tick,
+                note.end_tick,
+                note.velocity,
+            ));
+        }
         self.bits.contains(note.id)
     }
 
@@ -242,6 +304,7 @@ impl HiddenFilter for HiddenNotes {
 #[derive(Default)]
 pub struct HiddenNotesBuilder {
     bits: NoteBitsetBuilder,
+    region_notes: HashSet<RegionNoteKey>,
     keys: [u64; KEY_WORDS],
     hash: u64,
     count: u64,
@@ -257,8 +320,20 @@ impl HiddenNotesBuilder {
         self.insert_entry(HiddenNoteEntry::identity(id, key));
     }
 
+    /// 与 [`HiddenNotes::insert_entry`] 同一路由：`id == 0` 且带几何的
+    /// 条目进入区域生成音符几何通道。
     pub fn insert_entry(&mut self, entry: HiddenNoteEntry) {
         if entry.id == 0 {
+            if entry.geometry_valid && self.region_notes.insert(region_note_key(&entry)) {
+                self.count += 1;
+                self.hash = self
+                    .hash
+                    .wrapping_add(mix_region_note(region_note_key(&entry)));
+                self.entries.push(entry);
+            }
+            if entry.geometry_valid {
+                self.keys[entry.key as usize / 64] |= 1u64 << (entry.key % 64);
+            }
             return;
         }
         if self.bits.insert(entry.id) {
@@ -272,6 +347,7 @@ impl HiddenNotesBuilder {
     pub fn build(self) -> HiddenNotes {
         HiddenNotes {
             bits: self.bits.build(),
+            region_notes: self.region_notes,
             keys: self.keys,
             hash: self.hash,
             count: self.count,
@@ -339,6 +415,107 @@ mod tests {
         assert!(a.is_empty());
         assert_eq!(a.hidden_hash(), 0);
         assert_eq!(a.key_mask(), [0u64; KEY_WORDS]);
+    }
+
+    #[test]
+    fn region_entry_hides_only_id0_note_with_same_geometry() {
+        // 区域生成音符固定 id == 0，只能按几何隐藏；同几何的普通音符
+        // （旁观者/同位置重音）必须不受影响。
+        let mut builder = HiddenNotesBuilder::new();
+        builder.insert_entry(HiddenNoteEntry::from_note(0, 60, 100, 220, 1, 90));
+        let hidden = builder.build();
+        let generated = Note {
+            id: 0,
+            track: 1,
+            start_tick: 100,
+            end_tick: 220,
+            velocity: 90,
+        };
+        assert!(hidden.is_hidden(&generated, 60), "生成音符应按几何命中");
+        let bystander = Note {
+            id: 42,
+            ..generated
+        };
+        assert!(
+            !hidden.is_hidden(&bystander, 60),
+            "同几何普通音符是旁观者，不应被区域隐藏误伤"
+        );
+        let other_velocity = Note {
+            id: 0,
+            velocity: 91,
+            ..generated
+        };
+        assert!(
+            !hidden.is_hidden(&other_velocity, 60),
+            "力度不同的生成音符不是同一几何条目"
+        );
+        assert!(!hidden.is_hidden(&generated, 61), "音高不同应不命中");
+        assert_eq!(hidden.hidden_count(), 1);
+        assert_ne!(hidden.hidden_hash(), 0, "区域隐藏必须改变内容指纹");
+        assert_eq!(
+            hidden.key_mask()[60 / 64] & (1u64 << (60 % 64)),
+            1u64 << (60 % 64),
+            "key 掩码必须包含区域音符行"
+        );
+        assert_eq!(hidden.entries().len(), 1);
+        assert_eq!(hidden.entries()[0].id, 0);
+    }
+
+    #[test]
+    fn region_entry_dedups_and_identity_only_is_ignored() {
+        let mut builder = HiddenNotesBuilder::new();
+        // 无几何的 id==0 身份条目无法定位，沿用旧语义直接忽略。
+        builder.insert_entry(HiddenNoteEntry::identity(0, 60));
+        assert!(builder.build().is_empty());
+
+        let mut builder = HiddenNotesBuilder::new();
+        let entry = HiddenNoteEntry::from_note(0, 60, 100, 220, 1, 90);
+        builder.insert_entry(entry);
+        builder.insert_entry(entry);
+        let mut hidden = builder.build();
+        assert_eq!(hidden.hidden_count(), 1, "相同几何只计一次");
+        let mut again = HiddenNotesBuilder::new();
+        again.insert_entry(entry);
+        assert_eq!(
+            hidden.hidden_hash(),
+            again.build().hidden_hash(),
+            "相同区域几何集合的指纹稳定"
+        );
+        hidden.clear();
+        assert!(hidden.is_empty());
+        assert_eq!(hidden.hidden_hash(), 0);
+    }
+
+    #[test]
+    fn region_and_id_entries_coexist_independently() {
+        let mut builder = HiddenNotesBuilder::new();
+        builder.insert_entry(HiddenNoteEntry::from_note(7, 62, 0, 120, 0, 100));
+        builder.insert_entry(HiddenNoteEntry::from_note(0, 60, 100, 220, 1, 90));
+        let hidden = builder.build();
+        assert_eq!(hidden.hidden_count(), 2);
+        let raw = note(7, 0, 0);
+        assert!(hidden.is_hidden(&raw, 62));
+        // 普通音符改为生成音符身份（id=0）时不再按 id 命中其它几何。
+        let generated_other = Note {
+            id: 0,
+            track: 0,
+            start_tick: 0,
+            end_tick: 120,
+            velocity: 100,
+        };
+        assert!(!hidden.is_hidden(&generated_other, 62));
+        // extend_from 合并后区域条目仍有效。
+        let mut merged = HiddenNotes::single(9, 63);
+        merged.extend_from(&hidden);
+        assert_eq!(merged.hidden_count(), 3);
+        let generated = Note {
+            id: 0,
+            track: 1,
+            start_tick: 100,
+            end_tick: 220,
+            velocity: 90,
+        };
+        assert!(merged.is_hidden(&generated, 60));
     }
 
     #[test]
