@@ -1096,6 +1096,487 @@ fn operation_latency(
     metrics
 }
 
+fn stats_ms(mut v: Vec<f64>) -> (f64, f64, f64, f64) {
+    if v.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    let p = |q: f64| {
+        v[((n as f64 * q).ceil() as usize)
+            .saturating_sub(1)
+            .min(n - 1)]
+    };
+    (p(0.50), p(0.95), p(0.99), v[n - 1])
+}
+
+fn fmt_stats(v: Vec<f64>) -> String {
+    let (p50, p95, p99, max) = stats_ms(v);
+    format!("p50={p50:.3} p95={p95:.3} p99={p99:.3} max={max:.3}")
+}
+
+/// Raw 44M / 关闭 LOD 下面板系统与真实 PR 同帧的轻量交互场景：
+/// 多处同显、分组动画、任务调参、编辑/Undo/Redo 后滚动。输出各阶段
+/// Raw 帧耗时/收敛、面板 UI 帧耗时、摘要扫描次数与 RSS。
+#[test]
+#[ignore = "需要本地 Broken World 44M MIDI 与真实 GPU；面板系统 Raw 轻量交互场景（release）"]
+fn panel_raw_bench() {
+    use crate::edit_hud::{EditHudHost, HudContext};
+    use crate::tool::Tool;
+    use std::time::Duration;
+    let scene = load_scene();
+    let Some(wgpu_state) = gpu_device() else {
+        eprintln!("[panel_raw] no wgpu adapter; skipped");
+        return;
+    };
+    let device = wgpu_state.device.clone();
+    let vp = (scene.pr_w as u32, scene.pr_h as u32);
+    let ppu = scene.ppu;
+    let pr_w = scene.pr_w;
+    let pr_h = scene.pr_h;
+    let main_w = f64::from(pr_w) - f64::from(PR_KW);
+    let base_scroll = (scene.center_tick * ppu - main_w * 0.5).max(0.0);
+    let tick_lo = (base_scroll / ppu).floor().max(0.0) as u32;
+    let tick_hi = ((base_scroll + main_w) / ppu).ceil().max(0.0) as u32;
+    let visible = select_range_notes(&scene.model, 32..=96, tick_lo, tick_hi, 3000);
+    let Some((first_key, first_note)) = visible.first().copied() else {
+        eprintln!("[panel_raw] no visible notes");
+        return;
+    };
+
+    let mut driver =
+        BenchDriver::new_with_lod(&wgpu_state, vp, Arc::clone(&scene.model), None, false);
+    assert!(!driver.lod_enabled, "Raw 场景必须关闭 LOD");
+    let base_u = make_pr_uniforms(driver.doc.data.model.as_ref(), base_scroll, ppu, pr_w, pr_h);
+    let _ = driver.frame(&base_u, true);
+    wait_gpu(&device);
+    let (settle_frames, settle_ms, settle_ok) = driver.settle_exact(&base_u, 600, true);
+    assert!(settle_ok, "初始 Raw 画面应收敛");
+
+    // 构造可见选区（显式成员 + 扫描矩形），供统计同显/任务调参/编辑撤销使用。
+    let mut sel = yinhe_core::Selection::default();
+    let mut by_key: HashMap<u8, (u32, u32)> = HashMap::new();
+    for &(key, n) in &visible {
+        let e = by_key.entry(key).or_insert((n.start_tick, n.end_tick));
+        e.0 = e.0.min(n.start_tick);
+        e.1 = e.1.max(n.end_tick.saturating_add(1));
+    }
+    for (key, (lo, hi)) in &by_key {
+        sel.add_scan_rect((*lo, *hi, *key, *key, 0, u16::MAX));
+    }
+    sel.set_members(visible.iter().map(|(_, n)| n.id));
+    driver.doc.edit.selected = sel.clone();
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    sel_rect.push_rect((f64::from(tick_lo), f64::from(tick_hi), 32, 96), false);
+    driver.doc.edit.sel_rect = sel_rect.clone();
+    let _ = first_key;
+    let _ = first_note;
+
+    // 同一套 egui 上下文、字体与主题；HUD / 侧栏真实绘制入口。
+    let ctx = egui::Context::default();
+    crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+    crate::theme::apply_to_ctx(&ctx);
+    let mut prefs = yinhe_editor_core::audio_settings::layout::EditHudPreferences {
+        groups: yinhe_editor_core::right_panel_layout::RightPanelLayout {
+            columns: vec![yinhe_editor_core::right_panel_layout::PanelColumn {
+                tabs: vec![yinhe_editor_core::right_panel_layout::PanelKind::Selection],
+                active: 0,
+                height_weight: 1.0,
+                collapsed: false,
+            }],
+        },
+        ..Default::default()
+    };
+    let mut host = EditHudHost::default();
+    host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
+        has_doc: true,
+        selection_available: true,
+        active_task: None,
+        commands_blocked: false,
+    };
+    let resting = HudContext::Resting {
+        project_notes: driver.doc.data.model.view_note_count(),
+    };
+    let mut right_layout = yinhe_editor_core::right_panel_layout::RightPanelLayout {
+        columns: vec![yinhe_editor_core::right_panel_layout::PanelColumn::single(
+            yinhe_editor_core::right_panel_layout::PanelKind::Selection,
+        )],
+    };
+    let mut other_layout = yinhe_editor_core::right_panel_layout::RightPanelLayout::default();
+    let mut settings = crate::audio_settings::AudioSettings::default();
+    settings.layout.right_panel_layout = right_layout.clone();
+    let mut browser = crate::right_panel::event_browser::EventBrowserState::default();
+    let mut info = None;
+    let mut right_width = 360.0f32;
+    let mut right_tab = Some(crate::panel_state::RightTab::Info);
+    let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(900.0, 650.0));
+    let right_rect = egui::Rect::from_min_max(egui::pos2(900.0, 0.0), egui::pos2(1280.0, 700.0));
+
+    let mut ui_frame =
+        |frame: u64,
+         driver: &mut BenchDriver,
+         prefs: &mut yinhe_editor_core::audio_settings::layout::EditHudPreferences,
+         host: &mut EditHudHost,
+         context: &HudContext,
+         right_layout: &mut yinhe_editor_core::right_panel_layout::RightPanelLayout,
+         other_layout: &mut yinhe_editor_core::right_panel_layout::RightPanelLayout,
+         settings: &mut crate::audio_settings::AudioSettings,
+         browser: &mut crate::right_panel::event_browser::EventBrowserState,
+         info: &mut Option<crate::panel_state::InfoContent>|
+         -> f64 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(frame as f64 / 60.0),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            let target = crate::selection::note_fields::FieldTargetKey::from_doc(&driver.doc);
+            let t0 = Instant::now();
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = crate::edit_hud::show_panel_with_doc(
+                    ui.ctx(),
+                    view,
+                    context,
+                    Some(target),
+                    prefs,
+                    host,
+                    Some(&driver.doc),
+                );
+                let r = crate::right_panel::show_system(
+                    ui,
+                    right_rect,
+                    &mut right_width,
+                    &mut right_tab,
+                    right_layout,
+                    other_layout,
+                    false,
+                    yinhe_editor_core::profile::Profile::Daw,
+                    Some(&mut driver.doc),
+                    Some(settings),
+                    None,
+                    browser,
+                    info,
+                    None,
+                    Some(host),
+                    Tool::Select,
+                    yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right,
+                    None,
+                    None,
+                );
+                std::hint::black_box(r.temp_close);
+            });
+            out.textures_delta.clear();
+            t0.elapsed().as_secs_f64() * 1000.0
+        };
+
+    // 1) 多处同显：HUD 与右侧栏同时显示 Selection 统计，并驱动真实 Raw PR 帧。
+    crate::selection::panel::reset_summary_cache_misses_for_test();
+    let mut combined_ms = Vec::new();
+    let mut raw_ms = Vec::new();
+    let mut panel_ms = Vec::new();
+    for frame in 0..30u64 {
+        let t = Instant::now();
+        let _ = driver.frame(&base_u, true);
+        raw_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        let p = ui_frame(
+            frame,
+            &mut driver,
+            &mut prefs,
+            &mut host,
+            &resting,
+            &mut right_layout,
+            &mut other_layout,
+            &mut settings,
+            &mut browser,
+            &mut info,
+        );
+        panel_ms.push(p);
+        combined_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let misses = crate::selection::panel::summary_cache_misses_for_test();
+    assert_eq!(misses, 1, "HUD 与侧栏同显 Selection 统计只应扫描一次");
+    let (multi_data_sig, multi_style_sig) = driver.signatures();
+    let multi_exact = driver.state.current_display_exact(
+        ContentVersion::new(multi_data_sig, multi_style_sig),
+        &base_u,
+        driver.viewport,
+    );
+    eprintln!(
+        "[panel_raw][multi_display] ui={} raw={} combined={} summary_misses={misses} raw_exact={multi_exact} rss_mb={:.1}",
+        fmt_stats(panel_ms.clone()),
+        fmt_stats(raw_ms.clone()),
+        fmt_stats(combined_ms.clone()),
+        current_rss_mb(),
+    );
+
+    // 2) 多组动画：HUD 两组连续折叠/反向，同时 Raw 每帧滚动。
+    prefs.groups.columns = vec![
+        yinhe_editor_core::right_panel_layout::PanelColumn {
+            tabs: vec![yinhe_editor_core::right_panel_layout::PanelKind::Summary],
+            active: 0,
+            height_weight: 2.0,
+            collapsed: false,
+        },
+        yinhe_editor_core::right_panel_layout::PanelColumn {
+            tabs: vec![yinhe_editor_core::right_panel_layout::PanelKind::Song],
+            active: 0,
+            height_weight: 1.0,
+            collapsed: false,
+        },
+    ];
+    let mut anim_panel_ms = Vec::new();
+    let mut anim_raw_ms = Vec::new();
+    let mut anim_combined = Vec::new();
+    let mut scroll_x = base_scroll;
+    for frame in 0..60u64 {
+        prefs.groups.columns[1].collapsed = match frame {
+            0..=5 => false,
+            6..=8 => true,
+            9..=11 => false,
+            12..=14 => true,
+            _ => false,
+        };
+        scroll_x += 1.0;
+        let u = make_pr_uniforms(driver.doc.data.model.as_ref(), scroll_x, ppu, pr_w, pr_h);
+        let t = Instant::now();
+        let _ = driver.frame(&u, true);
+        anim_raw_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        let p = ui_frame(
+            100 + frame,
+            &mut driver,
+            &mut prefs,
+            &mut host,
+            &resting,
+            &mut right_layout,
+            &mut other_layout,
+            &mut settings,
+            &mut browser,
+            &mut info,
+        );
+        anim_panel_ms.push(p);
+        anim_combined.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    assert_eq!(prefs.groups.columns[0].height_weight, 2.0);
+    assert_eq!(prefs.groups.columns[1].height_weight, 1.0);
+    let settle_u = make_pr_uniforms(driver.doc.data.model.as_ref(), scroll_x, ppu, pr_w, pr_h);
+    let (_, _, anim_settle_ok) = driver.settle_exact(&settle_u, 600, true);
+    eprintln!(
+        "[panel_raw][group_animation] ui={} raw={} combined={} weights=2:1 settle_ok={anim_settle_ok} rss_mb={:.1}",
+        fmt_stats(anim_panel_ms),
+        fmt_stats(anim_raw_ms),
+        fmt_stats(anim_combined),
+        current_rss_mb(),
+    );
+
+    // 3) 任务调参：真实 Selection 上启动 QuantizeTask，逐轮改强度并渲染任务面板。
+    prefs.groups.columns = vec![yinhe_editor_core::right_panel_layout::PanelColumn::single(
+        yinhe_editor_core::right_panel_layout::PanelKind::Selection,
+    )];
+    let task = crate::edit_hud::PrecisionTask::Quantize(
+        crate::edit_hud::precision::QuantizeTask::start(
+            &driver.doc,
+            egui::ViewportId::ROOT,
+            &driver.doc.edit.selected,
+            sel_rect.clone(),
+        )
+        .expect("quantize task start"),
+    );
+    host.precision_task = Some(task);
+    host.task_host = yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud;
+    host.nav.temp_task_active = true;
+    let task_context = HudContext::Precision {
+        kind: crate::edit_hud::PrecisionKind::Quantize,
+        target_count: visible.len(),
+    };
+    let mut tune_ms = Vec::new();
+    let mut tune_panel_ms = Vec::new();
+    let mut tune_combined = Vec::new();
+    let mut peak_ghost_v = 0usize;
+    let ghost_window = ((tick_lo as f64 * 0.9) as u32, (tick_hi as f64 * 1.1) as u32);
+    for i in 0..20u64 {
+        let t = Instant::now();
+        if let Some(crate::edit_hud::PrecisionTask::Quantize(q)) = host.precision_task.as_mut() {
+            q.strength = [100, 75, 50, 25][i as usize % 4];
+            q.quantize_length = i % 2 == 0;
+            q.preview_dirty = true;
+            q.refresh();
+            let ghosts = q.ghost_notes_in_window(32, 96, ghost_window.0, ghost_window.1);
+            peak_ghost_v = peak_ghost_v.max(ghosts.len());
+            std::hint::black_box(ghosts);
+        }
+        tune_ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        let t2 = Instant::now();
+        let _ = driver.frame(&base_u, true);
+        let p = ui_frame(
+            200 + i,
+            &mut driver,
+            &mut prefs,
+            &mut host,
+            &task_context,
+            &mut right_layout,
+            &mut other_layout,
+            &mut settings,
+            &mut browser,
+            &mut info,
+        );
+        tune_panel_ms.push(p);
+        tune_combined.push(t2.elapsed().as_secs_f64() * 1000.0);
+    }
+    let task_active = host.precision_task.is_some();
+    // 退出任务，不改工程；后续编辑/撤销单独验证。
+    host.precision_task = None;
+    host.nav.temp_task_active = false;
+    assert!(task_active, "调参期间任务应保持活动");
+    eprintln!(
+        "[panel_raw][task_tune] selected_notes={} peak_ghost_v={peak_ghost_v} tune={} ui={} raw+ui={} rss_mb={:.1}",
+        visible.len(),
+        fmt_stats(tune_ms),
+        fmt_stats(tune_panel_ms),
+        fmt_stats(tune_combined),
+        current_rss_mb(),
+    );
+
+    // 4) 编辑 / Undo / Redo 后立即滚动：同一滚动轨迹，Raw 与面板同帧。
+    let mut trajectory =
+        |label: &str,
+         driver: &mut BenchDriver,
+         prefs: &mut yinhe_editor_core::audio_settings::layout::EditHudPreferences,
+         host: &mut EditHudHost,
+         right_layout: &mut yinhe_editor_core::right_panel_layout::RightPanelLayout,
+         other_layout: &mut yinhe_editor_core::right_panel_layout::RightPanelLayout,
+         settings: &mut crate::audio_settings::AudioSettings,
+         browser: &mut crate::right_panel::event_browser::EventBrowserState,
+         info: &mut Option<crate::panel_state::InfoContent>,
+         frame_base: u64|
+         -> (bool, usize) {
+            let offsets = [0.0f64, 3.0, 6.0, 9.0, 6.0, 3.0, 0.0, -3.0, -6.0, -3.0];
+            let mut raw_frames = Vec::new();
+            let mut ui_frames = Vec::new();
+            let mut combined = Vec::new();
+            let mut first_exact = None;
+            let mut uploads = 0usize;
+            let center_tick = (base_scroll + main_w * 0.5) / ppu;
+            for i in 0..12usize {
+                let offset = offsets[i % offsets.len()];
+                let sx = (center_tick * ppu - main_w * 0.5 + offset).max(0.0);
+                let u = make_pr_uniforms(driver.doc.data.model.as_ref(), sx, ppu, pr_w, pr_h);
+                let t = Instant::now();
+                let sample = driver.frame(&u, true);
+                raw_frames.push(t.elapsed().as_secs_f64() * 1000.0);
+                if sample.upload.action_code() != 0 {
+                    uploads += 1;
+                }
+                if first_exact.is_none()
+                    && driver.state.current_display_exact(
+                        ContentVersion::new(sample.data_sig, sample.style_sig),
+                        &u,
+                        driver.viewport,
+                    )
+                {
+                    first_exact = Some(i + 1);
+                }
+                let p = ui_frame(
+                    frame_base + i as u64,
+                    driver,
+                    prefs,
+                    host,
+                    &resting,
+                    right_layout,
+                    other_layout,
+                    settings,
+                    browser,
+                    info,
+                );
+                ui_frames.push(p);
+                combined.push(t.elapsed().as_secs_f64() * 1000.0);
+                let _ = driver.ctx.device().poll(wgpu::PollType::Poll);
+            }
+            let stop_u =
+                make_pr_uniforms(driver.doc.data.model.as_ref(), base_scroll, ppu, pr_w, pr_h);
+            let (sf, sm, ok) = driver.settle_exact(&stop_u, 600, true);
+            eprintln!(
+                "[panel_raw][{label}] raw={} ui={} combined={} first_exact_frame={:?} settle_frames={sf} settle_ok={ok} settle_ms={sm:.3} uploads={uploads} rss_mb={:.1}",
+                fmt_stats(raw_frames),
+                fmt_stats(ui_frames),
+                fmt_stats(combined),
+                first_exact,
+                current_rss_mb(),
+            );
+            (ok, uploads)
+        };
+    let t = Instant::now();
+    let before = driver.doc.capture_snapshot();
+    let action = driver.doc.adjust_selected_velocity(7);
+    let committed = commit_bench_edit(&mut driver.doc, action, "panel-raw-edit", before);
+    let edit_cmd_ms = t.elapsed().as_secs_f64() * 1000.0;
+    assert!(committed, "选区编辑应产生动作");
+    let settle_u = make_pr_uniforms(driver.doc.data.model.as_ref(), base_scroll, ppu, pr_w, pr_h);
+    let (_, _, edit_ok) = driver.settle_exact(&settle_u, 600, true);
+    eprintln!(
+        "[panel_raw][edit] command_ms={edit_cmd_ms:.3} settle_ok={edit_ok} selected_notes={}",
+        visible.len()
+    );
+    let (edit_scroll_ok, edit_uploads) = trajectory(
+        "edit_scroll",
+        &mut driver,
+        &mut prefs,
+        &mut host,
+        &mut right_layout,
+        &mut other_layout,
+        &mut settings,
+        &mut browser,
+        &mut info,
+        300,
+    );
+    let u = Instant::now();
+    let undo_effect = bench_undo(&mut driver.doc);
+    let undo_cmd_ms = u.elapsed().as_secs_f64() * 1000.0;
+    assert!(undo_effect.changed, "Undo 应生效");
+    eprintln!("[panel_raw][undo] command_ms={undo_cmd_ms:.3}");
+    let (undo_scroll_ok, undo_uploads) = trajectory(
+        "undo_scroll",
+        &mut driver,
+        &mut prefs,
+        &mut host,
+        &mut right_layout,
+        &mut other_layout,
+        &mut settings,
+        &mut browser,
+        &mut info,
+        400,
+    );
+    let r = Instant::now();
+    let redo_effect = bench_redo(&mut driver.doc);
+    let redo_cmd_ms = r.elapsed().as_secs_f64() * 1000.0;
+    assert!(redo_effect.changed, "Redo 应生效");
+    eprintln!("[panel_raw][redo] command_ms={redo_cmd_ms:.3}");
+    let (redo_scroll_ok, redo_uploads) = trajectory(
+        "redo_scroll",
+        &mut driver,
+        &mut prefs,
+        &mut host,
+        &mut right_layout,
+        &mut other_layout,
+        &mut settings,
+        &mut browser,
+        &mut info,
+        500,
+    );
+    assert!(
+        edit_scroll_ok && undo_scroll_ok && redo_scroll_ok,
+        "编辑/Undo/Redo 后滚动应全部收敛"
+    );
+    let _ = (edit_uploads, undo_uploads, redo_uploads);
+    let _ = Duration::from_millis(0);
+    eprintln!(
+        "[panel_raw][done] initial_settle_frames={settle_frames} initial_settle_ms={settle_ms:.2} rss_mb={:.1}",
+        current_rss_mb()
+    );
+}
+
 #[test]
 #[ignore = "需要本地 Broken World 44M MIDI 与真实 GPU（release 运行，可能较长）"]
 fn interaction_ab_bench() {

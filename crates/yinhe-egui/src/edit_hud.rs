@@ -5351,6 +5351,345 @@ mod tests {
         );
     }
 
+    /// 面板系统新页面离屏截图（首页/多组/自定义窗口；深浅主题/极窄窗/长翻译）。
+    #[test]
+    #[ignore = "需要 wgpu 设备，手动生成面板系统验收截图"]
+    fn render_panel_system_screenshots() {
+        use egui_kittest::Harness;
+        use yinhe_theme::base::BaseColors;
+        let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join("target/panel-system/screenshots");
+        let _ = std::fs::create_dir_all(&out_dir);
+        let dense_dark = render_dense_canvas_image(true, 800, 400);
+        let dense_light = render_dense_canvas_image(false, 800, 400);
+
+        struct HudShot {
+            prefs: EditHudPreferences,
+            host: EditHudHost,
+            context: HudContext,
+            doc: Document,
+            target: crate::selection::note_fields::FieldTargetKey,
+            view: egui::Rect,
+            dense: Option<egui::ColorImage>,
+            tex: Option<egui::TextureHandle>,
+        }
+        let draw_bg = |ui: &mut egui::Ui, st: &mut HudShot| {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, crate::theme::workspace_bg());
+            let canvas = egui::Rect::from_min_max(egui::pos2(0.0, 20.0), st.view.max);
+            ui.painter()
+                .rect_filled(canvas, 0.0, crate::theme::canvas_bg());
+            if let Some(image) = st.dense.as_ref() {
+                if st.tex.is_none() {
+                    st.tex = Some(ui.ctx().load_texture(
+                        "panel_system_dense_canvas",
+                        image.clone(),
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+                if let Some(tex) = st.tex.as_ref() {
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter()
+                        .image(tex.id(), canvas, uv, egui::Color32::WHITE);
+                }
+            }
+        };
+        let notes_ctx = || HudContext::Notes {
+            summary: SelectedNoteSummary {
+                count: 2,
+                velocity_range: Some((40, 80)),
+                gate_range: Some((100, 100)),
+                key_range: Some((60, 60)),
+                tick_range: Some((0, 200)),
+                ..Default::default()
+            },
+        };
+        let make_hud = |base: BaseColors,
+                        locale: &'static str,
+                        size: egui::Vec2,
+                        prefs: EditHudPreferences,
+                        host: EditHudHost,
+                        context: HudContext,
+                        dense: Option<egui::ColorImage>| {
+            rust_i18n::set_locale(locale);
+            crate::theme::set_theme(base);
+            let view = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let doc = doc_with_two_notes();
+            let target = crate::selection::note_fields::FieldTargetKey::from_doc(&doc);
+            Harness::builder()
+                .wgpu()
+                .with_context_setup(move |ctx| {
+                    crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, locale);
+                    crate::theme::apply_to_ctx(ctx);
+                })
+                .with_size(size)
+                .build_ui_state(
+                    move |ui, st: &mut HudShot| {
+                        draw_bg(ui, st);
+                        let _ = show_panel_with_doc(
+                            ui.ctx(),
+                            st.view,
+                            &st.context,
+                            Some(st.target),
+                            &mut st.prefs,
+                            &mut st.host,
+                            Some(&st.doc),
+                        );
+                    },
+                    HudShot {
+                        prefs,
+                        host: EditHudHost {
+                            visible_last_frame: true,
+                            ..host
+                        },
+                        context,
+                        doc,
+                        target,
+                        view,
+                        dense,
+                        tex: None,
+                    },
+                )
+        };
+        let save_hud = |h: &mut Harness<'static, HudShot>, name: &str| {
+            let image = h.render().expect("render panel-system screenshot");
+            image
+                .save(out_dir.join(format!("{name}.png")))
+                .expect("save panel-system screenshot");
+        };
+
+        // 1) 首页搜索（深色/中文）。
+        let mut host = EditHudHost::default();
+        host.nav.overlay = nav::HudOverlay::Home;
+        host.nav.home_query = "量化".into();
+        host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
+            has_doc: true,
+            selection_available: true,
+            active_task: None,
+            commands_blocked: false,
+        };
+        let mut h = make_hud(
+            BaseColors::DARK,
+            "zh-CN",
+            egui::vec2(800.0, 420.0),
+            EditHudPreferences::default(),
+            host,
+            notes_ctx(),
+            dense_dark.clone(),
+        );
+        h.run();
+        h.run();
+        save_hud(&mut h, "panel-home-query-dark-zh");
+
+        // 2) 首页 + 极窄窗 + 长翻译（浅色/德语）。
+        let mut host = EditHudHost::default();
+        host.nav.overlay = nav::HudOverlay::Home;
+        host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
+            has_doc: true,
+            selection_available: true,
+            active_task: None,
+            commands_blocked: false,
+        };
+        let mut h = make_hud(
+            BaseColors::LIGHT,
+            "de-DE",
+            egui::vec2(320.0, 220.0),
+            EditHudPreferences::default(),
+            host,
+            notes_ctx(),
+            dense_light,
+        );
+        h.run();
+        h.run();
+        save_hud(&mut h, "panel-home-narrow-light-de");
+
+        // 3) HUD 多组（深色/一组收起）。
+        let prefs = EditHudPreferences {
+            groups: yinhe_editor_core::right_panel_layout::RightPanelLayout {
+                columns: vec![
+                    yinhe_editor_core::right_panel_layout::PanelColumn {
+                        tabs: vec![PanelKind::Summary],
+                        active: 0,
+                        height_weight: 2.0,
+                        collapsed: false,
+                    },
+                    yinhe_editor_core::right_panel_layout::PanelColumn {
+                        tabs: vec![PanelKind::Notes, PanelKind::Mirinae],
+                        active: 0,
+                        height_weight: 1.0,
+                        collapsed: true,
+                    },
+                ],
+            },
+            ..Default::default()
+        };
+        let mut h = make_hud(
+            BaseColors::DARK,
+            "zh-CN",
+            egui::vec2(800.0, 420.0),
+            prefs,
+            EditHudHost::default(),
+            notes_ctx(),
+            dense_dark,
+        );
+        h.run();
+        h.run();
+        save_hud(&mut h, "panel-multi-groups-dark-zh");
+
+        // 4) 统一自定义窗口：深色中文 / 浅色极窄长翻译。
+        struct ModalShot {
+            settings: crate::audio_settings::AudioSettings,
+        }
+        let make_modal = |base: BaseColors, locale: &'static str, size: egui::Vec2, source| {
+            rust_i18n::set_locale(locale);
+            crate::theme::set_theme(base);
+            let mut settings = crate::audio_settings::AudioSettings::default();
+            crate::panel_customize::open(&mut settings, source);
+            Harness::builder()
+                .wgpu()
+                .with_context_setup(move |ctx| {
+                    crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, locale);
+                    crate::theme::apply_to_ctx(ctx);
+                })
+                .with_size(size)
+                .build_ui_state(
+                    |ui, st: &mut ModalShot| {
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, crate::theme::canvas_bg());
+                        let _ = crate::panel_customize::show(ui.ctx(), &mut st.settings, None);
+                    },
+                    ModalShot { settings },
+                )
+        };
+        let save_modal = |h: &mut Harness<'static, ModalShot>, name: &str| {
+            let image = h.render().expect("render customize screenshot");
+            image
+                .save(out_dir.join(format!("{name}.png")))
+                .expect("save customize screenshot");
+        };
+        let mut h = make_modal(
+            BaseColors::DARK,
+            "zh-CN",
+            egui::vec2(920.0, 720.0),
+            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right,
+        );
+        h.run();
+        h.run();
+        save_modal(&mut h, "panel-customize-dark-zh");
+        let mut h = make_modal(
+            BaseColors::LIGHT,
+            "de-DE",
+            egui::vec2(340.0, 240.0),
+            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
+        );
+        h.run();
+        h.run();
+        save_modal(&mut h, "panel-customize-narrow-light-de");
+
+        // 5) 侧栏多组（深色中文 / 浅色德语窄窗）。
+        struct SideShot {
+            doc: Document,
+            settings: crate::audio_settings::AudioSettings,
+            host: EditHudHost,
+            layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
+            other: yinhe_editor_core::right_panel_layout::RightPanelLayout,
+            browser: crate::right_panel::event_browser::EventBrowserState,
+            info: Option<crate::panel_state::InfoContent>,
+        }
+        let make_side = |base: BaseColors, locale: &'static str, size: egui::Vec2| {
+            rust_i18n::set_locale(locale);
+            crate::theme::set_theme(base);
+            let layout = yinhe_editor_core::right_panel_layout::RightPanelLayout {
+                columns: vec![
+                    yinhe_editor_core::right_panel_layout::PanelColumn {
+                        tabs: vec![PanelKind::Summary, PanelKind::Notes],
+                        active: 1,
+                        height_weight: 2.0,
+                        collapsed: false,
+                    },
+                    yinhe_editor_core::right_panel_layout::PanelColumn {
+                        tabs: vec![PanelKind::Mirinae],
+                        active: 0,
+                        height_weight: 1.0,
+                        collapsed: true,
+                    },
+                ],
+            };
+            let mut settings = crate::audio_settings::AudioSettings::default();
+            settings.layout.right_panel_layout = layout.clone();
+            Harness::builder()
+                .wgpu()
+                .with_context_setup(move |ctx| {
+                    crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, locale);
+                    crate::theme::apply_to_ctx(ctx);
+                })
+                .with_size(size)
+                .build_ui_state(
+                    move |ui, st: &mut SideShot| {
+                        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                        ui.painter()
+                            .rect_filled(rect, 0.0, crate::theme::canvas_bg());
+                        let mut width = size.x;
+                        let mut tab = Some(crate::panel_state::RightTab::Info);
+                        let _ = crate::right_panel::show_system(
+                            ui,
+                            rect,
+                            &mut width,
+                            &mut tab,
+                            &mut st.layout,
+                            &mut st.other,
+                            false,
+                            yinhe_editor_core::profile::Profile::Daw,
+                            Some(&mut st.doc),
+                            Some(&mut st.settings),
+                            None,
+                            &mut st.browser,
+                            &mut st.info,
+                            None,
+                            Some(&mut st.host),
+                            crate::tool::Tool::Select,
+                            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right,
+                            None,
+                            None,
+                        );
+                    },
+                    SideShot {
+                        doc: doc_with_two_notes(),
+                        host: EditHudHost::default(),
+                        browser: crate::right_panel::event_browser::EventBrowserState::default(),
+                        settings,
+                        layout,
+                        other: yinhe_editor_core::right_panel_layout::RightPanelLayout::default(),
+                        info: None,
+                    },
+                )
+        };
+        let save_side = |h: &mut Harness<'static, SideShot>, name: &str| {
+            let image = h.render().expect("render sidebar screenshot");
+            image
+                .save(out_dir.join(format!("{name}.png")))
+                .expect("save sidebar screenshot");
+        };
+        let mut h = make_side(BaseColors::DARK, "zh-CN", egui::vec2(380.0, 520.0));
+        h.run();
+        for _ in 0..20 {
+            h.step();
+        }
+        save_side(&mut h, "panel-sidebar-groups-dark-zh");
+        let mut h = make_side(BaseColors::LIGHT, "de-DE", egui::vec2(300.0, 420.0));
+        h.run();
+        for _ in 0..20 {
+            h.step();
+        }
+        save_side(&mut h, "panel-sidebar-groups-light-de-narrow");
+
+        rust_i18n::set_locale("zh-CN");
+        crate::theme::set_theme(BaseColors::DARK);
+    }
+
     /// 离屏同状态截图（深/浅主题 + 音符属性 + 密集真实画布背景），默认忽略，按需手动生成。
     #[test]
     #[ignore = "需要 wgpu 设备，手动生成 HUD 验收截图"]
