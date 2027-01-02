@@ -358,7 +358,12 @@ fn pr_bar_line_data(model: &yinhe_core::YinModel) -> (u32, u8, u8, Vec<yinhe_typ
 /// 音符在 `[t0, t1]` 内、严格处于音符内部的量化网格切点（升序）。
 ///
 /// 无切点时返回空。`interval` 已保证 > 0。
-fn grid_cuts_in_note(n: &yinhe_types::Note, t0: u32, t1: u32, interval: u64) -> Vec<u32> {
+pub(crate) fn grid_cuts_in_note(
+    n: &yinhe_types::Note,
+    t0: u32,
+    t1: u32,
+    interval: u64,
+) -> Vec<u32> {
     let lower = (n.start_tick as u64 + 1).max(t0 as u64);
     let upper = (n.end_tick as u64).saturating_sub(1).min(t1 as u64);
     let mut cuts = Vec::new();

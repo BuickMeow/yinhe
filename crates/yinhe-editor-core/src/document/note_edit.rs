@@ -21,6 +21,7 @@ mod humanize;
 mod move_resize;
 mod overlap_remover;
 mod quantize_selection;
+mod split_parameterized;
 mod tools;
 mod transform;
 
@@ -32,6 +33,10 @@ pub use overlap_remover::{
     analyze_overlap_removal_on_model, analyze_overlap_removal_on_model_cancellable,
 };
 pub use quantize_selection::{QuantizeNotesParams, quantize_note};
+pub use split_parameterized::{
+    SplitMode, SplitNotesParams, SplitParamError, count_split_result_notes, split_note_pieces,
+    split_preview_notes,
+};
 pub use transform::{
     map_scaled_tick, map_transform_key, map_transform_rect, map_transform_tick,
     scale_selection_note_bounds, scale_selection_rect, scale_selection_tick_pair,

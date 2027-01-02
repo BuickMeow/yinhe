@@ -18,6 +18,7 @@ mod overlap_remover;
 mod quantize_selection;
 mod random_diff;
 mod scale_mode;
+mod split_parameterized;
 mod tools;
 mod transform;
 
