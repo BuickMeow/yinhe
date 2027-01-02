@@ -1651,13 +1651,117 @@ mod tests {
         assert_eq!(summary_cache_misses_for_test(), 2);
     }
 
-    /// 离屏同状态截图（深/浅主题 + 音符属性），默认忽略，按需手动生成。
+    /// 用生产 PR 音符 GPU 管线离屏渲染密集彩色音符背景（透明底，真实 shader 输出）。
+    fn render_dense_canvas_image(dark: bool, width: u32, height: u32) -> Option<egui::ColorImage> {
+        use yinhe_wgpu::{InstanceRenderer, NoteInstance, Uniforms};
+        let wgpu_state = crate::test_support::headless_render_state()?;
+        let mut renderer = InstanceRenderer::new(
+            wgpu_state.device.clone(),
+            wgpu_state.queue.clone(),
+            wgpu_state.target_format,
+        );
+        if !renderer.supports_progressive_batches() {
+            eprintln!("GUARD_SKIP: 无头 GPU 不支持 progressive batches，跳过密集背景截图");
+            return None;
+        }
+        renderer.begin_streaming_cull_upload();
+        let track_count = 8usize;
+        for key in 40..=92u8 {
+            let mut notes = Vec::new();
+            for col in 0..90u32 {
+                let start = col * 9 + (u32::from(key) % 3) * 2;
+                let end = start + 7;
+                let track = ((col + u32::from(key)) % track_count as u32) as u16;
+                let velocity = 40 + ((col * 11 + u32::from(key) * 7) % 85) as u8;
+                notes.push(NoteInstance {
+                    start_tick: start,
+                    end_tick: end,
+                    packed: NoteInstance::pack(key, track, velocity),
+                });
+            }
+            notes.sort_by_key(|n| n.start_tick);
+            if !renderer.stream_upload_key_raw(key, &notes, 1) {
+                return None;
+            }
+        }
+        let colors: Vec<[f32; 4]> = yinhe_types::TRACK_PALETTE
+            .iter()
+            .take(track_count)
+            .map(|c| [c[0], c[1], c[2], 1.0])
+            .collect();
+        renderer.upload_track_colors(&colors);
+        renderer.upload_track_mask(&vec![true; track_count]);
+        renderer.upload_track_selected(&std::collections::HashSet::new());
+        renderer.upload_selection(&yinhe_wgpu::build_selection_uniform(
+            &yinhe_core::Selection::default(),
+        ));
+        let mut render_ctx = crate::render_context::RenderContext::from_render_state(
+            std::sync::Arc::clone(&wgpu_state),
+            width,
+            height,
+        );
+        let uniforms = Uniforms {
+            width: width as f32,
+            height: height as f32,
+            scroll_x: 0.0,
+            scroll_y: 470.0,
+            pixels_per_tick: 1.0,
+            key_height: 10.0,
+            keyboard_width: 0.0,
+            mode: 1,
+            key_count: 128,
+            key_offset: 0,
+            row_count: 128,
+            dark_theme: u32::from(dark),
+            note_outline: 1,
+            track_count: track_count as u32,
+            ..Default::default()
+        };
+        let mut state = crate::piano_view::progressive::ProgressiveState::default();
+        let mut budget = crate::paint_budget::SharedFrameBudget::default();
+        let version = crate::piano_view::progressive::ContentVersion::new(1, 1);
+        for _ in 0..2 {
+            budget.begin_frame();
+            renderer.upload_uniforms(uniforms);
+            let _ = state.frame(crate::piano_view::progressive::FrameRequest {
+                render_ctx: &mut render_ctx,
+                renderer: &mut renderer,
+                uniforms: &uniforms,
+                version,
+                doc_id: 1,
+                dirty_ranges: None,
+                style_dirty_ranges: None,
+                requested_physical: (width, height),
+                lod_enabled: false,
+                selected_has_notes: false,
+            });
+            let _ = wgpu_state.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        let pixels = crate::test_support::read_rgba(
+            &wgpu_state.device,
+            &wgpu_state.queue,
+            render_ctx.front_texture(),
+            width,
+            height,
+        );
+        let bytes: Vec<u8> = pixels.into_iter().flatten().collect();
+        Some(egui::ColorImage::from_rgba_unmultiplied(
+            [width as usize, height as usize],
+            &bytes,
+        ))
+    }
+
+    /// 离屏同状态截图（深/浅主题 + 音符属性 + 密集真实画布背景），默认忽略，按需手动生成。
     #[test]
     #[ignore = "需要 wgpu 设备，手动生成 HUD 验收截图"]
     fn render_hud_screenshots_dark_light_and_notes() {
         use egui_kittest::Harness;
         use yinhe_theme::base::BaseColors;
-        let out_dir = std::path::PathBuf::from("target/edit-hud");
+        let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join("target/edit-hud");
         let _ = std::fs::create_dir_all(&out_dir);
         let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 420.0));
         let task_doc = doc_with_two_notes();
@@ -1670,98 +1774,23 @@ mod tests {
         .expect("humanize task");
         task.velocity = 12;
         task.refresh_preview();
-        for (name, base, context, target, task) in [
-            (
-                "h1-hud-resting-dark",
-                BaseColors::DARK,
-                HudContext::Resting {
-                    project_notes: 123456,
-                },
-                None,
-                None,
-            ),
-            (
-                "h1-hud-notes-light",
-                BaseColors::LIGHT,
-                HudContext::Notes {
-                    summary: SelectedNoteSummary {
-                        count: 2,
-                        velocity: None,
-                        gate: Some(120),
-                        key: None,
-                        tick: None,
-                        velocity_range: Some((40, 100)),
-                        gate_range: Some((120, 120)),
-                        key_range: Some((60, 64)),
-                        tick_range: Some((0, 480)),
-                    },
-                },
-                Some(()),
-                None,
-            ),
-            (
-                "h2-hud-region-defaults-dark",
-                BaseColors::DARK,
-                HudContext::RegionDefaults {
-                    defaults: RegionCreateDefaults {
-                        velocity: Some(90),
-                        grid: Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)),
-                        velocity_gradient: VelocityGradient::Row {
-                            start_velocity: 30,
-                            end_velocity: 120,
-                        },
-                    },
-                    effective_velocity: 90,
-                    fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
-                },
-                Some(()),
-                None,
-            ),
-            (
-                "h2-hud-regions-light",
-                BaseColors::LIGHT,
-                HudContext::Regions {
-                    ids: vec![RegionId(1), RegionId(2)],
-                    summary: {
-                        let mut s = RegionParamSummary::from_single(
-                            90,
-                            Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)),
-                            &VelocityGradient::Linear {
-                                start_velocity: 32,
-                                end_velocity: 127,
-                                start_tick: 0.0,
-                                start_key: 61.0,
-                                end_tick: 480.0,
-                                end_key: 61.0,
-                            },
-                        );
-                        s.object_count = 2;
-                        s.editable_count = 1;
-                        s.generated_count = Some(240);
-                        s.generated_estimate = false;
-                        s
-                    },
-                    writable: true,
-                    fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
-                },
-                Some(()),
-                None,
-            ),
-            (
-                "h3-hud-humanize-dark",
-                BaseColors::DARK,
-                HudContext::Humanize { target_count: 2 },
-                None,
-                Some(task),
-            ),
-        ] {
-            struct ShotState {
-                prefs: EditHudPreferences,
-                host: EditHudHost,
-                context: HudContext,
-                target: Option<crate::selection::note_fields::FieldTargetKey>,
-                view: egui::Rect,
-            }
+
+        struct ShotState {
+            prefs: EditHudPreferences,
+            host: EditHudHost,
+            context: HudContext,
+            target: Option<crate::selection::note_fields::FieldTargetKey>,
+            view: egui::Rect,
+            dense_bg: Option<egui::ColorImage>,
+            dense_tex: Option<egui::TextureHandle>,
+        }
+
+        let shoot = |name: &str,
+                     base: BaseColors,
+                     context: HudContext,
+                     target: Option<crate::selection::note_fields::FieldTargetKey>,
+                     task: Option<HumanizeTask>,
+                     dense_bg: Option<egui::ColorImage>| {
             let mut h = Harness::builder()
                 .wgpu()
                 .with_context_setup(move |ctx| {
@@ -1774,14 +1803,32 @@ mod tests {
                     |ui, st: &mut ShotState| {
                         ui.painter()
                             .rect_filled(ui.max_rect(), 0.0, crate::theme::workspace_bg());
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(0.0, 20.0),
-                                egui::pos2(800.0, 420.0),
-                            ),
-                            0.0,
-                            crate::theme::canvas_bg(),
+                        let canvas_rect = egui::Rect::from_min_max(
+                            egui::pos2(0.0, 20.0),
+                            egui::pos2(800.0, 420.0),
                         );
+                        ui.painter()
+                            .rect_filled(canvas_rect, 0.0, crate::theme::canvas_bg());
+                        if let Some(image) = st.dense_bg.as_ref() {
+                            if st.dense_tex.is_none() {
+                                st.dense_tex = Some(ui.ctx().load_texture(
+                                    "hud_dense_real_canvas",
+                                    image.clone(),
+                                    egui::TextureOptions::NEAREST,
+                                ));
+                            }
+                            if let Some(tex) = st.dense_tex.as_ref() {
+                                ui.painter().image(
+                                    tex.id(),
+                                    canvas_rect,
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+                        }
                         let _ = show_panel(
                             ui.ctx(),
                             st.view,
@@ -1798,12 +1845,10 @@ mod tests {
                             ..Default::default()
                         },
                         context,
-                        target: target.map(|_| crate::selection::note_fields::FieldTargetKey {
-                            doc_id: 1,
-                            revision: 1,
-                            selection_hash: 1,
-                        }),
+                        target,
                         view,
+                        dense_bg,
+                        dense_tex: None,
                     },
                 );
             h.run();
@@ -1812,9 +1857,158 @@ mod tests {
             image
                 .save(out_dir.join(format!("{name}.png")))
                 .expect("save screenshot");
+        };
+
+        let target = Some(crate::selection::note_fields::FieldTargetKey {
+            doc_id: 1,
+            revision: 1,
+            selection_hash: 1,
+        });
+        let notes_context = || HudContext::Notes {
+            summary: SelectedNoteSummary {
+                count: 2,
+                velocity: None,
+                gate: Some(120),
+                key: None,
+                tick: None,
+                velocity_range: Some((40, 100)),
+                gate_range: Some((120, 120)),
+                key_range: Some((60, 64)),
+                tick_range: Some((0, 480)),
+            },
+        };
+        let regions_context = || HudContext::Regions {
+            ids: vec![RegionId(1), RegionId(2)],
+            summary: {
+                let mut s = RegionParamSummary::from_single(
+                    90,
+                    Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)),
+                    &VelocityGradient::Linear {
+                        start_velocity: 32,
+                        end_velocity: 127,
+                        start_tick: 0.0,
+                        start_key: 61.0,
+                        end_tick: 480.0,
+                        end_key: 61.0,
+                    },
+                );
+                s.object_count = 2;
+                s.editable_count = 1;
+                s.generated_count = Some(240);
+                s.generated_estimate = false;
+                s
+            },
+            writable: true,
+            fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
+        };
+        let make_task = || {
+            let task_doc = doc_with_two_notes();
+            let mut t = HumanizeTask::start(
+                &task_doc,
+                egui::ViewportId::ROOT,
+                task_doc.edit.selected.clone(),
+                task_doc.edit.sel_rect.clone(),
+            )
+            .expect("humanize task");
+            t.velocity = 12;
+            t.refresh_preview();
+            t
+        };
+
+        shoot(
+            "h1-hud-resting-dark",
+            BaseColors::DARK,
+            HudContext::Resting {
+                project_notes: 123456,
+            },
+            None,
+            None,
+            None,
+        );
+        shoot(
+            "h1-hud-notes-light",
+            BaseColors::LIGHT,
+            notes_context(),
+            target,
+            None,
+            None,
+        );
+        shoot(
+            "h2-hud-region-defaults-dark",
+            BaseColors::DARK,
+            HudContext::RegionDefaults {
+                defaults: RegionCreateDefaults {
+                    velocity: Some(90),
+                    grid: Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)),
+                    velocity_gradient: VelocityGradient::Row {
+                        start_velocity: 30,
+                        end_velocity: 120,
+                    },
+                },
+                effective_velocity: 90,
+                fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
+            },
+            target,
+            None,
+            None,
+        );
+        shoot(
+            "h2-hud-regions-light",
+            BaseColors::LIGHT,
+            regions_context(),
+            target,
+            None,
+            None,
+        );
+        shoot(
+            "h3-hud-humanize-dark",
+            BaseColors::DARK,
+            HudContext::Humanize { target_count: 2 },
+            None,
+            Some(task),
+            None,
+        );
+
+        // 真实 GPU 音符渲染密集背景：深/浅主题下复核浮岛半透明底色与文字可读性。
+        let dark_bg = render_dense_canvas_image(true, 800, 400);
+        let light_bg = render_dense_canvas_image(false, 800, 400);
+        if let Some(dark_bg) = dark_bg {
+            shoot(
+                "h2-hud-regions-dense-dark",
+                BaseColors::DARK,
+                regions_context(),
+                target,
+                None,
+                Some(dark_bg.clone()),
+            );
+            shoot(
+                "h3-hud-humanize-dense-dark",
+                BaseColors::DARK,
+                HudContext::Humanize { target_count: 2 },
+                None,
+                Some(make_task()),
+                Some(dark_bg),
+            );
+        }
+        if let Some(light_bg) = light_bg {
+            shoot(
+                "h1-hud-notes-dense-light",
+                BaseColors::LIGHT,
+                notes_context(),
+                target,
+                None,
+                Some(light_bg.clone()),
+            );
+            shoot(
+                "h3-hud-humanize-dense-light",
+                BaseColors::LIGHT,
+                HudContext::Humanize { target_count: 2 },
+                None,
+                Some(make_task()),
+                Some(light_bg),
+            );
         }
     }
-
     #[test]
     fn hud_blocks_hover_and_hud_started_drag_but_lets_canvas_drag_cross() {
         let ctx = egui::Context::default();

@@ -206,11 +206,13 @@ impl Tokens {
             ColorRole::Text2 => self.palette.text_2,
             ColorRole::Text3 => self.palette.text_3,
             ColorRole::Accent => self.palette.accent_text,
+            // 禁用控件统一衰减一次，但只读数值仍要可读；alpha 过低会让
+            // 区域面板锁定力度/只读字段在亮色底上几乎消失。
             ColorRole::Disabled => Color32::from_rgba_unmultiplied(
                 self.palette.text_3.r(),
                 self.palette.text_3.g(),
                 self.palette.text_3.b(),
-                150,
+                200,
             ),
         }
     }

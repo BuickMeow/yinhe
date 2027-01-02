@@ -377,6 +377,26 @@ fn preview_ghosts_respect_visible_window_and_hidden_originals() {
 }
 
 #[test]
+fn slider_value_format_units_are_explicit_and_ms_never_shows_percent() {
+    assert_eq!(SliderValueFormat::Signed.format(8), "± 8");
+    assert_eq!(SliderValueFormat::SignedPercent.format(5), "± 5%");
+    assert_eq!(SliderValueFormat::Percent.format(80), "80%");
+    let ms = SliderValueFormat::SignedMilliseconds.format(8);
+    assert!(ms.starts_with("± 8 "), "毫秒值应带符号与数值: {ms}");
+    assert!(
+        ms.ends_with(t!("dialog.humanize.unit.ms").as_ref()),
+        "毫秒值应带本地化毫秒单位: {ms}"
+    );
+    assert!(!ms.contains('%'), "毫秒起始时间不能误显示为百分比: {ms}");
+    let ticks = SliderValueFormat::SignedTicks.format(12);
+    assert!(ticks.starts_with("± 12 "), "tick 值应带符号与数值: {ticks}");
+    assert!(
+        ticks.ends_with(t!("dialog.humanize.unit.tick").as_ref()),
+        "tick 值应带单位: {ticks}"
+    );
+}
+
+#[test]
 fn task_hud_buttons_compare_audition_and_apply_cancel() {
     let (doc, mut task) = fresh_task();
     task.velocity = 0;

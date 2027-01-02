@@ -640,6 +640,7 @@ pub(crate) fn show_task_body(
 ) -> (bool, bool) {
     let mut params_changed = false;
     let mut audition_toggled = false;
+    let value_w = slider_value_column_width(ui, tokens);
 
     // 原始对比安全复位：窗口失焦或指针已松开时回到预览。
     let focused = ui.input(|i| i.focused);
@@ -730,13 +731,19 @@ pub(crate) fn show_task_body(
     };
     let timing_label = t!("dialog.humanize.timing");
     let mut timing_changed = false;
+    let timing_format = if timing_ticks {
+        SliderValueFormat::SignedTicks
+    } else {
+        SliderValueFormat::SignedMilliseconds
+    };
     if slider_row(
         ui,
         tokens,
         timing_label.as_ref(),
         &mut timing_value,
         timing_max,
-        timing_ticks,
+        timing_format,
+        value_w,
     ) {
         timing_changed = true;
     }
@@ -784,13 +791,19 @@ pub(crate) fn show_task_body(
     };
     let gate_label = t!("dialog.humanize.gate");
     let mut gate_changed = false;
+    let gate_format = if gate_ticks {
+        SliderValueFormat::SignedTicks
+    } else {
+        SliderValueFormat::SignedPercent
+    };
     if slider_row(
         ui,
         tokens,
         gate_label.as_ref(),
         &mut gate_value,
         gate_max,
-        gate_ticks,
+        gate_format,
+        value_w,
     ) {
         gate_changed = true;
     }
@@ -831,7 +844,8 @@ pub(crate) fn show_task_body(
         velocity_label.as_ref(),
         &mut velocity,
         127,
-        true,
+        SliderValueFormat::Signed,
+        value_w,
     ) {
         let next = velocity.min(127) as u8;
         if next != task.velocity {
@@ -843,7 +857,15 @@ pub(crate) fn show_task_body(
     // 和弦同步度 0..=100%。
     let sync_label = t!("dialog.humanize.chord_sync");
     let mut sync = u32::from(task.chord_sync);
-    if slider_row(ui, tokens, sync_label.as_ref(), &mut sync, 100, false) {
+    if slider_row(
+        ui,
+        tokens,
+        sync_label.as_ref(),
+        &mut sync,
+        100,
+        SliderValueFormat::Percent,
+        value_w,
+    ) {
         let next = sync.min(100) as u8;
         if next != task.chord_sync {
             task.chord_sync = next;
@@ -946,23 +968,74 @@ fn row_labeled(
     });
 }
 
-/// 单行滑条；`is_symmetric` 为 true 时显示 `± N`，否则显示 `N%`。
+/// 滑条数值格式：显式区分偏移量的符号、百分比与单位，避免用布尔参数猜单位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SliderValueFormat {
+    /// 无单位的有符号偏移（力度）：`± N`
+    Signed,
+    /// 有符号百分比（音符长度百分比）：`± N%`
+    SignedPercent,
+    /// 有符号毫秒（起始时间毫秒）：`± N 毫秒`
+    SignedMilliseconds,
+    /// 有符号 tick（起始时间/音符长度 tick）：`± N tick`
+    SignedTicks,
+    /// 无符号百分比（和弦同步度）：`N%`
+    Percent,
+}
+
+impl SliderValueFormat {
+    fn format(self, value: u32) -> String {
+        match self {
+            Self::Signed => format!("± {value}"),
+            Self::SignedPercent => format!("± {value}%"),
+            Self::SignedMilliseconds => {
+                format!("± {value} {}", t!("dialog.humanize.unit.ms"))
+            }
+            Self::SignedTicks => format!("± {value} {}", t!("dialog.humanize.unit.tick")),
+            Self::Percent => format!("{value}%"),
+        }
+    }
+}
+
+/// 为整个任务面板统一计算数值列宽度，按各滑条最大可能值测量，避免长单位被截断。
+fn slider_value_column_width(ui: &egui::Ui, tokens: &Tokens) -> f32 {
+    let samples = [
+        SliderValueFormat::Signed.format(127),
+        SliderValueFormat::Percent.format(100),
+        SliderValueFormat::SignedPercent.format(MAX_GATE_PERCENT),
+        SliderValueFormat::SignedMilliseconds.format(MAX_TIMING_MS),
+        SliderValueFormat::SignedTicks.format(MAX_TIMING_TICKS.max(MAX_GATE_TICKS)),
+    ];
+    let max_w = samples
+        .iter()
+        .map(|sample| {
+            typography::layout_no_wrap(
+                ui.painter(),
+                tokens,
+                TypeStyle::Label,
+                tokens.palette.text,
+                sample,
+            )
+            .size()
+            .x
+        })
+        .fold(0.0f32, f32::max);
+    (max_w / tokens.factor + 2.0).max(40.0) * tokens.factor
+}
+
+/// 单行滑条：格式由显式枚举给出，数值列等宽右对齐。
 fn slider_row(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     label: &str,
     value: &mut u32,
     max: u32,
-    is_symmetric: bool,
+    format: SliderValueFormat,
+    value_w: f32,
 ) -> bool {
     let mut changed = false;
     row_labeled(ui, tokens, label, |ui, tokens| {
-        let value_text = if is_symmetric {
-            format!("± {}", *value)
-        } else {
-            format!("{}%", *value)
-        };
-        let value_w = tokens.px(40.0);
+        let value_text = format.format(*value);
         let slider_w =
             ((ui.available_width() - value_w - tokens.px(6.0)) / tokens.factor).clamp(24.0, 140.0);
         let resp = controls::slider(ui, tokens, value, 0..=max, slider_w, label, true, None);

@@ -270,6 +270,21 @@ pub(crate) enum RegionEditRequest {
     Permanent(RegionEditOp),
 }
 
+/// 面板统计行（不含标题已有对象数）：可改子集、生成量或预计量。
+fn region_stats_text(summary: &RegionParamSummary) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if summary.object_count > 0 && summary.editable_count != summary.object_count {
+        parts.push(t!("edit_hud.region.editable", n = summary.editable_count).to_string());
+    }
+    let generated = match summary.generated_count {
+        Some(n) if summary.generated_estimate => t!("edit_hud.region.estimated", n = n).to_string(),
+        Some(n) => t!("edit_hud.region.generated", n = n).to_string(),
+        None => t!("edit_hud.region.generated", n = "—").to_string(),
+    };
+    parts.push(generated);
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// 渲染区域参数面板；`target` 用于输入缓冲与目标版本绑定。
 pub(crate) fn show_region_panel(
     ui: &mut egui::Ui,
@@ -373,23 +388,11 @@ pub(crate) fn show_region_panel(
     };
 
     let inner_w = ui.available_width().max(1.0);
-    // 对象数 / 可改数 / 生成量（新建默认值不对应任何对象，不显示计数行）。
-    if !matches!(working, Working::Defaults { .. }) {
-        let mut info = t!("edit_hud.region.objects", n = summary.object_count).to_string();
-        if summary.object_count > 0 && summary.editable_count != summary.object_count {
-            info.push_str(&format!(
-                " · {}",
-                t!("edit_hud.region.editable", n = summary.editable_count)
-            ));
-        }
-        let generated_text = match summary.generated_count {
-            Some(n) if summary.generated_estimate => {
-                t!("edit_hud.region.estimated", n = n).to_string()
-            }
-            Some(n) => t!("edit_hud.region.generated", n = n).to_string(),
-            None => t!("edit_hud.region.generated", n = "—").to_string(),
-        };
-        info.push_str(&format!(" · {generated_text}"));
+    // 标题已显示对象数，这里只补充可改数与生成量/预计量，避免同屏重复“区域 N”。
+    // 新建默认值不对应任何对象，不显示计数行。
+    if !matches!(working, Working::Defaults { .. })
+        && let Some(info) = region_stats_text(&summary)
+    {
         let _ = typography::text_wrapped(
             ui,
             tokens,
@@ -1866,6 +1869,57 @@ mod tests {
             30
         );
         assert_eq!(h.state().doc.undo_past_len(), pushes);
+    }
+
+    #[test]
+    fn region_stats_line_avoids_repeating_header_object_count() {
+        let mut summary = RegionParamSummary::from_single(
+            90,
+            Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)),
+            &VelocityGradient::Fixed,
+        );
+        summary.object_count = 2;
+        summary.editable_count = 1;
+        summary.generated_count = Some(240);
+        let line = region_stats_text(&summary).expect("统计行");
+        assert_eq!(
+            line,
+            format!(
+                "{} · {}",
+                t!("edit_hud.region.editable", n = 1),
+                t!("edit_hud.region.generated", n = 240)
+            ),
+            "标题已有区域数，统计行只补充可改数与生成量"
+        );
+        assert!(!line.contains(&t!("edit_hud.title.regions").to_string()));
+
+        summary.editable_count = 2;
+        assert_eq!(
+            region_stats_text(&summary).as_deref(),
+            Some(t!("edit_hud.region.generated", n = 240).as_ref()),
+            "全部可改时不重复显示对象数/可改数"
+        );
+
+        summary.editable_count = 0;
+        summary.generated_count = None;
+        let locked = region_stats_text(&summary).expect("锁定统计行");
+        assert_eq!(
+            locked,
+            format!(
+                "{} · {}",
+                t!("edit_hud.region.editable", n = 0),
+                t!("edit_hud.region.generated", n = "—")
+            )
+        );
+
+        let mut draft = RegionParamSummary::from_single(80, None, &VelocityGradient::Fixed);
+        draft.generated_count = Some(120);
+        draft.generated_estimate = true;
+        assert_eq!(
+            region_stats_text(&draft).as_deref(),
+            Some(t!("edit_hud.region.estimated", n = 120).as_ref()),
+            "草稿只显示预计量"
+        );
     }
 
     #[test]

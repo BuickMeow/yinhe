@@ -583,7 +583,13 @@ fn text_field_impl(
         } else {
             TypeStyle::Body
         };
-        let color = tokens.color(ColorRole::Disabled);
+        // 启用中的占位/混合范围是有效信息，用正文弱色而非禁用色；
+        // 真正禁用时才降到 Disabled。
+        let color = if enabled {
+            tokens.palette.text_3
+        } else {
+            tokens.color(ColorRole::Disabled)
+        };
         let galley = typography::layout_truncated(
             ui.painter(),
             tokens,
