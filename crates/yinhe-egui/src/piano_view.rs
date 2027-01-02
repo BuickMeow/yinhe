@@ -309,8 +309,12 @@ pub fn show(
     // 容量未变化时不重建目标，旧有效区域按 placement 重投影，底图继续补齐。
     let extra_w = (capacity_available.x - available.x).max(0.0);
     let extra_h = (capacity_available.y - available.y).max(0.0);
-    let cap_pw = ((pw as f32) + extra_w * ui.ctx().pixels_per_point()).ceil() as u32;
-    let cap_ph = ((ph as f32) + extra_h * ui.ctx().pixels_per_point()).ceil() as u32;
+    // 容量按未截断的逻辑内容尺寸加额外高度计算：视口 h 是 `as u32` 截断值，
+    // 动画中分数高度变化时若用截断 ph + 额外高度会令容量每帧 ±1 像素抖动，
+    // 触发无意义的纹理重建。容量只随真实容量矩形变化。
+    let ppp = ui.ctx().pixels_per_point();
+    let cap_pw = ((layout.content_rect.width() + extra_w).max(0.0) * ppp).ceil() as u32;
+    let cap_ph = ((layout.content_rect.height() + extra_h).max(0.0) * ppp).ceil() as u32;
     render_ctx.ensure_capacity((pw, ph), (cap_pw.max(pw), cap_ph.max(ph)));
 
     #[cfg(feature = "tracy")]

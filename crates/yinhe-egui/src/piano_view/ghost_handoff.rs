@@ -4,6 +4,8 @@
 //! [`displayed_matches_data`]）；这里按同一组规则决定底图是否已经承担源/目标
 //! 呈现、是否需要补位，不用模式标签、线程存在或完整指纹是否相等推断。
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use yinhe_types::NoteSource;
@@ -24,6 +26,8 @@ pub(crate) struct GhostHandoffFacts {
     pub source_presence: SourcePresence,
     /// 底图已完整呈现当前数据版本（含隐藏集合），不要求视口相同。
     pub front_shows_data: bool,
+    /// 本帧已算过的“保留目标 Ghost 仍全部存在于当前模型”事实，同帧复用。
+    pub retained_in_model: bool,
 }
 
 /// 本帧应合成哪一份 Ghost 内容。
@@ -56,6 +60,10 @@ pub(crate) struct GhostHandoff {
     hidden_sources: Option<Vec<GhostNoteTuple>>,
     /// 底图已确认隐藏过这些源，取消恢复前可作为源补位预览。
     hidden_displayed: bool,
+    #[cfg(test)]
+    map_builds: Cell<u64>,
+    #[cfg(test)]
+    model_queries: Cell<u64>,
 }
 
 impl GhostHandoff {
@@ -77,6 +85,11 @@ impl GhostHandoff {
         self.retained.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn profile_stats(&self) -> (u64, u64) {
+        (self.map_builds.get(), self.model_queries.get())
+    }
+
     pub(crate) fn retained(&self) -> Option<(&[GhostNoteTuple], bool)> {
         self.retained
             .as_ref()
@@ -85,9 +98,13 @@ impl GhostHandoff {
 
     /// 上一帧保留的目标 Ghost 是否已全部被当前模型接受（提交帧、非取消）。
     pub(crate) fn retained_still_in_model(&self, midi: Option<&dyn NoteSource>) -> bool {
-        self.retained
-            .as_ref()
-            .is_some_and(|ghost| ghost_notes_match_model(midi, &ghost.notes))
+        let Some(ghost) = self.retained.as_ref() else {
+            return false;
+        };
+        #[cfg(test)]
+        self.model_queries
+            .set(self.model_queries.get().saturating_add(1));
+        ghost_notes_match_model(midi, &ghost.notes)
     }
 
     /// 记录当前拖动隐藏的源音符；仅在可枚举几何、未重复且隐藏内容变化时
@@ -136,6 +153,9 @@ impl GhostHandoff {
             return None;
         }
         let sources = self.hidden_sources.as_deref()?;
+        #[cfg(test)]
+        self.model_queries
+            .set(self.model_queries.get().saturating_add(1));
         ghost_notes_match_model(midi, sources).then_some(sources)
     }
 
@@ -146,6 +166,8 @@ impl GhostHandoff {
         if ghost_notes.is_empty() || ghost_notes.len() != sources.len() {
             return false;
         }
+        #[cfg(test)]
+        self.map_builds.set(self.map_builds.get().saturating_add(1));
         let mut src: HashMap<GhostNoteTuple, usize> = HashMap::new();
         for &note in sources {
             *src.entry(note).or_insert(0) += 1;
@@ -167,7 +189,7 @@ impl GhostHandoff {
     pub(crate) fn update(
         &mut self,
         facts: GhostHandoffFacts,
-        ghost_notes: &[GhostNoteTuple],
+        ghost_notes: Vec<GhostNoteTuple>,
         ghost_selected: bool,
         midi: Option<&dyn NoteSource>,
     ) -> GhostHandoffChoice {
@@ -191,9 +213,17 @@ impl GhostHandoff {
             | SourcePresence::Unavailable => false,
         };
         // 没有合法底图时仍保留当前手势的直接交互 Ghost；但不得把未完成/缺失
-        // 底图当成已隐藏源或可靠采样，因此不保留提交后的交接 Ghost。
+        // 底图当成已隐藏源或可靠采样，因此标记 source_safe=false，提交后不沿用。
         if !facts.display_active {
-            self.retained = None;
+            self.retained = if ghost_active {
+                Some(RetainedGhost {
+                    notes: ghost_notes,
+                    selected: ghost_selected,
+                    source_safe: false,
+                })
+            } else {
+                None
+            };
             return if ghost_active {
                 GhostHandoffChoice::Current
             } else {
@@ -209,14 +239,17 @@ impl GhostHandoff {
 
         if ghost_active {
             let source_safe = facts.hidden_empty || base_hides_sources;
+            // 底图仍显示同一组音符时，底图本身就是唯一一份；不能叠加深色 Ghost。
+            // 只有底图可能显示源且确实有隐藏源表时才建表比较，避免每帧建表。
+            let same = base_shows_sources
+                && self.hidden_sources.is_some()
+                && self.ghost_matches_sources(&ghost_notes);
             self.retained = Some(RetainedGhost {
-                notes: ghost_notes.to_vec(),
+                notes: ghost_notes,
                 selected: ghost_selected,
                 source_safe,
             });
-            // 底图仍显示同一组音符时，底图本身就是唯一一份；不能叠加深色 Ghost。
-            let same = self.ghost_matches_sources(ghost_notes);
-            if base_shows_sources && same {
+            if same {
                 return GhostHandoffChoice::CoveredByBase;
             }
             return GhostHandoffChoice::Current;
@@ -225,7 +258,7 @@ impl GhostHandoff {
         let retained_valid = self
             .retained
             .as_ref()
-            .is_some_and(|ghost| ghost.source_safe && ghost_notes_match_model(midi, &ghost.notes));
+            .is_some_and(|ghost| ghost.source_safe && facts.retained_in_model);
         if !retained_valid || facts.front_shows_data {
             self.retained = None;
         } else if self.retained.is_some() {

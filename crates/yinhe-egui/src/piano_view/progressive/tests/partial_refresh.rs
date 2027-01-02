@@ -1150,7 +1150,7 @@ fn plan_style_dirty_tracks_selection_and_track_colors() {
     let empty = [0u64; KEY_COUNT / 64];
     assert!(
         state
-            .plan_style_dirty(Some(&model), 1, empty, &colors, 7)
+            .plan_style_dirty(Some(&model), 1, Some(empty), &colors, 7)
             .is_none(),
         "首次调用只建立快照"
     );
@@ -1158,7 +1158,7 @@ fn plan_style_dirty_tracks_selection_and_track_colors() {
     sel_mask[60 / 64] |= 1u64 << 60;
     sel_mask[63 / 64] |= 1u64 << 63;
     let ranges = state
-        .plan_style_dirty(Some(&model), 2, sel_mask, &colors, 7)
+        .plan_style_dirty(Some(&model), 2, Some(sel_mask), &colors, 7)
         .expect("选区变化应给局部范围");
     assert_eq!(
         ranges.iter().map(|r| r.key).collect::<Vec<_>>(),
@@ -1172,26 +1172,26 @@ fn plan_style_dirty_tracks_selection_and_track_colors() {
     );
     assert!(
         state
-            .plan_style_dirty(Some(&model), 2, sel_mask, &colors, 7)
+            .plan_style_dirty(Some(&model), 2, Some(sel_mask), &colors, 7)
             .is_none(),
         "无变化不应重复产生脏范围"
     );
 
     let colors2 = [[0.9, 0.2, 0.3, 1.0], colors[1]];
     let ranges = state
-        .plan_style_dirty(Some(&model), 2, sel_mask, &colors2, 7)
+        .plan_style_dirty(Some(&model), 2, Some(sel_mask), &colors2, 7)
         .expect("轨道配色变化应给局部范围");
     assert_eq!(ranges.iter().map(|r| r.key).collect::<Vec<_>>(), vec![60]);
 
     let colors3 = [colors2[0], [0.1, 0.5, 0.6, 1.0]];
     let ranges = state
-        .plan_style_dirty(Some(&model), 2, sel_mask, &colors3, 7)
+        .plan_style_dirty(Some(&model), 2, Some(sel_mask), &colors3, 7)
         .expect("另一轨道配色变化应给局部范围");
     assert_eq!(ranges.iter().map(|r| r.key).collect::<Vec<_>>(), vec![62]);
 
     assert!(
         state
-            .plan_style_dirty(Some(&model), 2, sel_mask, &colors3, 8)
+            .plan_style_dirty(Some(&model), 2, Some(sel_mask), &colors3, 8)
             .is_none(),
         "非局部样式变化应回退整帧路径"
     );
@@ -1225,7 +1225,7 @@ fn selection_style_partial_refresh_matches_full_render() {
     let mut budget = SharedFrameBudget::default();
     state.force_chunk_budget(4096);
     let empty = [0u64; KEY_COUNT / 64];
-    let _ = state.plan_style_dirty(None, 1, empty, &colors, 7);
+    let _ = state.plan_style_dirty(None, 1, Some(empty), &colors, 7);
     for _ in 0..3 {
         let _ = custom_frame(
             &mut state,
@@ -1261,7 +1261,7 @@ fn selection_style_partial_refresh_matches_full_render() {
     let mut mask = [0u64; KEY_COUNT / 64];
     mask[48 / 64] |= 1u64 << 48;
     let ranges = state
-        .plan_style_dirty(None, 2, mask, &colors, 7)
+        .plan_style_dirty(None, 2, Some(mask), &colors, 7)
         .expect("选区变化应产生局部行范围");
     assert_eq!(ranges.len(), 1);
     assert_eq!(ranges[0].key, 48);
@@ -1312,7 +1312,7 @@ fn selection_style_partial_refresh_matches_full_render() {
         &yinhe_core::Selection::default(),
     ));
     let ranges = state
-        .plan_style_dirty(None, 3, empty, &colors, 7)
+        .plan_style_dirty(None, 3, Some(empty), &colors, 7)
         .expect("清除选区应产生旧 key 行范围");
     assert_eq!(ranges.len(), 1);
     assert_eq!(ranges[0].key, 48);
@@ -1373,7 +1373,7 @@ fn selection_style_partial_refresh_fixed_front_matches_full_render() {
     let mut budget = SharedFrameBudget::default();
     state.force_chunk_budget(4096);
     let empty = [0u64; KEY_COUNT / 64];
-    let _ = state.plan_style_dirty(None, 1, empty, &colors, 7);
+    let _ = state.plan_style_dirty(None, 1, Some(empty), &colors, 7);
     for _ in 0..3 {
         let _ = custom_frame(
             &mut state,
@@ -1402,7 +1402,7 @@ fn selection_style_partial_refresh_fixed_front_matches_full_render() {
     let mut mask = [0u64; KEY_COUNT / 64];
     mask[48 / 64] |= 1u64 << 48;
     let ranges = state
-        .plan_style_dirty(None, 2, mask, &colors, 7)
+        .plan_style_dirty(None, 2, Some(mask), &colors, 7)
         .expect("选区变化应产生局部行范围");
     let _ = custom_frame(
         &mut state,
@@ -1987,7 +1987,7 @@ fn combined_data_and_style_edit_refreshes_locally_in_one_submit() {
         [0.3, 0.45, 0.9, 1.0],
     ];
     let empty = [0u64; KEY_COUNT / 64];
-    let _ = state.plan_style_dirty(None, 1, empty, &colors, 7);
+    let _ = state.plan_style_dirty(None, 1, Some(empty), &colors, 7);
     for _ in 0..3 {
         let _ = custom_frame(
             &mut state,
@@ -2028,7 +2028,7 @@ fn combined_data_and_style_edit_refreshes_locally_in_one_submit() {
     let mut mask = [0u64; KEY_COUNT / 64];
     mask[52 / 64] |= 1u64 << 52;
     let style_ranges = state
-        .plan_style_dirty(None, 2, mask, &colors, 7)
+        .plan_style_dirty(None, 2, Some(mask), &colors, 7)
         .expect("选区变化应产生样式行范围");
     assert_eq!(style_ranges.len(), 1);
     let combined: Vec<super::super::DirtyKeyRange> = std::iter::once(data_range)

@@ -159,6 +159,10 @@ pub struct NoteLayerCache {
     dirty_keys: Vec<u8>,
     /// 当前窗口按绘制顺序排列的可见 key（供从分键桶恢复未消费实例）。
     visible_keys: Vec<u8>,
+    #[cfg(any(test, feature = "test-support"))]
+    cached_copy_calls: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    cached_copy_instances: u64,
 }
 
 /// 分键桶统一拼装：桶内保持规范顺序存储，不复制整窗缓存；摘要层按 key
@@ -192,6 +196,10 @@ impl NoteLayerCache {
             layer_tag,
             dirty_keys: Vec::new(),
             visible_keys: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            cached_copy_calls: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            cached_copy_instances: 0,
         }
     }
 
@@ -208,7 +216,11 @@ impl NoteLayerCache {
     /// 从已构建的分键桶恢复完整窗口实例（不重建、不扫描模型）。
     /// 用于任务被目标换代丢弃后恢复尚未上传消费的载荷，避免空数组缓存旧键；
     /// 与正常整窗使用同一分键拼装逻辑和当前置顶轨事实。
-    pub fn cached_instances(&self, track_selected: &HashSet<u16>) -> Vec<NoteInstance> {
+    pub fn cached_instances(&mut self, track_selected: &HashSet<u16>) -> Vec<NoteInstance> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.cached_copy_calls = self.cached_copy_calls.saturating_add(1);
+        }
         let total: usize = self
             .visible_keys
             .iter()
@@ -222,7 +234,18 @@ impl NoteLayerCache {
                 append_key_bucket(&mut out, bucket, summary, track_selected);
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.cached_copy_instances =
+                self.cached_copy_instances.saturating_add(out.len() as u64);
+        }
         out
+    }
+
+    /// 测试计数：恢复载荷物化次数与复制实例总数（不进入生产构建）。
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cached_copy_stats(&self) -> (u64, u64) {
+        (self.cached_copy_calls, self.cached_copy_instances)
     }
 
     /// 为当前缓存中**仍属当前更新身份且覆盖指定场景 tick 范围**的受影响 key

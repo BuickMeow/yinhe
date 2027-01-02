@@ -124,7 +124,6 @@ fn selected_tracks_have_notes(
 /// `style_sig` 写入实际发布内容，避免展示/覆盖判定漏掉样式变化。
 struct PrStyleFacts {
     selection_sig: u64,
-    selection_keys: [u64; KEY_COUNT / 64],
     nonlocal_style_sig: u64,
     style_sig: u64,
 }
@@ -152,7 +151,6 @@ fn pr_style_facts(
         }
     }
     let selection_sig = sel_style.finish();
-    let selection_keys = selection_highlight_key_mask(selected, exclude_table);
 
     let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
     z_sorted.sort_unstable();
@@ -184,7 +182,6 @@ fn pr_style_facts(
     style.u64(color_style_sig);
     PrStyleFacts {
         selection_sig,
-        selection_keys,
         nonlocal_style_sig,
         style_sig: style.finish(),
     }
@@ -553,6 +550,8 @@ pub(crate) fn upload_and_prepare(
         note_label_atlas.as_ref(),
     );
     let style_sig = style_facts.style_sig;
+    // 同帧模型存在性只算一次，供隐藏补画判断与 Ghost 交接共同复用。
+    let retained_in_model = ghost_notes.is_empty() && ghost_handoff.retained_still_in_model(midi);
 
     if cull_ready {
         pianoroll.upload_uniforms(job.uniforms);
@@ -561,10 +560,13 @@ pub(crate) fn upload_and_prepare(
         let _style_hash_span = tracy_client::span!("PR::StyleHash");
         // 数据层指纹：只包含会改变音符几何/显隐的数据；幽灵预览、选区高亮、
         // 轨道配色等样式变化只进完整样式指纹，不使旧几何立即失效。
+        let selection_keys = progressive
+            .selection_style_changed(style_facts.selection_sig)
+            .then(|| selection_highlight_key_mask(selected, exclude_table));
         let style_dirty = progressive.plan_style_dirty(
             midi_arc,
             style_facts.selection_sig,
-            style_facts.selection_keys,
+            selection_keys,
             track_colors,
             style_facts.nonlocal_style_sig,
         );
@@ -622,6 +624,7 @@ pub(crate) fn upload_and_prepare(
         let uv_max = frame_info.uv_max;
         let mut notes_instances = Vec::new();
         let mut payload_attached = true;
+        let mut recovery_payload_deferred = false;
         let notes_cache_key = if let Some(midi) = midi {
             let source_tag = midi_arc
                 .map(|a| std::sync::Arc::as_ptr(a) as usize as u64)
@@ -648,10 +651,11 @@ pub(crate) fn upload_and_prepare(
             if changed {
                 payload_attached = true;
             } else if !layer_present {
-                // 上一任务可能被模式/尺寸换代丢弃或上传途中被拒；从分键桶恢复载荷，
-                // 不重建模型、不扫描音符，也不把空层缓存为该窗口键。
-                notes_instances = note_cache.cached_instances(&z_selected);
-                payload_attached = true;
+                // 上一任务可能被模式/尺寸换代丢弃或上传途中被拒；延迟到确定
+                // 确实要发送新任务时再从分键桶恢复载荷，避免同键在途期间每帧
+                // 整窗复制后又因任务已在途/已追平被丢弃。
+                payload_attached = false;
+                recovery_payload_deferred = true;
             } else {
                 // 渲染线程已真实持有同键层：本任务可省略完整载荷，由线程侧在
                 // 真正执行时核对自身层键，不匹配则丢弃并请求重发。
@@ -780,7 +784,7 @@ pub(crate) fn upload_and_prepare(
                     || displayed.content.hidden_empty != hidden_empty;
                 // 松手提交时旧底图已在前一帧隐藏源，保留目标 Ghost 补位即可；
                 // 不再把新模型目标同时补画进旧底图，避免底图与 Ghost 同位置双画。
-                let commit_pending = hidden_empty && ghost_handoff.retained_still_in_model(midi);
+                let commit_pending = hidden_empty && retained_in_model;
                 let displayed_orientation_ok = displayed.scene.orientation == 0;
                 if hidden_changed
                     && displayed.content.doc_id == doc_id
@@ -867,7 +871,7 @@ pub(crate) fn upload_and_prepare(
             }
             // 5) 用实际发布事实 + 真实覆盖/差额判定决定呈现与是否仍需任务；
             //    去重只用于判断“同一任务已在途/已处理”，不再代替覆盖结论。
-            let render_job = yinhe_wgpu::RenderJob {
+            let mut render_job = yinhe_wgpu::RenderJob {
                 width: job.width,
                 height: job.height,
                 uniforms: overlay_uniforms,
@@ -933,6 +937,11 @@ pub(crate) fn upload_and_prepare(
                 PaintPlan::Blank
             };
             if coverage.needs_work() && !rt.is_job_tracked(target_generation, content_key) {
+                if recovery_payload_deferred && let Some(layer) = render_job.note_layers.first_mut()
+                {
+                    layer.instances = note_cache.cached_instances(&z_selected);
+                    layer.payload_attached = true;
+                }
                 rt.send_job(render_job);
             }
             let front_shows = displayed_matches_data(displayed.as_ref(), &current_content);
@@ -966,15 +975,19 @@ pub(crate) fn upload_and_prepare(
         hidden_empty,
         source_presence: source_presence_state,
         front_shows_data,
+        retained_in_model,
     };
     if !hidden_empty {
         ghost_handoff.remember_hidden_sources(hidden_notes);
     }
     let non_ghost_overlay = !erase_preview.is_empty() || velocity_hover.is_some();
-    let choice = ghost_handoff.update(ghost_facts, &ghost_notes, ghost_selected, midi);
+    let choice = ghost_handoff.update(ghost_facts, ghost_notes, ghost_selected, midi);
     let empty_ghosts: [(u32, u32, u8, u16, u8); 0] = [];
     let (overlay_notes, overlay_selected, clear_retained_on_empty) = match choice {
-        GhostHandoffChoice::Current => (&ghost_notes[..], ghost_selected, false),
+        GhostHandoffChoice::Current => match ghost_handoff.retained() {
+            Some((notes, selected)) => (notes, selected, false),
+            None => (&empty_ghosts[..], ghost_selected, false),
+        },
         GhostHandoffChoice::CoveredByBase => (&empty_ghosts[..], ghost_selected, false),
         GhostHandoffChoice::Retained => match ghost_handoff.retained() {
             Some((notes, selected)) => (notes, selected, true),

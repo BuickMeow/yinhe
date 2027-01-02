@@ -98,6 +98,79 @@ struct IslandLayoutAnim {
     active: bool,
 }
 
+#[cfg(test)]
+pub(crate) struct TestIslandFrame {
+    pub piano_content_rect: egui::Rect,
+    pub capacity_rect: egui::Rect,
+    pub heights: [f32; 3],
+    pub gaps: [f32; 2],
+}
+
+#[cfg(test)]
+pub(crate) fn test_island_target_heights(
+    total_h: f32,
+    flags: (bool, bool, bool),
+    arr_split: f32,
+    mixer: f32,
+) -> ([f32; 3], [f32; 2]) {
+    let h = stack_heights(total_h, flags.0, flags.1, flags.2, arr_split, mixer);
+    let gap = crate::theme::ISLAND_GAP;
+    let gaps = [
+        if flags.0 && (flags.1 || flags.2) {
+            gap
+        } else {
+            0.0
+        },
+        if flags.1 && flags.2 { gap } else { 0.0 },
+    ];
+    ([h.arr, h.piano, h.mixer], gaps)
+}
+
+#[cfg(test)]
+pub(crate) fn test_island_transition_frame(
+    remaining: egui::Rect,
+    from_heights: [f32; 3],
+    from_gaps: [f32; 2],
+    to_flags: (bool, bool, bool),
+    arr_split: f32,
+    mixer: f32,
+    t: f32,
+) -> TestIslandFrame {
+    let (to_heights, to_gaps) =
+        test_island_target_heights(remaining.height(), to_flags, arr_split, mixer);
+    let eased = egui::emath::easing::cubic_out(t.clamp(0.0, 1.0));
+    let heights = [
+        egui::lerp(from_heights[0]..=to_heights[0], eased),
+        egui::lerp(from_heights[1]..=to_heights[1], eased),
+        egui::lerp(from_heights[2]..=to_heights[2], eased),
+    ];
+    let gaps = [
+        egui::lerp(from_gaps[0]..=to_gaps[0], eased),
+        egui::lerp(from_gaps[1]..=to_gaps[1], eased),
+    ];
+    let current_slots = island_rects(remaining, heights, gaps);
+    let content_rects = island_content_rects(current_slots, heights, [false; 3]);
+    let target_slots = island_rects(remaining, to_heights, to_gaps);
+    let target_content = island_content_rects(target_slots, to_heights, [false; 3]);
+    let from_piano_slot = island_rects(remaining, from_heights, from_gaps)[1];
+    let active = t < 1.0;
+    let capacity_rect = union_positive_rects(
+        [
+            Some(content_rects[1]),
+            Some(target_content[1]),
+            (active && from_piano_slot.is_positive()).then_some(from_piano_slot),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    TestIslandFrame {
+        piano_content_rect: content_rects[1],
+        capacity_rect,
+        heights,
+        gaps,
+    }
+}
+
 fn lerp_f32_slice<const N: usize>(from: [f32; N], to: [f32; N], t: f32) -> [f32; N] {
     std::array::from_fn(|i| egui::lerp(from[i]..=to[i], t))
 }

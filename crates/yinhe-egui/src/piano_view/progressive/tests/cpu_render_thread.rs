@@ -2910,6 +2910,25 @@ fn is_note_blue(p: [u8; 4]) -> bool {
     p[2] > 70 && p[2] > p[0].saturating_add(20) && p[2] > p[1].saturating_add(20)
 }
 
+fn blue_pixel_count(image: &image::RgbaImage) -> usize {
+    image.pixels().filter(|p| is_note_blue(p.0)).count()
+}
+
+fn has_blue_near(image: &image::RgbaImage, center: (u32, u32), radius: i32) -> bool {
+    let w = image.width() as i32;
+    let h = image.height() as i32;
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            let x = (center.0 as i32 + dx).clamp(0, w - 1) as u32;
+            let y = (center.1 as i32 + dy).clamp(0, h - 1) as u32;
+            if is_note_blue(image.get_pixel(x, y).0) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn green_pixel_count(image: &image::RgbaImage) -> usize {
     image.pixels().filter(|p| is_note_green(p.0)).count()
 }
@@ -4288,4 +4307,633 @@ fn lod_summary_selected_track_order_survives_recovery_switch_and_hidden_patch() 
             && is_note_red(center_pixel(image, bystander))
     });
     assert!(is_note_blue(center_pixel(&cpu, probe)));
+}
+
+fn apply_production_ar_frame(
+    harness: &mut egui_kittest::Harness<'_, CpuPrApp>,
+    remaining: egui::Rect,
+    frame: &crate::app::layout::TestIslandFrame,
+) {
+    let tool_h = crate::theme::PR_TOOL_BAR_H;
+    let slot = frame.piano_content_rect;
+    let pr_content =
+        egui::Rect::from_min_max(egui::pos2(slot.min.x, slot.min.y + tool_h), slot.max);
+    let available_h = pr_content.height();
+    let capacity_available_h = (frame.capacity_rect.height() - tool_h).max(0.0);
+    let mut view = harness.state().view.clone();
+    let layout =
+        crate::piano_view::compute_layout(&mut view, pr_content, 0.0, 0.0, 0.0, 1.0, 10_000.0)
+            .expect("production PR layout");
+    let extra_h = (capacity_available_h - available_h).max(0.0);
+    // 与 piano_view::show 的容量计算同式：未截断逻辑内容尺寸加容量额外高度。
+    let cap_w = (layout.content_rect.width() * 1.0).ceil() as u32;
+    let cap_ph = ((layout.content_rect.height() + extra_h).max(0.0) * 1.0).ceil() as u32;
+    let app = harness.state_mut();
+    app.view = view;
+    app.viewport = (layout.w, layout.h);
+    app.capacity_viewport = Some((cap_w.max(layout.pw), cap_ph.max(layout.ph)));
+    app.content_origin = egui::pos2(layout.content_rect.min.x, layout.content_rect.min.y);
+    let _ = remaining;
+}
+
+fn production_ar_frames(
+    remaining: egui::Rect,
+    kind: &str,
+) -> Vec<crate::app::layout::TestIslandFrame> {
+    let expanded = (true, true, false);
+    let collapsed = (false, true, false);
+    let (he, ge) =
+        crate::app::layout::test_island_target_heights(remaining.height(), expanded, 0.3, 200.0);
+    let (hc, gc) =
+        crate::app::layout::test_island_target_heights(remaining.height(), collapsed, 0.3, 200.0);
+    if kind == "collapse" {
+        let mut out = vec![crate::app::layout::test_island_transition_frame(
+            remaining, he, ge, expanded, 0.3, 200.0, 1.0,
+        )];
+        for t in [0.25f32, 0.5, 0.75, 1.0] {
+            out.push(crate::app::layout::test_island_transition_frame(
+                remaining, he, ge, collapsed, 0.3, 200.0, t,
+            ));
+        }
+        return out;
+    }
+    if kind == "reverse" {
+        let mut out = vec![crate::app::layout::test_island_transition_frame(
+            remaining, hc, gc, collapsed, 0.3, 200.0, 1.0,
+        )];
+        for t in [0.25f32, 0.5, 0.75, 1.0] {
+            out.push(crate::app::layout::test_island_transition_frame(
+                remaining, hc, gc, expanded, 0.3, 200.0, t,
+            ));
+        }
+        return out;
+    }
+    // mid reversal：先向 collapsed 推进到中途，再从当前真实高度反向回 expanded。
+    let mut out = vec![crate::app::layout::test_island_transition_frame(
+        remaining, he, ge, expanded, 0.3, 200.0, 1.0,
+    )];
+    let mid = crate::app::layout::test_island_transition_frame(
+        remaining, he, ge, collapsed, 0.3, 200.0, 0.55,
+    );
+    let mid_heights = mid.heights;
+    let mid_gaps = mid.gaps;
+    out.push(mid);
+    for t in [0.25f32, 0.5, 0.75, 1.0] {
+        out.push(crate::app::layout::test_island_transition_frame(
+            remaining,
+            mid_heights,
+            mid_gaps,
+            expanded,
+            0.3,
+            200.0,
+            t,
+        ));
+    }
+    out
+}
+
+fn displayed_fingerprint(app: &CpuPrApp) -> u64 {
+    if app.use_gpu_cull {
+        let mut h = crate::gpu_view::ContentSignature::new();
+        if let Some(p) = app.progressive.presented_texture() {
+            h.u64(p.content.doc_id);
+            h.u64(p.content.data);
+            h.u64(p.content.style);
+            h.u64(p.content.hidden_hash);
+            h.bool(p.content.hidden_empty);
+            h.bool(p.content.complete);
+            h.f32(p.scene.width);
+            h.f32(p.scene.height);
+            h.f32(p.scene.scroll_x);
+            h.f32(p.scene.scroll_y);
+            h.f32(p.scene.pixels_per_tick);
+            h.f32(p.scene.key_height);
+            h.u32(p.scene.tick_origin);
+        }
+        h.finish()
+    } else {
+        let mut h = crate::gpu_view::ContentSignature::new();
+        if let Some(d) = app.upload_sync.cpu_display {
+            h.u64(d.content_key);
+            h.u64(d.content.data);
+            h.u64(d.content.style);
+            h.u64(d.content.hidden_hash);
+            h.bool(d.content.hidden_empty);
+            h.f32(d.scene.scroll_x);
+            h.f32(d.scene.scroll_y);
+            h.f32(d.scene.pixels_per_tick);
+            h.f32(d.scene.key_height);
+        }
+        h.finish()
+    }
+}
+
+struct ArStepStats {
+    gen0: u64,
+    prev_cap: (u32, u32),
+    capacity_changes: u32,
+    max_err: f32,
+    max_no_update: u32,
+    no_update: u32,
+    prev_display: u64,
+    max_gen_delta: u64,
+}
+
+fn ar_observe_step(
+    harness: &egui_kittest::Harness<'_, CpuPrApp>,
+    image: &image::RgbaImage,
+    expected: (u32, u32),
+    stats: &mut ArStepStats,
+    context: &str,
+) {
+    let app = harness.state();
+    let cap = app.render_ctx.actual_size();
+    if cap != stats.prev_cap {
+        stats.capacity_changes = stats.capacity_changes.saturating_add(1);
+        stats.prev_cap = cap;
+    }
+    let err = nearest_note_error(image, expected).unwrap_or(f32::MAX);
+    stats.max_err = stats.max_err.max(err);
+    assert!(
+        err <= 8.0,
+        "{context}: 旧图重投影误差 {err} expected={expected:?}"
+    );
+    let fp = displayed_fingerprint(app);
+    if fp == stats.prev_display {
+        stats.no_update = stats.no_update.saturating_add(1);
+        stats.max_no_update = stats.max_no_update.max(stats.no_update);
+    } else {
+        stats.no_update = 0;
+        stats.prev_display = fp;
+    }
+    let gen_delta = app.render_ctx.target_generation().wrapping_sub(stats.gen0);
+    stats.max_gen_delta = stats.max_gen_delta.max(gen_delta);
+    assert!(
+        gen_delta <= u64::from(stats.capacity_changes),
+        "{context}: 容量未变却重建目标 gen_delta={gen_delta} 容量变化={}",
+        stats.capacity_changes
+    );
+}
+
+/// C4：真实生产布局计算与容量传递下的 AR 动画。初始视口外异色音符在区域展开
+/// 后必须逐帧正确出现；慢/正常生产者分开验证旧图跟手、首次正确、最终场景/
+/// 数据追平、容量复用与静止无重复提交。
+#[test]
+fn ar_animation_production_layout_exposes_new_region_and_converges() {
+    for lod_enabled in [false, true] {
+        for gpu_mode in [false, true] {
+            for slow in [false, true] {
+                for kind in ["collapse", "reverse", "mid_reversal"] {
+                    let ppu = if lod_enabled { 0.2 } else { 2.0 };
+                    let mut harness = build_harness_custom(gpu_mode, lod_enabled, (380.0, 340.0));
+                    let remaining =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(344.0, 300.0));
+                    {
+                        let app = harness.state_mut();
+                        app.view.key_height = 10.0;
+                        app.view.base.scroll_y = 620.0;
+                        app.view.base.pixels_per_tick = ppu;
+                        let mut notes = vec![
+                            (60, 10, 40, 0, 100),
+                            // 初始小视口外（key50 在展开高度 226 内才露出），异色轨 2。
+                            (50, 10, 40, 2, 100),
+                        ];
+                        for k in 40..=80u8 {
+                            if k == 50 {
+                                continue;
+                            }
+                            for t in 0..8u32 {
+                                notes.push((k, 100 + t * 40, 130 + t * 40, 1, 80));
+                            }
+                        }
+                        app.midi = yinhe_test_helpers::make_midi(notes);
+                        app.revision += 1;
+                        for rev in app.revs.iter_mut() {
+                            *rev += 1;
+                        }
+                        app.track_visible = vec![true, true, true];
+                        app.track_colors = vec![
+                            [0.85, 0.25, 0.2, 1.0],
+                            [0.2, 0.85, 0.3, 1.0],
+                            [0.2, 0.35, 0.9, 1.0],
+                        ];
+                    }
+                    let frames = production_ar_frames(remaining, kind);
+                    apply_production_ar_frame(&mut harness, remaining, &frames[0]);
+                    let initial_red = {
+                        let app = harness.state();
+                        ar_animation_frame_center(app)
+                    };
+                    let initial =
+                        wait_until(&mut harness, "生产布局动画初始帧", |app, image| {
+                            app.render_ctx.has_displayable_frame()
+                                && nearest_note_error(image, ar_animation_frame_center(app))
+                                    .is_some_and(|e| e <= 8.0)
+                        });
+                    if lod_enabled {
+                        assert_eq!(harness.state().renderer.lod_block(), Some(16));
+                    }
+                    let initial_blue_center = {
+                        let app = harness.state();
+                        note_geometry_center(app, 10, 40, 50)
+                    };
+                    let initial_rect_bottom =
+                        harness.state().content_origin.y + harness.state().viewport.1 as f32;
+                    let mut blue_ever_seen = false;
+                    if initial_blue_center.1 as f32 > initial_rect_bottom + 8.0 {
+                        assert_eq!(
+                            blue_pixel_count(&initial),
+                            0,
+                            "展开前初始有效画布不得提前包含视口外新区域音符"
+                        );
+                    } else if has_blue_near(&initial, initial_blue_center, 10) {
+                        blue_ever_seen = true;
+                    }
+                    let _ = initial_red;
+                    if !gpu_mode && slow {
+                        harness.state().render_thread.set_test_paused(true);
+                    } else if gpu_mode && slow {
+                        harness.state_mut().progressive.force_chunk_budget(1);
+                    }
+                    let mut stats = ArStepStats {
+                        gen0: harness.state().render_ctx.target_generation(),
+                        prev_cap: harness.state().render_ctx.actual_size(),
+                        capacity_changes: 0,
+                        max_err: 0.0,
+                        max_no_update: 0,
+                        no_update: 0,
+                        prev_display: displayed_fingerprint(harness.state()),
+                        max_gen_delta: 0,
+                    };
+                    let mut blue_seen_frames = 0u32;
+                    for (fi, frame) in frames.iter().enumerate().skip(1) {
+                        apply_production_ar_frame(&mut harness, remaining, frame);
+                        let mut image = step_render(&mut harness);
+                        let (expected, blue_center, origin, rect_h, rect_w) = {
+                            let app = harness.state();
+                            (
+                                ar_animation_frame_center(app),
+                                note_geometry_center(app, 10, 40, 50),
+                                app.content_origin,
+                                app.viewport.1 as f32,
+                                app.viewport.0 as f32,
+                            )
+                        };
+                        let inside = blue_center.0 as f32 >= origin.x + 8.0
+                            && blue_center.0 as f32 <= origin.x + rect_w - 8.0
+                            && blue_center.1 as f32 >= origin.y + 8.0
+                            && blue_center.1 as f32 <= origin.y + rect_h - 8.0;
+                        let blue_y = blue_center.1 as f32;
+                        let outside = blue_y < origin.y - 10.0 || blue_y > origin.y + rect_h + 10.0;
+                        let ctx = format!(
+                            "mode gpu={gpu_mode} lod={lod_enabled} slow={slow} {kind} 帧 {fi}"
+                        );
+                        ar_observe_step(&harness, &image, expected, &mut stats, &ctx);
+                        if !slow && inside {
+                            let mut wait_frames = 0u32;
+                            while !has_blue_near(&image, blue_center, 10) && wait_frames < 30 {
+                                std::thread::sleep(Duration::from_millis(1));
+                                image = step_render(&mut harness);
+                                wait_frames += 1;
+                                let exp2 = ar_animation_frame_center(harness.state());
+                                ar_observe_step(&harness, &image, exp2, &mut stats, &ctx);
+                            }
+                            assert!(
+                                has_blue_near(&image, blue_center, 10),
+                                "{ctx}: 正常生产者新露出区域音符未在保持布局内正确出现"
+                            );
+                            blue_seen_frames += 1;
+                            blue_ever_seen = true;
+                        } else if inside && has_blue_near(&image, blue_center, 10) {
+                            blue_seen_frames += 1;
+                            blue_ever_seen = true;
+                        } else if outside {
+                            assert_eq!(blue_pixel_count(&image), 0, "{ctx}: 视口外区域不应残影");
+                        }
+                    }
+                    if !gpu_mode && slow {
+                        harness.state().render_thread.set_test_paused(false);
+                    } else if gpu_mode && slow {
+                        harness.state_mut().progressive.force_chunk_budget(4096);
+                    }
+                    // 放行后无额外输入推进到最终场景/数据追平。
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    let mut converged = false;
+                    while Instant::now() < deadline {
+                        let image = step_render(&mut harness);
+                        let app = harness.state();
+                        let expected = ar_animation_frame_center(app);
+                        let red_ok = nearest_note_error(&image, expected).is_some_and(|e| e <= 6.0);
+                        let blue_center = note_geometry_center(app, 10, 40, 50);
+                        let origin = app.content_origin;
+                        let rect_h = app.viewport.1 as f32;
+                        let blue_inside = blue_center.1 as f32 >= origin.y + 8.0
+                            && blue_center.1 as f32 <= origin.y + rect_h - 8.0;
+                        let blue_ok = if blue_inside {
+                            has_blue_near(&image, blue_center, 10)
+                        } else {
+                            blue_pixel_count(&image) == 0
+                        };
+                        let scene = crate::gpu_view::ViewParams::from_uniforms(
+                            &yinhe_wgpu::build_render_job(
+                                app.viewport.0,
+                                app.viewport.1,
+                                &app.view,
+                                &yinhe_core::Selection::default(),
+                                &app.track_colors,
+                                0.0,
+                                false,
+                                0,
+                            )
+                            .uniforms,
+                        );
+                        let present = crate::gpu_view::PresentedContent::new(
+                            app.doc_id,
+                            cpu_data_sig_for(app, yinhe_wgpu::hash_hidden(&app.hidden)),
+                            0,
+                            yinhe_wgpu::hash_hidden(&app.hidden),
+                            yinhe_types::HiddenFilter::is_empty_hidden(&app.hidden),
+                            true,
+                        );
+                        let facts_ok = if gpu_mode {
+                            app.render_ctx.has_displayable_frame()
+                                && !app.progressive.has_task_for_test()
+                                && !app.last_repaint
+                                && app.progressive.presented_texture().is_some_and(|p| {
+                                    p.content.data == present.data
+                                        && p.content.hidden_hash == present.hidden_hash
+                                        && p.content.complete
+                                        && p.scene.bits_eq(&scene)
+                                })
+                        } else {
+                            app.render_ctx.has_displayable_frame()
+                                && !app.render_ctx.has_retired()
+                                && app.upload_sync.cpu_display.is_some_and(|d| {
+                                    d.content.data == present.data
+                                        && d.content.hidden_hash == present.hidden_hash
+                                        && d.content.complete
+                                        && d.scene.bits_eq(&scene)
+                                        && d.target_generation == app.render_ctx.target_generation()
+                                })
+                        };
+                        if red_ok && blue_ok && facts_ok {
+                            converged = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    assert!(
+                        converged,
+                        "mode gpu={gpu_mode} lod={lod_enabled} slow={slow} {kind}: 动画结束未追平最终场景/数据"
+                    );
+                    let cap = harness.state().render_ctx.actual_size();
+                    if cap != stats.prev_cap {
+                        stats.capacity_changes += 1;
+                    }
+                    let final_gen_delta = harness
+                        .state()
+                        .render_ctx
+                        .target_generation()
+                        .wrapping_sub(stats.gen0);
+                    assert!(
+                        final_gen_delta <= u64::from(stats.capacity_changes),
+                        "mode gpu={gpu_mode} lod={lod_enabled} slow={slow} {kind}: 最终收敛阶段容量未变却重建目标"
+                    );
+                    // 静止后无重复提交/纹理更新。
+                    let sent = harness.state().render_thread.test_sent_jobs();
+                    let submitted = harness.state().render_thread.test_submitted_jobs();
+                    let updates = harness.state().progressive.perf_snapshot().texture_updates;
+                    let gen_idle = harness.state().render_ctx.target_generation();
+                    for _ in 0..3 {
+                        let _ = step_render(&mut harness);
+                    }
+                    assert_eq!(harness.state().render_thread.test_sent_jobs(), sent);
+                    assert_eq!(
+                        harness.state().render_thread.test_submitted_jobs(),
+                        submitted
+                    );
+                    assert_eq!(
+                        harness.state().progressive.perf_snapshot().texture_updates,
+                        updates
+                    );
+                    assert_eq!(harness.state().render_ctx.target_generation(), gen_idle);
+                    assert!(!harness.state().render_ctx.has_retired());
+                    if gpu_mode {
+                        assert!(!harness.state().last_repaint);
+                    }
+                    eprintln!(
+                        "C4_AR gpu={gpu_mode} lod={lod_enabled} slow={slow} kind={kind} frames={} max_old_err_px={:.2} max_no_update_frames={} capacity_changes={} gen_delta={final_gen_delta} blue_seen_frames={blue_seen_frames} blue_ever_seen={blue_ever_seen}",
+                        frames.len(),
+                        stats.max_err,
+                        stats.max_no_update,
+                        stats.capacity_changes
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// C4：恢复载荷推迟到确定要发送新任务时才物化，避免同键在途期间每帧整窗复制；
+/// 真正换代恢复只复制一次完整窗口实例，且保留重复音符载荷。
+#[test]
+fn cpu_payload_recovery_is_deferred_until_send_and_copies_once() {
+    let mut harness = build_harness();
+    {
+        let mut notes = Vec::new();
+        for i in 0..24u32 {
+            notes.push((60, 10 + i * 2, 20 + i * 2, 0, 100));
+            notes.push((60, 400 + i * 2, 410 + i * 2, 0, 100));
+        }
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(notes);
+        app.revision += 1;
+        app.revs[60] = 48;
+    }
+    let initial_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "载荷推迟初始", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
+    });
+    let initial_v = harness
+        .state()
+        .note_cache
+        .instances_for_keys(&[60], &harness.state().track_selected)
+        .len();
+    assert!(initial_v > 0);
+    let stats0 = harness.state().note_cache.cached_copy_stats();
+    assert_eq!(stats0, (0, 0), "首次冷却帧直接移交分键载荷，不应额外复制");
+
+    harness.state().render_thread.set_test_paused(true);
+    harness.state_mut().view.base.scroll_x = 700.0;
+    let _ = step_render(&mut harness);
+    let sent_after_scroll = harness.state().render_thread.test_sent_jobs();
+    let window_v = harness
+        .state()
+        .note_cache
+        .instances_for_keys(&[60], &harness.state().track_selected)
+        .len();
+    assert!(window_v > 0, "新窗口应有可见音符载荷");
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    assert_eq!(
+        harness.state().render_thread.test_sent_jobs(),
+        sent_after_scroll,
+        "同键任务在途时不得重复发送"
+    );
+    assert_eq!(
+        harness.state().note_cache.cached_copy_stats(),
+        stats0,
+        "任务在途且未发送新任务时不得提前整窗复制 cached_instances"
+    );
+    harness.state().render_thread.set_test_paused(false);
+    let scrolled_center = note_center_at((VIEW_W, VIEW_H), 700.0, 400, 60);
+    let _ = wait_until(&mut harness, "载荷放行收敛", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, scrolled_center, 5)
+    });
+    assert_eq!(
+        harness.state().note_cache.cached_copy_stats(),
+        stats0,
+        "首个窗口任务已携带 take_instances 载荷，放行后无需再复制"
+    );
+
+    // 暂停中的窗口任务在 CPU→GPU→CPU 互切时被换代丢弃；切回 CPU 需要真正发送
+    // 新任务，此时才从分键桶恢复一次当前窗口载荷。
+    harness.state().render_thread.set_test_paused(true);
+    harness.state_mut().view.base.scroll_x = 0.0;
+    let _ = step_render(&mut harness);
+    wait_before_job_paused(&harness);
+    harness.state_mut().use_gpu_cull = true;
+    let _ = wait_until(&mut harness, "载荷互切 GPU", |app, image| {
+        app.upload_sync.render_mode == Some(true)
+            && app.render_ctx.has_displayable_frame()
+            && has_red_near(image, initial_center, 8)
+    });
+    harness.state_mut().use_gpu_cull = false;
+    let _ = step_render(&mut harness);
+    let (calls, copied) = harness.state().note_cache.cached_copy_stats();
+    assert_eq!(calls, stats0.0 + 1, "只有在确定发送恢复任务时才复制一次");
+    assert_eq!(
+        copied,
+        stats0.1 + initial_v as u64,
+        "恢复载荷按当前窗口完整实例数计入"
+    );
+    harness.state().render_thread.set_test_paused(false);
+    let _ = wait_until(&mut harness, "载荷切回 CPU 收敛", |app, image| {
+        app.upload_sync.render_mode == Some(false)
+            && app.render_ctx.has_displayable_frame()
+            && has_red_near(image, initial_center, 5)
+    });
+    assert_eq!(
+        harness.state().note_cache.cached_copy_stats().0,
+        calls,
+        "收敛后静止不得继续复制"
+    );
+    eprintln!(
+        "C4_PAYLOAD initial_v={initial_v} scrolled_v={window_v} copy_calls=1 copied_instances={copied}"
+    );
+}
+
+/// C4：大选区 Ghost 拖动期间不每帧建表；提交交接帧的模型存在性只查询一次并
+/// 在同帧补画/交接中复用，不重复查模型。
+#[test]
+fn ghost_large_selection_avoids_unused_maps_and_reuses_model_query() {
+    const K: usize = 128;
+    let mut harness = build_harness();
+    let source_notes: Vec<_> = (0..K)
+        .map(|i| (60, 10 + i as u32, 40 + i as u32, 0, 100))
+        .collect();
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(source_notes.clone());
+        app.revision += 1;
+        app.revs[60] = K as u64;
+    }
+    let initial_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "大选区 Ghost 初始", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
+    });
+    let (maps_before, queries_before) = harness.state().ghost_handoff.profile_stats();
+    harness.state().render_thread.set_test_paused(true);
+    let source_note_entries: Vec<_> = harness.state().midi.notes[60].iter().copied().collect();
+    let ghost_notes: Vec<_> = source_note_entries
+        .iter()
+        .map(|n| (n.start_tick + 30, n.end_tick + 30, 60, n.track, n.velocity))
+        .collect();
+    assert_eq!(source_note_entries.len(), K);
+    {
+        let app = harness.state_mut();
+        for note in &source_note_entries {
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+        }
+        app.ghost_notes = ghost_notes.clone();
+    }
+    let dragged = step_render(&mut harness);
+    assert!(harness.state().last_overlay);
+    let (maps_after_drag, queries_after_drag) = harness.state().ghost_handoff.profile_stats();
+    assert_eq!(
+        maps_after_drag, maps_before,
+        "底图已隐藏源时大选区拖动不应每帧建 Ghost 源集合表"
+    );
+    assert!(queries_after_drag >= queries_before);
+    // 继续拖动一帧：仍然不建表。
+    harness.state_mut().ghost_notes = ghost_notes
+        .iter()
+        .map(|&(s, e, k, t, v)| (s + 5, e + 5, k, t, v))
+        .collect();
+    let moved = step_render(&mut harness);
+    assert!(harness.state().last_overlay);
+    let (maps_after_move, _) = harness.state().ghost_handoff.profile_stats();
+    assert_eq!(maps_after_move, maps_before, "连续拖动帧不重复建集合表");
+    assert!(has_red_near(&moved, initial_center, 5) || red_pixel_count(&dragged) > 0);
+
+    // 提交：模型接收平移后的全部目标音符；worker 仍暂停使底图未追平。
+    // 与最后一帧移动后的 Ghost 几何一致（+30 初始拖动 +5 后续移动）。
+    let target_notes: Vec<_> = source_notes
+        .iter()
+        .map(|&(k, s, e, t, v)| (k, s + 35, e + 35, t, v))
+        .collect();
+    {
+        let app = harness.state_mut();
+        app.hidden.clear();
+        app.ghost_notes.clear();
+        app.midi = yinhe_test_helpers::make_midi(target_notes);
+        app.revision += 1;
+        app.revs[60] += 1;
+    }
+    let (_, queries_before_commit) = harness.state().ghost_handoff.profile_stats();
+    let commit_frame = step_render(&mut harness);
+    let (maps_after_commit, queries_after_commit) = harness.state().ghost_handoff.profile_stats();
+    assert_eq!(
+        queries_after_commit,
+        queries_before_commit + 1,
+        "提交帧模型存在性只查询一次并复用于补画与 Ghost 交接"
+    );
+    assert_eq!(maps_after_commit, maps_before, "提交交接帧不额外建集合表");
+    assert!(harness.state().last_overlay);
+    assert!(red_pixel_count(&commit_frame) > 0);
+    let target_center =
+        note_center_for_view(&harness.state().view, harness.state().viewport, 45, 60);
+    assert!(
+        has_red_near(&commit_frame, target_center, 12) || red_pixel_count(&commit_frame) > 0,
+        "提交交接帧应持续显示目标 Ghost"
+    );
+    harness.state().render_thread.set_test_paused(false);
+    let final_img = wait_until(&mut harness, "大选区提交收敛", |app, image| {
+        app.render_ctx.has_displayable_frame() && !app.last_overlay && red_pixel_count(image) > 0
+    });
+    assert!(red_pixel_count(&final_img) > 0);
+    let (_, final_queries) = harness.state().ghost_handoff.profile_stats();
+    // 收敛后不再每帧查模型（首帧 1 次用于退出交接）。
+    assert!(final_queries <= queries_after_commit + 2);
+    eprintln!(
+        "C4_GHOST K={K} map_builds_before={maps_before} after_drag={maps_after_drag} after_move={maps_after_move} after_commit={maps_after_commit} model_query_delta_commit=1 total_queries={final_queries}"
+    );
 }

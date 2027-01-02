@@ -620,20 +620,33 @@ impl ProgressiveState {
     ///   跨越选框边界的漏绘），空 Vec 表示变化不影响可见音符行；
     /// - 选区指纹包含矩形、属性筛选、键限制、成员位图与排除表；配色按轨道
     ///   精确比较，再通过 `tracks_key_presence` 定位该轨有音符的 key。
+    pub(crate) fn selection_style_changed(&self, selection_sig: u64) -> bool {
+        !self.style_sync.initialized || self.style_sync.selection_sig != selection_sig
+    }
+
     pub(crate) fn plan_style_dirty(
         &mut self,
         midi_arc: Option<&Arc<yinhe_core::YinModel>>,
         selection_sig: u64,
-        selection_keys: [u64; KEY_COUNT / 64],
+        selection_keys: Option<[u64; KEY_COUNT / 64]>,
         track_colors: &[[f32; 4]],
         nonlocal_sig: u64,
     ) -> Option<Vec<DirtyKeyRange>> {
         let packed_colors: Vec<[u32; 4]> =
             track_colors.iter().map(|c| c.map(f32::to_bits)).collect();
+        let selection_changed =
+            self.style_sync.initialized && self.style_sync.selection_sig != selection_sig;
+        if selection_changed {
+            debug_assert!(
+                selection_keys.is_some(),
+                "选区变化必须提供当前受影响 key 位图"
+            );
+        }
+        let current_keys = selection_keys.unwrap_or(self.style_sync.selection_keys);
         let current = StyleSyncSnapshot {
             initialized: true,
             selection_sig,
-            selection_keys,
+            selection_keys: current_keys,
             track_colors: packed_colors,
             nonlocal_sig,
         };
@@ -641,7 +654,6 @@ impl ProgressiveState {
             self.style_sync = current;
             return None;
         }
-        let selection_changed = self.style_sync.selection_sig != selection_sig;
         let colors_changed = self.style_sync.track_colors != current.track_colors;
         let nonlocal_changed = self.style_sync.nonlocal_sig != nonlocal_sig;
         let mut keys = [0u64; KEY_COUNT / 64];
@@ -649,7 +661,7 @@ impl ProgressiveState {
         if !nonlocal_changed {
             if selection_changed {
                 for i in 0..keys.len() {
-                    keys[i] |= self.style_sync.selection_keys[i] | selection_keys[i];
+                    keys[i] |= self.style_sync.selection_keys[i] | current_keys[i];
                 }
             }
             if colors_changed {
