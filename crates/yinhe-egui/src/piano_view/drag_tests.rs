@@ -121,6 +121,7 @@ struct SelFrameOutFull {
     hidden: Vec<crate::piano_view::drag::HiddenNote>,
     velocity_ghosts: Vec<crate::piano_view::VelocityGhostNote>,
     riff_feedback: Option<crate::piano_view::drag::RiffDragFeedback>,
+    warp_feedback: Option<crate::piano_view::drag::WarpDragFeedback>,
 }
 
 /// run_sel_frame 的完整版：额外返回选框整体变速 / Riff 的提交结果。
@@ -189,6 +190,7 @@ fn run_sel_frame_full_quantize(
         hidden: Vec::new(),
         velocity_ghosts: Vec::new(),
         riff_feedback: None,
+        warp_feedback: None,
     };
     let mut selection_warp: Option<(f64, f64, f32)> = None;
     let mut selection_velocity_delta: Option<i16> = None;
@@ -248,6 +250,7 @@ fn run_sel_frame_full_quantize(
             hidden,
             velocity_ghosts: std::mem::take(&mut velocity_ghost_notes),
             riff_feedback: live.riff,
+            warp_feedback: live.warp,
         };
     })
     .textures_delta
@@ -3872,7 +3875,17 @@ fn left_edge_vertical_drag_commits_time_warp() {
         drag_out.ghost_count > 0 && drag_out.hidden_count > 0,
         "拖动中应显示渐变 ghost 并隐藏原音符"
     );
+    let live = drag_out.warp_feedback.expect("时间渐变拖动应写入实时反馈");
+    assert_eq!((live.t0, live.t1), (0.0, 600.0));
+    assert!((live.bend + 40.0).abs() < 1e-4);
+    let (front, back) = yinhe_editor_core::time_warp::warp_front_back_percent(live.bend);
+    assert_eq!((live.front_percent, live.back_percent), (front, back));
     let out = frame(release_event(drag));
+    let released = out.warp_feedback.expect("松手帧保留最终渐变反馈");
+    assert_eq!(
+        (released.front_percent, released.back_percent),
+        (front, back)
+    );
 
     assert!(
         out.ghost_count > 0 && out.hidden_count > 0,

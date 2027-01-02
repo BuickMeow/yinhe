@@ -22,7 +22,8 @@ mod types;
 
 pub(crate) use edge_gesture::edge_gesture_frame;
 pub(crate) use feedback::{
-    RiffDragFeedback, current as drag_feedback, riff_extent_breakdown, set_riff,
+    RiffDragFeedback, WarpDragFeedback, current as drag_feedback, riff_extent_breakdown, set_riff,
+    set_warp,
 };
 pub(crate) use frame::sel_drag_frame;
 pub(crate) use group_move::note_drag_frame;

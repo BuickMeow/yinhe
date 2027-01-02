@@ -55,6 +55,8 @@ pub enum MenuAction {
     GridSplit,
     /// 编辑菜单「Riff 精确重复」任务。
     RiffTask,
+    /// 编辑菜单「时间渐变参数」任务。
+    WarpTask,
     /// 操作菜单「栅格化为音符」。
     RasterizeRegions,
     /// 操作菜单「水平镜像复制」。

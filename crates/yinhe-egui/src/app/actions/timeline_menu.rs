@@ -221,6 +221,9 @@ impl App {
             A::RiffTask => {
                 self.start_precision_task_from_selection(ctx, crate::edit_hud::PrecisionKind::Riff)
             }
+            A::WarpTask => {
+                self.start_precision_task_from_selection(ctx, crate::edit_hud::PrecisionKind::Warp)
+            }
             A::RasterizeRegions => self.rasterize_selected_regions(),
             A::MirrorCopyHorizontal => {
                 self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Horizontal)
@@ -348,6 +351,15 @@ impl App {
                 self.start_precision_task_with_selection(
                     ctx,
                     crate::edit_hud::PrecisionKind::Riff,
+                    selection,
+                    sel_rect,
+                );
+                return;
+            }
+            EditAction::WarpTask => {
+                self.start_precision_task_with_selection(
+                    ctx,
+                    crate::edit_hud::PrecisionKind::Warp,
                     selection,
                     sel_rect,
                 );

@@ -13,9 +13,20 @@ pub(crate) struct RiffDragFeedback {
     pub(crate) period_keys: i64,
 }
 
+/// 时间渐变拖动中的实际弯曲值与派生前后读数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WarpDragFeedback {
+    pub(crate) t0: f64,
+    pub(crate) t1: f64,
+    pub(crate) bend: f32,
+    pub(crate) front_percent: i32,
+    pub(crate) back_percent: i32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct DragFeedback {
     pub(crate) riff: Option<RiffDragFeedback>,
+    pub(crate) warp: Option<WarpDragFeedback>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +57,14 @@ fn mutate(ctx: &egui::Context, f: impl FnOnce(&mut DragFeedback)) {
 pub(crate) fn set_riff(ctx: &egui::Context, fb: RiffDragFeedback) {
     mutate(ctx, |d| {
         d.riff = Some(fb);
+        d.warp = None;
+    });
+}
+
+pub(crate) fn set_warp(ctx: &egui::Context, fb: WarpDragFeedback) {
+    mutate(ctx, |d| {
+        d.warp = Some(fb);
+        d.riff = None;
     });
 }
 

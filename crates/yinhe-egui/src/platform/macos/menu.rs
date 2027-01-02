@@ -144,6 +144,7 @@ impl MenuActionFrom for crate::edit_action::EditAction {
             EditAction::FlipVertical => MenuAction::FlipVertical,
             EditAction::GridSplit => MenuAction::GridSplit,
             EditAction::RiffTask => MenuAction::RiffTask,
+            EditAction::WarpTask => MenuAction::WarpTask,
             EditAction::RasterizeRegions => MenuAction::RasterizeRegions,
             EditAction::MirrorCopyHorizontal => MenuAction::MirrorCopyHorizontal,
             EditAction::MirrorCopyVertical => MenuAction::MirrorCopyVertical,

@@ -141,6 +141,10 @@ pub(crate) enum HudContext {
     RiffDrag {
         feedback: crate::piano_view::drag::RiffDragFeedback,
     },
+    /// 拖动中的时间渐变实时弯曲/曲线反馈。
+    WarpDrag {
+        feedback: crate::piano_view::drag::WarpDragFeedback,
+    },
 }
 
 impl HudContext {
@@ -420,7 +424,7 @@ pub(crate) fn desired_width(ctx: &HudContext, tokens: &Tokens, view_rect: egui::
         | HudContext::Mixed { .. } => 252.0,
         HudContext::Humanize { .. } => 288.0,
         HudContext::Precision { kind, .. } => kind.width(),
-        HudContext::RiffDrag { .. } => 288.0,
+        HudContext::RiffDrag { .. } | HudContext::WarpDrag { .. } => 288.0,
     };
     let margin = tokens.px(HUD_MARGIN * 2.0);
     let max_w = (view_rect.width() - margin).max(tokens.px(96.0));
@@ -660,6 +664,7 @@ pub(crate) fn show_panel(
                             (HudContext::Humanize { .. }, _) => t!("dialog.humanize.title"),
                             (HudContext::Precision { kind, .. }, _) => t!(kind.title_key()),
                             (HudContext::RiffDrag { .. }, _) => t!("edit_hud.title.riff_drag"),
+                            (HudContext::WarpDrag { .. }, _) => t!("edit_hud.title.warp_drag"),
                         };
                         let count_text = match context {
                             HudContext::Resting { project_notes } => {
@@ -685,7 +690,7 @@ pub(crate) fn show_panel(
                             | HudContext::Precision { target_count, .. } => {
                                 Some(target_count.to_string())
                             }
-                            HudContext::RiffDrag { .. } => None,
+                            HudContext::RiffDrag { .. } | HudContext::WarpDrag { .. } => None,
                         };
                         let controls_w = if show_header_button {
                             tokens.px(BTN_SIZE) + tokens.px(2.0)
@@ -1017,6 +1022,26 @@ pub(crate) fn show_panel(
                                             precision::body_text(ui, &tokens, line.as_ref());
                                         }
                                     }
+                                    HudContext::WarpDrag { feedback } => {
+                                        let line = t!(
+                                            "edit_hud.task.warp.live",
+                                            bend = format!("{:+.2}", feedback.bend),
+                                            front = feedback.front_percent,
+                                            back = feedback.back_percent
+                                        );
+                                        precision::body_text(ui, &tokens, line.as_ref());
+                                        let chart_w = ui.available_width().max(tokens.px(80.0));
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(chart_w, tokens.px(108.0)),
+                                            egui::Sense::hover(),
+                                        );
+                                        crate::widgets::warp_curve::paint_warp_curve(
+                                            ui,
+                                            &tokens,
+                                            rect,
+                                            feedback.bend,
+                                        );
+                                    }
                                     HudContext::Invalid {
                                         note_count,
                                         region_count,
@@ -1169,7 +1194,11 @@ pub(crate) fn show_panel(
 /// 当前帧真实拖动反馈（HUD 临时上下文）：拖动/松手当帧有效，下一帧自动消失。
 fn live_drag_context(ctx: &egui::Context) -> Option<HudContext> {
     let drag = crate::piano_view::drag::drag_feedback(ctx);
-    drag.riff.map(|feedback| HudContext::RiffDrag { feedback })
+    if let Some(feedback) = drag.riff {
+        Some(HudContext::RiffDrag { feedback })
+    } else {
+        drag.warp.map(|feedback| HudContext::WarpDrag { feedback })
+    }
 }
 
 impl crate::app::App {

@@ -1,13 +1,14 @@
 use super::*;
 use crate::edit_hud::{EditHudHost, HudContext, HudRenderResult, show_panel};
 use crate::selection::note_fields::FieldTargetKey;
-use eframe::egui::{self, Role};
+use eframe::egui::{self, Modifiers, PointerButton, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use yinhe_core::NoteEvent;
 use yinhe_editor_core::audio_settings::layout::EditHudPreferences;
 use yinhe_editor_core::history::UndoAction;
 use yinhe_editor_core::quantize::QuantizePreset;
+use yinhe_editor_core::time_warp::{FULL_BEND, warp_note};
 
 fn make_doc() -> Document {
     let mut doc = Document::empty();
@@ -158,16 +159,15 @@ fn riff_task_counts_preview_commit_mixed_region_and_undo() {
     assert_eq!(task.target_count(), 2, "普通音符 + 区域分别是作用子集");
     let mut task = PrecisionTask::Riff(task);
     assert!(!task.apply_allowed(), "0 延伸无变化禁用应用");
-    match &mut task {
-        PrecisionTask::Riff(riff) => {
-            riff.extent_ticks = 200;
-            riff.preview_dirty = true;
-            riff.refresh(&doc);
-        }
+    if let PrecisionTask::Riff(riff) = &mut task {
+        riff.extent_ticks = 200;
+        riff.preview_dirty = true;
+        riff.refresh(&doc);
     }
     assert!(task.apply_allowed());
     let stats = match &task {
         PrecisionTask::Riff(riff) => riff.stats.unwrap(),
+        _ => unreachable!(),
     };
     assert_eq!(stats.added_notes, 2);
     assert_eq!(stats.added_regions, 2);
@@ -211,11 +211,9 @@ fn riff_task_locks_members_and_invalidates_on_revision() {
     )
     .unwrap();
     let mut task = PrecisionTask::Riff(task);
-    match &mut task {
-        PrecisionTask::Riff(riff) => {
-            riff.extent_ticks = 100;
-            riff.refresh(&doc);
-        }
+    if let PrecisionTask::Riff(riff) = &mut task {
+        riff.extent_ticks = 100;
+        riff.refresh(&doc);
     }
     // 用户改选区为另一颗音符：应用仍按启动时锁定成员，绝不回退到新选区。
     select_rect(&mut doc, 500, 600, 64, 64, 1, 1);
@@ -240,11 +238,9 @@ fn riff_task_locks_members_and_invalidates_on_revision() {
     )
     .unwrap();
     let mut task2 = PrecisionTask::Riff(task2);
-    match &mut task2 {
-        PrecisionTask::Riff(riff) => {
-            riff.extent_ticks = 100;
-            riff.refresh(&doc2);
-        }
+    if let PrecisionTask::Riff(riff) = &mut task2 {
+        riff.extent_ticks = 100;
+        riff.refresh(&doc2);
     }
     add_note(&mut doc2, 1, 300, 400, 62, 80);
     assert!(!task2.matches_revision(&doc2));
@@ -266,11 +262,9 @@ fn riff_task_panel_applies_and_cancels_without_mutating_doc() {
         )
         .unwrap(),
     );
-    match &mut task {
-        PrecisionTask::Riff(r) => {
-            r.extent_ticks = 200;
-            r.refresh(&doc);
-        }
+    if let PrecisionTask::Riff(r) = &mut task {
+        r.extent_ticks = 200;
+        r.refresh(&doc);
     }
     let rev = doc.data.revision;
     let undo_len = doc.undo_past_len();
@@ -316,6 +310,330 @@ fn riff_live_drag_feedback_becomes_transient_hud_context_for_current_frame_only(
             super::super::live_drag_context(&ctx).is_none(),
             "下一帧反馈自动失效"
         );
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn warp_task_preview_matches_commit_duplicates_extremes_and_reset() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 100, 150, 60, 100);
+    add_note(&mut doc, 1, 200, 250, 60, 90);
+    add_note(&mut doc, 1, 200, 250, 60, 80); // 同 tick 重音
+    add_note(&mut doc, 1, 300, 350, 64, 70);
+    select_rect(&mut doc, 100, 400, 60, 64, 1, 1);
+    let task = WarpTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        &doc.edit.selected,
+        doc.edit.sel_rect.clone(),
+    )
+    .unwrap();
+    assert_eq!((task.t0, task.t1), (100.0, 400.0));
+    let mut task = PrecisionTask::Warp(task);
+    assert!(!task.base().original_compare);
+    assert!(!task.hidden_originals().is_empty(), "预览隐藏原件");
+    // 中性：无变化，ghost 保持原件占位。
+    let neutral_ghosts = task.ghost_notes_in_window(60, 64, 0, 500, None);
+    assert_eq!(neutral_ghosts.len(), 4);
+    assert!(
+        neutral_ghosts.iter().any(|g| g.0 == 200 && g.4 == 90)
+            && neutral_ghosts.iter().any(|g| g.0 == 200 && g.4 == 80)
+    );
+    assert!(!task.apply_allowed());
+    {
+        let rev = doc.data.revision;
+        let notes_before = notes_on(&doc, 60);
+        assert!(
+            doc.with_selection_override(
+                task.base().selection.clone(),
+                task.base().sel_rect.clone(),
+                |doc| task.apply_with_current_selection(doc)
+            )
+            .is_none(),
+            "中性任务即使通过校验也不写历史"
+        );
+        assert_eq!(doc.data.revision, rev);
+        assert_eq!(notes_on(&doc, 60), notes_before);
+    }
+    // 正/反弯曲全范围与预览/提交等价。
+    for (idx, bend) in [8.0f32, -8.0, FULL_BEND, -FULL_BEND]
+        .into_iter()
+        .enumerate()
+    {
+        if let PrecisionTask::Warp(w) = &mut task {
+            w.bend = bend;
+            w.preview_dirty = true;
+            w.refresh();
+        }
+        assert!(task.has_changes());
+        let originals = task.base().originals.clone();
+        let expected: Vec<(u32, u32, u8, u16, u8)> = originals
+            .iter()
+            .map(|(n, k)| {
+                let (s, e) = warp_note(100.0, 400.0, bend, n.start_tick, n.end_tick);
+                (s, e, *k, n.track, n.velocity)
+            })
+            .collect();
+        let mut ghosts = task.ghost_notes_in_window(0, 127, 0, 1000, None);
+        ghosts.sort();
+        let mut expected_sorted = expected.clone();
+        expected_sorted.sort();
+        assert_eq!(ghosts, expected_sorted, "bend={bend}");
+        if idx == 0 {
+            // 提交逐项对照映射结果，再撤销恢复原件。
+            let before = doc.capture_snapshot();
+            let action = doc
+                .with_selection_override(
+                    task.base().selection.clone(),
+                    task.base().sel_rect.clone(),
+                    |doc| task.apply_with_current_selection(doc),
+                )
+                .expect("warp commit");
+            let after = match &action {
+                UndoAction::Notes(delta) => delta.after.clone(),
+                other => panic!("期望 Notes，实际 {other:?}"),
+            };
+            let mut after_sorted: Vec<_> = after
+                .iter()
+                .map(|(n, k)| (n.start_tick, n.end_tick, *k, n.track, n.velocity))
+                .collect();
+            after_sorted.sort();
+            assert_eq!(after_sorted, expected_sorted, "提交与预览逐字段一致");
+            assert_eq!(
+                after.iter().filter(|(_, k)| *k == 60).count(),
+                3,
+                "同 tick 重音按身份分别保留"
+            );
+            assert!(after.iter().any(|(n, k)| *k == 60 && n.velocity == 90));
+            assert!(after.iter().any(|(n, k)| *k == 60 && n.velocity == 80));
+            doc.push_undo(action, "warp", before);
+            assert!(doc.undo());
+            assert_eq!(notes_on(&doc, 60).len(), 3);
+            assert_eq!(notes_on(&doc, 64).len(), 1);
+        }
+    }
+    // 端点越界：无效区间不写，ghost 回原样，可安全重置。
+    if let PrecisionTask::Warp(w) = &mut task {
+        w.t0 = 400.0;
+        w.t1 = 100.0;
+        w.bend = 5.0;
+        w.refresh();
+    }
+    assert!(!task.has_changes());
+    assert!(!task.apply_allowed());
+    if let PrecisionTask::Warp(w) = &mut task {
+        assert!(w.invalid_range);
+        w.reset();
+        w.refresh();
+    }
+    if let PrecisionTask::Warp(w) = &task {
+        assert_eq!((w.t0, w.t1, w.bend), (w.origin_t0, w.origin_t1, 0.0));
+    }
+    assert!(!task.has_changes());
+    // 重置后仍禁用应用，不再写历史。
+    assert!(!task.apply_allowed());
+}
+
+#[test]
+fn warp_task_editable_endpoints_compare_hold_and_collapse_preserve_params() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 50, 100, 60, 100);
+    add_note(&mut doc, 1, 200, 250, 64, 90);
+    select_rect(&mut doc, 50, 300, 60, 64, 1, 1);
+    let mut task = PrecisionTask::Warp(
+        WarpTask::start(
+            &doc,
+            egui::ViewportId::ROOT,
+            &doc.edit.selected,
+            doc.edit.sel_rect.clone(),
+        )
+        .unwrap(),
+    );
+    if let PrecisionTask::Warp(w) = &mut task {
+        w.t0 = 100.0;
+        w.t1 = 250.0;
+        w.bend = 6.0;
+        w.preview_dirty = true;
+        w.refresh();
+    }
+    let expected: Vec<(u32, u32, u8, u16, u8)> = task
+        .base()
+        .originals
+        .iter()
+        .map(|(n, k)| {
+            let (s, e) = warp_note(100.0, 250.0, 6.0, n.start_tick, n.end_tick);
+            (s, e, *k, n.track, n.velocity)
+        })
+        .collect();
+    let mut ghosts = task.ghost_notes_in_window(0, 127, 0, 1000, None);
+    ghosts.sort();
+    let mut expected_sorted = expected.clone();
+    expected_sorted.sort();
+    assert_eq!(ghosts, expected_sorted, "编辑端点后的预览使用新端点");
+    let before = doc.capture_snapshot();
+    let action = doc
+        .with_selection_override(
+            task.base().selection.clone(),
+            task.base().sel_rect.clone(),
+            |doc| task.apply_with_current_selection(doc),
+        )
+        .expect("自定义端点提交");
+    let after = match &action {
+        UndoAction::Notes(delta) => delta.after.clone(),
+        other => panic!("期望 Notes，实际 {other:?}"),
+    };
+    let mut after_sorted: Vec<_> = after
+        .iter()
+        .map(|(n, k)| (n.start_tick, n.end_tick, *k, n.track, n.velocity))
+        .collect();
+    after_sorted.sort();
+    assert_eq!(after_sorted, expected_sorted);
+    doc.push_undo(action, "warp", before);
+    assert!(doc.undo());
+
+    // Harness：原始对比按住/松开 + 收起保留参数，不写盘不取消任务。
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 50, 100, 60, 100);
+    add_note(&mut doc, 1, 200, 250, 64, 90);
+    select_rect(&mut doc, 50, 300, 60, 64, 1, 1);
+    let mut wtask = PrecisionTask::Warp(
+        WarpTask::start(
+            &doc,
+            egui::ViewportId::ROOT,
+            &doc.edit.selected,
+            doc.edit.sel_rect.clone(),
+        )
+        .unwrap(),
+    );
+    if let PrecisionTask::Warp(w) = &mut wtask {
+        w.t0 = 100.0;
+        w.t1 = 250.0;
+        w.bend = 6.0;
+        w.refresh();
+    }
+    let mut h = task_harness(doc, wtask);
+    h.run();
+    h.run();
+    let compare_label = t!("edit_hud.task.compare_original").to_string();
+    let pos = h
+        .get_by_role_and_label(Role::Button, &compare_label)
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+    h.step();
+    assert!(
+        matches!(
+            h.state().host.precision_task.as_ref().unwrap(),
+            PrecisionTask::Warp(w) if w.base.original_compare && !w.base.shows_preview()
+        ),
+        "按住期间显示原始对比、隐藏预览 ghost"
+    );
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+    h.step();
+    assert!(
+        matches!(
+            h.state().host.precision_task.as_ref().unwrap(),
+            PrecisionTask::Warp(w) if !w.base.original_compare && w.base.shows_preview()
+        ),
+        "松开恢复预览"
+    );
+    // 收起/展开动画：任务、端点与弯曲参数保持，渲染恢复后仍可应用。
+    click_button(&mut h, t!("edit_hud.action.collapse").as_ref());
+    for _ in 0..12 {
+        h.step();
+    }
+    assert!(h.state().prefs.collapsed);
+    assert!(matches!(
+        h.state().host.precision_task.as_ref().unwrap(),
+        PrecisionTask::Warp(w) if (w.t0 - 100.0).abs() < 1e-9
+            && (w.t1 - 250.0).abs() < 1e-9
+            && (w.bend - 6.0).abs() < 1e-6
+            && !w.base.original_compare
+    ));
+    click_button(&mut h, t!("edit_hud.action.expand").as_ref());
+    for _ in 0..12 {
+        h.step();
+    }
+    assert!(!h.state().prefs.collapsed);
+    assert!(!apply_disabled(&h));
+    assert_eq!(h.state().doc.undo_past_len(), 0, "收起与对比不写历史");
+}
+
+#[test]
+fn warp_task_panel_reset_restores_original_endpoints_and_neutral_bend() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 100, 150, 60, 100);
+    select_rect(&mut doc, 100, 400, 60, 60, 1, 1);
+    let mut wtask = PrecisionTask::Warp(
+        WarpTask::start(
+            &doc,
+            egui::ViewportId::ROOT,
+            &doc.edit.selected,
+            doc.edit.sel_rect.clone(),
+        )
+        .unwrap(),
+    );
+    if let PrecisionTask::Warp(w) = &mut wtask {
+        w.bend = 12.0;
+        w.t0 = 120.0;
+        w.refresh();
+    }
+    let mut h = task_harness(doc, wtask);
+    h.run();
+    h.run();
+    click_button(&mut h, t!("edit_hud.task.reset").as_ref());
+    let task = h.state().host.precision_task.as_ref().unwrap();
+    match task {
+        PrecisionTask::Warp(w) => {
+            assert_eq!(w.bend, 0.0);
+            assert_eq!((w.t0, w.t1), (w.origin_t0, w.origin_t1));
+        }
+        _ => panic!("warp task"),
+    }
+    assert!(apply_disabled(&h), "重置为中性后应用禁用");
+    assert_eq!(h.state().doc.undo_past_len(), 0);
+}
+
+#[test]
+fn warp_live_drag_feedback_becomes_transient_hud_context_for_current_frame_only() {
+    use crate::piano_view::drag::{WarpDragFeedback, set_warp};
+    let ctx = egui::Context::default();
+    ctx.run_ui(Default::default(), |_ui| {
+        set_warp(
+            &ctx,
+            WarpDragFeedback {
+                t0: 0.0,
+                t1: 480.0,
+                bend: 10.0,
+                front_percent: 41,
+                back_percent: 91,
+            },
+        );
+        match super::super::live_drag_context(&ctx) {
+            Some(HudContext::WarpDrag { feedback }) => {
+                assert!((feedback.bend - 10.0).abs() < 1e-6);
+                assert_eq!((feedback.front_percent, feedback.back_percent), (41, 91));
+            }
+            _ => panic!("应为时间渐变实时 HUD 上下文"),
+        }
+    })
+    .drop_without_applying_deltas();
+    ctx.run_ui(Default::default(), |_ui| {
+        assert!(super::super::live_drag_context(&ctx).is_none());
     })
     .drop_without_applying_deltas();
 }

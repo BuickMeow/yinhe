@@ -15,24 +15,29 @@ use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
 pub(crate) mod task_riff;
+pub(crate) mod task_warp;
 
 pub(crate) use task_riff::RiffTask;
+pub(crate) use task_warp::WarpTask;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrecisionKind {
     Riff,
+    Warp,
 }
 
 impl PrecisionKind {
     pub(crate) const fn title_key(self) -> &'static str {
         match self {
             Self::Riff => "edit_hud.task.riff",
+            Self::Warp => "edit_hud.task.warp",
         }
     }
 
     pub(crate) const fn width(self) -> f32 {
         match self {
             Self::Riff => 330.0,
+            Self::Warp => 314.0,
         }
     }
 }
@@ -211,30 +216,35 @@ impl PrecisionBase {
 
 pub(crate) enum PrecisionTask {
     Riff(RiffTask),
+    Warp(WarpTask),
 }
 
 impl PrecisionTask {
     pub(crate) fn kind(&self) -> PrecisionKind {
         match self {
             Self::Riff(_) => PrecisionKind::Riff,
+            Self::Warp(_) => PrecisionKind::Warp,
         }
     }
 
     pub(crate) fn base(&self) -> &PrecisionBase {
         match self {
             Self::Riff(task) => &task.base,
+            Self::Warp(task) => &task.base,
         }
     }
 
     pub(crate) fn base_mut(&mut self) -> &mut PrecisionBase {
         match self {
             Self::Riff(task) => &mut task.base,
+            Self::Warp(task) => &mut task.base,
         }
     }
 
     pub(crate) fn target_count(&self) -> usize {
         match self {
             Self::Riff(task) => task.target_count(),
+            Self::Warp(task) => task.base.originals.len(),
         }
     }
 
@@ -253,18 +263,21 @@ impl PrecisionTask {
     pub(crate) fn verify_targets(&self, doc: &Document) -> bool {
         match self {
             Self::Riff(task) => task.verify_targets(doc),
+            Self::Warp(task) => task.base.verify_note_targets(doc),
         }
     }
 
     pub(crate) fn preview_dirty(&self) -> bool {
         match self {
             Self::Riff(task) => task.preview_dirty,
+            Self::Warp(task) => task.preview_dirty,
         }
     }
 
     pub(crate) fn has_changes(&self) -> bool {
         match self {
             Self::Riff(task) => task.has_changes,
+            Self::Warp(task) => task.has_changes,
         }
     }
 
@@ -276,6 +289,7 @@ impl PrecisionTask {
     pub(crate) fn refresh_preview(&mut self, doc: &Document) {
         match self {
             Self::Riff(task) => task.refresh(doc),
+            Self::Warp(task) => task.refresh(),
         }
     }
 
@@ -290,6 +304,7 @@ impl PrecisionTask {
     ) -> Vec<(u32, u32, u8, u16, u8)> {
         match self {
             Self::Riff(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi, model),
+            Self::Warp(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi),
         }
     }
 
@@ -305,12 +320,14 @@ impl PrecisionTask {
             Self::Riff(task) => {
                 doc.repeat_selected_keys_extent_with_overlap(task.params(), task.allow_overlap)
             }
+            Self::Warp(task) => doc.warp_selected_time(task.t0, task.t1, task.bend),
         }
     }
 
     pub(crate) fn show_body(&mut self, ui: &mut egui::Ui, tokens: &Tokens) -> bool {
         match self {
             Self::Riff(task) => task.show_body(ui, tokens),
+            Self::Warp(task) => task.show_body(ui, tokens),
         }
     }
 }
@@ -510,6 +527,9 @@ impl crate::app::App {
                 PrecisionKind::Riff => {
                     RiffTask::start(doc, owner, &selection, sel_rect).map(PrecisionTask::Riff)
                 }
+                PrecisionKind::Warp => {
+                    WarpTask::start(doc, owner, &selection, sel_rect).map(PrecisionTask::Warp)
+                }
             }
         };
         if let Some(task) = task {
@@ -658,6 +678,7 @@ impl crate::app::App {
         let sel_rect = task.base().sel_rect.clone();
         let label = match task.kind() {
             PrecisionKind::Riff => t!("undo.riff_task"),
+            PrecisionKind::Warp => t!("undo.time_warp"),
         };
         let _ = self.with_note_target_undo(label.as_ref(), selection, sel_rect, |doc| {
             task.apply_with_current_selection(doc)

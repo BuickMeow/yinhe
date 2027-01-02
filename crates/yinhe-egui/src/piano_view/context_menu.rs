@@ -236,6 +236,7 @@ pub(crate) fn build_menu(ctx: &PrMenuCtx) -> crate::menu_model::Menu<TimelineMen
                 ("menu.merge_notes", EditAction::MergeNotes),
                 ("menu.grid_split", EditAction::GridSplit),
                 ("menu.riff_task", EditAction::RiffTask),
+                ("menu.warp_task", EditAction::WarpTask),
                 ("menu.rasterize_regions", EditAction::RasterizeRegions),
             ] {
                 cleanup.item(selection_edit(doc, t!(label), action, tick));
@@ -314,6 +315,7 @@ pub(crate) fn build_menu(ctx: &PrMenuCtx) -> crate::menu_model::Menu<TimelineMen
                 ("menu.merge_notes", EditAction::MergeNotes),
                 ("menu.grid_split", EditAction::GridSplit),
                 ("menu.riff_task", EditAction::RiffTask),
+                ("menu.warp_task", EditAction::WarpTask),
             ] {
                 cleanup.item(note_edit(doc, t!(label), action, tick, target));
             }

@@ -41,3 +41,4 @@ pub mod timecode;
 pub mod toast;
 pub(crate) mod tooltip;
 pub(crate) mod track_rename;
+pub(crate) mod warp_curve;

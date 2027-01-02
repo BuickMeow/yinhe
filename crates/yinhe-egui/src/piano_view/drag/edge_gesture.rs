@@ -12,10 +12,12 @@
 //! 其他组合（时间起点边的主轴拖动、力度边的主轴拖动）不做事。
 
 use eframe::egui;
+use rust_i18n::t;
 
+use super::feedback::{WarpDragFeedback, set_warp};
 use yinhe_editor_core::ResizeSide;
 use yinhe_editor_core::time_warp::{
-    FULL_DRAG_DEADZONE_PX, bend_from_dy, velocity_delta_from_dy, warp_fraction, warp_note,
+    FULL_DRAG_DEADZONE_PX, bend_from_dy, velocity_delta_from_dy, warp_front_back_percent, warp_note,
 };
 
 use super::state::{EdgeGestureState, GestureAxis, SelDragFrameState};
@@ -215,11 +217,26 @@ pub(crate) fn edge_gesture_frame(
                     let bend = bend_from_dy(cross);
                     rebuild_warp_ghost(state, gesture, view, content_rect, bend);
                     // 前后各 10% 的跨度：指数曲线满足前后镜像，两个方向读数互补。
-                    let front = (warp_fraction(bend, 0.1) * 100.0).round() as i32;
-                    let back = ((1.0 - warp_fraction(bend, 0.9)) * 100.0).round() as i32;
+                    let (front, back) = warp_front_back_percent(bend);
+                    set_warp(
+                        ui.ctx(),
+                        WarpDragFeedback {
+                            t0: gesture.t0,
+                            t1: gesture.t1,
+                            bend,
+                            front_percent: front,
+                            back_percent: back,
+                        },
+                    );
                     crate::widgets::tooltip::draw_hover_tooltip(
                         ui.ctx(),
-                        &[format!("warp front {front}% · back {back}% ({bend:+.2})")],
+                        &[t!(
+                            "edit_hud.task.warp.live",
+                            bend = format!("{bend:+.2}"),
+                            front = front,
+                            back = back
+                        )
+                        .into_owned()],
                         pos.x,
                         pos.y,
                     );
@@ -275,6 +292,17 @@ pub(crate) fn edge_gesture_frame(
                             if bend.abs() > 1e-4 {
                                 // 松手帧仍画最终渐变预览，等模型刷新后再撤掉。
                                 rebuild_warp_ghost(state, gesture, view, content_rect, bend);
+                                let (front, back) = warp_front_back_percent(bend);
+                                set_warp(
+                                    ui.ctx(),
+                                    WarpDragFeedback {
+                                        t0: gesture.t0,
+                                        t1: gesture.t1,
+                                        bend,
+                                        front_percent: front,
+                                        back_percent: back,
+                                    },
+                                );
                                 *selection_warp = Some((gesture.t0, gesture.t1, bend));
                             }
                         }

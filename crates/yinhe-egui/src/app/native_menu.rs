@@ -40,6 +40,7 @@ fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
             | M::FlipVertical
             | M::GridSplit
             | M::RiffTask
+            | M::WarpTask
             | M::RasterizeRegions
             | M::MirrorCopyHorizontal
             | M::MirrorCopyVertical
@@ -237,6 +238,10 @@ impl App {
                 }
                 MenuAction::RiffTask => {
                     self.handle_edit_action(crate::edit_action::EditAction::RiffTask, ui_ctx);
+                    continue;
+                }
+                MenuAction::WarpTask => {
+                    self.handle_edit_action(crate::edit_action::EditAction::WarpTask, ui_ctx);
                     continue;
                 }
                 MenuAction::RasterizeRegions => {

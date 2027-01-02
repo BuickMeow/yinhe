@@ -312,6 +312,13 @@ pub(crate) fn build(ctx: &TimelineMenuCtx) -> crate::menu_model::Menu<TimelineMe
         push_edit(
             &mut menu,
             ctx.doc,
+            t!("menu.warp_task"),
+            EditAction::WarpTask,
+            tick,
+        );
+        push_edit(
+            &mut menu,
+            ctx.doc,
             t!("menu.rasterize_regions"),
             EditAction::RasterizeRegions,
             tick,

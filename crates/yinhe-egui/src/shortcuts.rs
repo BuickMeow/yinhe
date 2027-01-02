@@ -443,6 +443,7 @@ pub fn action_label_key(action_id: &str) -> &'static str {
         sc::ACTION_FLIP_VERTICAL => "sel.flip_vertical",
         sc::ACTION_GRID_SPLIT => "menu.grid_split",
         sc::ACTION_RIFF_TASK => "menu.riff_task",
+        sc::ACTION_WARP_TASK => "menu.warp_task",
         sc::ACTION_RASTERIZE_REGIONS => "menu.rasterize_regions",
         sc::ACTION_MIRROR_COPY_HORIZONTAL => "sel.mirror_copy_horizontal",
         sc::ACTION_MIRROR_COPY_VERTICAL => "sel.mirror_copy_vertical",
