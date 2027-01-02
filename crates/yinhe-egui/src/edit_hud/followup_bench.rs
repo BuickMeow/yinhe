@@ -382,39 +382,41 @@ fn hud_followup_bench() {
     let mut anim_samples = Vec::new();
     let mut mid_values = Vec::new();
     let start = Instant::now();
-    #[cfg(feature = "tracy")]
-    let _anim_span = tracy_client::span!("HUD::CollapseAnimation");
-    for frame in 0..60 {
-        let target = match frame {
-            0..=5 => 1.0,
-            6..=8 => 0.0,
-            9..=11 => 1.0,
-            12..=14 => 0.0,
-            _ => 0.0,
-        };
-        let mut ms = 0.0f64;
-        let raw = egui::RawInput {
-            time: Some(frame as f64 / 60.0),
-            predicted_dt: 1.0 / 60.0,
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(raw, |_ui| {
-            let t0 = Instant::now();
-            let v = crate::ui_kit::animation::animate_f32(
-                &ctx,
-                id,
-                target,
-                crate::ui_kit::animation::duration::PANEL,
-                frame > 0,
-            );
-            if (6..=14).contains(&frame) {
-                mid_values.push((frame, v));
-            }
-            ms = t0.elapsed().as_secs_f64() * 1000.0;
-        });
-        out.textures_delta.clear();
-        anim_samples.push(ms);
-        ctx.request_repaint();
+    {
+        #[cfg(feature = "tracy")]
+        let _anim_span = tracy_client::span!("HUD::CollapseAnimation");
+        for frame in 0..60 {
+            let target = match frame {
+                0..=5 => 1.0,
+                6..=8 => 0.0,
+                9..=11 => 1.0,
+                12..=14 => 0.0,
+                _ => 0.0,
+            };
+            let mut ms = 0.0f64;
+            let raw = egui::RawInput {
+                time: Some(frame as f64 / 60.0),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |_ui| {
+                let t0 = Instant::now();
+                let v = crate::ui_kit::animation::animate_f32(
+                    &ctx,
+                    id,
+                    target,
+                    crate::ui_kit::animation::duration::PANEL,
+                    frame > 0,
+                );
+                if (6..=14).contains(&frame) {
+                    mid_values.push((frame, v));
+                }
+                ms = t0.elapsed().as_secs_f64() * 1000.0;
+            });
+            out.textures_delta.clear();
+            anim_samples.push(ms);
+            ctx.request_repaint();
+        }
     }
     let total_anim_ms = start.elapsed().as_secs_f64() * 1000.0;
     let (anim_med, anim_p95, anim_max) = stats(anim_samples);
