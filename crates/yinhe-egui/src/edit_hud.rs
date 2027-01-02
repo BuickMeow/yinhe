@@ -2567,4 +2567,321 @@ mod tests {
         );
         run_frame(&ctx, &mut state, vec![click_event(inside, false)]);
     }
+
+    #[test]
+    #[ignore = "需要 wgpu 设备，手动生成第二轮 HUD 验收截图"]
+    fn render_followup_hud_screenshots() {
+        use egui_kittest::Harness;
+        use yinhe_theme::base::BaseColors;
+        let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root")
+            .join("target/edit-hud");
+        let _ = std::fs::create_dir_all(&out_dir);
+        rust_i18n::set_locale("zh-CN");
+        let dense_dark = render_dense_canvas_image(true, 800, 400);
+        let dense_light = render_dense_canvas_image(false, 800, 400);
+
+        struct ShotState {
+            prefs: EditHudPreferences,
+            host: EditHudHost,
+            context: HudContext,
+            target: Option<crate::selection::note_fields::FieldTargetKey>,
+            view: egui::Rect,
+            dense_bg: Option<egui::ColorImage>,
+            dense_tex: Option<egui::TextureHandle>,
+        }
+
+        let draw_bg = |ui: &mut egui::Ui, st: &mut ShotState| {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, crate::theme::workspace_bg());
+            let canvas_rect = egui::Rect::from_min_max(egui::pos2(0.0, 20.0), st.view.max);
+            ui.painter()
+                .rect_filled(canvas_rect, 0.0, crate::theme::canvas_bg());
+            if let Some(image) = st.dense_bg.as_ref() {
+                if st.dense_tex.is_none() {
+                    st.dense_tex = Some(ui.ctx().load_texture(
+                        "hud_followup_dense_canvas",
+                        image.clone(),
+                        egui::TextureOptions::NEAREST,
+                    ));
+                }
+                if let Some(tex) = st.dense_tex.as_ref() {
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter()
+                        .image(tex.id(), canvas_rect, uv, egui::Color32::WHITE);
+                }
+            }
+        };
+
+        let make_harness = |base: BaseColors,
+                            context: HudContext,
+                            host: EditHudHost,
+                            dense_bg: Option<egui::ColorImage>,
+                            locale: &'static str,
+                            size: egui::Vec2,
+                            collapsed: bool| {
+            let view = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            rust_i18n::set_locale(locale);
+            let prefs = EditHudPreferences {
+                collapsed,
+                ..Default::default()
+            };
+            Harness::builder()
+                .wgpu()
+                .with_context_setup(move |ctx| {
+                    crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, locale);
+                    crate::theme::set_theme(base);
+                    crate::theme::apply_to_ctx(ctx);
+                })
+                .with_size(size)
+                .build_ui_state(
+                    move |ui, st: &mut ShotState| {
+                        draw_bg(ui, st);
+                        let _ = show_panel(
+                            ui.ctx(),
+                            st.view,
+                            &st.context,
+                            st.target,
+                            &mut st.prefs,
+                            &mut st.host,
+                        );
+                    },
+                    ShotState {
+                        prefs,
+                        host: EditHudHost {
+                            visible_last_frame: true,
+                            ..host
+                        },
+                        context,
+                        target: None,
+                        view,
+                        dense_bg,
+                        dense_tex: None,
+                    },
+                )
+        };
+
+        let notes_summary = || SelectedNoteSummary {
+            count: 2,
+            velocity: None,
+            gate: Some(100),
+            key: None,
+            tick: None,
+            velocity_range: Some((40, 80)),
+            gate_range: Some((100, 100)),
+            key_range: Some((60, 60)),
+            tick_range: Some((0, 200)),
+        };
+        let notes_ctx = || HudContext::Notes {
+            summary: notes_summary(),
+        };
+        let save = |h: &mut Harness<'static, ShotState>, name: &str| {
+            let image = h.render().expect("render followup screenshot");
+            image
+                .save(out_dir.join(format!("{name}.png")))
+                .expect("save followup screenshot");
+        };
+
+        // 收起态：深/浅主题、密集音符背景、窄窗长翻译（德语）。
+        for (name, base, bg, locale, size) in [
+            (
+                "followup-collapsed-dense-dark",
+                BaseColors::DARK,
+                dense_dark.clone(),
+                "zh-CN",
+                egui::vec2(800.0, 420.0),
+            ),
+            (
+                "followup-collapsed-dense-light",
+                BaseColors::LIGHT,
+                dense_light.clone(),
+                "zh-CN",
+                egui::vec2(800.0, 420.0),
+            ),
+            (
+                "followup-collapsed-narrow-de",
+                BaseColors::DARK,
+                None,
+                "de-DE",
+                egui::vec2(320.0, 220.0),
+            ),
+        ] {
+            let mut h = make_harness(
+                base,
+                notes_ctx(),
+                EditHudHost::default(),
+                bg,
+                locale,
+                size,
+                true,
+            );
+            h.run();
+            h.run();
+            save(&mut h, name);
+        }
+
+        // 收起动画：起点、中间帧、终点、快速反向中间帧与恢复终点（普通 notes 内容）。
+        let mut h = make_harness(
+            BaseColors::DARK,
+            notes_ctx(),
+            EditHudHost::default(),
+            dense_dark.clone(),
+            "zh-CN",
+            egui::vec2(800.0, 420.0),
+            false,
+        );
+        h.run();
+        h.run();
+        save(&mut h, "followup-collapse-start");
+        h.state_mut().prefs.collapsed = true;
+        for _ in 0..3 {
+            h.step();
+        }
+        save(&mut h, "followup-collapse-mid");
+        for _ in 0..15 {
+            h.step();
+        }
+        save(&mut h, "followup-collapse-end");
+        h.state_mut().prefs.collapsed = false;
+        for _ in 0..3 {
+            h.step();
+        }
+        save(&mut h, "followup-collapse-reverse-mid");
+        for _ in 0..15 {
+            h.step();
+        }
+        save(&mut h, "followup-collapse-reverse-end");
+
+        // 四类精确任务面板（深浅主题）。
+        let viewport = egui::ViewportId::ROOT;
+        let riff_doc = doc_with_two_notes();
+        let mut riff = precision::RiffTask::start(
+            &riff_doc,
+            viewport,
+            &riff_doc.edit.selected,
+            riff_doc.edit.sel_rect.clone(),
+        )
+        .expect("riff task");
+        riff.extent_ticks = 100;
+        riff.extent_keys = 2;
+        riff.refresh(&riff_doc);
+        let riff_ctx = HudContext::Precision {
+            kind: PrecisionKind::Riff,
+            target_count: riff.target_count(),
+        };
+        let mut h = make_harness(
+            BaseColors::DARK,
+            riff_ctx,
+            EditHudHost {
+                precision_task: Some(PrecisionTask::Riff(riff)),
+                ..Default::default()
+            },
+            dense_dark.clone(),
+            "zh-CN",
+            egui::vec2(800.0, 420.0),
+            false,
+        );
+        h.run();
+        h.run();
+        save(&mut h, "followup-task-riff-dark");
+
+        let warp_doc = doc_with_two_notes();
+        let mut warp = precision::WarpTask::start(
+            &warp_doc,
+            viewport,
+            &warp_doc.edit.selected,
+            warp_doc.edit.sel_rect.clone(),
+        )
+        .expect("warp task");
+        warp.t0 = 0.0;
+        warp.t1 = 300.0;
+        warp.bend = 14.0;
+        warp.refresh();
+        let warp_ctx = HudContext::Precision {
+            kind: PrecisionKind::Warp,
+            target_count: 2,
+        };
+        let mut h = make_harness(
+            BaseColors::LIGHT,
+            warp_ctx,
+            EditHudHost {
+                precision_task: Some(PrecisionTask::Warp(warp)),
+                ..Default::default()
+            },
+            dense_light.clone(),
+            "zh-CN",
+            egui::vec2(800.0, 420.0),
+            false,
+        );
+        h.run();
+        h.run();
+        save(&mut h, "followup-task-warp-light");
+
+        let quant_doc = doc_with_two_notes();
+        let mut quant = precision::QuantizeTask::start(
+            &quant_doc,
+            viewport,
+            &quant_doc.edit.selected,
+            quant_doc.edit.sel_rect.clone(),
+        )
+        .expect("quantize task");
+        quant.quantize_length = true;
+        quant.strength = 75;
+        quant.refresh();
+        let quant_ctx = HudContext::Precision {
+            kind: PrecisionKind::Quantize,
+            target_count: 2,
+        };
+        let mut h = make_harness(
+            BaseColors::DARK,
+            quant_ctx,
+            EditHudHost {
+                precision_task: Some(PrecisionTask::Quantize(quant)),
+                ..Default::default()
+            },
+            dense_dark.clone(),
+            "zh-CN",
+            egui::vec2(800.0, 420.0),
+            false,
+        );
+        h.run();
+        h.run();
+        save(&mut h, "followup-task-quantize-dark");
+
+        let split_doc = doc_with_two_notes();
+        let mut split = precision::SplitTask::start(
+            &split_doc,
+            viewport,
+            &split_doc.edit.selected,
+            split_doc.edit.sel_rect.clone(),
+        )
+        .expect("split task");
+        split.mode = yinhe_editor_core::SplitMode::Equal;
+        split.parts = 3;
+        split.duty_percent = 70;
+        split.refresh();
+        let split_ctx = HudContext::Precision {
+            kind: PrecisionKind::Split,
+            target_count: 2,
+        };
+        let mut h = make_harness(
+            BaseColors::LIGHT,
+            split_ctx,
+            EditHudHost {
+                precision_task: Some(PrecisionTask::Split(split)),
+                ..Default::default()
+            },
+            dense_light,
+            "zh-CN",
+            egui::vec2(800.0, 420.0),
+            false,
+        );
+        h.run();
+        h.run();
+        save(&mut h, "followup-task-split-light");
+
+        rust_i18n::set_locale("zh-CN");
+    }
 }

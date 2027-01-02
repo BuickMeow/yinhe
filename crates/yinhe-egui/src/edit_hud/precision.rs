@@ -744,3 +744,7 @@ impl crate::app::App {
 #[cfg(test)]
 #[path = "precision_tests.rs"]
 mod precision_tests;
+
+#[cfg(test)]
+#[path = "followup_bench.rs"]
+mod followup_bench;
