@@ -404,6 +404,126 @@ mod tests {
         assert!(engine.plugins.plugin_previews.is_empty());
     }
 
+    /// 同类人化替换/重随机：同一会话提交新组时必须结束旧组待触发与已响音符，
+    /// 新组只保留自己的触发；走带暂停会清理全部试听音。
+    #[test]
+    fn same_session_replacement_drops_old_pending_and_releases_old_voices() {
+        let layout = crate::channel_layout::ChannelLayout::from_mask(vec![true; 16]);
+        let mut engine = AudioEngine::new(48_000, layout.clone());
+        engine.set_preview_engine(PreviewEngine::new(&layout, 48_000, 0));
+        engine.load_model(&Arc::new(make_model()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        install_capture(&mut engine, 0, Arc::clone(&seen));
+        engine.preview_clock = 2000;
+        let old = vec![
+            PreviewNoteParams {
+                track: 0,
+                channel: 0,
+                key: 60,
+                velocity: 100,
+                target_tick: 0,
+                duration_ticks: 0,
+            },
+            PreviewNoteParams {
+                track: 1,
+                channel: 1,
+                key: 64,
+                velocity: 100,
+                target_tick: 240,
+                duration_ticks: 0,
+            },
+        ];
+        engine.apply_preview_notes(77, old);
+        let builtin = engine.synth.preview.as_ref().unwrap();
+        assert_eq!(builtin.pending_triggers(), vec![2000 + 12_000]);
+        let mut out = vec![0.0f32; 512 * 2];
+        engine.render_idle(&mut out);
+        let events = seen.lock().unwrap().clone();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PluginEvent::NoteOn { key: 60, .. })),
+            "旧组插件音符应先触发：{events:?}"
+        );
+        seen.lock().unwrap().clear();
+        let base = engine.preview_clock;
+
+        // 同一会话重随机/调参：替换为新组。
+        engine.apply_preview_notes(
+            77,
+            vec![
+                PreviewNoteParams {
+                    track: 0,
+                    channel: 0,
+                    key: 67,
+                    velocity: 90,
+                    target_tick: 0,
+                    duration_ticks: 0,
+                },
+                PreviewNoteParams {
+                    track: 1,
+                    channel: 1,
+                    key: 72,
+                    velocity: 90,
+                    target_tick: 0,
+                    duration_ticks: 0,
+                },
+            ],
+        );
+        let builtin = engine.synth.preview.as_ref().unwrap();
+        assert_eq!(
+            builtin.pending_triggers(),
+            vec![base],
+            "旧组待触发 key64 必须被清除，只保留新组 key72"
+        );
+        assert_eq!(engine.plugins.plugin_previews.len(), 1);
+        assert_eq!(engine.plugins.plugin_previews[0].key, 67);
+        engine.render_idle(&mut out);
+        let events = seen.lock().unwrap().clone();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PluginEvent::NoteOff { key: 60, .. })),
+            "替换同一会话必须给旧插件音符发 NoteOff：{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PluginEvent::NoteOn { key: 67, .. })),
+            "新组插件音符应触发：{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, PluginEvent::NoteOn { key: 64, .. })),
+            "旧组待触发音符不得晚到：{events:?}"
+        );
+
+        // 走带暂停/开始路径调用 stop_preview_all：待触发与插件预览全部清空。
+        engine.apply_preview_notes(
+            78,
+            vec![PreviewNoteParams {
+                track: 1,
+                channel: 1,
+                key: 76,
+                velocity: 100,
+                target_tick: 240,
+                duration_ticks: 0,
+            }],
+        );
+        engine.pause();
+        assert!(engine.plugins.plugin_previews.is_empty());
+        assert!(
+            engine
+                .synth
+                .preview
+                .as_ref()
+                .unwrap()
+                .pending_triggers()
+                .is_empty()
+        );
+    }
+
     /// 同键被两个会话同时试听时，结束一个会话不得发出掐掉另一个会话的 NoteOff。
     #[test]
     fn ending_one_plugin_session_keeps_same_key_owner() {

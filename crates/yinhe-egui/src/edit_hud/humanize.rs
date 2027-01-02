@@ -115,37 +115,45 @@ pub(crate) fn task_valid_for(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TaskAudioEffect {
     pub stop: bool,
+    /// 走带正在播放且需要发出任务预览：先暂停走带，避免原音符与预览叠响。
+    pub pause_transport: bool,
     pub play_original: Option<bool>,
 }
 
 /// 根据本帧变化决定是否需要替换/结束 PR 试听会话；无变化时保持静默。
+/// 走带播放与任务试听互斥：要播放预览而走带仍活动时，先请求暂停走带。
 pub(crate) fn plan_task_audio(
     audio_live: bool,
     compare_changed: bool,
     refreshed: bool,
     audition_toggled: bool,
     original_compare: bool,
+    transport_active: bool,
 ) -> TaskAudioEffect {
-    if audition_toggled {
+    let mut effect = if audition_toggled {
         if audio_live {
             TaskAudioEffect {
-                stop: false,
                 play_original: Some(original_compare),
+                ..Default::default()
             }
         } else {
             TaskAudioEffect {
                 stop: true,
-                play_original: None,
+                ..Default::default()
             }
         }
     } else if audio_live && (refreshed || compare_changed) {
         TaskAudioEffect {
-            stop: false,
             play_original: Some(original_compare),
+            ..Default::default()
         }
     } else {
         TaskAudioEffect::default()
+    };
+    if effect.play_original.is_some() && transport_active {
+        effect.pause_transport = true;
     }
+    effect
 }
 
 /// 从冻结的目标音符构造只命中这些 ID 的显式选区。
@@ -1103,6 +1111,15 @@ impl crate::app::App {
         ctx.request_repaint();
     }
 
+    /// 走带开始/停止/恢复时与任务试听互斥：关闭任务试听态并结束 PR 试听会话，
+    /// 避免引擎停掉预览后 UI 仍显示试听中，或后续调参把预览叠到走带上。
+    pub(crate) fn suspend_humanize_audition_for_transport(&mut self) {
+        if let Some(task) = self.layout.edit_hud.humanize_task.as_mut() {
+            task.yield_audio_to_other_preview();
+        }
+        self.send_note_previews(&[PreviewReq::Stop]);
+    }
+
     /// 取消任务（切文档/关窗/隐藏/取消按钮）：清理预览音频会话与 ghost。
     pub(crate) fn cancel_humanize_task(&mut self, ctx: &egui::Context) {
         if self.layout.edit_hud.humanize_task.take().is_some() {
@@ -1219,21 +1236,30 @@ impl crate::app::App {
                 false
             }
         };
-        let Some(task) = self.layout.edit_hud.humanize_task.as_ref() else {
-            return;
+        let transport_active = self.transport_active();
+        let (compare_changed, effect, reqs, original_compare) = {
+            let Some(task) = self.layout.edit_hud.humanize_task.as_ref() else {
+                return;
+            };
+            let compare_changed = task.audio_compare_state != task.original_compare;
+            let effect = plan_task_audio(
+                task.audio_live,
+                compare_changed,
+                refreshed,
+                audition_toggled,
+                task.original_compare,
+                transport_active,
+            );
+            let reqs = effect
+                .play_original
+                .map(|original| task.audition_requests(original));
+            (compare_changed, effect, reqs, task.original_compare)
         };
-        let compare_changed = task.audio_compare_state != task.original_compare;
-        let effect = plan_task_audio(
-            task.audio_live,
-            compare_changed,
-            refreshed,
-            audition_toggled,
-            task.original_compare,
-        );
-        let reqs = effect
-            .play_original
-            .map(|original| task.audition_requests(original));
-        let original_compare = task.original_compare;
+        if effect.pause_transport {
+            // 走带与试听互斥：先暂停走带再发预览；Pause 会先停掉引擎侧旧预览，
+            // 紧随其后的 PreviewNotes 只播放当前任务试听组。
+            self.handle_playback(false, true, false);
+        }
         if effect.stop {
             self.send_note_previews(&[PreviewReq::Stop]);
         }

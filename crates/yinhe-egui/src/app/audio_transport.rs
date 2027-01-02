@@ -5,6 +5,16 @@ use crate::app::audio::playback_starts;
 use crate::widgets::toast::model::toast_text;
 
 impl App {
+    /// 走带当前是否正在播放，或 Play 已发出但音频线程尚未确认。
+    pub(crate) fn transport_active(&self) -> bool {
+        self.audio
+            .state
+            .handle
+            .as_ref()
+            .is_some_and(|audio| audio.handle.is_playing())
+            || self.audio.state.pending_playback
+    }
+
     /// Handle playback toggle/pause/stop and cursor sync.
     pub(crate) fn handle_playback(
         &mut self,
@@ -17,6 +27,11 @@ impl App {
             && self.audio.state.handle.as_ref().is_some_and(|audio| {
                 playback_starts(audio.handle.is_playing(), self.audio.state.natural_end)
             });
+        if starting_playback || stop_play {
+            // 走带开始/恢复/停止与任务试听互斥；Resume 不会自动清理全部预览，
+            // 这里显式结束 PR 试听会话并同步任务开关。
+            self.suspend_humanize_audition_for_transport();
+        }
         if starting_playback {
             let total = self
                 .audio

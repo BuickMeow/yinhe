@@ -565,39 +565,56 @@ fn task_invalid_when_document_changes_or_target_missing() {
 #[test]
 fn audio_plan_deduplicates_notifications_and_stops_on_toggle_off() {
     assert_eq!(
-        plan_task_audio(true, false, false, true, false),
+        plan_task_audio(true, false, false, true, false, false),
         TaskAudioEffect {
             stop: false,
+            pause_transport: false,
             play_original: Some(false)
         }
     );
     assert_eq!(
-        plan_task_audio(true, false, false, false, false),
+        plan_task_audio(true, false, false, false, false, false),
         TaskAudioEffect::default()
     );
     assert_eq!(
-        plan_task_audio(true, false, true, false, false).play_original,
+        plan_task_audio(true, false, true, false, false, false).play_original,
         Some(false)
     );
     assert_eq!(
-        plan_task_audio(true, true, false, false, true).play_original,
+        plan_task_audio(true, true, false, false, true, false).play_original,
         Some(true)
     );
     assert_eq!(
-        plan_task_audio(true, true, false, false, false).play_original,
+        plan_task_audio(true, true, false, false, false, false).play_original,
         Some(false)
     );
     assert_eq!(
-        plan_task_audio(false, true, false, true, false),
+        plan_task_audio(false, true, false, true, false, false),
         TaskAudioEffect {
             stop: true,
+            pause_transport: false,
             play_original: None
         }
     );
     assert_eq!(
-        plan_task_audio(false, true, false, false, true),
+        plan_task_audio(false, true, false, false, true, false),
         TaskAudioEffect::default()
     );
+    // 走带播放中开启试听/重随机：先暂停走带再发预览，不能与走带原音符叠响。
+    let during_playback = plan_task_audio(true, false, false, true, false, true);
+    assert_eq!(during_playback.play_original, Some(false));
+    assert!(during_playback.pause_transport, "走带活动时必须先暂停走带");
+    let refreshed_during_playback = plan_task_audio(true, false, true, false, false, true);
+    assert_eq!(refreshed_during_playback.play_original, Some(false));
+    assert!(refreshed_during_playback.pause_transport);
+    // 没有音频请求（仅视觉/原始对比未试听）时不得打断走带。
+    let visual_only = plan_task_audio(false, true, false, true, false, true);
+    assert!(visual_only.stop);
+    assert!(!visual_only.pause_transport);
+    assert_eq!(visual_only.play_original, None);
+    let compare_without_audio = plan_task_audio(false, true, false, false, true, true);
+    assert_eq!(compare_without_audio, TaskAudioEffect::default());
+    assert!(!compare_without_audio.pause_transport);
 }
 
 #[test]
@@ -792,7 +809,7 @@ fn preview_reclips_on_scroll_zoom_and_survives_selection_changes() {
     task.yield_audio_to_other_preview();
     assert!(!task.audio_live && !task.original_compare && !task.audio_compare_state);
     assert_eq!(
-        plan_task_audio(task.audio_live, true, false, false, false),
+        plan_task_audio(task.audio_live, true, false, false, false, false),
         TaskAudioEffect::default()
     );
 }
