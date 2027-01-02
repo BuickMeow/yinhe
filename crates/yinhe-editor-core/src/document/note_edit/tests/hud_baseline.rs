@@ -293,3 +293,59 @@ fn hud_humanize_fixed_seed_legacy_sample_is_stable() {
 fn action_is_notes(action: &UndoAction) -> bool {
     matches!(action, UndoAction::Notes(_))
 }
+
+#[test]
+fn hud_relative_gate_key_tick_keep_spacing_and_bystanders() {
+    let mut doc = doc_with_two_velocities();
+    // 初始：key60 @0..100 / @100..200；改成不同音高并加一颗旁观音符。
+    let ops = parse_num_expr("+10").unwrap();
+    doc.apply_note_field_edit(NoteField::Gate, &ops).unwrap();
+    let ops = parse_num_expr("+2").unwrap();
+    doc.apply_note_field_edit(NoteField::Key, &ops).unwrap();
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(0, 300, 62, 62, 0, 0);
+    let mut bystander = ev(500, 600, 70);
+    bystander.velocity = 90;
+    doc.add_note(0, bystander).unwrap();
+    let snapshot = |doc: &Document| {
+        let mut out = Vec::new();
+        for key in [62u8, 70] {
+            for n in doc.data.model.notes[key as usize].iter() {
+                out.push((key, n.start_tick, n.end_tick, n.velocity));
+            }
+        }
+        out
+    };
+    let before = snapshot(&doc);
+
+    // 起点整体 +20：保留两颗间距 100，旁观者不变。
+    let before_snap = doc.capture_snapshot();
+    let action = doc
+        .apply_note_field_edit(NoteField::Tick, &parse_num_expr("+20").unwrap())
+        .unwrap();
+    doc.push_undo(action, "tick", before_snap);
+    let notes62: Vec<_> = doc.data.model.notes[62]
+        .iter()
+        .map(|n| (n.start_tick, n.end_tick))
+        .collect();
+    assert_eq!(notes62, vec![(20, 130), (120, 230)]);
+    assert_eq!(snapshot(&doc)[2], before[2], "旁观者不变");
+    assert!(doc.undo());
+    assert_eq!(snapshot(&doc), before);
+
+    // 力度/音高/起点相对拖动请求走同一 apply_note_field_edit 规则。
+    let req = crate::num_expr::parse_num_expr("+0").unwrap();
+    assert!(doc.apply_note_field_edit(NoteField::Gate, &req).is_none());
+}
+
+#[test]
+fn hud_summary_ranges_track_min_max_without_losing_uniform_values() {
+    let doc = doc_with_two_velocities(); // 0..100 / 100..200：两颗 gate 都是 100
+    let summary = crate::batch_ops::summarize_selected(&doc.data.model, &doc.edit.selected);
+    assert_eq!(summary.count, 2);
+    assert_eq!(summary.velocity, None);
+    assert_eq!(summary.velocity_range, Some((40, 80)));
+    assert_eq!(summary.tick_range, Some((0, 100)));
+    assert_eq!(summary.key_range, Some((60, 60)));
+    assert_eq!(summary.gate_range, Some((100, 100)));
+}

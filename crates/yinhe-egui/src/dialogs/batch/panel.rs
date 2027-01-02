@@ -11,12 +11,12 @@ use yinhe_types::TimeSigEvent;
 use yinhe_types::time_format::{format_tick_bar_beat_with_time_sig, parse_bar_beat_tick};
 
 use crate::scaling::scaled_font;
-use crate::selection::panel::{SelData, SelView, compute, fmt_int, fmt_val};
+use crate::selection::panel::{SelData, SelView, compute_cached, fmt_int, fmt_val};
 
 /// 「批处理」：对选框批量改值（力度/键位/…）、变速、翻转。
 pub(super) fn show_batch(ui: &mut egui::Ui, doc: &mut Document) {
     crate::widgets::hint::region_hint(ui, t!("hint.panel.info_batch"));
-    let Some(d) = compute(doc) else {
+    let Some(d) = compute_cached(ui.ctx(), doc) else {
         crate::widgets::hint::empty_hint(ui, t!("panel.select_hint").as_ref());
         return;
     };

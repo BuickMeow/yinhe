@@ -429,7 +429,10 @@ pub(crate) fn move_one_note_blocked(
     true
 }
 
-/// 选中音符的统计信息（Info 面板选框信息显示）。
+/// 选中音符的统计信息（Info 面板选框信息 / 编辑 HUD / 批处理共用）。
+///
+/// `velocity/gate/key/tick` 只在全部成员一致时给出单值；`*_range` 始终给出
+/// 选中成员的最小..最大范围（空选区为 None），供 HUD 显示混合态而不丢差异。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SelectedNoteSummary {
     /// 选中音符总数。
@@ -442,6 +445,61 @@ pub struct SelectedNoteSummary {
     pub key: Option<u8>,
     /// 全部选中音符 start_tick 相同时为 Some。
     pub tick: Option<u32>,
+    /// 选中力度最小/最大。
+    pub velocity_range: Option<(u8, u8)>,
+    /// 选中 gate 最小/最大（tick）。
+    pub gate_range: Option<(u32, u32)>,
+    /// 选中音高最小/最大。
+    pub key_range: Option<(u8, u8)>,
+    /// 选中起点最小/最大（tick）。
+    pub tick_range: Option<(u32, u32)>,
+}
+
+/// 一次扫描同时维护 uniform 单值与 min/max 范围。
+fn include_summary_note(
+    summary: &mut SelectedNoteSummary,
+    first: &mut bool,
+    velocity: u8,
+    gate: u32,
+    key: u8,
+    tick: u32,
+) {
+    if *first {
+        summary.velocity = Some(velocity);
+        summary.gate = Some(gate);
+        summary.key = Some(key);
+        summary.tick = Some(tick);
+        summary.velocity_range = Some((velocity, velocity));
+        summary.gate_range = Some((gate, gate));
+        summary.key_range = Some((key, key));
+        summary.tick_range = Some((tick, tick));
+        *first = false;
+        return;
+    }
+    if summary.velocity.is_some() && summary.velocity != Some(velocity) {
+        summary.velocity = None;
+    }
+    if summary.gate.is_some() && summary.gate != Some(gate) {
+        summary.gate = None;
+    }
+    if summary.key.is_some() && summary.key != Some(key) {
+        summary.key = None;
+    }
+    if summary.tick.is_some() && summary.tick != Some(tick) {
+        summary.tick = None;
+    }
+    if let Some((lo, hi)) = summary.velocity_range {
+        summary.velocity_range = Some((lo.min(velocity), hi.max(velocity)));
+    }
+    if let Some((lo, hi)) = summary.gate_range {
+        summary.gate_range = Some((lo.min(gate), hi.max(gate)));
+    }
+    if let Some((lo, hi)) = summary.key_range {
+        summary.key_range = Some((lo.min(key), hi.max(key)));
+    }
+    if let Some((lo, hi)) = summary.tick_range {
+        summary.tick_range = Some((lo.min(tick), hi.max(tick)));
+    }
 }
 
 /// 统计选中音符数量与 uniform 字段值。
@@ -483,33 +541,20 @@ pub fn summarize_selected(model: &YinModel, selection: &Selection) -> SelectedNo
                         continue;
                     }
                     summary.count += 1;
-                    if first {
-                        summary.velocity = Some(n.velocity);
-                        summary.gate = Some(n.end_tick - n.start_tick);
-                        summary.key = Some(key);
-                        summary.tick = Some(n.start_tick);
-                        first = false;
-                    } else {
-                        if summary.velocity.is_some() && summary.velocity != Some(n.velocity) {
-                            summary.velocity = None;
-                        }
-                        if summary.gate.is_some() && summary.gate != Some(n.end_tick - n.start_tick)
-                        {
-                            summary.gate = None;
-                        }
-                        if summary.key.is_some() && summary.key != Some(key) {
-                            summary.key = None;
-                        }
-                        if summary.tick.is_some() && summary.tick != Some(n.start_tick) {
-                            summary.tick = None;
-                        }
-                    }
+                    include_summary_note(
+                        &mut summary,
+                        &mut first,
+                        n.velocity,
+                        n.end_tick - n.start_tick,
+                        key,
+                        n.start_tick,
+                    );
                 }
             }
         }
         return summary;
     }
-    'outer: for (rect_idx, &(ts, te, kl, kh, _tl, _th)) in selection.rects.iter().enumerate() {
+    for (rect_idx, &(ts, te, kl, kh, _tl, _th)) in selection.rects.iter().enumerate() {
         for key in kl..=kh {
             if !selection.key_allowed(rect_idx, key) {
                 continue;
@@ -522,37 +567,14 @@ pub fn summarize_selected(model: &YinModel, selection: &Selection) -> SelectedNo
                 if !full {
                     summary.count += 1;
                 }
-                if first {
-                    summary.velocity = Some(n.velocity);
-                    summary.gate = Some(n.end_tick - n.start_tick);
-                    summary.key = Some(key);
-                    summary.tick = Some(n.start_tick);
-                    first = false;
-                } else {
-                    if summary.velocity.is_some() && summary.velocity != Some(n.velocity) {
-                        summary.velocity = None;
-                    }
-                    if summary.gate.is_some() && summary.gate != Some(n.end_tick - n.start_tick) {
-                        summary.gate = None;
-                    }
-                    if summary.key.is_some() && summary.key != Some(key) {
-                        summary.key = None;
-                    }
-                    if summary.tick.is_some() && summary.tick != Some(n.start_tick) {
-                        summary.tick = None;
-                    }
-                    // 全选快路径：count 已 O(1) 就绪，四个 uniform 字段全部确定为
-                    // mixed 后不会再变 → 提前结束（全选 1.6 亿实测 0.33s → ~0）。
-                    // 非全选时 count 必须遍历完，不能提前退出。
-                    if full
-                        && summary.velocity.is_none()
-                        && summary.gate.is_none()
-                        && summary.key.is_none()
-                        && summary.tick.is_none()
-                    {
-                        break 'outer;
-                    }
-                }
+                include_summary_note(
+                    &mut summary,
+                    &mut first,
+                    n.velocity,
+                    n.end_tick - n.start_tick,
+                    key,
+                    n.start_tick,
+                );
             }
         }
     }

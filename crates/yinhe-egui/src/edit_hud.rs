@@ -67,17 +67,18 @@ impl HudContext {
     }
 }
 
-/// 一帧 HUD 渲染结果；App 据此持久化偏好、登记指针占用。
+/// 一帧 HUD 渲染结果；App 据此持久化偏好、登记指针占用并执行字段提交。
 pub(crate) struct HudRenderResult {
     pub(crate) rect: egui::Rect,
     pub(crate) prefs_changed: bool,
     pub(crate) hidden_now: bool,
+    pub(crate) edit: Option<crate::selection::note_fields::NoteFieldEditRequest>,
 }
 
 /// 解析 HUD 当前上下文（只读文档，不写历史、不物化音符）。
-pub(crate) fn resolve_context(doc: &Document) -> HudContext {
+pub(crate) fn resolve_context(ctx: &egui::Context, doc: &Document) -> HudContext {
     if !doc.edit.sel_rect.effective_rects().is_empty()
-        && let Some(data) = crate::selection::panel::compute(doc)
+        && let Some(data) = crate::selection::panel::compute_cached(ctx, doc)
         && let Some(summary) = data.summary
         && summary.count > 0
     {
@@ -154,6 +155,7 @@ pub(crate) fn show_panel(
     ctx: &egui::Context,
     view_rect: egui::Rect,
     context: HudContext,
+    field_target: Option<crate::selection::note_fields::FieldTargetKey>,
     prefs: &mut EditHudPreferences,
     host: &mut EditHudHost,
 ) -> HudRenderResult {
@@ -197,6 +199,7 @@ pub(crate) fn show_panel(
     let mut clicked_hide = false;
     let mut drag_started = false;
     let mut drag_stopped = false;
+    let mut field_edit = None;
 
     let pivot = corner_pivot(prefs.corner);
     let fill = island_fill(if context.is_resting() {
@@ -247,7 +250,7 @@ pub(crate) fn show_panel(
                         egui::Sense::click_and_drag()
                     };
                     let resp = ui.interact(title_rect, hud_id.with("title_drag"), title_sense);
-                    let header_text = if prefs.collapsed {
+                    let header_text = if prefs.collapsed || !context.is_resting() {
                         format!("{title} · {count_text}")
                     } else {
                         title.to_string()
@@ -351,15 +354,22 @@ pub(crate) fn show_panel(
                                     );
                                 }
                                 HudContext::Notes { summary } => {
-                                    let text = t!("edit_hud.notes_count", n = summary.count);
-                                    let _ = typography::text_wrapped(
-                                        ui,
-                                        &tokens,
-                                        TypeStyle::Body,
-                                        tokens.palette.text,
-                                        text.as_ref(),
-                                        inner_w,
-                                    );
+                                    if let Some(target) = field_target {
+                                        field_edit =
+                                            crate::selection::note_fields::show_note_fields(
+                                                ui, &tokens, &summary, target, true,
+                                            );
+                                    } else {
+                                        let text = t!("edit_hud.notes_count", n = summary.count);
+                                        let _ = typography::text_wrapped(
+                                            ui,
+                                            &tokens,
+                                            TypeStyle::Body,
+                                            tokens.palette.text,
+                                            text.as_ref(),
+                                            inner_w,
+                                        );
+                                    }
                                 }
                             }
                         });
@@ -415,6 +425,7 @@ pub(crate) fn show_panel(
         rect: panel_rect,
         prefs_changed,
         hidden_now: prefs.hidden,
+        edit: field_edit,
     }
 }
 
@@ -430,7 +441,9 @@ impl crate::app::App {
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         };
-        let context = resolve_context(doc);
+        let context = resolve_context(&ctx, doc);
+        let field_target = matches!(context, HudContext::Notes { .. })
+            .then(|| crate::selection::note_fields::FieldTargetKey::from_doc(doc));
         let mut prefs = self.settings.audio().layout.edit_hud.clone();
         if !should_render(&context, &prefs) {
             self.layout.edit_hud.drag = None;
@@ -441,6 +454,7 @@ impl crate::app::App {
             &ctx,
             view_rect,
             context,
+            field_target,
             &mut prefs,
             &mut self.layout.edit_hud,
         );
@@ -452,6 +466,12 @@ impl crate::app::App {
             crate::view_interaction::clear_hud_rect(&ctx);
         } else if result.rect.is_positive() {
             crate::view_interaction::register_hud_rect(&ctx, result.rect);
+        }
+        if let Some(edit) = result.edit {
+            let label = t!("undo.batch_edit");
+            let _ = self.with_undo_result(label.as_ref(), |doc| {
+                crate::selection::note_fields::apply_request_to_doc(doc, &edit).map(|a| (a, ()))
+            });
         }
     }
 }
@@ -573,6 +593,7 @@ mod tests {
                 ui.ctx(),
                 state.view,
                 context(),
+                None,
                 &mut state.prefs,
                 &mut state.host,
             );
@@ -712,6 +733,222 @@ mod tests {
         assert!(state.rect.min.y >= 0.0 && state.rect.max.y <= 400.0);
         assert!((state.rect.min.x - 8.0).abs() < 1.5);
         assert!((state.rect.max.y - 392.0).abs() < 1.5);
+    }
+
+    fn doc_with_two_notes() -> Document {
+        use yinhe_core::NoteEvent;
+        let mut doc = Document::empty();
+        let track = 1u16; // 0 号是 Master，音轨从 1 开始
+        let n = doc.data.model.tracks.len();
+        doc.edit.track_pianoroll_visible = vec![true; n];
+        doc.edit.track_visible = vec![true; n];
+        doc.edit.track_locked = vec![false; n];
+        doc.edit.track_selected = [track].into_iter().collect();
+        for (start, vel) in [(0u32, 40u8), (100u32, 80u8)] {
+            doc.add_note(
+                track,
+                NoteEvent {
+                    id: 0,
+                    start_tick: start,
+                    end_tick: start + 100,
+                    key: 60,
+                    velocity: vel,
+                },
+            )
+            .expect("add note");
+        }
+        doc.edit.selected.clear();
+        doc.edit
+            .selected
+            .add_rect_track(0, 300, 60, 60, track, track);
+        doc.edit.sel_rect.rects = vec![(0.0, 300.0, 60, 60)];
+        doc
+    }
+
+    struct FieldTestState {
+        doc: Document,
+        prefs: EditHudPreferences,
+        host: EditHudHost,
+        view: egui::Rect,
+        changes: usize,
+        applied: Vec<crate::selection::note_fields::NoteFieldEditRequest>,
+    }
+
+    fn field_harness(doc: Document) -> egui_kittest::Harness<'static, FieldTestState> {
+        use eframe::egui::Role;
+        use egui_kittest::Harness;
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
+        Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            })
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                move |ui, st: &mut FieldTestState| {
+                    let context = resolve_context(ui.ctx(), &st.doc);
+                    let target = matches!(context, HudContext::Notes { .. })
+                        .then(|| crate::selection::note_fields::FieldTargetKey::from_doc(&st.doc));
+                    let r = show_panel(
+                        ui.ctx(),
+                        st.view,
+                        context,
+                        target,
+                        &mut st.prefs,
+                        &mut st.host,
+                    );
+                    if let Some(req) = r.edit {
+                        st.applied.push(req);
+                        if crate::selection::note_fields::commit_request_to_doc(
+                            &mut st.doc,
+                            st.applied.last().expect("just pushed"),
+                            "batch",
+                        ) {
+                            st.changes += 1;
+                        }
+                    }
+                    let _ = Role::TextInput;
+                },
+                FieldTestState {
+                    doc,
+                    prefs: EditHudPreferences::default(),
+                    host: EditHudHost::default(),
+                    view,
+                    changes: 0,
+                    applied: Vec::new(),
+                },
+            )
+    }
+
+    fn velocities(doc: &Document) -> Vec<u8> {
+        doc.data.model.notes[60]
+            .iter()
+            .map(|n| n.velocity)
+            .collect()
+    }
+
+    #[test]
+    fn hud_velocity_expressions_use_shared_parser_and_one_undo() {
+        use eframe::egui::Key;
+        use eframe::egui::Role;
+        use egui_kittest::kittest::Queryable as _;
+        let label = crate::selection::note_fields::field_label(
+            yinhe_editor_core::document::note_edit::NoteField::Velocity,
+        )
+        .to_string();
+        for (expr, expected) in [
+            ("+10", vec![50u8, 90u8]),
+            ("x0.8", vec![32u8, 64u8]),
+            ("100", vec![100u8, 100u8]),
+        ] {
+            let mut h = field_harness(doc_with_two_notes());
+            h.run();
+            let input = h.get_by_role_and_label(Role::TextInput, &label);
+            input.click();
+            h.step();
+            h.event(egui::Event::Text(expr.into()));
+            h.key_press(Key::Enter);
+            h.step();
+            h.step();
+            assert_eq!(velocities(&h.state().doc), expected, "expr {expr}");
+            assert_eq!(h.state().changes, 1, "一次确认只提交一次: {expr}");
+            assert_eq!(h.state().doc.undo_past_len(), 1, "一次有效编辑一次撤销");
+            let doc = &mut h.state_mut().doc;
+            assert!(doc.undo());
+            assert_eq!(velocities(doc), vec![40, 80]);
+            assert!(doc.redo());
+            assert_eq!(velocities(doc), expected);
+        }
+    }
+
+    #[test]
+    fn hud_noop_expression_and_relative_drag_commit_once() {
+        use eframe::egui::Key;
+        use eframe::egui::Role;
+        use egui_kittest::kittest::Queryable as _;
+        let label = crate::selection::note_fields::field_label(
+            yinhe_editor_core::document::note_edit::NoteField::Velocity,
+        )
+        .to_string();
+
+        let mut h = field_harness(doc_with_two_notes());
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, &label).click();
+        h.step();
+        h.event(egui::Event::Text("+0".into()));
+        h.key_press(Key::Enter);
+        h.step();
+        h.step();
+        assert_eq!(h.state().changes, 0, "无变化表达式不得提交");
+        assert_eq!(h.state().doc.undo_past_len(), 0);
+
+        let mut h = field_harness(doc_with_two_notes());
+        h.run();
+        let from = h.get_by_role_and_label(Role::Label, &label).rect().center();
+        // 相对拖动 10 档（每档 4px）：40/80 → 50/90。
+        crate::test_support::drag(&mut h, from, from + egui::vec2(40.0, 0.0), 4);
+        h.step();
+        assert_eq!(velocities(&h.state().doc), vec![50, 90]);
+        assert_eq!(h.state().changes, 1);
+        assert_eq!(h.state().doc.undo_past_len(), 1);
+        let req = &h.state().applied[0];
+        assert!(req.drag_delta != 0, "拖动请求应标记相对拖动");
+    }
+
+    #[test]
+    fn stale_field_request_never_writes_after_target_changes() {
+        use yinhe_editor_core::num_expr::parse_num_expr;
+        let mut doc = doc_with_two_notes();
+        let target = crate::selection::note_fields::FieldTargetKey::from_doc(&doc);
+        let req = crate::selection::note_fields::NoteFieldEditRequest {
+            target,
+            field: yinhe_editor_core::document::note_edit::NoteField::Velocity,
+            ops: parse_num_expr("+10").unwrap(),
+            drag_delta: 0,
+        };
+        // 目标版本变化（另一编辑）后拒绝旧请求。
+        let ops = parse_num_expr("+1").unwrap();
+        doc.apply_note_field_edit(
+            yinhe_editor_core::document::note_edit::NoteField::Velocity,
+            &ops,
+        )
+        .unwrap();
+        let before = velocities(&doc);
+        assert!(!crate::selection::note_fields::commit_request_to_doc(
+            &mut doc, &req, "batch"
+        ));
+        assert_eq!(velocities(&doc), before);
+        assert_eq!(doc.undo_past_len(), 0);
+    }
+
+    #[test]
+    fn hud_and_sidebar_share_cached_selection_summary() {
+        use crate::selection::panel::{
+            compute_cached, reset_summary_cache_misses_for_test, summary_cache_misses_for_test,
+        };
+        let ctx = egui::Context::default();
+        let mut doc = doc_with_two_notes();
+        reset_summary_cache_misses_for_test();
+        let context = resolve_context(&ctx, &doc);
+        assert!(matches!(context, HudContext::Notes { summary } if summary.count == 2));
+        // 侧栏与批处理同帧/连续帧读取同一份摘要。
+        let side = compute_cached(&ctx, &doc).expect("selection");
+        let _batch = compute_cached(&ctx, &doc).expect("selection");
+        assert_eq!(side.summary.unwrap().count, 2);
+        assert_eq!(summary_cache_misses_for_test(), 1, "同一版本只扫描一次");
+
+        // 编辑推进修订号后缓存失效并重算。
+        let ops = yinhe_editor_core::num_expr::parse_num_expr("+5").unwrap();
+        doc.apply_note_field_edit(
+            yinhe_editor_core::document::note_edit::NoteField::Velocity,
+            &ops,
+        )
+        .unwrap();
+        let context = resolve_context(&ctx, &doc);
+        assert!(
+            matches!(context, HudContext::Notes { summary } if summary.velocity_range == Some((45, 85)))
+        );
+        assert_eq!(summary_cache_misses_for_test(), 2);
     }
 
     #[test]

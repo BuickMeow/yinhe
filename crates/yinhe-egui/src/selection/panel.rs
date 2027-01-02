@@ -29,8 +29,89 @@ pub(crate) struct SelData {
     pub(crate) t1: f64,
 }
 
-/// 采集当前选框数据；无选框时返回 `None`。
-pub(crate) fn compute(doc: &Document) -> Option<SelData> {
+/// 共享选区摘要缓存：按文档身份 + 数据修订号 + 选区指纹复用同一次扫描。
+///
+/// HUD、侧栏与批处理同帧/连续帧读取同一份摘要，避免滚动/悬停时重复遍历
+/// 选区；编辑、撤销或选区变化后自动失效。
+#[derive(Clone, Copy)]
+struct SummaryCacheEntry {
+    doc_id: u64,
+    revision: u64,
+    selection_hash: u64,
+    summary: SelectedNoteSummary,
+}
+
+fn summary_cache_id() -> egui::Id {
+    egui::Id::unique("yinhe_selection_summary_cache")
+}
+
+#[cfg(test)]
+mod cache_metrics {
+    use std::cell::Cell;
+    thread_local! {
+        static MISSES: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(super) fn record_miss() {
+        MISSES.with(|c| c.set(c.get() + 1));
+    }
+    pub(crate) fn reset() {
+        MISSES.with(|c| c.set(0));
+    }
+    pub(crate) fn misses() -> usize {
+        MISSES.with(|c| c.get())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_summary_cache_misses_for_test() {
+    cache_metrics::reset();
+}
+
+#[cfg(test)]
+pub(crate) fn summary_cache_misses_for_test() -> usize {
+    cache_metrics::misses()
+}
+
+/// 读取/计算共享选区摘要（同帧与跨帧只按版本重算一次）。
+pub(crate) fn summarize_selected_cached(
+    ctx: &egui::Context,
+    doc: &Document,
+) -> SelectedNoteSummary {
+    let revision = doc.data.revision;
+    let selection_hash = doc.edit.selected.state_hash();
+    if let Some(entry) = ctx.data(|d| d.get_temp::<SummaryCacheEntry>(summary_cache_id()))
+        && entry.doc_id == doc.doc_id
+        && entry.revision == revision
+        && entry.selection_hash == selection_hash
+    {
+        return entry.summary;
+    }
+    #[cfg(test)]
+    cache_metrics::record_miss();
+    let summary = summarize_selected(&doc.data.model, &doc.edit.selected);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            summary_cache_id(),
+            SummaryCacheEntry {
+                doc_id: doc.doc_id,
+                revision,
+                selection_hash,
+                summary,
+            },
+        );
+    });
+    summary
+}
+
+pub(crate) fn compute_cached(ctx: &egui::Context, doc: &Document) -> Option<SelData> {
+    let summary = Some(summarize_selected_cached(ctx, doc));
+    compute_with_summary(doc, summary)
+}
+
+fn compute_with_summary(
+    doc: &Document,
+    cached_summary: Option<SelectedNoteSummary>,
+) -> Option<SelData> {
     let pr_rects = doc.edit.sel_rect.effective_rects();
     let ar_rects = doc.edit.arr_sel_rect.clone();
     let am_rects: Vec<(usize, Vec<AnchorSelRect>)> = doc
@@ -52,7 +133,11 @@ pub(crate) fn compute(doc: &Document) -> Option<SelData> {
     };
 
     let summary = match view {
-        SelView::Pr | SelView::Ar => Some(summarize_selected(&doc.data.model, &doc.edit.selected)),
+        SelView::Pr | SelView::Ar => cached_summary.or_else(|| {
+            #[cfg(test)]
+            cache_metrics::record_miss();
+            Some(summarize_selected(&doc.data.model, &doc.edit.selected))
+        }),
         SelView::Am => None,
     };
     let am = match view {
