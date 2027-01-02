@@ -577,6 +577,17 @@ impl crate::app::App {
         selection: yinhe_core::Selection,
         sel_rect: SelRectState,
     ) {
+        // 已有活动预览时必须先明确应用或取消，禁止直接覆盖另一个任务。
+        if self.layout.edit_hud.humanize_task.is_some()
+            || self.layout.edit_hud.precision_task.is_some()
+        {
+            if self.layout.edit_hud.task_host
+                == yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud
+            {
+                self.layout.edit_hud.nav.temp_task_active = true;
+            }
+            return;
+        }
         let Some(idx) = self.docs.workspace().active_doc else {
             return;
         };
