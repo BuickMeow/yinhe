@@ -341,6 +341,7 @@ impl App {
     ) {
         // 任务预览每帧入口先做 O(1) 归属/版本校验，失效任务立即取消并清理试听。
         self.sync_humanize_task_before_pr(ui.ctx(), idx);
+        self.sync_precision_task_before_pr(ui.ctx(), idx);
         // ── 顶部工具栏（仅 PR 带内）──
         // 工具横向常驻在钢琴卷帘顶部，不再占用左侧竖条。
         let tool_rect = egui::Rect::from_min_max(
@@ -429,13 +430,27 @@ impl App {
                 active_tool,
                 ..
             } = self;
-            let task_preview_task = {
+            let task_preview_source = {
                 let doc_ref = &docs.workspace().documents[idx];
-                layout.edit_hud.humanize_task.as_ref().filter(|task| {
+                let humanize = layout.edit_hud.humanize_task.as_ref().filter(|task| {
                     task.doc_id == doc_ref.doc_id
                         && task.revision == doc_ref.data.revision
                         && task.owner == ui.ctx().viewport_id()
-                })
+                });
+                if let Some(task) = humanize {
+                    Some(piano_view::TaskPreviewSource::Humanize(task))
+                } else {
+                    layout
+                        .edit_hud
+                        .precision_task
+                        .as_ref()
+                        .filter(|task| {
+                            task.base().doc_id == doc_ref.doc_id
+                                && task.base().revision == doc_ref.data.revision
+                                && task.base().owner == ui.ctx().viewport_id()
+                        })
+                        .map(piano_view::TaskPreviewSource::Precision)
+                }
             };
             let doc = &mut docs.workspace_mut().documents[idx];
             let piano_rect = pr_content_rect;
@@ -674,8 +689,8 @@ impl App {
                     blocked_edit: &mut blocked_edit,
                     view_rect: &mut view_rect,
                     region_create_defaults,
-                    task_preview: task_preview_task
-                        .map(|task| piano_view::TaskPreviewOverlay { task }),
+                    task_preview: task_preview_source
+                        .map(piano_view::TaskPreviewOverlay::from_source),
                 };
                 // PR 滚动条预览跟随 PR 专属显隐（track_pianoroll_visible），
                 // 与 PR 画布一致；AR/通道 AR 用 doc.density（track_visible）。

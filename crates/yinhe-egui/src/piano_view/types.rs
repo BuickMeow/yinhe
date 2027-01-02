@@ -154,12 +154,45 @@ pub(crate) struct NotePreview {
 /// 力度拖动实时 ghost：`(start_tick, end_tick, key, track, new_velocity)`。
 pub type VelocityGhostNote = (u32, u32, u8, u16, u8);
 
-/// 专项任务预览叠加：按当前视口窗口获取 ghost，并隐藏启动目标原件。
-pub(crate) struct TaskPreviewOverlay<'a> {
-    pub(crate) task: &'a crate::edit_hud::HumanizeTask,
+/// 专项任务预览来源：类人化任务或精确编辑任务。
+pub(crate) enum TaskPreviewSource<'a> {
+    Humanize(&'a crate::edit_hud::HumanizeTask),
+    Precision(&'a crate::edit_hud::PrecisionTask),
 }
 
-impl TaskPreviewOverlay<'_> {
+impl TaskPreviewSource<'_> {
+    pub(crate) fn shows_preview(&self) -> bool {
+        match self {
+            Self::Humanize(task) => task.shows_preview(),
+            Self::Precision(task) => task.shows_preview(),
+        }
+    }
+
+    pub(crate) fn hidden_originals(&self) -> &yinhe_types::HiddenNotes {
+        match self {
+            Self::Humanize(task) => task.hidden_originals(),
+            Self::Precision(task) => task.hidden_originals(),
+        }
+    }
+}
+
+/// 专项任务预览叠加：按当前视口窗口获取 ghost，并隐藏启动目标原件。
+pub(crate) struct TaskPreviewOverlay<'a> {
+    pub(crate) task: TaskPreviewSource<'a>,
+}
+
+impl<'a> TaskPreviewOverlay<'a> {
+    pub(crate) fn from_source(task: TaskPreviewSource<'a>) -> Self {
+        Self { task }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn humanize(task: &'a crate::edit_hud::HumanizeTask) -> Self {
+        Self {
+            task: TaskPreviewSource::Humanize(task),
+        }
+    }
+
     /// 记录当前视口窗口（试听按同一可见窗口生成）并返回 `(key_lo, key_hi, tick_lo, tick_hi)`。
     pub(crate) fn record_visible_window(
         &self,
@@ -174,8 +207,28 @@ impl TaskPreviewOverlay<'_> {
         let tick_hi = tick_hi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
         let window = (key_lo, key_hi, tick_lo, tick_hi);
-        self.task.record_visible_window(window);
+        if let TaskPreviewSource::Humanize(task) = self.task {
+            task.record_visible_window(window);
+        }
         window
+    }
+
+    pub(crate) fn ghost_notes_in_window(
+        &self,
+        key_lo: u8,
+        key_hi: u8,
+        tick_lo: u32,
+        tick_hi: u32,
+        model: Option<&yinhe_core::YinModel>,
+    ) -> Vec<(u32, u32, u8, u16, u8)> {
+        match self.task {
+            TaskPreviewSource::Humanize(task) => {
+                task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi)
+            }
+            TaskPreviewSource::Precision(task) => {
+                task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi, model)
+            }
+        }
     }
 
     /// 按当前视口可见时间/音高窗口生成任务 ghost；滚动/缩放后重新裁剪，不保留旧窗口结果。
@@ -186,8 +239,7 @@ impl TaskPreviewOverlay<'_> {
         content_rect: eframe::egui::Rect,
     ) -> Vec<(u32, u32, u8, u16, u8)> {
         let (key_lo, key_hi, tick_lo, tick_hi) = self.record_visible_window(view, content_rect);
-        self.task
-            .ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi)
+        self.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi, None)
     }
 }
 

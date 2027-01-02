@@ -1105,6 +1105,7 @@ impl crate::app::App {
 
     fn install_humanize_task(&mut self, ctx: &egui::Context, task: HumanizeTask) {
         self.reveal_edit_hud_for_task();
+        self.cancel_precision_task(ctx);
         let previous = replace_humanize_task(&mut self.layout.edit_hud, task);
         if previous.is_some() {
             self.send_note_previews(&[PreviewReq::Stop]);

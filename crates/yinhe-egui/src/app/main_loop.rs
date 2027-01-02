@@ -525,6 +525,7 @@ impl eframe::App for App {
             crate::widgets::relative_drag::cancel_all(ui.ctx());
             if switch == crate::app::view_toggles::ViewSwitch::Pianoroll && !on {
                 self.cancel_humanize_task(ui.ctx());
+                self.cancel_precision_task(ui.ctx());
             }
         }
         if let Some((switch, float)) = playback_response.float_request {
@@ -639,6 +640,7 @@ impl eframe::App for App {
         if let Some(show) = transport_response.set_edit_hud_visible {
             if !show {
                 self.cancel_humanize_task(ui.ctx());
+                self.cancel_precision_task(ui.ctx());
             }
             let settings = self.settings.audio_mut();
             settings.layout.edit_hud.set_menu_visible(show);

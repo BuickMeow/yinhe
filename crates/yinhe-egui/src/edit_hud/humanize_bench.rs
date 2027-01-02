@@ -196,7 +196,7 @@ fn hud_humanize_bench() {
         let (_, frame_ms) = time_ms(|| {
             task.velocity = (1 + ((i * 7 + 1) % 60)) as u8;
             task.refresh_preview();
-            let overlay = crate::piano_view::TaskPreviewOverlay { task: &task };
+            let overlay = crate::piano_view::TaskPreviewOverlay::humanize(&task);
             let ghosts = overlay.visible_ghosts(&mid_view, rect);
             frame_ghost_v = ghosts.len();
             std::hint::black_box(ghosts);
@@ -229,7 +229,7 @@ fn hud_humanize_bench() {
         task.original_compare = false;
         std::hint::black_box(task.shows_preview());
     });
-    let overlay = crate::piano_view::TaskPreviewOverlay { task: &task };
+    let overlay = crate::piano_view::TaskPreviewOverlay::humanize(&task);
     let mut window_samples = Vec::with_capacity(rounds);
     let mut window_v = 0usize;
     let mut window_v_max = 0usize;

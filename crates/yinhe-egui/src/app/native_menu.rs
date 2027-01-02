@@ -39,6 +39,7 @@ fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
             | M::FlipHorizontal
             | M::FlipVertical
             | M::GridSplit
+            | M::RiffTask
             | M::RasterizeRegions
             | M::MirrorCopyHorizontal
             | M::MirrorCopyVertical
@@ -234,6 +235,10 @@ impl App {
                     self.handle_edit_action(crate::edit_action::EditAction::GridSplit, ui_ctx);
                     continue;
                 }
+                MenuAction::RiffTask => {
+                    self.handle_edit_action(crate::edit_action::EditAction::RiffTask, ui_ctx);
+                    continue;
+                }
                 MenuAction::RasterizeRegions => {
                     self.handle_edit_action(
                         crate::edit_action::EditAction::RasterizeRegions,
@@ -321,6 +326,7 @@ impl App {
                 MenuAction::ToggleEditHud => {
                     if !show_edit_hud {
                         self.cancel_humanize_task(ui.ctx());
+                        self.cancel_precision_task(ui.ctx());
                     }
                     let settings = self.settings.audio_mut();
                     settings.layout.edit_hud.set_menu_visible(show_edit_hud);

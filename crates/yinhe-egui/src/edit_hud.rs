@@ -13,6 +13,7 @@ use yinhe_editor_core::edit_state::RegionCreateDefaults;
 use yinhe_types::{RegionGrid, RegionGridAlign, RegionId, VelocityGradient};
 
 mod humanize;
+mod precision;
 mod region;
 
 use crate::menu_model::{Menu, MenuItem};
@@ -21,6 +22,7 @@ use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 pub(crate) use humanize::HumanizeTask;
 use humanize::HumanizeTaskAction;
+pub(crate) use precision::{PrecisionKind, PrecisionTask, PrecisionTaskAction};
 use region::{RegionEditRequest, RegionPanelInput, RegionParamSummary};
 
 /// 浮岛与有效绘图区边缘留白（逻辑点，经 Tokens 缩放）。
@@ -56,8 +58,10 @@ pub(crate) struct EditHudHost {
     /// 上一帧正文内容的自然高度（点）；滚动区据此在内容切换后扩张而不被
     /// Area 上一帧尺寸卡住，也不把正常高度写成固定高度。
     pub(crate) body_height: f32,
-    /// 进行中的非模态专项任务（当前只有类人化）；不落盘、不跨启动恢复。
+    /// 进行中的非模态专项任务（类人化）；不落盘、不跨启动恢复。
     pub(crate) humanize_task: Option<HumanizeTask>,
+    /// 进行中的精确编辑任务（Riff/时间渐变/量化/参数化切分）；与类人化任务互斥。
+    pub(crate) precision_task: Option<PrecisionTask>,
     /// 上一帧 HUD 是否实际渲染（首帧/从隐藏或任务唤出时直接落目标，不播展开动画）。
     pub(crate) visible_last_frame: bool,
 }
@@ -72,6 +76,7 @@ impl Default for EditHudHost {
             mixed_subset: None,
             body_height: 0.0,
             humanize_task: None,
+            precision_task: None,
             visible_last_frame: false,
         }
     }
@@ -127,6 +132,15 @@ pub(crate) enum HudContext {
     },
     /// 专项任务：锁定启动目标，面板参数直接修改 host 中的任务状态。
     Humanize { target_count: usize },
+    /// 精确编辑任务：锁定目标与参数，预览/统计/应用共用规则。
+    Precision {
+        kind: PrecisionKind,
+        target_count: usize,
+    },
+    /// 拖动中的 Riff 实时延伸反馈（松手仍走原提交流程）。
+    RiffDrag {
+        feedback: crate::piano_view::drag::RiffDragFeedback,
+    },
 }
 
 impl HudContext {
@@ -145,6 +159,8 @@ pub(crate) struct HudRenderResult {
     pub(crate) region_ids: Vec<RegionId>,
     pub(crate) task_action: Option<HumanizeTaskAction>,
     pub(crate) task_audition_toggled: bool,
+    pub(crate) precision_action: Option<PrecisionTaskAction>,
+    pub(crate) precision_changed: bool,
 }
 
 /// 当前 PR 可写轨（与区域工具一致：主轨可见、未锁、MIDI）。
@@ -403,6 +419,8 @@ pub(crate) fn desired_width(ctx: &HudContext, tokens: &Tokens, view_rect: egui::
         | HudContext::Regions { .. }
         | HudContext::Mixed { .. } => 252.0,
         HudContext::Humanize { .. } => 288.0,
+        HudContext::Precision { kind, .. } => kind.width(),
+        HudContext::RiffDrag { .. } => 288.0,
     };
     let margin = tokens.px(HUD_MARGIN * 2.0);
     let max_w = (view_rect.width() - margin).max(tokens.px(96.0));
@@ -485,7 +503,10 @@ pub(crate) fn show_panel(
     let width = desired_width(context, &tokens, view_rect);
     let inner_w = (width - tokens.px(PAD) * 2.0).max(1.0);
     let max_h = (view_rect.height() - margin * 2.0).max(tokens.px(HEADER_H));
-    let is_task = matches!(context, HudContext::Humanize { .. });
+    let is_task = matches!(
+        context,
+        HudContext::Humanize { .. } | HudContext::Precision { .. }
+    );
     let footer_h = if is_task {
         crate::ui_kit::control::h(ctx) + tokens.px(4.0)
     } else {
@@ -538,6 +559,8 @@ pub(crate) fn show_panel(
     let mut region_ids: Vec<RegionId> = Vec::new();
     let mut task_action: Option<HumanizeTaskAction> = None;
     let mut task_audition_toggled = false;
+    let mut precision_action: Option<PrecisionTaskAction> = None;
+    let mut precision_changed = false;
 
     let pivot = corner_pivot(prefs.corner);
     let fill = island_fill(if context.is_resting() {
@@ -635,6 +658,8 @@ pub(crate) fn show_panel(
                             (HudContext::Mixed { .. }, None) => t!("edit_hud.title.mixed"),
                             (HudContext::Invalid { .. }, _) => t!("edit_hud.title.edit"),
                             (HudContext::Humanize { .. }, _) => t!("dialog.humanize.title"),
+                            (HudContext::Precision { kind, .. }, _) => t!(kind.title_key()),
+                            (HudContext::RiffDrag { .. }, _) => t!("edit_hud.title.riff_drag"),
                         };
                         let count_text = match context {
                             HudContext::Resting { project_notes } => {
@@ -656,7 +681,11 @@ pub(crate) fn show_panel(
                                 None => format!("{} / {}", note_summary.count, region_ids.len()),
                             }),
                             HudContext::Invalid { .. } => None,
-                            HudContext::Humanize { target_count } => Some(target_count.to_string()),
+                            HudContext::Humanize { target_count }
+                            | HudContext::Precision { target_count, .. } => {
+                                Some(target_count.to_string())
+                            }
+                            HudContext::RiffDrag { .. } => None,
                         };
                         let controls_w = if show_header_button {
                             tokens.px(BTN_SIZE) + tokens.px(2.0)
@@ -759,6 +788,9 @@ pub(crate) fn show_panel(
                             }
                             if let Some(task) = host.humanize_task.as_mut() {
                                 task.original_compare = false;
+                            }
+                            if let Some(task) = host.precision_task.as_mut() {
+                                task.base_mut().original_compare = false;
                             }
                         }
 
@@ -947,6 +979,44 @@ pub(crate) fn show_panel(
                                             task_audition_toggled |= toggled;
                                         }
                                     }
+                                    HudContext::Precision { .. } => {
+                                        if let Some(task) = host.precision_task.as_mut() {
+                                            precision_changed =
+                                                task.show_body(ui, &tokens) || precision_changed;
+                                        }
+                                    }
+                                    HudContext::RiffDrag { feedback } => {
+                                        let (full_x, tail_x) =
+                                            crate::piano_view::drag::riff_extent_breakdown(
+                                                feedback.extent_ticks,
+                                                feedback.period_ticks,
+                                            );
+                                        let (full_y, tail_y) =
+                                            crate::piano_view::drag::riff_extent_breakdown(
+                                                feedback.extent_keys,
+                                                feedback.period_keys,
+                                            );
+                                        let step = t!(
+                                            "edit_hud.task.riff.step",
+                                            ticks = feedback.period_ticks,
+                                            keys = feedback.period_keys
+                                        );
+                                        let line_x = t!(
+                                            "edit_hud.task.riff.live_x",
+                                            extent = format!("{:+}", feedback.extent_ticks),
+                                            full = full_x,
+                                            tail = tail_x
+                                        );
+                                        let line_y = t!(
+                                            "edit_hud.task.riff.live_y",
+                                            extent = format!("{:+}", feedback.extent_keys),
+                                            full = full_y,
+                                            tail = tail_y
+                                        );
+                                        for line in [step, line_x, line_y] {
+                                            precision::body_text(ui, &tokens, line.as_ref());
+                                        }
+                                    }
                                     HudContext::Invalid {
                                         note_count,
                                         region_count,
@@ -980,11 +1050,26 @@ pub(crate) fn show_panel(
                             host.body_height = scroll_out.content_size.y;
                             ctx.request_repaint();
                         }
-                        if is_task
-                            && let Some(task) = host.humanize_task.as_ref()
-                            && let Some(action) = humanize::show_task_footer(ui, &tokens, task)
-                        {
-                            task_action = Some(action);
+                        if is_task {
+                            match context {
+                                HudContext::Humanize { .. } => {
+                                    if let Some(task) = host.humanize_task.as_ref()
+                                        && let Some(action) =
+                                            humanize::show_task_footer(ui, &tokens, task)
+                                    {
+                                        task_action = Some(action);
+                                    }
+                                }
+                                HudContext::Precision { .. } => {
+                                    if let Some(task) = host.precision_task.as_ref()
+                                        && let Some(action) =
+                                            precision::show_task_footer(ui, &tokens, task)
+                                    {
+                                        precision_action = Some(action);
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -1017,6 +1102,8 @@ pub(crate) fn show_panel(
         field_edit = None;
         region_edit = None;
         task_action = None;
+        precision_action = None;
+        precision_changed = false;
     }
 
     if drag_started {
@@ -1050,11 +1137,14 @@ pub(crate) fn show_panel(
         prefs.fixed = !prefs.fixed;
         prefs_changed = true;
     }
-    if prefs.collapsed
-        && let Some(task) = host.humanize_task.as_mut()
-    {
+    if prefs.collapsed {
         // 收起保留任务与已确认参数，但按住对比必须安全释放回预览。
-        task.original_compare = false;
+        if let Some(task) = host.humanize_task.as_mut() {
+            task.original_compare = false;
+        }
+        if let Some(task) = host.precision_task.as_mut() {
+            task.base_mut().original_compare = false;
+        }
     }
 
     host.owner = Some(viewport);
@@ -1071,7 +1161,15 @@ pub(crate) fn show_panel(
         region_ids,
         task_action,
         task_audition_toggled,
+        precision_action,
+        precision_changed,
     }
+}
+
+/// 当前帧真实拖动反馈（HUD 临时上下文）：拖动/松手当帧有效，下一帧自动消失。
+fn live_drag_context(ctx: &egui::Context) -> Option<HudContext> {
+    let drag = crate::piano_view::drag::drag_feedback(ctx);
+    drag.riff.map(|feedback| HudContext::RiffDrag { feedback })
 }
 
 impl crate::app::App {
@@ -1099,40 +1197,63 @@ impl crate::app::App {
             return;
         }
         let viewport = ctx.viewport_id();
-        let task_info = {
+        let (cancel_humanize, humanize_count, cancel_precision, mut precision_info) = {
             let Some(doc) = self.docs.workspace().documents.get(idx) else {
                 self.layout.edit_hud.visible_last_frame = false;
                 crate::view_interaction::clear_hud_rect(&ctx);
                 return;
             };
-            match self.layout.edit_hud.humanize_task.as_ref() {
-                Some(task) => {
-                    if task.owner == viewport
-                        && task.doc_id == doc.doc_id
-                        && task.matches_revision(doc)
-                    {
-                        Some(Some(task.target_count()))
-                    } else {
-                        Some(None)
-                    }
+            let mut cancel_humanize = false;
+            let mut humanize_count = None;
+            if let Some(task) = self.layout.edit_hud.humanize_task.as_ref() {
+                if task.owner == viewport && task.doc_id == doc.doc_id && task.matches_revision(doc)
+                {
+                    humanize_count = Some(task.target_count());
+                } else {
+                    cancel_humanize = true;
                 }
-                None => None,
             }
+            let mut cancel_precision = false;
+            let mut precision_info = None;
+            if let Some(task) = self.layout.edit_hud.precision_task.as_ref() {
+                let base = task.base();
+                if base.owner == viewport && base.doc_id == doc.doc_id && task.matches_revision(doc)
+                {
+                    precision_info = Some((task.kind(), task.target_count()));
+                } else {
+                    cancel_precision = true;
+                }
+            }
+            (
+                cancel_humanize,
+                humanize_count,
+                cancel_precision,
+                precision_info,
+            )
         };
-        if matches!(task_info, Some(None)) {
+        if cancel_humanize {
             self.cancel_humanize_task(&ctx);
+        }
+        if cancel_precision {
+            self.cancel_precision_task(&ctx);
+        }
+        // 两类任务互斥；若异常同时有效，优先保留已在前景的类人化。
+        if humanize_count.is_some() && precision_info.is_some() {
+            self.cancel_precision_task(&ctx);
+            precision_info = None;
         }
         let Some(doc) = self.docs.workspace().documents.get(idx) else {
             self.layout.edit_hud.visible_last_frame = false;
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         };
-        let task_count = task_info.flatten();
-        let task_active = task_count.is_some();
-        let context = if let Some(target_count) = task_count {
+        let task_active = humanize_count.is_some() || precision_info.is_some();
+        let context = if let Some(target_count) = humanize_count {
             HudContext::Humanize { target_count }
+        } else if let Some((kind, target_count)) = precision_info {
+            HudContext::Precision { kind, target_count }
         } else {
-            resolve_context(&ctx, doc, self.active_tool)
+            live_drag_context(&ctx).unwrap_or_else(|| resolve_context(&ctx, doc, self.active_tool))
         };
         let field_target = Some(crate::selection::note_fields::FieldTargetKey::from_doc(doc));
         let mut prefs = self.settings.audio().layout.edit_hud.clone();
@@ -1159,11 +1280,19 @@ impl crate::app::App {
         } else if result.rect.is_positive() {
             crate::view_interaction::register_hud_rect(&ctx, result.rect);
         }
-        if task_active {
+        if humanize_count.is_some() {
             self.handle_humanize_task_result(
                 &ctx,
                 result.task_action,
                 result.task_audition_toggled,
+            );
+            return;
+        }
+        if precision_info.is_some() {
+            self.handle_precision_task_result(
+                &ctx,
+                result.precision_action,
+                result.precision_changed,
             );
             return;
         }

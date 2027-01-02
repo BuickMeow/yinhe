@@ -53,6 +53,8 @@ pub enum MenuAction {
     FlipVertical,
     /// 编辑菜单「网格切割」：按当前量化切分选框内音符。
     GridSplit,
+    /// 编辑菜单「Riff 精确重复」任务。
+    RiffTask,
     /// 操作菜单「栅格化为音符」。
     RasterizeRegions,
     /// 操作菜单「水平镜像复制」。

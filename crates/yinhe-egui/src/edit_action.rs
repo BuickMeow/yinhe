@@ -40,6 +40,8 @@ pub enum EditAction {
     FlipVertical,
     /// 网格切割：按当前量化切分选框内音符（清空选框）。
     GridSplit,
+    /// Riff 精确重复任务（双轴延伸量与新增次数）。
+    RiffTask,
     /// 栅格化：把选中区域转换为普通音符。
     RasterizeRegions,
     /// 水平镜像复制选中对象。
@@ -49,7 +51,7 @@ pub enum EditAction {
 }
 
 impl EditAction {
-    pub const ALL: [EditAction; 27] = [
+    pub const ALL: [EditAction; 28] = [
         EditAction::Undo,
         EditAction::Redo,
         EditAction::Cut,
@@ -77,6 +79,7 @@ impl EditAction {
         EditAction::RasterizeRegions,
         EditAction::MirrorCopyHorizontal,
         EditAction::MirrorCopyVertical,
+        EditAction::RiffTask,
     ];
 
     pub const fn pinned_index(self) -> usize {
@@ -109,6 +112,7 @@ impl EditAction {
             EditAction::RasterizeRegions => 24,
             EditAction::MirrorCopyHorizontal => 25,
             EditAction::MirrorCopyVertical => 26,
+            EditAction::RiffTask => 27,
         }
     }
 
@@ -138,6 +142,7 @@ impl EditAction {
             EditAction::FlipHorizontal => shortcuts::ACTION_FLIP_HORIZONTAL,
             EditAction::FlipVertical => shortcuts::ACTION_FLIP_VERTICAL,
             EditAction::GridSplit => shortcuts::ACTION_GRID_SPLIT,
+            EditAction::RiffTask => shortcuts::ACTION_RIFF_TASK,
             EditAction::RasterizeRegions => shortcuts::ACTION_RASTERIZE_REGIONS,
             EditAction::MirrorCopyHorizontal => shortcuts::ACTION_MIRROR_COPY_HORIZONTAL,
             EditAction::MirrorCopyVertical => shortcuts::ACTION_MIRROR_COPY_VERTICAL,
@@ -170,6 +175,7 @@ impl EditAction {
             EditAction::FlipHorizontal => ICON_FLIP,
             EditAction::FlipVertical => ICON_FLIP,
             EditAction::GridSplit => ICON_GRID_ON,
+            EditAction::RiffTask => ICON_WEB_STORIES,
             EditAction::RasterizeRegions => ICON_GRID_ON,
             EditAction::MirrorCopyHorizontal => ICON_FLIP,
             EditAction::MirrorCopyVertical => ICON_FLIP,

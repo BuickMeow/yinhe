@@ -372,9 +372,13 @@ pub fn show(
                 !interaction_out.hidden_notes.is_empty(),
             )
         {
-            interaction_out.ghost_notes = preview
-                .task
-                .ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi);
+            interaction_out.ghost_notes = preview.ghost_notes_in_window(
+                key_lo,
+                key_hi,
+                tick_lo,
+                tick_hi,
+                midi_arc.map(|m| m.as_ref()),
+            );
             interaction_out.ghost_selected = true;
             task_hidden = Some(preview.task.hidden_originals());
         }

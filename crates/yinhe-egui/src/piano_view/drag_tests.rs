@@ -120,6 +120,7 @@ struct SelFrameOutFull {
     hidden_count: usize,
     hidden: Vec<crate::piano_view::drag::HiddenNote>,
     velocity_ghosts: Vec<crate::piano_view::VelocityGhostNote>,
+    riff_feedback: Option<crate::piano_view::drag::RiffDragFeedback>,
 }
 
 /// run_sel_frame 的完整版：额外返回选框整体变速 / Riff 的提交结果。
@@ -187,6 +188,7 @@ fn run_sel_frame_full_quantize(
         hidden_count: 0,
         hidden: Vec::new(),
         velocity_ghosts: Vec::new(),
+        riff_feedback: None,
     };
     let mut selection_warp: Option<(f64, f64, f32)> = None;
     let mut selection_velocity_delta: Option<i16> = None;
@@ -231,6 +233,7 @@ fn run_sel_frame_full_quantize(
             yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
             None,
         );
+        let live = crate::piano_view::drag::drag_feedback(ui.ctx());
         out = SelFrameOutFull {
             note_event,
             previews,
@@ -244,6 +247,7 @@ fn run_sel_frame_full_quantize(
             hidden_count: hidden.len(),
             hidden,
             velocity_ghosts: std::mem::take(&mut velocity_ghost_notes),
+            riff_feedback: live.riff,
         };
     })
     .textures_delta
@@ -790,7 +794,15 @@ fn riff_drag_previews_expanded_selection_live() {
     // y=299 落在 key 98 的行内；y=300 正好是行边界，`y_to_key` 会归到下一行。
     let drag = egui::pos2(600.0, 299.0);
     let _ = run_frame!(press_event(press));
-    let _ = run_frame!(drag_event(drag));
+    let drag_out = run_frame!(drag_event(drag));
+    let live = drag_out.riff_feedback.expect("Riff 拖动应写入实时反馈");
+    assert_eq!((live.extent_ticks, live.extent_keys), (120, -2));
+    assert_eq!((live.period_ticks, live.period_keys), (480, 11));
+    assert_eq!(
+        crate::piano_view::drag::riff_extent_breakdown(live.extent_ticks, live.period_ticks),
+        (0, 120),
+        "部分周期按实际余量显示，不四舍五入"
+    );
 
     assert_eq!(
         sel_rect.rects,
@@ -804,6 +816,8 @@ fn riff_drag_previews_expanded_selection_live() {
     );
 
     let out = run_frame!(release_event(drag));
+    let released = out.riff_feedback.expect("松手帧保留最终实时反馈");
+    assert_eq!((released.extent_ticks, released.extent_keys), (120, -2));
     assert_eq!(
         out.riff_repeat,
         Some((120, -2)),

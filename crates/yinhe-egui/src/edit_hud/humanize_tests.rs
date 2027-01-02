@@ -752,7 +752,7 @@ fn preview_reclips_on_scroll_zoom_and_survives_selection_changes() {
 
     // 滚动/缩放逐帧按新窗口重算 ghost，不残留旧窗口音符。
     let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-    let overlay = crate::piano_view::TaskPreviewOverlay { task: &task };
+    let overlay = crate::piano_view::TaskPreviewOverlay::humanize(&task);
     for (ppt, scroll) in [
         (1.0, 0.0),
         (1.0, 1000.0),

@@ -218,6 +218,9 @@ impl App {
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
+            A::RiffTask => {
+                self.start_precision_task_from_selection(ctx, crate::edit_hud::PrecisionKind::Riff)
+            }
             A::RasterizeRegions => self.rasterize_selected_regions(),
             A::MirrorCopyHorizontal => {
                 self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Horizontal)
@@ -341,6 +344,15 @@ impl App {
             EditAction::GridSplit => (t!("undo.grid_split").to_string(), |doc| {
                 doc.split_selection_by_grid()
             }),
+            EditAction::RiffTask => {
+                self.start_precision_task_with_selection(
+                    ctx,
+                    crate::edit_hud::PrecisionKind::Riff,
+                    selection,
+                    sel_rect,
+                );
+                return;
+            }
             EditAction::Copy => {
                 let doc = &self.docs.workspace().documents[idx];
                 self.clipboard

@@ -258,6 +258,9 @@ impl App {
             A::FillGaps => self.fill_gaps_selected_notes(),
             A::MergeNotes => self.merge_selected_notes(),
             A::GridSplit => self.grid_split_pr_selection(),
+            A::RiffTask => {
+                self.start_precision_task_from_selection(ctx, crate::edit_hud::PrecisionKind::Riff)
+            }
             A::RasterizeRegions => self.rasterize_selected_regions(),
             A::MirrorCopyHorizontal => {
                 self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Horizontal)
@@ -302,6 +305,7 @@ impl App {
             A::FillGaps => self.handle_selection_action(S::FillGaps, ctx),
             A::MergeNotes => self.handle_selection_action(S::MergeNotes, ctx),
             A::GridSplit => self.handle_selection_action(S::GridConfirm, ctx),
+            A::RiffTask => {}
             A::RasterizeRegions => self.rasterize_selected_regions(),
             A::MirrorCopyHorizontal => {
                 self.mirror_copy_selected_objects(yinhe_editor_core::FlipAxis::Horizontal)
@@ -343,6 +347,7 @@ impl App {
             | A::FillGaps
             | A::MergeNotes
             | A::GridSplit
+            | A::RiffTask
             | A::RasterizeRegions
             | A::MirrorCopyHorizontal
             | A::MirrorCopyVertical

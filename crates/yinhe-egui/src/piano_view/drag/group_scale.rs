@@ -6,6 +6,7 @@ use yinhe_editor_core::document::note_edit::{scale_selection_note_bounds, scale_
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_types::TimeSigEvent;
 
+use super::feedback::{RiffDragFeedback, set_riff};
 use super::interact::{clamped_local, drag_scroll_and_clamp};
 use super::state::SelDragFrameState;
 use crate::selection::drag::{main_cross_x_y, main_px_to_tick_dir};
@@ -230,6 +231,8 @@ pub(crate) fn sel_riff_frame(
         return;
     };
 
+    let period_ticks = (t1 - t0).round().max(1.0) as i64;
+    let period_keys = i64::from(k1) + 1 - i64::from(k0);
     if pointer.primary_down()
         && !pointer.primary_pressed()
         && let Some(pos) = pointer.hover_pos()
@@ -239,6 +242,15 @@ pub(crate) fn sel_riff_frame(
         let local = egui::pos2(local_x, local_y);
         let (extent, extent_y) =
             riff_extents_at(view, local, quantize, ppq, bar_line_data, (t0, t1, k0, k1));
+        set_riff(
+            ui.ctx(),
+            RiffDragFeedback {
+                extent_ticks: extent,
+                extent_keys: extent_y,
+                period_ticks,
+                period_keys,
+            },
+        );
         if extent == 0 && extent_y == 0 {
             sel_rect.clear_preview_rects();
         } else {
@@ -257,6 +269,15 @@ pub(crate) fn sel_riff_frame(
             let local = egui::pos2(local_x, local_y);
             let (extent, extent_y) =
                 riff_extents_at(view, local, quantize, ppq, bar_line_data, (t0, t1, k0, k1));
+            set_riff(
+                ui.ctx(),
+                RiffDragFeedback {
+                    extent_ticks: extent,
+                    extent_keys: extent_y,
+                    period_ticks,
+                    period_keys,
+                },
+            );
             if extent != 0 || extent_y != 0 {
                 *riff_repeat = Some((extent, extent_y));
                 committed = true;

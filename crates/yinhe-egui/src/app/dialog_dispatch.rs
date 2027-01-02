@@ -555,6 +555,7 @@ impl App {
         owner: egui::ViewportId,
     ) {
         self.cancel_humanize_task_for_owner(ctx, owner);
+        self.cancel_precision_task_for_owner(ctx, owner);
         self.dialogs.cancel_owned_by(owner);
         if self.jobs.export.show_bit_depth && self.jobs.export.dialog_owner == owner {
             self.jobs.export.show_bit_depth = false;
@@ -571,6 +572,7 @@ impl App {
     /// 活动文档切换/关闭：取消绑定旧文档的编辑弹窗与导出设置。
     pub(in crate::app) fn cancel_doc_bound_modals(&mut self, ctx: &egui::Context) {
         self.cancel_humanize_task(ctx);
+        self.cancel_precision_task(ctx);
         self.dialogs.cancel_doc_bound();
         self.jobs.export.show_bit_depth = false;
         self.jobs.midi_import.cancel_pending_confirm();
