@@ -441,15 +441,19 @@ fn collect_hidden_entries(
 
 /// 计算隐藏集合的净变化条目：(key, Note, 新隐藏状态)。
 /// 任一变化条目缺几何时返回 None，回退整键重建。
+/// 按完整几何元组比较而非只按 id：区域生成音符 id 恒为 0，按 id 建表会让
+/// 多条区域隐藏条目互相覆盖而漏切隐藏位；普通音符 id 唯一，元组键等价。
 fn hidden_toggles_from_diff(
     old: &[yinhe_types::HiddenNoteEntry],
     new: &[yinhe_types::HiddenNoteEntry],
 ) -> Option<Vec<(u8, yinhe_types::Note, bool)>> {
-    use std::collections::HashMap;
-    let old_by_id: HashMap<u32, &yinhe_types::HiddenNoteEntry> =
-        old.iter().map(|e| (e.id, e)).collect();
-    let new_by_id: HashMap<u32, &yinhe_types::HiddenNoteEntry> =
-        new.iter().map(|e| (e.id, e)).collect();
+    use std::collections::HashSet;
+    type ToggleKey = (u32, u8, u32, u32, u16, u8);
+    let key_of = |e: &yinhe_types::HiddenNoteEntry| -> ToggleKey {
+        (e.id, e.key, e.start_tick, e.end_tick, e.track, e.velocity)
+    };
+    let old_keys: HashSet<ToggleKey> = old.iter().map(key_of).collect();
+    let new_keys: HashSet<ToggleKey> = new.iter().map(key_of).collect();
     let note_of = |e: &yinhe_types::HiddenNoteEntry| -> Option<yinhe_types::Note> {
         e.geometry_valid.then_some(yinhe_types::Note {
             id: e.id,
@@ -461,12 +465,12 @@ fn hidden_toggles_from_diff(
     };
     let mut out = Vec::new();
     for e in new {
-        if !old_by_id.contains_key(&e.id) {
+        if !old_keys.contains(&key_of(e)) {
             out.push((e.key, note_of(e)?, true));
         }
     }
     for e in old {
-        if !new_by_id.contains_key(&e.id) {
+        if !new_keys.contains(&key_of(e)) {
             out.push((e.key, note_of(e)?, false));
         }
     }

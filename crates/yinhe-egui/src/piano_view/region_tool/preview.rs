@@ -9,7 +9,7 @@ use yinhe_editor_core::edit_state::RegionCreateDefaults;
 use yinhe_editor_core::region::Region;
 use yinhe_editor_core::region_draft::RegionDraft;
 use yinhe_editor_core::region_edit::EdgeLink;
-use yinhe_types::{MirinaeRegion, PianoRollView, RegionId};
+use yinhe_types::{HiddenNoteEntry, MirinaeRegion, PianoRollView, RegionId};
 
 /// 当前视口可见窗口 `(key_lo, key_hi, tick_lo, tick_hi)`；空视口返回 None。
 pub(super) fn visible_window(
@@ -45,14 +45,17 @@ pub(super) fn preview_ghosts(
     content_rect: egui::Rect,
     ppq: u32,
     drawing: bool,
-) -> Vec<(u32, u32, u8, u16, u8)> {
+) -> (Vec<(u32, u32, u8, u16, u8)>, Vec<HiddenNoteEntry>) {
     let Some(geometry) = region.as_ref() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Some((key_lo, key_hi, tick_lo, tick_hi)) = visible_window(view, content_rect) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let committed = active_region_id.and_then(|id| model.and_then(|m| m.region(id)));
+    // 编辑已提交区域且工作副本已偏离原件时，底图必须隐藏原件的生成音符，
+    // 只留预览 ghost 一份；草稿/新建没有原件可藏。
+    let mut hidden_sources: Vec<HiddenNoteEntry> = Vec::new();
 
     let temp = if let Some(d) = draft {
         // 草稿以自身生成参数（默认值初始化、HUD 可调）解析；局部历史不触碰工程。
@@ -60,20 +63,27 @@ pub(super) fn preview_ghosts(
     } else if let Some(pr) = committed {
         let needs_preview = geometry != &pr.geometry || region_links != pr.links.as_slice();
         if !needs_preview {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
+        hidden_sources = pr
+            .generated_notes_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi)
+            .into_iter()
+            .map(|note| {
+                HiddenNoteEntry::from_note(0, note.key, note.start_tick, note.end_tick, pr.track, note.velocity)
+            })
+            .collect();
         let mut updated = pr.clone();
         updated.geometry = geometry.clone();
         updated
     } else {
         if !drawing && active_region_id.is_some() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let (track, velocity) = match fixed_target {
             Some(target) => target,
             None => {
                 let Some(track) = write_track else {
-                    return Vec::new();
+                    return (Vec::new(), Vec::new());
                 };
                 (track, write_velocity)
             }
@@ -88,7 +98,8 @@ pub(super) fn preview_ghosts(
     };
 
     let track = temp.track;
-    temp.generated_notes_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi)
+    let ghosts = temp
+        .generated_notes_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi)
         .into_iter()
         .map(|note| {
             (
@@ -99,7 +110,8 @@ pub(super) fn preview_ghosts(
                 note.velocity,
             )
         })
-        .collect()
+        .collect();
+    (ghosts, hidden_sources)
 }
 
 #[cfg(test)]
@@ -184,7 +196,7 @@ mod tests {
                 end_velocity: 120,
             },
         );
-        let ghosts = preview_ghosts(
+        let (ghosts, hidden) = preview_ghosts(
             &Some(geometry),
             &[],
             None,
@@ -199,6 +211,7 @@ mod tests {
             480,
             true,
         );
+        assert!(hidden.is_empty(), "草稿没有已提交原件可隐藏");
         let expected = to_ghost_track(
             draft
                 .resolved_region()
@@ -236,7 +249,7 @@ mod tests {
             },
         };
         let geometry = row_geometry(0.0, 10_000.0, 100.0);
-        let ghosts = preview_ghosts(
+        let (ghosts, hidden) = preview_ghosts(
             &Some(geometry.clone()),
             &[],
             None,
@@ -251,6 +264,7 @@ mod tests {
             480,
             false,
         );
+        assert!(hidden.is_empty(), "新建预览没有原件可隐藏");
         let mut expected_region = MirinaeRegion::new(Rid::UNASSIGNED, 1, geometry, 77);
         expected_region.grid = defaults.grid;
         expected_region.velocity_gradient = defaults
@@ -285,6 +299,7 @@ mod tests {
                 480,
                 false,
             )
+            .0
             .is_empty()
         );
         // 可见时间但音高在可见键外：零预览。
@@ -306,6 +321,7 @@ mod tests {
                 480,
                 false,
             )
+            .0
             .is_empty()
         );
         // 无有效写入目标/无几何：零预览。
@@ -325,6 +341,7 @@ mod tests {
                 480,
                 false,
             )
+            .0
             .is_empty()
         );
         assert!(
@@ -343,7 +360,100 @@ mod tests {
                 480,
                 false,
             )
+            .0
             .is_empty()
         );
+    }
+
+    #[test]
+    fn committed_region_preview_hides_originals_and_ghosts_new_geometry() {
+        use yinhe_core::YinModel;
+        use yinhe_types::{HiddenFilter, NoteSource};
+        let view = test_view();
+        let rect = content_rect();
+        let (key_lo, key_hi, tick_lo, tick_hi) = visible_window(&view, rect).expect("视口窗口有效");
+        let original_geometry = row_geometry(0.0, 300.0, 100.0);
+        let committed = MirinaeRegion::new(Rid(1), 1, original_geometry.clone(), 90);
+        let mut model = YinModel::default();
+        model.meta.ppq = 480;
+        model.tracks = vec![std::sync::Arc::new(yinhe_core::TrackData::new(0, 0))];
+        assert!(model.insert_region(committed.clone()));
+        model.bump_region_revision();
+        model.rebuild_region_stats();
+
+        // 工作副本未偏离原件：无 ghost、无隐藏（底图原件本身即唯一一份）。
+        let (ghosts, hidden) = preview_ghosts(
+            &Some(original_geometry.clone()),
+            &committed.links,
+            Some(Rid(1)),
+            None,
+            Some(&model),
+            None,
+            Some(1),
+            90,
+            &RegionCreateDefaults::default(),
+            &view,
+            rect,
+            480,
+            false,
+        );
+        assert!(ghosts.is_empty() && hidden.is_empty(), "未移动时不应隐藏原件");
+
+        // 工作副本整体平移 200 tick：ghost 在新位置，原件生成音符进隐藏集合。
+        let mut moved = original_geometry.clone();
+        moved.translate(200.0, 0.0);
+        let (ghosts, hidden) = preview_ghosts(
+            &Some(moved),
+            &committed.links,
+            Some(Rid(1)),
+            None,
+            Some(&model),
+            None,
+            Some(1),
+            90,
+            &RegionCreateDefaults::default(),
+            &view,
+            rect,
+            480,
+            false,
+        );
+        let expected_hidden: Vec<HiddenNoteEntry> = committed
+            .generated_notes_in_window(480, key_lo, key_hi, tick_lo, tick_hi)
+            .into_iter()
+            .map(|n| HiddenNoteEntry::from_note(0, n.key, n.start_tick, n.end_tick, 1, n.velocity))
+            .collect();
+        assert_eq!(hidden, expected_hidden, "隐藏集合必须是原件的生成音符");
+        assert!(!hidden.is_empty());
+        assert!(hidden.iter().all(|e| e.id == 0 && e.geometry_valid && e.track == 1));
+        assert!(
+            ghosts.iter().all(|g| g.0 >= 200),
+            "ghost 应位于平移后的新位置，实际 {ghosts:?}"
+        );
+        assert_eq!(ghosts.len(), hidden.len(), "新旧生成数量一致（一份原件、一份 ghost）");
+        // 隐藏条目必须能真正命中合并流中原件的生成音符（id=0），
+        // 且不命中同几何的普通音符。
+        let mut builder = yinhe_types::HiddenNotesBuilder::new();
+        for entry in &hidden {
+            builder.insert_entry(*entry);
+        }
+        let hidden_filter = builder.build();
+        let mut generated = Vec::new();
+        model.collect_region_notes(100, &mut generated);
+        assert!(
+            generated.iter().all(|n| hidden_filter.is_hidden(n, 100)),
+            "窗口内原件生成音符必须全部被隐藏"
+        );
+        let bystander = yinhe_types::Note {
+            id: 77,
+            track: generated[0].track,
+            start_tick: generated[0].start_tick,
+            end_tick: generated[0].end_tick,
+            velocity: generated[0].velocity,
+        };
+        assert!(
+            !hidden_filter.is_hidden(&bystander, 100),
+            "同几何普通音符是旁观者，不应被隐藏"
+        );
+        let _ = (key_lo, key_hi, tick_lo, tick_hi);
     }
 }

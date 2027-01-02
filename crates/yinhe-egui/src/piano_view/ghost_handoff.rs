@@ -289,6 +289,8 @@ impl GhostHandoff {
 }
 
 /// 保留的 Ghost 内容是否已在当前模型中按相同几何/轨道/力度存在（含重复次数）。
+/// 普通音符与区域生成音符同查合并流：区域拖动提交后生成音符只存在于区域流，
+/// 只查普通桶会误判未保留，松手帧底图追平前出现空窗。
 fn ghost_notes_match_model(midi: Option<&dyn NoteSource>, notes: &[GhostNoteTuple]) -> bool {
     let Some(midi) = midi else {
         return false;
@@ -303,8 +305,7 @@ fn ghost_notes_match_model(midi: Option<&dyn NoteSource>, notes: &[GhostNoteTupl
     needed
         .into_iter()
         .all(|((start, end, key, track, velocity), count)| {
-            midi.key_notes(key)
-                .range(start, start.saturating_add(1))
+            midi.key_notes_all_in_range(key, start, start.saturating_add(1))
                 .filter(|n| {
                     n.start_tick == start
                         && n.end_tick == end
@@ -315,4 +316,42 @@ fn ghost_notes_match_model(midi: Option<&dyn NoteSource>, notes: &[GhostNoteTupl
                 .count()
                 == count
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_core::{TrackData, YinModel};
+    use yinhe_types::{MirinaeRegion, Region, RegionId};
+
+    #[test]
+    fn ghost_match_includes_region_generated_notes() {
+        let mut model = YinModel::default();
+        model.meta.ppq = 480;
+        model.tracks = vec![std::sync::Arc::new(TrackData::new(0, 0))];
+        let geometry = Region::swept_line((0.0, 60.0), (480.0, 62.0), 240.0);
+        let region = MirinaeRegion::new(RegionId(1), 0, geometry, 90);
+        let slots = region.note_slots(480);
+        assert!(!slots.is_empty());
+        assert!(model.insert_region(region));
+        model.bump_region_revision();
+        model.rebuild_region_stats();
+        let midi = Some(&model as &dyn NoteSource);
+        let generated: Vec<GhostNoteTuple> = slots
+            .iter()
+            .map(|&(key, start, end)| (start, end, key, 0, 90))
+            .collect();
+        assert!(
+            ghost_notes_match_model(midi, &generated),
+            "区域生成音符应能在模型中命中（含区域流）"
+        );
+        let mut missing = generated.clone();
+        missing[0].1 += 1;
+        assert!(
+            !ghost_notes_match_model(midi, &missing),
+            "长度不一致的条目不应命中"
+        );
+        assert!(!ghost_notes_match_model(midi, &[]));
+        assert!(!ghost_notes_match_model(None, &generated));
+    }
 }

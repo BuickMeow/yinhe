@@ -1908,6 +1908,39 @@ fn incremental_note_edit_reports_partial_ranges_and_undo() {
     assert!(!hidden_out.partial_eligible, "显隐变化不得局部刷新");
 }
 
+/// 区域生成音符 id 恒为 0：隐藏 diff 必须按几何元组比较，
+/// 多条区域条目不能因同 id 互相覆盖而漏切或重复切。
+#[test]
+fn hidden_toggles_diff_covers_region_entries_per_geometry() {
+    use super::hidden_toggles_from_diff;
+    use yinhe_types::HiddenNoteEntry;
+    let region_a = HiddenNoteEntry::from_note(0, 60, 100, 220, 1, 90);
+    let region_b = HiddenNoteEntry::from_note(0, 60, 240, 360, 1, 90);
+    let raw = HiddenNoteEntry::from_note(7, 62, 0, 120, 0, 100);
+
+    // 空 -> 区域+普通：三条各切一次（旧按 id 建表会只剩一条区域条目）。
+    let toggles = hidden_toggles_from_diff(&[], &[region_a, region_b, raw]).expect("应全几何");
+    assert_eq!(toggles.len(), 3, "每条几何各生成一个隐藏切换");
+    assert!(toggles.iter().all(|&(_, _, hidden)| hidden));
+    assert_eq!(
+        toggles
+            .iter()
+            .filter(|&&(key, _, _)| key == 60)
+            .count(),
+        2,
+        "同一 key 的两条区域条目都必须切换"
+    );
+
+    // 仅区域 A 恢复：只生成一条取消隐藏，B 与普通音符不动。
+    let toggles =
+        hidden_toggles_from_diff(&[region_a, region_b, raw], &[region_b, raw]).expect("应全几何");
+    assert_eq!(toggles.len(), 1);
+    assert_eq!(toggles[0].0, 60);
+    assert_eq!(toggles[0].1.start_tick, 100);
+    assert!(!toggles[0].2);
+    assert_eq!(toggles[0].1.id, 0);
+}
+
 /// 生产 HiddenNotes（带完整几何条目）隐藏切换：只写受影响实例的 12B，
 /// 不重建整 key 缓冲；画面与全新全量上传逐像素一致；恢复后同样只写差异。
 #[test]

@@ -251,7 +251,7 @@ pub(crate) fn dispatch(
         );
     } else if effective_tool == Tool::Line {
         let defaults = feedback.region_create_defaults.clone();
-        ghost_notes = super::region_tool::frame_with_defaults(
+        let (region_ghosts, region_hidden) = super::region_tool::frame_with_defaults(
             ui,
             content_rect,
             music_rect,
@@ -273,6 +273,11 @@ pub(crate) fn dispatch(
             &defaults,
             &mut region_event,
         );
+        ghost_notes = region_ghosts;
+        // 编辑已提交区域时同步隐藏原件生成音符，避免 ghost 与原件双份显示。
+        for entry in region_hidden {
+            hidden_builder.insert_entry(entry);
+        }
     } else if effective_tool == Tool::Brush {
         let (ghosts, event) = super::brush::brush_frame(
             ui,

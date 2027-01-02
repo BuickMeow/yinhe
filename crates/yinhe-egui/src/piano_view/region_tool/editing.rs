@@ -9,7 +9,7 @@ use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::region::{Anchor, Contour, Region};
 use yinhe_editor_core::region_draft::RegionDraft;
 use yinhe_editor_core::region_edit::{EdgeLink, insert_anchor_linked};
-use yinhe_types::{PianoRollView, RegionId, TimeSigEvent};
+use yinhe_types::{HiddenNoteEntry, PianoRollView, RegionId, TimeSigEvent};
 
 use crate::piano_view::drag;
 use crate::piano_view::types::PianoViewEvent;
@@ -177,7 +177,7 @@ pub(crate) fn frame(
     total_ticks: f64,
     write_track: Option<u16>,
     out_event: &mut Option<PianoViewEvent>,
-) -> Vec<(u32, u32, u8, u16, u8)> {
+) -> (Vec<(u32, u32, u8, u16, u8)>, Vec<HiddenNoteEntry>) {
     frame_with_defaults(
         ui,
         content_rect,
@@ -225,7 +225,7 @@ pub(crate) fn frame_with_defaults(
     write_track: Option<u16>,
     region_create_defaults: &RegionCreateDefaults,
     out_event: &mut Option<PianoViewEvent>,
-) -> Vec<(u32, u32, u8, u16, u8)> {
+) -> (Vec<(u32, u32, u8, u16, u8)>, Vec<HiddenNoteEntry>) {
     let mut mem = load_mem(ui);
     if mem.doc_id != doc_id {
         // 切换文档：丢弃瞬态拖动，但每文档草稿保存在 draft 中继续可用。
@@ -255,7 +255,7 @@ pub(crate) fn frame_with_defaults(
 
     if crate::view_interaction::pointer_over_popup(ui.ctx()) {
         save_mem(ui, &mem);
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let pointer = ui.input(|i| i.pointer.clone());
     let alt = ui.input(|i| i.modifiers.alt);
@@ -377,7 +377,7 @@ pub(crate) fn frame_with_defaults(
             *active_region_id = None;
             *region = None;
             save_mem(ui, &mem);
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
     }
 
@@ -1001,7 +1001,7 @@ mod tests {
         let mut run = |raw| {
             let mut ghosts = Vec::new();
             ctx.run_ui(raw, |ui| {
-                ghosts = frame_with_defaults(
+                (ghosts, _) = frame_with_defaults(
                     ui,
                     content,
                     content,

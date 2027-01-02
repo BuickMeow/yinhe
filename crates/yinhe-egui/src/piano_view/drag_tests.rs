@@ -2000,7 +2000,7 @@ fn run_pen_frame_event_ex(
             .unwrap_or(None)
     });
     ctx.run_ui(raw, |ui| {
-        ghosts = crate::piano_view::region_tool::frame(
+        (ghosts, _) = crate::piano_view::region_tool::frame(
             ui,
             content(),
             content(),
@@ -4987,7 +4987,7 @@ fn run_pen_frame_direct(
     let mut ghosts = Vec::new();
     let mut event = None;
     ctx.run_ui(raw, |ui| {
-        ghosts = crate::piano_view::region_tool::frame(
+        (ghosts, _) = crate::piano_view::region_tool::frame(
             ui,
             content(),
             content(),
