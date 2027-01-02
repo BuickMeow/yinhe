@@ -312,3 +312,121 @@ fn collect_t_keys_in_file(text: &str, out: &mut BTreeSet<String>) {
         }
     }
 }
+
+/// 面板系统新增文案必须在全部桌面语言中本地化，不能以英文回退充数。
+#[test]
+fn panel_system_new_keys_are_translated() {
+    const NEW_KEYS: &[&str] = &[
+        "catalog.reason.command_blocked",
+        "catalog.reason.no_document",
+        "catalog.reason.no_selection",
+        "catalog.reason.task_active",
+        "edit_hud.nav.add",
+        "edit_hud.nav.home",
+        "edit_hud.page.channel",
+        "edit_hud.page.enter_region_tool",
+        "edit_hud.page.no_document",
+        "edit_hud.page.no_note_target",
+        "edit_hud.page.no_region_target",
+        "edit_hud.page.no_selection",
+        "edit_hud.page.no_track",
+        "edit_hud.page.ppq",
+        "edit_hud.page.project_name",
+        "edit_hud.page.project_notes",
+        "edit_hud.page.selected_track",
+        "edit_hud.page.selection_notes",
+        "edit_hud.page.selection_rects",
+        "edit_hud.page.tick_span",
+        "edit_hud.page.track_count",
+        "edit_hud.page.track_events",
+        "edit_hud.page.track_notes",
+        "edit_hud.task.active_other",
+        "edit_hud.task.humanize",
+        "edit_hud.task.return",
+        "edit_hud.task.start",
+        "panel.category.browse_manage",
+        "panel.category.info_stats",
+        "panel.category.mirinae",
+        "panel.category.note_edit",
+        "panel.category.transform",
+        "panel.empty.add_panel",
+        "panel.empty.hud",
+        "panel.home.no_results",
+        "panel.home.recent",
+        "panel.home.search",
+        "panel.menu.add_content",
+        "panel.menu.add_group",
+        "panel.menu.add_panel",
+        "panel.menu.collapse_all",
+        "panel.menu.collapse_group",
+        "panel.menu.collapse_others",
+        "panel.menu.customize",
+        "panel.menu.expand_all",
+        "panel.menu.expand_group",
+        "panel.menu.group_n",
+        "panel.menu.locate_tab",
+        "panel.menu.move_group_down",
+        "panel.menu.move_group_up",
+        "panel.menu.move_other_side",
+        "panel.menu.move_to_group",
+        "panel.menu.new_group",
+        "panel.menu.open_sidebar",
+        "panel.menu.pin_current_group",
+        "panel.menu.pin_hud",
+        "panel.menu.pin_new_group",
+        "panel.menu.remove_tab",
+        "panel.menu.reset_container",
+        "panel.menu.reset_hud",
+        "panel.menu.unpin_hud",
+        "panel.tab.mirinae",
+        "panel.tab.notes",
+        "panel.tab.smart",
+        "panel.tab.unknown",
+        "edit_hud.task.active_elsewhere",
+        "menu.view.customize_panels",
+        "panel.customize.title",
+        "panel.customize.left",
+        "panel.customize.right",
+        "panel.customize.hud",
+        "panel.customize.in_other_sidebar",
+        "panel.customize.move_here",
+        "panel.customize.sidebar_only",
+        "panel.customize.empty",
+        "panel.customize.reset_confirm",
+        "panel.customize.reset_conflicts",
+        "panel.customize.reset_current",
+        "panel.customize.reset_all",
+        "panel.customize.done",
+        "panel.action.execute",
+        "catalog.reason.task_inactive",
+    ];
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let en = values_of(&dir.join("en-US.yml"));
+    let mut problems = Vec::new();
+    for name in LOCALES.iter().skip(1) {
+        let values = values_of(&dir.join(name));
+        for key in NEW_KEYS {
+            let Some(en_val) = en.get(*key) else {
+                problems.push(format!("{name} 缺少新 key {key}"));
+                continue;
+            };
+            let Some(val) = values.get(*key) else {
+                problems.push(format!("{name} 缺少新 key {key}"));
+                continue;
+            };
+            if val == en_val {
+                let proper_name = matches!(en_val.as_str(), "MIRINAE" | "PPQ");
+                let zh_hud =
+                    name.starts_with("zh-") && *key == "panel.customize.hud" && val == "HUD";
+                if !proper_name && !zh_hud {
+                    problems.push(format!("{name} {key} 仍是英文回退: {val}"));
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "面板系统新增文案未完整翻译:\n{}",
+        problems.join("\n")
+    );
+}
