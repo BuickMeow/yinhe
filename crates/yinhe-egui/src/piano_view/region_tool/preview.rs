@@ -69,7 +69,14 @@ pub(super) fn preview_ghosts(
             .generated_notes_in_window(ppq, key_lo, key_hi, tick_lo, tick_hi)
             .into_iter()
             .map(|note| {
-                HiddenNoteEntry::from_note(0, note.key, note.start_tick, note.end_tick, pr.track, note.velocity)
+                HiddenNoteEntry::from_note(
+                    0,
+                    note.key,
+                    note.start_tick,
+                    note.end_tick,
+                    pr.track,
+                    note.velocity,
+                )
             })
             .collect();
         let mut updated = pr.clone();
@@ -397,7 +404,10 @@ mod tests {
             480,
             false,
         );
-        assert!(ghosts.is_empty() && hidden.is_empty(), "未移动时不应隐藏原件");
+        assert!(
+            ghosts.is_empty() && hidden.is_empty(),
+            "未移动时不应隐藏原件"
+        );
 
         // 工作副本整体平移 200 tick：ghost 在新位置，原件生成音符进隐藏集合。
         let mut moved = original_geometry.clone();
@@ -424,12 +434,20 @@ mod tests {
             .collect();
         assert_eq!(hidden, expected_hidden, "隐藏集合必须是原件的生成音符");
         assert!(!hidden.is_empty());
-        assert!(hidden.iter().all(|e| e.id == 0 && e.geometry_valid && e.track == 1));
+        assert!(
+            hidden
+                .iter()
+                .all(|e| e.id == 0 && e.geometry_valid && e.track == 1)
+        );
         assert!(
             ghosts.iter().all(|g| g.0 >= 200),
             "ghost 应位于平移后的新位置，实际 {ghosts:?}"
         );
-        assert_eq!(ghosts.len(), hidden.len(), "新旧生成数量一致（一份原件、一份 ghost）");
+        assert_eq!(
+            ghosts.len(),
+            hidden.len(),
+            "新旧生成数量一致（一份原件、一份 ghost）"
+        );
         // 隐藏条目必须能真正命中合并流中原件的生成音符（id=0），
         // 且不命中同几何的普通音符。
         let mut builder = yinhe_types::HiddenNotesBuilder::new();

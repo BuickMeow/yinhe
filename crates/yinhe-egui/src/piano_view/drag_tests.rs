@@ -5399,15 +5399,8 @@ fn run_region_sel_frame(
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     cursor_tick: &mut Option<f64>,
 ) -> (Option<crate::piano_view::NoteDragDelta>, Option<(f64, f64)>) {
-    let (delta, preview, _, _) = run_region_sel_frame_out(
-        ctx,
-        raw,
-        view,
-        model,
-        selected,
-        sel_rect,
-        cursor_tick,
-    );
+    let (delta, preview, _, _) =
+        run_region_sel_frame_out(ctx, raw, view, model, selected, sel_rect, cursor_tick);
     (delta, preview)
 }
 
@@ -5610,7 +5603,10 @@ fn pr_region_member_drag_ghosts_generated_notes_and_hides_originals() {
         &mut sel_rect,
         &mut cursor_tick,
     );
-    assert!(ghosts.is_empty() && hidden.is_empty(), "按下静止帧不应有预览");
+    assert!(
+        ghosts.is_empty() && hidden.is_empty(),
+        "按下静止帧不应有预览"
+    );
 
     // 拖动 +50 tick、+1 音高：ghost 为平移后的生成音符，hidden 为原生成音符。
     let end = egui::pos2(200.0, 290.0);
@@ -5627,7 +5623,14 @@ fn pr_region_member_drag_ghosts_generated_notes_and_hides_originals() {
     let expected_hidden: Vec<yinhe_types::HiddenNoteEntry> = generated
         .iter()
         .map(|n| {
-            yinhe_types::HiddenNoteEntry::from_note(0, n.key, n.start_tick, n.end_tick, 0, n.velocity)
+            yinhe_types::HiddenNoteEntry::from_note(
+                0,
+                n.key,
+                n.start_tick,
+                n.end_tick,
+                0,
+                n.velocity,
+            )
         })
         .collect();
     assert_eq!(hidden, expected_hidden, "隐藏集合必须是区域原生成音符");

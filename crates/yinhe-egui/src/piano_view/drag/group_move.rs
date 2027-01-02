@@ -155,8 +155,7 @@ fn collect_visible_drag(
         // 区域成员原件同样隐藏：生成音符没有普通 id，按几何条目进入隐藏集合，
         // 只命中区域流（id=0），不影响同几何的普通音符。
         for region in member_regions(ctx) {
-            for note in
-                region.generated_notes_in_window(ctx.ppq, key_lo, key_hi, tick_lo, tick_hi)
+            for note in region.generated_notes_in_window(ctx.ppq, key_lo, key_hi, tick_lo, tick_hi)
             {
                 hidden.push(yinhe_types::HiddenNoteEntry::from_note(
                     0,

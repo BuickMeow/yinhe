@@ -1923,10 +1923,7 @@ fn hidden_toggles_diff_covers_region_entries_per_geometry() {
     assert_eq!(toggles.len(), 3, "每条几何各生成一个隐藏切换");
     assert!(toggles.iter().all(|&(_, _, hidden)| hidden));
     assert_eq!(
-        toggles
-            .iter()
-            .filter(|&&(key, _, _)| key == 60)
-            .count(),
+        toggles.iter().filter(|&&(key, _, _)| key == 60).count(),
         2,
         "同一 key 的两条区域条目都必须切换"
     );
