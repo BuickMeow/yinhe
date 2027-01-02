@@ -957,3 +957,50 @@ fn apply_scale_target(
         view.set_scale_layout(target.working, target.mode, anchor);
     }
 }
+
+/// 测试用生产布局动画适配：由视图层持有对 `app::layout` 测试夹具的委托，
+/// 避免共享渐进模块的测试直接引用业务布局模块（架构边界）。
+#[cfg(test)]
+pub(crate) mod production_ar_test {
+    pub(crate) struct Frame {
+        pub piano_content_rect: egui::Rect,
+        pub capacity_rect: egui::Rect,
+        pub heights: [f32; 3],
+        pub gaps: [f32; 2],
+    }
+
+    pub(crate) fn target_heights(
+        total_h: f32,
+        flags: (bool, bool, bool),
+        arr_split: f32,
+        mixer: f32,
+    ) -> ([f32; 3], [f32; 2]) {
+        crate::app::layout::test_island_target_heights(total_h, flags, arr_split, mixer)
+    }
+
+    pub(crate) fn transition_frame(
+        remaining: egui::Rect,
+        from_heights: [f32; 3],
+        from_gaps: [f32; 2],
+        to_flags: (bool, bool, bool),
+        arr_split: f32,
+        mixer: f32,
+        t: f32,
+    ) -> Frame {
+        let frame = crate::app::layout::test_island_transition_frame(
+            remaining,
+            from_heights,
+            from_gaps,
+            to_flags,
+            arr_split,
+            mixer,
+            t,
+        );
+        Frame {
+            piano_content_rect: frame.piano_content_rect,
+            capacity_rect: frame.capacity_rect,
+            heights: frame.heights,
+            gaps: frame.gaps,
+        }
+    }
+}

@@ -4312,7 +4312,7 @@ fn lod_summary_selected_track_order_survives_recovery_switch_and_hidden_patch() 
 fn apply_production_ar_frame(
     harness: &mut egui_kittest::Harness<'_, CpuPrApp>,
     remaining: egui::Rect,
-    frame: &crate::app::layout::TestIslandFrame,
+    frame: &crate::piano_view::production_ar_test::Frame,
 ) {
     let tool_h = crate::theme::PR_TOOL_BAR_H;
     let slot = frame.piano_content_rect;
@@ -4339,47 +4339,55 @@ fn apply_production_ar_frame(
 fn production_ar_frames(
     remaining: egui::Rect,
     kind: &str,
-) -> Vec<crate::app::layout::TestIslandFrame> {
+) -> Vec<crate::piano_view::production_ar_test::Frame> {
     let expanded = (true, true, false);
     let collapsed = (false, true, false);
-    let (he, ge) =
-        crate::app::layout::test_island_target_heights(remaining.height(), expanded, 0.3, 200.0);
-    let (hc, gc) =
-        crate::app::layout::test_island_target_heights(remaining.height(), collapsed, 0.3, 200.0);
+    let (he, ge) = crate::piano_view::production_ar_test::target_heights(
+        remaining.height(),
+        expanded,
+        0.3,
+        200.0,
+    );
+    let (hc, gc) = crate::piano_view::production_ar_test::target_heights(
+        remaining.height(),
+        collapsed,
+        0.3,
+        200.0,
+    );
     if kind == "collapse" {
-        let mut out = vec![crate::app::layout::test_island_transition_frame(
+        let mut out = vec![crate::piano_view::production_ar_test::transition_frame(
             remaining, he, ge, expanded, 0.3, 200.0, 1.0,
         )];
         for t in [0.25f32, 0.5, 0.75, 1.0] {
-            out.push(crate::app::layout::test_island_transition_frame(
+            out.push(crate::piano_view::production_ar_test::transition_frame(
                 remaining, he, ge, collapsed, 0.3, 200.0, t,
             ));
         }
         return out;
     }
     if kind == "reverse" {
-        let mut out = vec![crate::app::layout::test_island_transition_frame(
+        let mut out = vec![crate::piano_view::production_ar_test::transition_frame(
             remaining, hc, gc, collapsed, 0.3, 200.0, 1.0,
         )];
         for t in [0.25f32, 0.5, 0.75, 1.0] {
-            out.push(crate::app::layout::test_island_transition_frame(
+            out.push(crate::piano_view::production_ar_test::transition_frame(
                 remaining, hc, gc, expanded, 0.3, 200.0, t,
             ));
         }
         return out;
     }
     // mid reversal：先向 collapsed 推进到中途，再从当前真实高度反向回 expanded。
-    let mut out = vec![crate::app::layout::test_island_transition_frame(
+    let mut out = vec![crate::piano_view::production_ar_test::transition_frame(
         remaining, he, ge, expanded, 0.3, 200.0, 1.0,
     )];
-    let mid = crate::app::layout::test_island_transition_frame(
+    let mid = crate::piano_view::production_ar_test::transition_frame(
         remaining, he, ge, collapsed, 0.3, 200.0, 0.55,
     );
     let mid_heights = mid.heights;
     let mid_gaps = mid.gaps;
     out.push(mid);
     for t in [0.25f32, 0.5, 0.75, 1.0] {
-        out.push(crate::app::layout::test_island_transition_frame(
+        out.push(crate::piano_view::production_ar_test::transition_frame(
             remaining,
             mid_heights,
             mid_gaps,
