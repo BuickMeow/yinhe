@@ -269,6 +269,7 @@ pub(crate) fn handle_input(
     if released
         && pointer_in_rect
         && drag_dist < 3.0
+        && !canvas_pointer_blocked(ui.ctx())
         && !active_tool.is_selection_tool()
         && *active_tool != Tool::Pencil
         && *active_tool != Tool::Pan
@@ -373,6 +374,178 @@ pub(crate) fn pointer_over_popup(ctx: &egui::Context) -> bool {
     pos.is_some_and(|pos| overlay_at(ctx, pos))
 }
 
+/// 一次按下决定整次指针手势的归属，直到释放或取消；释放帧不复用
+/// egui 已清空的 `press_origin`，也不把松手位置重新解释为画布点击。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PointerGestureOwner {
+    Hud,
+    Canvas,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PointerGesture {
+    viewport: egui::ViewportId,
+    doc_id: u64,
+    owner: PointerGestureOwner,
+    press_pos: egui::Pos2,
+}
+
+fn pointer_gesture_id() -> egui::Id {
+    egui::Id::unique("yinhe_pr_pointer_gesture")
+}
+
+fn pointer_gesture(ctx: &egui::Context) -> Option<PointerGesture> {
+    let vp = ctx.viewport_id();
+    ctx.data(|d| {
+        d.get_temp::<PointerGesture>(pointer_gesture_id())
+            .filter(|g| g.viewport == vp)
+    })
+}
+
+fn store_pointer_gesture(ctx: &egui::Context, gesture: Option<PointerGesture>) {
+    ctx.data_mut(|d| {
+        if let Some(g) = gesture {
+            d.insert_temp(pointer_gesture_id(), g);
+        } else {
+            d.remove::<PointerGesture>(pointer_gesture_id());
+        }
+    });
+}
+
+/// PR 帧首：根据当前帧的原始按下事件确定并持久化整次手势归属。
+///
+/// 必须在任何画布/滚动条/HUD 处理之前调用。按下点落入已登记 HUD（上一帧
+/// 可见矩形）、弹层或 `music_rect` 之外时，整次按压都归非画布；即使移动
+/// 或释放落在画布上，画布也不得重新解释为点击/起手。切文档后仍按住的
+/// 旧手势标记为 Other，直到松开，下一次正常按下立即按新位置重新归属。
+pub(crate) fn begin_pr_pointer_frame(ctx: &egui::Context, doc_id: u64, music_rect: egui::Rect) {
+    let vp = ctx.viewport_id();
+    let (
+        focused,
+        primary_pressed,
+        primary_released,
+        any_down,
+        press_origin,
+        raw_press_pos,
+        pointer_gone,
+    ) = ctx.input(|i| {
+        let raw_press_pos = i.events.iter().rev().find_map(|ev| match ev {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        let any_down = i.pointer.any_down();
+        (
+            i.focused,
+            i.pointer.primary_pressed(),
+            i.pointer.primary_released(),
+            any_down,
+            i.pointer.press_origin(),
+            raw_press_pos,
+            i.events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::PointerGone)),
+        )
+    });
+
+    if !focused || pointer_gone {
+        // 失焦/指针丢失时不能直接忘掉一次仍按住的非画布/画布手势：
+        // 旧松手若之后到达，必须被拦到本次按压结束，下一次新按下再重新归属。
+        if any_down || primary_released || pointer_gesture(ctx).is_some() {
+            let press_pos = pointer_gesture(ctx)
+                .map(|g| g.press_pos)
+                .or(press_origin)
+                .unwrap_or(egui::Pos2::ZERO);
+            store_pointer_gesture(
+                ctx,
+                Some(PointerGesture {
+                    viewport: vp,
+                    doc_id,
+                    owner: PointerGestureOwner::Other,
+                    press_pos,
+                }),
+            );
+        } else {
+            store_pointer_gesture(ctx, None);
+        }
+        return;
+    }
+
+    // 同一帧按下又松开：press_origin 已被 egui 清空，取原始事件中的按下点。
+    if let Some(pos) = raw_press_pos.or(if primary_pressed { press_origin } else { None }) {
+        let hud_hit = hud_rect(ctx).is_some_and(|rect| rect.contains(pos));
+        let foreground = ctx.layer_id_at(pos).is_some_and(|layer| {
+            matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
+        });
+        let blocked_by_popup = popup_blocks_pointer(ctx);
+        let owner = if hud_hit && !foreground && !blocked_by_popup {
+            PointerGestureOwner::Hud
+        } else if foreground || blocked_by_popup || !music_rect.contains(pos) {
+            PointerGestureOwner::Other
+        } else {
+            PointerGestureOwner::Canvas
+        };
+        store_pointer_gesture(
+            ctx,
+            Some(PointerGesture {
+                viewport: vp,
+                doc_id,
+                owner,
+                press_pos: pos,
+            }),
+        );
+        return;
+    }
+
+    if any_down || primary_released {
+        if let Some(mut gesture) = pointer_gesture(ctx) {
+            if gesture.doc_id != doc_id {
+                // 旧文档仍按住的松手不得投到新文档视图。
+                gesture.doc_id = doc_id;
+                gesture.owner = PointerGestureOwner::Other;
+                store_pointer_gesture(ctx, Some(gesture));
+            }
+            return;
+        }
+        // 没有看到本帧按下事件（例如 PR 视图刚出现时指针已按下）：
+        // 保守归非画布，直到本次按压结束。
+        let pos = press_origin.unwrap_or(egui::Pos2::ZERO);
+        store_pointer_gesture(
+            ctx,
+            Some(PointerGesture {
+                viewport: vp,
+                doc_id,
+                owner: PointerGestureOwner::Other,
+                press_pos: pos,
+            }),
+        );
+    } else {
+        store_pointer_gesture(ctx, None);
+    }
+}
+
+/// 当前指针手势是否由非画布对象（HUD/滚动条/标尺等）起手并独占。
+pub(crate) fn canvas_pointer_blocked(ctx: &egui::Context) -> bool {
+    let Some(gesture) = pointer_gesture(ctx) else {
+        return false;
+    };
+    let active = ctx.input(|i| {
+        i.pointer.any_down() || i.pointer.primary_released() || i.pointer.primary_pressed()
+    });
+    active && gesture.owner != PointerGestureOwner::Canvas
+}
+
+/// 读取当前视口手势归属（测试/诊断）。
+#[cfg(test)]
+pub(crate) fn pointer_gesture_owner(ctx: &egui::Context) -> Option<PointerGestureOwner> {
+    pointer_gesture(ctx).map(|g| g.owner)
+}
+
 fn hud_rects_id() -> egui::Id {
     egui::Id::unique("yinhe_edit_hud_pointer_rects")
 }
@@ -414,16 +587,22 @@ fn hud_rect(ctx: &egui::Context) -> Option<egui::Rect> {
 /// - 手势起手于 HUD（按下原点在 HUD 内）：整个拖动/抬起期间都归 HUD，拖出面板也不落音符；
 /// - 手势起手于画布并穿越 HUD：仍由画布收到移动和松手（不阻止）。
 pub(crate) fn hud_blocks_pointer(ctx: &egui::Context) -> bool {
-    let Some(rect) = hud_rect(ctx) else {
-        return false;
-    };
     let pointer = ctx.input(|i| i.pointer.clone());
-    if pointer.any_down() || pointer.primary_released() {
+    let active = pointer.any_down() || pointer.primary_released() || pointer.primary_pressed();
+    if active {
+        // 优先使用跨帧保存的按下归属：egui 在 release 帧已清空 press_origin，
+        // 不能用松手位置或 None 重新解释归属。
+        if let Some(gesture) = pointer_gesture(ctx) {
+            return gesture.owner == PointerGestureOwner::Hud;
+        }
+        let Some(rect) = hud_rect(ctx) else {
+            return false;
+        };
         return pointer
             .press_origin()
             .is_some_and(|origin| rect.contains(origin));
     }
-    pointer.hover_pos().is_some_and(|pos| rect.contains(pos))
+    hud_rect(ctx).is_some_and(|rect| pointer.hover_pos().is_some_and(|pos| rect.contains(pos)))
 }
 
 /// 位置 `pos` 处是否有弹窗/浮层（Foreground/Tooltip）或常驻 HUD 覆盖。

@@ -82,6 +82,23 @@ pub(crate) fn dispatch(
         write_track,
         conductor_idx,
     );
+    // 按下归属已确定（HUD/滚动条/弹层/其它控件）：整个手势内画布不处理
+    // 按压/移动/释放，尤其释放帧不得把松手位置当成画布点击。
+    if crate::view_interaction::canvas_pointer_blocked(ui.ctx()) {
+        return InteractionOutput {
+            effective_tool,
+            ghost_notes: Vec::new(),
+            ghost_selected: false,
+            hidden_notes: HiddenNotes::default(),
+            pencil_event: None,
+            eraser_event: None,
+            quick_delete_event: None,
+            quick_erase_event: None,
+            erase_preview: Vec::new(),
+            brush_event: None,
+            region_event: None,
+        };
+    }
     // 无有效编辑目标时使用编辑工具：记录一次非阻塞提示（不拦截后续交互）。
     let edit_block = PrEditBlock::detect(
         track_selected,
@@ -623,5 +640,421 @@ mod tests {
             .is_none(),
             "有效目标不应触发提示"
         );
+    }
+}
+
+#[cfg(test)]
+mod followup_input_tests {
+    use super::*;
+    use crate::edit_hud::{EditHudHost, HudContext, show_panel};
+    use crate::view_interaction::{
+        PointerGestureOwner, begin_pr_pointer_frame, canvas_pointer_blocked, pointer_gesture_owner,
+        register_hud_rect,
+    };
+    use yinhe_editor_core::audio_settings::layout::EditHudPreferences;
+    use yinhe_editor_core::edit_state::SelRectState;
+
+    const SCREEN: egui::Rect = egui::Rect {
+        min: egui::Pos2 { x: 0.0, y: 0.0 },
+        max: egui::Pos2 { x: 800.0, y: 600.0 },
+    };
+    const MUSIC: egui::Rect = egui::Rect {
+        min: egui::Pos2 { x: 0.0, y: 0.0 },
+        max: egui::Pos2 { x: 760.0, y: 550.0 },
+    };
+
+    #[derive(Clone, Copy, Default)]
+    struct FrameOpts {
+        show_hud: bool,
+        horizontal_sb: bool,
+        vertical_sb: bool,
+        focused: bool,
+    }
+
+    struct InputHarness {
+        ctx: egui::Context,
+        view: PianoRollView,
+        midi: yinhe_test_helpers::MockMidi,
+        selected: yinhe_core::Selection,
+        sel_rect: SelRectState,
+        cursor_tick: Option<f64>,
+        note_drag_delta: Option<crate::piano_view::NoteDragDelta>,
+        time: f64,
+        doc_id: u64,
+        hud_rect: egui::Rect,
+        prefs: EditHudPreferences,
+        host: EditHudHost,
+        last_owner: Option<PointerGestureOwner>,
+        last_blocked: bool,
+    }
+
+    impl InputHarness {
+        fn new(notes: Vec<(u8, u32, u32, u16, u8)>) -> Self {
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            crate::theme::apply_to_ctx(&ctx);
+            let view = PianoRollView {
+                base: yinhe_types::TimelineViewBase {
+                    pixels_per_tick: 1.0,
+                    scroll_x: 0.0,
+                    scroll_y: 0.0,
+                    left_panel_width: 0.0,
+                    dirty: false,
+                    track_panel_row_height: 40.0,
+                    track_panel_scroll_y: 0.0,
+                    follow_target: None,
+                    follow_anim_start: 0.0,
+                    follow_anim_elapsed: 0.0,
+                },
+                key_height: 10.0,
+                viewport_h: 550.0,
+                main_size: 760.0,
+                orientation: yinhe_types::Orientation::Horizontal,
+                layout: yinhe_types::PitchLayout::default(),
+                scope_ticks: None,
+                scope_viewport_w: 0.0,
+                square_lock_ticks: None,
+            };
+            Self {
+                ctx,
+                view,
+                midi: yinhe_test_helpers::make_midi(notes),
+                selected: yinhe_core::Selection::default(),
+                sel_rect: SelRectState::default(),
+                cursor_tick: None,
+                note_drag_delta: None,
+                time: 0.0,
+                doc_id: 1,
+                hud_rect: egui::Rect::NOTHING,
+                prefs: EditHudPreferences::default(),
+                host: EditHudHost::default(),
+                last_owner: None,
+                last_blocked: false,
+            }
+        }
+
+        fn step(&mut self, events: Vec<egui::Event>, opts: FrameOpts) {
+            self.time += 0.05;
+            let raw = egui::RawInput {
+                screen_rect: Some(SCREEN),
+                time: Some(self.time),
+                focused: opts.focused,
+                events,
+                ..Default::default()
+            };
+            let ctx = self.ctx.clone();
+            let doc_id = self.doc_id;
+            let current_hud_rect = self.hud_rect;
+            let mut out = ctx.run_ui(raw, |ui| {
+                begin_pr_pointer_frame(ui.ctx(), doc_id, MUSIC);
+                self.last_owner = pointer_gesture_owner(ui.ctx());
+                self.last_blocked = canvas_pointer_blocked(ui.ctx());
+
+                let mut auto_edit_events = Vec::new();
+                let mut info_content = None;
+                let mut right_tab = None;
+                let mut automation_drag_ghost = None;
+                let mut note_drag_delta = None;
+                let mut pencil_note_drag = None;
+                let mut note_resize_delta = None;
+                let mut selection_scale_delta = None;
+                let mut transform_delta = None;
+                let mut riff_repeat = None;
+                let mut selection_warp = None;
+                let mut selection_velocity_delta = None;
+                let mut velocity_ghost_notes = Vec::new();
+                let mut region_drag_preview = None;
+                let mut velocity_edits = Vec::new();
+                let mut preview_reqs = Vec::new();
+                let mut blocked_edit = None;
+                let mut view_rect = egui::Rect::NOTHING;
+                let mut region = None;
+                let mut region_links = Vec::new();
+                let mut active_region_id = None;
+                let mut scissors_line = None;
+                let selected_tracks: std::collections::HashSet<u16> = [0u16].into_iter().collect();
+                let mut feedback = PianoViewFeedback {
+                    auto_edit_events: &mut auto_edit_events,
+                    info_content: &mut info_content,
+                    right_tab: &mut right_tab,
+                    automation_drag_ghost: &mut automation_drag_ghost,
+                    note_drag_delta: &mut note_drag_delta,
+                    pencil_note_drag: &mut pencil_note_drag,
+                    note_resize_delta: &mut note_resize_delta,
+                    selection_scale_delta: &mut selection_scale_delta,
+                    transform_delta: &mut transform_delta,
+                    riff_repeat: &mut riff_repeat,
+                    selection_warp: &mut selection_warp,
+                    selection_velocity_delta: &mut selection_velocity_delta,
+                    velocity_ghost_notes: &mut velocity_ghost_notes,
+                    region_drag_preview: &mut region_drag_preview,
+                    velocity_edits: &mut velocity_edits,
+                    preview_reqs: &mut preview_reqs,
+                    blocked_edit: &mut blocked_edit,
+                    view_rect: &mut view_rect,
+                    region_create_defaults: Default::default(),
+                    task_preview: None,
+                };
+                let _ = dispatch(
+                    ui,
+                    &mut self.view,
+                    MUSIC,
+                    MUSIC,
+                    MUSIC,
+                    Some(&self.midi),
+                    &mut self.selected,
+                    &[true],
+                    &[false],
+                    &[[0.5, 0.5, 0.5, 1.0]],
+                    &mut self.cursor_tick,
+                    QuantizePreset::Fraction(1, 16),
+                    480,
+                    None,
+                    10000.0,
+                    &mut self.sel_rect,
+                    &mut region,
+                    &mut region_links,
+                    &mut active_region_id,
+                    &mut None,
+                    None,
+                    100,
+                    doc_id,
+                    &mut scissors_line,
+                    &selected_tracks,
+                    Some(0),
+                    None,
+                    &Tool::Select,
+                    QuickDeleteMode::Off,
+                    &mut feedback,
+                    None,
+                );
+                self.note_drag_delta = note_drag_delta;
+                if opts.horizontal_sb {
+                    let sb_rect =
+                        egui::Rect::from_min_max(egui::pos2(0.0, 550.0), egui::pos2(760.0, 566.0));
+                    let _ = crate::widgets::scrollbar::show(
+                        ui,
+                        sb_rect,
+                        760.0,
+                        &mut self.view.base.scroll_x,
+                        &mut self.view.base.pixels_per_tick,
+                        10000.0,
+                        None,
+                        None,
+                        &mut self.view.base.dirty,
+                        yinhe_types::Orientation::Horizontal,
+                    );
+                }
+                if opts.vertical_sb {
+                    let vsb_rect =
+                        egui::Rect::from_min_max(egui::pos2(760.0, 0.0), egui::pos2(776.0, 550.0));
+                    let _ = crate::widgets::scrollbar::show_vertical(
+                        ui,
+                        vsb_rect,
+                        550.0,
+                        &mut self.view.base.scroll_y,
+                        &mut self.view.key_height,
+                        128.0,
+                        4.0,
+                        80.0,
+                        None,
+                        &mut self.view.base.dirty,
+                        yinhe_types::Orientation::Horizontal,
+                    );
+                }
+                if opts.show_hud {
+                    let _ = current_hud_rect;
+                    let context = HudContext::Resting { project_notes: 7 };
+                    let result = show_panel(
+                        ui.ctx(),
+                        MUSIC,
+                        &context,
+                        None,
+                        &mut self.prefs,
+                        &mut self.host,
+                    );
+                    if result.rect.is_positive() {
+                        register_hud_rect(ui.ctx(), result.rect);
+                        self.hud_rect = result.rect;
+                    } else {
+                        crate::view_interaction::clear_hud_rect(ui.ctx());
+                    }
+                }
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    fn moved(pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerMoved(pos)
+    }
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+    fn opts_hud() -> FrameOpts {
+        FrameOpts {
+            show_hud: true,
+            focused: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn hud_press_and_release_never_leaks_to_canvas_click_or_next_click() {
+        let mut h = InputHarness::new(vec![(60, 0, 480, 0, 100)]);
+        let o = opts_hud();
+        h.step(vec![], o);
+        h.step(vec![], o);
+        let hud = h.hud_rect;
+        assert!(hud.is_positive());
+        let hud_pos = hud.center();
+        let canvas_pos = egui::pos2(200.0, 250.0);
+
+        // 悬停 HUD：不改变占位，不属于按住手势。
+        h.step(vec![moved(hud_pos)], o);
+        h.step(vec![button(hud_pos, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Hud));
+        h.step(vec![moved(canvas_pos)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Hud));
+        assert!(h.cursor_tick.is_none(), "拖出 HUD 不得定位播放头");
+        h.step(vec![button(canvas_pos, false)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Hud));
+        assert!(h.last_blocked, "释放帧继续归 HUD");
+        assert!(h.cursor_tick.is_none(), "HUD 松手落入画布不得定位播放头");
+
+        // 下一次画布正常点击应立即生效，不吞点击。
+        h.step(vec![moved(canvas_pos)], o);
+        h.step(vec![button(canvas_pos, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Canvas));
+        h.step(vec![button(canvas_pos, false)], o);
+        assert!(h.cursor_tick.is_some(), "正常画布点击应定位播放头");
+        let first = h.cursor_tick;
+
+        // 同帧按下松开在 HUD 上同样不穿透。
+        let hud_pos = h.hud_rect.center();
+        h.step(vec![moved(hud_pos)], o);
+        h.step(vec![button(hud_pos, true), button(hud_pos, false)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Hud));
+        assert_eq!(h.cursor_tick, first, "同帧 HUD 点击不得改变播放头");
+    }
+
+    #[test]
+    fn scrollbar_drag_released_over_pr_scrolls_without_seek() {
+        let mut h = InputHarness::new(vec![]);
+        let o = FrameOpts {
+            horizontal_sb: true,
+            focused: true,
+            ..Default::default()
+        };
+        h.step(vec![], o);
+        let press = egui::pos2(20.0, 558.0);
+        let inside = egui::pos2(250.0, 250.0);
+        h.step(vec![moved(press)], o);
+        h.step(vec![button(press, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Other));
+        let before = h.view.base.scroll_x;
+        h.step(vec![moved(inside)], o);
+        h.step(vec![button(inside, false)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Other));
+        assert!(h.last_blocked);
+        assert!(
+            h.view.base.scroll_x > before,
+            "水平滚动条拖入画布应保留横向滚动: {} -> {}",
+            before,
+            h.view.base.scroll_x
+        );
+        assert!(h.cursor_tick.is_none(), "滚动条松手不得定位播放头");
+
+        // 下一次正常画布点击仍生效。
+        h.step(vec![moved(inside)], o);
+        h.step(vec![button(inside, true)], o);
+        h.step(vec![button(inside, false)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Canvas));
+        assert!(h.cursor_tick.is_some());
+    }
+
+    #[test]
+    fn vertical_scrollbar_drag_released_over_pr_scrolls_without_seek() {
+        let mut h = InputHarness::new(vec![]);
+        let o = FrameOpts {
+            vertical_sb: true,
+            focused: true,
+            ..Default::default()
+        };
+        h.step(vec![], o);
+        let press = egui::pos2(768.0, 50.0);
+        let inside = egui::pos2(250.0, 250.0);
+        h.step(vec![moved(press)], o);
+        h.step(vec![button(press, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Other));
+        let before = h.view.base.scroll_y;
+        h.step(vec![moved(inside)], o);
+        h.step(vec![button(inside, false)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Other));
+        assert!(h.last_blocked);
+        assert!(
+            h.view.base.scroll_y > before,
+            "垂直滚动条拖入画布应保留纵向滚动: {} -> {}",
+            before,
+            h.view.base.scroll_y
+        );
+        assert!(h.cursor_tick.is_none(), "滚动条松手不得定位播放头");
+    }
+
+    #[test]
+    fn canvas_drag_crosses_hud_and_focus_loss_or_doc_switch_blocks_stale_release() {
+        let mut h = InputHarness::new(vec![]);
+        let o = opts_hud();
+        h.step(vec![], o);
+        h.step(vec![], o);
+        let hud_pos = h.hud_rect.center();
+        let start = egui::pos2(150.0, 300.0);
+
+        // 画布起手拖动穿过 HUD：归属 Canvas，释放不被 HUD 截断/不误点。
+        h.step(vec![moved(start)], o);
+        h.step(vec![button(start, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Canvas));
+        h.step(vec![moved(hud_pos)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Canvas));
+        h.step(vec![button(hud_pos, false)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Canvas));
+        assert!(!h.last_blocked);
+        assert!(h.cursor_tick.is_none(), "拖动释放不得定位播放头");
+
+        // 失焦：旧松手不得投到画布，下一次正常点击立即生效。
+        h.step(vec![moved(start)], o);
+        h.step(vec![button(start, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Canvas));
+        h.step(
+            vec![],
+            FrameOpts {
+                show_hud: true,
+                focused: false,
+                ..Default::default()
+            },
+        );
+        h.step(vec![button(hud_pos, false)], o);
+        assert!(h.cursor_tick.is_none(), "失焦后的旧松手不得定位播放头");
+        h.step(vec![moved(start)], o);
+        h.step(vec![button(start, true)], o);
+        h.step(vec![button(start, false)], o);
+        assert!(h.cursor_tick.is_some(), "失焦后下一次正常点击应生效");
+        h.cursor_tick = None;
+
+        // 切文档时仍按住的旧手势释放不得投到新文档。
+        h.step(vec![moved(hud_pos)], o);
+        h.step(vec![button(hud_pos, true)], o);
+        h.doc_id = 2;
+        h.step(vec![button(start, false)], o);
+        assert!(h.cursor_tick.is_none(), "切文档后的旧松手不得投到新视图");
+        h.step(vec![moved(start)], o);
+        h.step(vec![button(start, true)], o);
+        h.step(vec![button(start, false)], o);
+        assert!(h.cursor_tick.is_some(), "切文档后的下一次正常点击应生效");
     }
 }

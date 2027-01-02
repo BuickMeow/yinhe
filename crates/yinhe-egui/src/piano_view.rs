@@ -235,6 +235,7 @@ pub fn show(
     let content_rect = layout.content_rect;
     let music_rect = layout.music_rect;
     *feedback.view_rect = music_rect;
+    crate::view_interaction::begin_pr_pointer_frame(ui.ctx(), doc_id, music_rect);
     let event_rows_rect = layout.event_rows_rect;
     let content_y = layout.content_y;
     let content_bottom = layout.content_bottom;

@@ -2,6 +2,24 @@
 
 use crate::app::App;
 use crate::app::audio::playback_starts;
+
+/// 播放中用户改播放头的 seek 判定（纯函数，供回归断言最终是否发出 Seek）。
+/// 光标与上一帧播放头一致（含 HUD/滚动条误点击未改变光标）时不发 Seek。
+pub(crate) fn playback_user_seek_sample(
+    last_playback_tick: Option<f64>,
+    cursor_tick: Option<f64>,
+    model: &yinhe_core::YinModel,
+    sample_rate: u32,
+) -> Option<u64> {
+    let last = last_playback_tick?;
+    let user_tick = cursor_tick?;
+    if (user_tick - last).abs() <= 1e-6 {
+        return None;
+    }
+    let sample =
+        (model.tempo_map.tick_to_seconds(user_tick.max(0.0) as u64) * sample_rate as f64) as u64;
+    Some(sample)
+}
 use crate::widgets::toast::model::toast_text;
 
 impl App {
@@ -224,16 +242,14 @@ impl App {
         // Seek；否则下一帧插值会立刻把光标覆盖回原位置，操作看起来无效。
         // 录音推进光标是程序行为，不触发 seek。
         if self.audio.midi_recording.is_none()
-            && let Some(last) = self.audio.state.last_playback_tick
-            && let Some(user_tick) = doc.edit.cursor_tick
-            && (user_tick - last).abs() > 1e-6
+            && let Some(sample) = playback_user_seek_sample(
+                self.audio.state.last_playback_tick,
+                doc.edit.cursor_tick,
+                &doc.data.model,
+                audio.sample_rate,
+            )
         {
-            let sample = (doc
-                .data
-                .model
-                .tempo_map
-                .tick_to_seconds(user_tick.max(0.0) as u64)
-                * sr) as u64;
+            let user_tick = doc.edit.cursor_tick.unwrap_or(0.0);
             handle.send(yinhe_audio::AudioCommand::Seek { sample });
             self.audio.state.playback_clock = None;
             self.audio.state.last_playback_tick = Some(user_tick);
@@ -380,5 +396,27 @@ impl App {
                 .handle
                 .send(yinhe_audio::AudioCommand::PreviewNotes { session, notes });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_seek_sample_only_when_playhead_actually_changed() {
+        let model = yinhe_test_helpers::make_test_model();
+        assert_eq!(
+            playback_user_seek_sample(Some(480.0), Some(480.0), &model, 48_000),
+            None,
+            "HUD/滚动条松手未改变播放头时不得发出 Seek"
+        );
+        assert!(playback_user_seek_sample(Some(480.0), Some(960.0), &model, 48_000).is_some());
+        assert!(playback_user_seek_sample(Some(480.0), None, &model, 48_000).is_none());
+        let expected = (model.tempo_map.tick_to_seconds(960) * 48_000.0) as u64;
+        assert_eq!(
+            playback_user_seek_sample(Some(480.0), Some(960.0), &model, 48_000),
+            Some(expected)
+        );
     }
 }
