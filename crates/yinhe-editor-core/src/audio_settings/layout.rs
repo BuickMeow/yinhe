@@ -142,10 +142,16 @@ impl<'de> Deserialize<'de> for EditHudPreferences {
         let _ = raw.hud_v2;
         let mut groups = raw.groups.unwrap_or_else(default_hud_layout);
         groups.sanitize();
-        let mut recent_items = raw.recent_items.unwrap_or_default();
-        recent_items.retain(|id| !id.is_empty());
-        recent_items.dedup();
-        recent_items.truncate(6);
+        let mut recent_items = Vec::new();
+        for id in raw.recent_items.unwrap_or_default() {
+            if id.is_empty() || recent_items.iter().any(|x| x == &id) {
+                continue;
+            }
+            recent_items.push(id);
+            if recent_items.len() == 6 {
+                break;
+            }
+        }
         let mut prefs = EditHudPreferences {
             corner: raw.corner,
             fixed: raw.fixed,

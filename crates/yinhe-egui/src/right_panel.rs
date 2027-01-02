@@ -659,14 +659,20 @@ fn show_layout_inner(
                 | PanelKind::QuantizeTask
                 | PanelKind::SplitTask => {
                     if let (Some(doc), Some(host)) = (doc_ref.as_deref_mut(), hud.as_deref_mut()) {
-                        let out = crate::edit_hud::show_sidebar_panel(
-                            ui,
-                            kind,
-                            doc,
-                            active_tool,
-                            host,
-                            surface,
-                        );
+                        let out = egui::ScrollArea::vertical()
+                            .id_salt(("sidebar_shared_scroll", kind))
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                crate::edit_hud::show_sidebar_panel(
+                                    ui,
+                                    kind,
+                                    doc,
+                                    active_tool,
+                                    host,
+                                    surface,
+                                )
+                            })
+                            .inner;
                         port_changed |= out.doc_changed;
                         requests.extend(out.requests);
                         if out.task_action.is_some() {

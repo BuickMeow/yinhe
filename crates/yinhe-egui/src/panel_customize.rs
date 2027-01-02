@@ -46,6 +46,8 @@ enum CustomAction {
         to_group: usize,
         insert: usize,
     },
+    PinHud(PanelKind),
+    UnpinHud(PanelKind),
     Reset(ResetScope),
 }
 
@@ -263,6 +265,17 @@ fn apply_action(
             let layout = layout_mut(settings, container);
             layout.move_tab(kind, to_group, insert);
         }
+        CustomAction::PinHud(kind) => {
+            let hud = &mut settings.layout.edit_hud.groups;
+            if !hud.contains(kind) {
+                hud.add_tab(kind, 0);
+            }
+        }
+        CustomAction::UnpinHud(kind) => {
+            if active_task != Some(kind) {
+                settings.layout.edit_hud.groups.remove_tab(kind);
+            }
+        }
         CustomAction::Reset(scope) => {
             if active_task.is_none() {
                 apply_reset(settings, scope);
@@ -277,12 +290,31 @@ fn group_menu(
     gi: usize,
     layout: &RightPanelLayout,
     active_task: Option<PanelKind>,
+    hud_pinned: bool,
 ) -> Menu<CustomAction> {
     let mut menu = Menu::new();
     let locked = active_task == Some(kind);
     menu.item(
         MenuItem::new(t!("panel.menu.remove_tab"), CustomAction::RemoveTab(kind)).enabled(!locked),
     );
+    if container != PanelContainer::Hud {
+        menu.separator();
+        menu.item(
+            MenuItem::new(
+                if hud_pinned {
+                    t!("panel.menu.unpin_hud").to_string()
+                } else {
+                    t!("panel.menu.pin_hud").to_string()
+                },
+                if hud_pinned {
+                    CustomAction::UnpinHud(kind)
+                } else {
+                    CustomAction::PinHud(kind)
+                },
+            )
+            .enabled(!locked),
+        );
+    }
     if layout.columns.len() > 1 {
         let mut groups = Menu::new();
         for (ti, col) in layout.columns.iter().enumerate() {
@@ -309,7 +341,6 @@ fn group_menu(
         }
         menu.submenu(Submenu::new(t!("panel.menu.move_to_group"), groups));
     }
-    let _ = container;
     menu
 }
 
@@ -948,6 +979,11 @@ pub(crate) fn show(
                                                                 ci,
                                                                 layout,
                                                                 active_task,
+                                                                settings
+                                                                    .layout
+                                                                    .edit_hud
+                                                                    .groups
+                                                                    .contains(kind),
                                                             )
                                                         },
                                                     )
