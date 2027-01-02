@@ -1608,6 +1608,52 @@ mod tests {
                 },
                 Some(()),
             ),
+            (
+                "h2-hud-region-defaults-dark",
+                BaseColors::DARK,
+                HudContext::RegionDefaults {
+                    defaults: RegionCreateDefaults {
+                        velocity: Some(90),
+                        grid: Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)),
+                        velocity_gradient: VelocityGradient::Row {
+                            start_velocity: 30,
+                            end_velocity: 120,
+                        },
+                    },
+                    effective_velocity: 90,
+                    fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
+                },
+                Some(()),
+            ),
+            (
+                "h2-hud-regions-light",
+                BaseColors::LIGHT,
+                HudContext::Regions {
+                    ids: vec![RegionId(1), RegionId(2)],
+                    summary: {
+                        let mut s = RegionParamSummary::from_single(
+                            90,
+                            Some(RegionGrid::new(60, RegionGridAlign::RowStart, 0.5)),
+                            &VelocityGradient::Linear {
+                                start_velocity: 32,
+                                end_velocity: 127,
+                                start_tick: 0.0,
+                                start_key: 61.0,
+                                end_tick: 480.0,
+                                end_key: 61.0,
+                            },
+                        );
+                        s.object_count = 2;
+                        s.editable_count = 1;
+                        s.generated_count = Some(240);
+                        s.generated_estimate = false;
+                        s
+                    },
+                    writable: true,
+                    fallback_grid: RegionGrid::new(120, RegionGridAlign::Grid, 1.0),
+                },
+                Some(()),
+            ),
         ] {
             struct ShotState {
                 prefs: EditHudPreferences,
