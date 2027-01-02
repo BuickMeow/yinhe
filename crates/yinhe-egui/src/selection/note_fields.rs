@@ -310,14 +310,18 @@ fn show_field_row(
         ctx.data_mut(|d| d.insert_temp(buf_id, text.clone()));
 
         if is_editing {
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let escaped = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            if escaped {
+                // Esc 只取消最内层编辑：丢弃未提交文本并释放焦点，不提交。
                 ctx.memory_mut(|m| m.surrender_focus(te_id));
                 ctx.data_mut(|d| d.insert_temp::<String>(buf_id, String::new()));
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                text.clear();
             }
-            let submit = resp.lost_focus()
-                || (resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)));
-            if submit && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let submit = !escaped
+                && (resp.lost_focus()
+                    || (resp.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter))));
+            if submit {
                 let trimmed = text.trim();
                 if !trimmed.is_empty()
                     && let Some(ops) = parse_num_expr(trimmed)

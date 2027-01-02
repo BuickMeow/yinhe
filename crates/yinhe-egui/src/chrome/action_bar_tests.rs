@@ -40,6 +40,8 @@ fn menu_widths_are_content_aware() {
             show: false,
             enabled: true,
         },
+        ViewAction::EditHud { show: true },
+        ViewAction::EditHudRestingLine { show: true },
     ];
     let view = [
         MenuGroup::titled("menu.view.group.follow", &follow_items),

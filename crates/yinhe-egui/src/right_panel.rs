@@ -358,8 +358,8 @@ fn show_layout(
                         .id_salt("rpanel_selection_scroll")
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
-                            if let Some(doc) = doc_ref.as_deref() {
-                                info_panel::show_selection_info(ui, doc);
+                            if let Some(doc) = doc_ref.as_deref_mut() {
+                                port_changed |= info_panel::show_selection_info(ui, doc);
                             }
                         });
                 }

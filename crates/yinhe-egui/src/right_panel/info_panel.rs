@@ -179,7 +179,7 @@ pub(crate) fn show_summary(ui: &mut egui::Ui, doc: &mut Document) {
     summary::show_summary_panel(ui, doc);
 }
 
-/// 「选框统计」选项卡：选框位置/数量/跨度等只读信息。
-pub(crate) fn show_selection_info(ui: &mut egui::Ui, doc: &Document) {
-    selection::show_info(ui, doc);
+/// 「选框统计」选项卡：选框位置/数量/跨度 + 与 HUD 共用的普通音符字段编辑。
+pub(crate) fn show_selection_info(ui: &mut egui::Ui, doc: &mut Document) -> bool {
+    selection::show_info(ui, doc)
 }

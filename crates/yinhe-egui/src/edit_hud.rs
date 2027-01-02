@@ -896,6 +896,86 @@ mod tests {
     }
 
     #[test]
+    fn hud_invalid_expression_and_esc_cancel_write_nothing() {
+        use eframe::egui::{Key, Role};
+        use egui_kittest::kittest::Queryable as _;
+        let label = crate::selection::note_fields::field_label(
+            yinhe_editor_core::document::note_edit::NoteField::Velocity,
+        )
+        .to_string();
+
+        // 无效表达式不写入，缓冲清空后下一有效输入仍可提交。
+        let mut h = field_harness(doc_with_two_notes());
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, &label).click();
+        h.step();
+        h.event(egui::Event::Text("abc".into()));
+        h.key_press(Key::Enter);
+        h.step();
+        h.step();
+        assert_eq!(velocities(&h.state().doc), vec![40, 80]);
+        assert_eq!(h.state().changes, 0);
+        assert_eq!(h.state().doc.undo_past_len(), 0);
+        h.get_by_role_and_label(Role::TextInput, &label).click();
+        h.step();
+        h.event(egui::Event::Text("+10".into()));
+        h.key_press(Key::Enter);
+        h.step();
+        h.step();
+        assert_eq!(velocities(&h.state().doc), vec![50, 90]);
+
+        // Esc 取消最内层编辑，不提交、不清选区。
+        let mut h = field_harness(doc_with_two_notes());
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, &label).click();
+        h.step();
+        h.event(egui::Event::Text("+10".into()));
+        h.key_press(Key::Escape);
+        h.step();
+        h.step();
+        assert_eq!(velocities(&h.state().doc), vec![40, 80]);
+        assert_eq!(h.state().changes, 0);
+        assert_eq!(h.state().doc.undo_past_len(), 0);
+        let context = resolve_context(&h.ctx, &h.state().doc);
+        assert!(matches!(context, HudContext::Notes { summary } if summary.count == 2));
+    }
+
+    #[test]
+    fn hud_mixed_values_show_range_in_each_theme() {
+        use crate::ui_kit::tokens::Palette;
+        let summary = SelectedNoteSummary {
+            count: 2,
+            velocity: None,
+            gate: Some(100),
+            key: None,
+            tick: None,
+            velocity_range: Some((40, 80)),
+            gate_range: Some((100, 100)),
+            key_range: Some((60, 64)),
+            tick_range: Some((0, 100)),
+        };
+        assert_eq!(
+            crate::selection::note_fields::field_display(
+                yinhe_editor_core::document::note_edit::NoteField::Velocity,
+                &summary,
+                0
+            )
+            .1,
+            "40–80"
+        );
+        // 深浅主题下浮岛填充跟随主题底色并保持半透明，而不是写死色号。
+        let dark = Palette::dark();
+        let light = Palette::light();
+        assert_ne!(dark.bg, light.bg);
+        // 静息更透、交互更实：两档都由同一主题底色派生。
+        let dark_resting = island_fill(RESTING_ALPHA);
+        let dark_active = island_fill(ACTIVE_ALPHA);
+        assert!(dark_resting.a() < dark_active.a());
+        assert_eq!(dark_resting.r(), crate::theme::island_bg().r());
+        assert_eq!(light.bg.r(), crate::ui_kit::tokens::Palette::light().bg.r());
+    }
+
+    #[test]
     fn stale_field_request_never_writes_after_target_changes() {
         use yinhe_editor_core::num_expr::parse_num_expr;
         let mut doc = doc_with_two_notes();
