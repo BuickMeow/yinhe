@@ -1031,6 +1031,100 @@ mod tests {
         assert_eq!(summary_cache_misses_for_test(), 2);
     }
 
+    /// 离屏同状态截图（深/浅主题 + 音符属性），默认忽略，按需手动生成。
+    #[test]
+    #[ignore = "需要 wgpu 设备，手动生成 HUD 验收截图"]
+    fn render_hud_screenshots_dark_light_and_notes() {
+        use egui_kittest::Harness;
+        use yinhe_theme::base::BaseColors;
+        let out_dir = std::path::PathBuf::from("target/edit-hud");
+        let _ = std::fs::create_dir_all(&out_dir);
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 420.0));
+        for (name, base, context, target) in [
+            (
+                "h1-hud-resting-dark",
+                BaseColors::DARK,
+                HudContext::Resting {
+                    project_notes: 123456,
+                },
+                None,
+            ),
+            (
+                "h1-hud-notes-light",
+                BaseColors::LIGHT,
+                HudContext::Notes {
+                    summary: SelectedNoteSummary {
+                        count: 2,
+                        velocity: None,
+                        gate: Some(120),
+                        key: None,
+                        tick: None,
+                        velocity_range: Some((40, 100)),
+                        gate_range: Some((120, 120)),
+                        key_range: Some((60, 64)),
+                        tick_range: Some((0, 480)),
+                    },
+                },
+                Some(()),
+            ),
+        ] {
+            struct ShotState {
+                prefs: EditHudPreferences,
+                host: EditHudHost,
+                context: HudContext,
+                target: Option<crate::selection::note_fields::FieldTargetKey>,
+                view: egui::Rect,
+            }
+            let mut h = Harness::builder()
+                .wgpu()
+                .with_context_setup(move |ctx| {
+                    crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+                    crate::theme::set_theme(base);
+                    crate::theme::apply_to_ctx(ctx);
+                })
+                .with_size(egui::vec2(800.0, 420.0))
+                .build_ui_state(
+                    |ui, st: &mut ShotState| {
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, crate::theme::workspace_bg());
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(0.0, 20.0),
+                                egui::pos2(800.0, 420.0),
+                            ),
+                            0.0,
+                            crate::theme::canvas_bg(),
+                        );
+                        let _ = show_panel(
+                            ui.ctx(),
+                            st.view,
+                            st.context,
+                            st.target,
+                            &mut st.prefs,
+                            &mut st.host,
+                        );
+                    },
+                    ShotState {
+                        prefs: EditHudPreferences::default(),
+                        host: EditHudHost::default(),
+                        context,
+                        target: target.map(|_| crate::selection::note_fields::FieldTargetKey {
+                            doc_id: 1,
+                            revision: 1,
+                            selection_hash: 1,
+                        }),
+                        view,
+                    },
+                );
+            h.run();
+            h.run();
+            let image = h.render().expect("render HUD screenshot");
+            image
+                .save(out_dir.join(format!("{name}.png")))
+                .expect("save screenshot");
+        }
+    }
+
     #[test]
     fn hud_blocks_hover_and_hud_started_drag_but_lets_canvas_drag_cross() {
         let ctx = egui::Context::default();
