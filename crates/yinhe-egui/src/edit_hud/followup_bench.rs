@@ -543,7 +543,7 @@ fn panel_system_bench() {
         let mut out = ctx.run_ui(raw, |ui| {
             let t0 = Instant::now();
             #[cfg(feature = "tracy")]
-            let _span = tracy_client::Span::new("Panel::HomeQuery");
+            let _span = tracy_client::span!("Panel::HomeQuery");
             let r = crate::edit_hud::show_panel_with_doc(
                 ui.ctx(),
                 view,
@@ -607,7 +607,7 @@ fn panel_system_bench() {
         let mut out = ctx.run_ui(raw, |ui| {
             let t0 = Instant::now();
             #[cfg(feature = "tracy")]
-            let _span = tracy_client::Span::new("Panel::GroupAnimation");
+            let _span = tracy_client::span!("Panel::GroupAnimation");
             let r = crate::edit_hud::show_panel_with_doc(
                 ui.ctx(),
                 view,
