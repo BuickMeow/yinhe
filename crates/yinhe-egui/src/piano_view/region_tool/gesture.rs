@@ -4,7 +4,7 @@ use eframe::egui;
 use yinhe_core::YinModel;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::region::{Anchor, Contour, Region};
-use yinhe_editor_core::region_draft::{RegionDraft, RegionDraftSnapshot};
+use yinhe_editor_core::region_draft::RegionDraft;
 use yinhe_editor_core::region_edit::{EdgeLink, quick_link};
 use yinhe_types::{PianoRollView, RegionId, TimeSigEvent};
 
@@ -227,6 +227,7 @@ pub(super) fn finalize_release(
     model: Option<&YinModel>,
     track_visible: &[bool],
     track_locked: &[bool],
+    region_create_defaults: &yinhe_editor_core::edit_state::RegionCreateDefaults,
     out_event: &mut Option<PianoViewEvent>,
 ) {
     let is_draft = draft.is_some();
@@ -274,10 +275,7 @@ pub(super) fn finalize_release(
             mem.selected_anchor = Some(*index);
             if hover.is_some_and(|p| moved_enough(*start_mouse, p)) {
                 if let Some(d) = draft.as_mut() {
-                    let before = RegionDraftSnapshot {
-                        geometry: origin.clone(),
-                        links: links.clone(),
-                    };
+                    let before = d.snapshot_with(origin.clone(), links.clone());
                     d.commit_change(
                         before,
                         region.clone().unwrap_or_default(),
@@ -299,10 +297,7 @@ pub(super) fn finalize_release(
             mem.selected_anchor = None;
             if hover.is_some_and(|p| moved_enough(*start_mouse, p)) {
                 if let Some(d) = draft.as_mut() {
-                    let before = RegionDraftSnapshot {
-                        geometry: origin.clone(),
-                        links: links.clone(),
-                    };
+                    let before = d.snapshot_with(origin.clone(), links.clone());
                     d.commit_change(
                         before,
                         region.clone().unwrap_or_default(),
@@ -321,10 +316,7 @@ pub(super) fn finalize_release(
         } => {
             if hover.is_some_and(|p| moved_enough(*start_mouse, p)) {
                 if let Some(d) = draft.as_mut() {
-                    let before = RegionDraftSnapshot {
-                        geometry: origin.clone(),
-                        links: links.clone(),
-                    };
+                    let before = d.snapshot_with(origin.clone(), links.clone());
                     d.commit_change(
                         before,
                         region.clone().unwrap_or_default(),
@@ -403,8 +395,14 @@ pub(super) fn finalize_release(
                         closed: false,
                     }],
                 };
-                let mut d =
-                    RegionDraft::new(active.doc_id, active.track, active.velocity, active.ppq);
+                let mut d = RegionDraft::new_with(
+                    active.doc_id,
+                    active.track,
+                    active.velocity,
+                    active.ppq,
+                    region_create_defaults.grid,
+                    region_create_defaults.velocity_gradient.clone(),
+                );
                 d.apply_change(geom.clone(), Vec::new());
                 *region = Some(geom);
                 region_links.clear();

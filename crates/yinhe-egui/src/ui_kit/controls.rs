@@ -865,6 +865,23 @@ pub(crate) fn segmented_control(
     id_salt: &str,
     enabled: bool,
 ) -> bool {
+    let mut selected = Some(*active);
+    let changed = segmented_control_optional(ui, tokens, options, &mut selected, id_salt, enabled);
+    if let Some(index) = selected {
+        *active = index;
+    }
+    changed
+}
+
+/// 支持混合态（`active == None` 不显示选中段）的分段控件；点击后写入选中项。
+pub(crate) fn segmented_control_optional(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    options: &[&str],
+    active: &mut Option<usize>,
+    id_salt: &str,
+    enabled: bool,
+) -> bool {
     if options.is_empty() {
         return false;
     }
@@ -907,7 +924,7 @@ pub(crate) fn segmented_control(
             Sense::hover()
         };
         let resp = ui.interact(rect, ui.scope_id().with((id_salt, index)), sense);
-        let selected = *active == index;
+        let selected = *active == Some(index);
         resp.widget_info(|| {
             WidgetInfo::selected(egui::Role::Button, enabled, selected, (*label).to_owned())
         });
@@ -921,18 +938,21 @@ pub(crate) fn segmented_control(
 
     let mut changed = false;
     if let Some(index) = clicked
-        && index != *active
+        && *active != Some(index)
     {
-        *active = index;
+        *active = Some(index);
         changed = true;
     }
 
     // 选中背景在目标段之间平滑移动，宽度随文字宽度变化；程序改变选中项时直接落位。
-    let indicator = if enabled && *active < rects.len() {
+    let indicator = if enabled
+        && let Some(active_index) = *active
+        && active_index < rects.len()
+    {
         Some(crate::ui_kit::animation::animate_rect(
             ui.ctx(),
             ui.scope_id().with((id_salt, "segment_indicator")),
-            rects[*active],
+            rects[active_index],
             crate::ui_kit::animation::duration::MOVE,
             changed,
         ))
@@ -943,7 +963,7 @@ pub(crate) fn segmented_control(
     let seg_radius = tokens.px(6.0);
     if enabled {
         for (index, resp) in responses.iter().enumerate() {
-            if index != *active && resp.hovered() {
+            if *active != Some(index) && resp.hovered() {
                 ui.painter()
                     .rect_filled(rects[index], seg_radius, tokens.palette.surface_hover);
             }
@@ -954,7 +974,7 @@ pub(crate) fn segmented_control(
             .rect_filled(rect, seg_radius, tokens.palette.accent_soft);
     }
     for (index, (label, resp)) in options.iter().zip(responses.iter()).enumerate() {
-        let selected = *active == index;
+        let selected = *active == Some(index);
         let color = if !enabled {
             tokens.color(ColorRole::Disabled)
         } else if selected {

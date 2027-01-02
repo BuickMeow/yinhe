@@ -18,7 +18,9 @@ mod overlay;
 mod preview;
 mod state;
 
+#[cfg(test)]
 pub(crate) use editing::frame;
+pub(crate) use editing::frame_with_defaults;
 pub(crate) use overlay::paint;
 pub(crate) use state::is_drawing;
 

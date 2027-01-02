@@ -4,10 +4,10 @@ use std::mem;
 
 use eframe::egui;
 use yinhe_core::YinModel;
-use yinhe_editor_core::edit_state::RegionEditorState;
+use yinhe_editor_core::edit_state::{RegionCreateDefaults, RegionEditorState};
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::region::{Anchor, Contour, Region};
-use yinhe_editor_core::region_draft::{RegionDraft, RegionDraftSnapshot};
+use yinhe_editor_core::region_draft::RegionDraft;
 use yinhe_editor_core::region_edit::{EdgeLink, insert_anchor_linked};
 use yinhe_types::{PianoRollView, RegionId, TimeSigEvent};
 
@@ -154,7 +154,8 @@ fn active_track_velocity(
     (0, write_velocity)
 }
 
-/// 每帧交互：编辑 `region`（None 表示无区域）。
+/// 每帧交互：编辑 `region`（None 表示无区域）。兼容旧调用，新建参数用默认值。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn frame(
     ui: &mut egui::Ui,
@@ -175,6 +176,54 @@ pub(crate) fn frame(
     bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
     total_ticks: f64,
     write_track: Option<u16>,
+    out_event: &mut Option<PianoViewEvent>,
+) -> Vec<(u32, u32, u8, u16, u8)> {
+    frame_with_defaults(
+        ui,
+        content_rect,
+        music_rect,
+        view,
+        region,
+        region_links,
+        active_region_id,
+        draft,
+        model,
+        track_visible,
+        track_locked,
+        write_velocity,
+        doc_id,
+        quantize,
+        ppq,
+        bar_line_data,
+        total_ticks,
+        write_track,
+        &RegionCreateDefaults::default(),
+        out_event,
+    )
+}
+
+/// 每帧交互（带新建区域默认参数；草稿首笔固定默认网格与力度渐变）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_with_defaults(
+    ui: &mut egui::Ui,
+    content_rect: egui::Rect,
+    music_rect: egui::Rect,
+    view: &mut PianoRollView,
+    region: &mut Option<Region>,
+    region_links: &mut Vec<EdgeLink>,
+    active_region_id: &mut Option<RegionId>,
+    draft: &mut Option<RegionDraft>,
+    model: Option<&YinModel>,
+    track_visible: &[bool],
+    track_locked: &[bool],
+    write_velocity: u8,
+    doc_id: u64,
+    quantize: QuantizePreset,
+    ppq: u32,
+    bar_line_data: Option<(u32, u8, u8, &[TimeSigEvent])>,
+    total_ticks: f64,
+    write_track: Option<u16>,
+    region_create_defaults: &RegionCreateDefaults,
     out_event: &mut Option<PianoViewEvent>,
 ) -> Vec<(u32, u32, u8, u16, u8)> {
     let mut mem = load_mem(ui);
@@ -413,10 +462,14 @@ pub(crate) fn frame(
                 region,
                 region_links,
                 *active_region_id,
+                draft.as_ref(),
                 model,
                 draft.as_ref().map(|d| (d.track, d.velocity)),
                 write_track,
                 write_velocity,
+                region_create_defaults,
+                view,
+                content_rect,
                 ppq,
                 draft.is_some(),
             );
@@ -566,12 +619,10 @@ pub(crate) fn frame(
                             draft_target_valid(d, doc_id, ppq, model, track_visible, track_locked)
                         });
                         if valid {
-                            let before = draft.as_ref().map(RegionDraft::snapshot).unwrap_or(
-                                RegionDraftSnapshot {
-                                    geometry: Region::default(),
-                                    links: Vec::new(),
-                                },
-                            );
+                            let before = draft
+                                .as_ref()
+                                .map(RegionDraft::snapshot)
+                                .unwrap_or_default();
                             let p = snapped_point(
                                 view,
                                 content_rect,
@@ -766,6 +817,7 @@ pub(crate) fn frame(
                     model,
                     track_visible,
                     track_locked,
+                    region_create_defaults,
                     out_event,
                 );
                 mem.drag = None;
@@ -859,10 +911,14 @@ pub(crate) fn frame(
         region,
         region_links,
         *active_region_id,
+        draft.as_ref(),
         model,
         fixed_target,
         write_track,
         write_velocity,
+        region_create_defaults,
+        view,
+        content_rect,
         ppq,
         draft.is_some(),
     )
@@ -878,4 +934,119 @@ fn primary_contour_mut(region: &mut Option<Region>) -> Option<&mut Contour> {
 
 fn local_of(content_rect: egui::Rect, pos: egui::Pos2) -> egui::Pos2 {
     egui::pos2(pos.x - content_rect.min.x, pos.y - content_rect.min.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yinhe_types::{RegionGrid, RegionGridAlign, VelocityGradient};
+
+    fn test_view() -> PianoRollView {
+        PianoRollView {
+            base: yinhe_types::TimelineViewBase {
+                pixels_per_tick: 1.0,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                left_panel_width: 0.0,
+                dirty: false,
+                track_panel_row_height: 40.0,
+                track_panel_scroll_y: 0.0,
+                follow_target: None,
+                follow_anim_start: 0.0,
+                follow_anim_elapsed: 0.0,
+            },
+            key_height: 10.0,
+            viewport_h: 600.0,
+            main_size: 800.0,
+            orientation: yinhe_types::Orientation::Horizontal,
+            layout: yinhe_types::PitchLayout::default(),
+            scope_ticks: None,
+            scope_viewport_w: 0.0,
+            square_lock_ticks: None,
+        }
+    }
+
+    fn pointer_raw(pos: egui::Pos2, pressed: Option<bool>) -> egui::RawInput {
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::PointerMoved(pos));
+        if let Some(pressed) = pressed {
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        raw
+    }
+
+    #[test]
+    fn blank_click_starts_draft_with_create_defaults() {
+        let ctx = egui::Context::default();
+        let content = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut view = test_view();
+        let mut region = None;
+        let mut links: Vec<EdgeLink> = Vec::new();
+        let mut active: Option<RegionId> = None;
+        let mut draft: Option<RegionDraft> = None;
+        let mut event: Option<PianoViewEvent> = None;
+        let defaults = RegionCreateDefaults {
+            velocity: Some(77),
+            grid: Some(RegionGrid::new(20, RegionGridAlign::RowStart, 0.5)),
+            velocity_gradient: VelocityGradient::Row {
+                start_velocity: 30,
+                end_velocity: 110,
+            },
+        };
+        let mut run = |raw| {
+            let mut ghosts = Vec::new();
+            ctx.run_ui(raw, |ui| {
+                ghosts = frame_with_defaults(
+                    ui,
+                    content,
+                    content,
+                    &mut view,
+                    &mut region,
+                    &mut links,
+                    &mut active,
+                    &mut draft,
+                    None,
+                    &[true],
+                    &[false],
+                    77,
+                    1,
+                    QuantizePreset::Fraction(1, 16),
+                    480,
+                    None,
+                    10_000.0,
+                    Some(0),
+                    &defaults,
+                    &mut event,
+                );
+            })
+            .textures_delta
+            .clear();
+            ghosts
+        };
+
+        let pos = egui::pos2(240.0, 295.0);
+        let _ = run(pointer_raw(pos, Some(true)));
+        let ghosts = run(pointer_raw(pos, Some(false)));
+        let draft = draft.as_ref().expect("单击空白应创建草稿");
+        assert_eq!(
+            draft.grid(),
+            Some(RegionGrid::new(20, RegionGridAlign::RowStart, 0.5)),
+            "新草稿继承新建默认网格"
+        );
+        assert_eq!(
+            draft.velocity_gradient(),
+            &VelocityGradient::Row {
+                start_velocity: 30,
+                end_velocity: 110
+            }
+        );
+        assert!(event.is_none(), "单击不立即闭合提交");
+        // 单锚点草稿尚无有效生成结果。
+        assert!(ghosts.is_empty());
+    }
 }

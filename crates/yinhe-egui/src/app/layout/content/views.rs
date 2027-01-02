@@ -633,8 +633,9 @@ impl App {
                     doc.edit.default_gate(t, fallback)
                 });
                 let write_velocity = write_track
-                    .map(|t| doc.edit.default_velocity(t))
+                    .map(|t| doc.edit.effective_region_velocity(t))
                     .unwrap_or(100);
+                let region_create_defaults = doc.edit.region_create_defaults.clone();
                 let auto_ctx = Some(piano_view::AutomationPanelsCtx {
                     panels: &mut doc.edit.controller_panels,
                     renderers: &mut gpu.controller[idx],
@@ -662,6 +663,7 @@ impl App {
                     preview_reqs: &mut preview_reqs,
                     blocked_edit: &mut blocked_edit,
                     view_rect: &mut view_rect,
+                    region_create_defaults,
                 };
                 // PR 滚动条预览跟随 PR 专属显隐（track_pianoroll_visible），
                 // 与 PR 画布一致；AR/通道 AR 用 doc.density（track_visible）。
@@ -922,9 +924,24 @@ impl App {
                 } => {
                     let _ = self.with_undo_result(t!("undo.region_create").as_ref(), |doc| {
                         let doc_id = doc.doc_id;
-                        let Some((id, action)) =
-                            doc.create_region(track, geometry.clone(), links.clone(), velocity)
-                        else {
+                        // 草稿提交沿用草稿自己的生成参数；快速拖拽创建读取新建默认值。
+                        let (grid, velocity_gradient) =
+                            if let Some(draft) = doc.edit.region_draft.as_ref() {
+                                (draft.grid(), draft.velocity_gradient().clone())
+                            } else {
+                                (
+                                    doc.edit.region_create_defaults.grid,
+                                    doc.edit.region_create_defaults.velocity_gradient.clone(),
+                                )
+                            };
+                        let Some((id, action)) = doc.create_region_with_properties(
+                            track,
+                            geometry.clone(),
+                            links.clone(),
+                            velocity,
+                            grid,
+                            velocity_gradient,
+                        ) else {
                             // 提交失败恢复可编辑状态，不留下僵死草稿。
                             if let Some(draft) = doc.edit.region_draft.as_mut() {
                                 draft.reopen();

@@ -11,9 +11,15 @@ use rust_i18n::t;
 use yinhe_editor_core::audio_settings::layout::{EditHudCorner, EditHudPreferences};
 use yinhe_editor_core::batch_ops::SelectedNoteSummary;
 use yinhe_editor_core::document::Document;
+use yinhe_editor_core::edit_state::RegionCreateDefaults;
+use yinhe_types::{RegionGrid, RegionGridAlign, RegionId, VelocityGradient};
 
+mod region;
+
+use crate::tool::Tool;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
+use region::{RegionEditRequest, RegionPanelInput, RegionParamSummary};
 
 /// 浮岛与有效绘图区边缘留白（逻辑点，经 Tokens 缩放）。
 const HUD_MARGIN: f32 = 8.0;
@@ -28,6 +34,12 @@ const ACTIVE_ALPHA: f32 = 0.88;
 const BTN_SIZE: f32 = 22.0;
 
 /// HUD 运行期状态：临时手势与最近矩形，不写工程、不跨启动恢复。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MixedSubset {
+    Notes,
+    Regions,
+}
+
 pub(crate) struct EditHudHost {
     /// 最近绘制该 HUD 的视口（主窗或分离 PR 窗）。
     pub(crate) owner: Option<egui::ViewportId>,
@@ -35,6 +47,13 @@ pub(crate) struct EditHudHost {
     pub(crate) last_rect: egui::Rect,
     /// 标题拖动会话：指针起手位置；释放时按最近角落吸附。
     pub(crate) drag: Option<PanelDrag>,
+    /// 混合选择子集的绑定身份（文档 + 选区指纹，不含修订号）。
+    pub(crate) mixed_key: Option<(u64, u64)>,
+    /// 用户显式选择的混合子集；未选择时不写入。
+    pub(crate) mixed_subset: Option<MixedSubset>,
+    /// 上一帧正文内容的自然高度（点）；滚动区据此在内容切换后扩张而不被
+    /// Area 上一帧尺寸卡住，也不把正常高度写成固定高度。
+    pub(crate) body_height: f32,
 }
 
 impl Default for EditHudHost {
@@ -43,6 +62,9 @@ impl Default for EditHudHost {
             owner: None,
             last_rect: egui::Rect::NOTHING,
             drag: None,
+            mixed_key: None,
+            mixed_subset: None,
+            body_height: 0.0,
         }
     }
 }
@@ -53,12 +75,48 @@ pub(crate) struct PanelDrag {
 }
 
 /// HUD 当前上下文（显示优先级由 resolve 统一决定）。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum HudContext {
     /// 无目标：一行工程普通音符 + 已提交区域生成量。
     Resting { project_notes: u64 },
     /// 普通音符选区。
     Notes { summary: SelectedNoteSummary },
+    /// 区域工具空闲：后续新建区域的默认参数（不改旧对象）。
+    RegionDefaults {
+        defaults: RegionCreateDefaults,
+        effective_velocity: u8,
+        fallback_grid: RegionGrid,
+    },
+    /// 未闭合区域草稿。
+    Draft {
+        velocity: u8,
+        grid: Option<RegionGrid>,
+        gradient: VelocityGradient,
+        generated: Option<u64>,
+        writable: bool,
+        fallback_grid: RegionGrid,
+    },
+    /// 永久区域（选中的区域或区域工具激活的对象）。
+    Regions {
+        ids: Vec<RegionId>,
+        summary: RegionParamSummary,
+        writable: bool,
+        fallback_grid: RegionGrid,
+    },
+    /// 普通音符与区域混合选择：分列计数，显式切换子集后才写单类属性。
+    Mixed {
+        selection_key: (u64, u64),
+        note_summary: SelectedNoteSummary,
+        region_ids: Vec<RegionId>,
+        region_summary: RegionParamSummary,
+        region_writable: bool,
+        fallback_grid: RegionGrid,
+    },
+    /// 目标失效/激活区域与选区冲突：禁止写入。
+    Invalid {
+        note_count: usize,
+        region_count: usize,
+    },
 }
 
 impl HudContext {
@@ -73,17 +131,212 @@ pub(crate) struct HudRenderResult {
     pub(crate) prefs_changed: bool,
     pub(crate) hidden_now: bool,
     pub(crate) edit: Option<crate::selection::note_fields::NoteFieldEditRequest>,
+    pub(crate) region_edit: Option<RegionEditRequest>,
+    pub(crate) region_ids: Vec<RegionId>,
+}
+
+/// 当前 PR 可写轨（与区域工具一致：主轨可见、未锁、MIDI）。
+fn pr_write_track(doc: &Document) -> Option<u16> {
+    let main = doc.edit.main_track()?;
+    let visible = doc
+        .edit
+        .track_pianoroll_visible
+        .get(main as usize)
+        .copied()
+        .unwrap_or(false);
+    let locked = doc
+        .edit
+        .track_locked
+        .get(main as usize)
+        .copied()
+        .unwrap_or(false);
+    let midi = doc
+        .data
+        .model
+        .tracks
+        .get(main as usize)
+        .is_some_and(|t| t.kind == yinhe_core::TrackKind::Midi);
+    (visible && !locked && midi).then_some(main)
+}
+
+/// 网格默认步长：当前 PR 量化解析出的 tick；关闭/无效时退回 ppq/4。
+fn fallback_grid(doc: &Document) -> RegionGrid {
+    let ppq = doc.data.model.meta.ppq.max(1);
+    let (sig_num, sig_den) = doc.data.model.tempo_map.time_sig_default;
+    let quantize = doc.edit.quantize_pianoroll.resolved_with_time_sig(
+        doc.edit.pianoroll_view.base.pixels_per_tick as f32,
+        ppq,
+        sig_num,
+        sig_den,
+        true,
+    );
+    let step = quantize.tick_interval(ppq);
+    let step = if step == 0 { (ppq / 4).max(1) } else { step };
+    RegionGrid::new(step, RegionGridAlign::Grid, 1.0)
+}
+
+fn region_target_writable(
+    regions: &[&yinhe_types::MirinaeRegion],
+    ids: &[RegionId],
+    doc: &Document,
+) -> (bool, usize) {
+    let editable = regions
+        .iter()
+        .filter(|r| {
+            !doc.edit
+                .track_locked
+                .get(r.track as usize)
+                .copied()
+                .unwrap_or(false)
+        })
+        .count();
+    let all_exist = ids.iter().all(|id| doc.region(*id).is_some());
+    let all_unlocked = editable == ids.len();
+    (all_exist && all_unlocked && !ids.is_empty(), editable)
 }
 
 /// 解析 HUD 当前上下文（只读文档，不写历史、不物化音符）。
-pub(crate) fn resolve_context(ctx: &egui::Context, doc: &Document) -> HudContext {
-    if !doc.edit.sel_rect.effective_rects().is_empty()
-        && let Some(data) = crate::selection::panel::compute_cached(ctx, doc)
-        && let Some(summary) = data.summary
-        && summary.count > 0
-    {
-        return HudContext::Notes { summary };
+pub(crate) fn resolve_context(
+    ctx: &egui::Context,
+    doc: &Document,
+    active_tool: Tool,
+) -> HudContext {
+    let ppq = doc.data.model.meta.ppq;
+    let fallback = fallback_grid(doc);
+    let note_summary = crate::selection::panel::summarize_selected_cached(ctx, doc);
+    let note_count = note_summary.count as usize;
+    let notes_present =
+        !doc.edit.sel_rect.effective_rects().is_empty() || !doc.edit.selected.rects.is_empty();
+
+    // 1) 未闭合草稿优先于普通选区（沿用局部历史；失效草稿禁止写入）。
+    if let Some(draft) = doc.edit.region_draft.as_ref() {
+        if draft.doc_id != doc.doc_id || draft.ppq != ppq {
+            return HudContext::Invalid {
+                note_count,
+                region_count: 0,
+            };
+        }
+        let track_ok = doc
+            .data
+            .model
+            .tracks
+            .get(draft.track as usize)
+            .is_some_and(|t| t.kind == yinhe_core::TrackKind::Midi)
+            && doc
+                .edit
+                .track_pianoroll_visible
+                .get(draft.track as usize)
+                .copied()
+                .unwrap_or(true)
+            && !doc
+                .edit
+                .track_locked
+                .get(draft.track as usize)
+                .copied()
+                .unwrap_or(false);
+        let anchors = draft
+            .geometry()
+            .primary_contour()
+            .map_or(0, |c| c.anchors.len());
+        let generated = if anchors >= 2 {
+            let temp = draft.resolved_region();
+            Some(temp.generated_stats(ppq).0)
+        } else {
+            None
+        };
+        return HudContext::Draft {
+            velocity: draft.velocity,
+            grid: draft.grid(),
+            gradient: draft.velocity_gradient().clone(),
+            generated,
+            writable: track_ok,
+            fallback_grid: fallback,
+        };
     }
+
+    // 2) 区域目标：显式选中区域；区域工具激活的已有对象（与选区冲突则禁写）。
+    let selected_region_ids: Vec<RegionId> =
+        doc.edit.selected.region_members().iter().copied().collect();
+    let active_region_id = (active_tool == Tool::Line)
+        .then_some(doc.edit.region_id)
+        .flatten();
+    let active_exists = active_region_id.is_some_and(|id| doc.region(id).is_some());
+    let region_ids: Vec<RegionId> =
+        if let Some(active_id) = active_region_id.filter(|_| active_exists) {
+            if selected_region_ids.is_empty() || selected_region_ids.contains(&active_id) {
+                if selected_region_ids.is_empty() {
+                    vec![active_id]
+                } else {
+                    selected_region_ids
+                }
+            } else {
+                return HudContext::Invalid {
+                    note_count,
+                    region_count: selected_region_ids.len().max(1),
+                };
+            }
+        } else {
+            selected_region_ids
+        };
+    let region_refs: Vec<&yinhe_types::MirinaeRegion> =
+        region_ids.iter().filter_map(|id| doc.region(*id)).collect();
+    if !region_ids.is_empty() && region_refs.is_empty() {
+        return HudContext::Invalid {
+            note_count,
+            region_count: region_ids.len(),
+        };
+    }
+    let region_summary = if region_ids.is_empty() {
+        None
+    } else {
+        let (writable, editable) = region_target_writable(&region_refs, &region_ids, doc);
+        Some((
+            RegionParamSummary::from_regions(&region_refs, ppq, editable),
+            writable,
+        ))
+    };
+
+    if note_count > 0 {
+        if let Some((summary, region_writable)) = region_summary {
+            return HudContext::Mixed {
+                selection_key: (doc.doc_id, doc.edit.selected.state_hash()),
+                note_summary,
+                region_ids,
+                region_summary: summary,
+                region_writable,
+                fallback_grid: fallback,
+            };
+        }
+        return HudContext::Notes {
+            summary: note_summary,
+        };
+    }
+    if let Some((summary, writable)) = region_summary {
+        return HudContext::Regions {
+            ids: region_ids,
+            summary,
+            writable,
+            fallback_grid: fallback,
+        };
+    }
+
+    // 3) 区域工具空闲：仅在没有选区/显式空集时显示新建默认值。
+    let has_any_selection = notes_present
+        || !doc.edit.sel_rect.effective_rects().is_empty()
+        || !doc.edit.selected.rects.is_empty()
+        || !doc.edit.arr_sel_rect.is_empty()
+        || !doc.edit.chan_ar_sel.is_empty();
+    if active_tool == Tool::Line && !has_any_selection {
+        let effective_velocity = pr_write_track(doc)
+            .map(|t| doc.edit.effective_region_velocity(t))
+            .unwrap_or(100);
+        return HudContext::RegionDefaults {
+            defaults: doc.edit.region_create_defaults.clone(),
+            effective_velocity,
+            fallback_grid: fallback,
+        };
+    }
+
     HudContext::Resting {
         project_notes: doc.data.model.view_note_count(),
     }
@@ -131,8 +384,12 @@ pub(crate) fn snap_corner(panel: egui::Rect, view_rect: egui::Rect) -> EditHudCo
 /// 按内容类型给期望宽度并夹紧到有效区可用宽度。
 pub(crate) fn desired_width(ctx: &HudContext, tokens: &Tokens, view_rect: egui::Rect) -> f32 {
     let base = match ctx {
-        HudContext::Resting { .. } => 160.0,
+        HudContext::Resting { .. } | HudContext::Invalid { .. } => 160.0,
         HudContext::Notes { .. } => 236.0,
+        HudContext::RegionDefaults { .. }
+        | HudContext::Draft { .. }
+        | HudContext::Regions { .. }
+        | HudContext::Mixed { .. } => 252.0,
     };
     let margin = tokens.px(HUD_MARGIN * 2.0);
     let max_w = (view_rect.width() - margin).max(tokens.px(96.0));
@@ -154,20 +411,27 @@ pub(crate) fn should_render(ctx: &HudContext, prefs: &EditHudPreferences) -> boo
 pub(crate) fn show_panel(
     ctx: &egui::Context,
     view_rect: egui::Rect,
-    context: HudContext,
+    context: &HudContext,
     field_target: Option<crate::selection::note_fields::FieldTargetKey>,
     prefs: &mut EditHudPreferences,
     host: &mut EditHudHost,
 ) -> HudRenderResult {
     let tokens = Tokens::active(ctx);
     let margin = tokens.px(HUD_MARGIN);
-    let width = desired_width(&context, &tokens, view_rect);
+    let width = desired_width(context, &tokens, view_rect);
     let inner_w = (width - tokens.px(PAD) * 2.0).max(1.0);
     let max_h = (view_rect.height() - margin * 2.0).max(tokens.px(HEADER_H));
     let max_body_h = (max_h - tokens.px(HEADER_H + PAD * 2.0 + 4.0)).max(1.0);
 
     let viewport = ctx.viewport_id();
     let hud_id = egui::Id::unique("yinhe_edit_hud").with(viewport);
+
+    if let HudContext::Mixed { selection_key, .. } = context
+        && host.mixed_key != Some(*selection_key)
+    {
+        host.mixed_key = Some(*selection_key);
+        host.mixed_subset = None;
+    }
 
     // 拖动手势生命周期：失去捕获时安全取消（不吸附、不移动）。
     let pointer = ctx.input(|i| i.pointer.clone());
@@ -200,6 +464,8 @@ pub(crate) fn show_panel(
     let mut drag_started = false;
     let mut drag_stopped = false;
     let mut field_edit = None;
+    let mut region_edit: Option<RegionEditRequest> = None;
+    let mut region_ids: Vec<RegionId> = Vec::new();
 
     let pivot = corner_pivot(prefs.corner);
     let fill = island_fill(if context.is_resting() {
@@ -228,13 +494,44 @@ pub(crate) fn show_panel(
                 ui.set_width(inner_w);
                 ui.spacing_mut().item_spacing = egui::vec2(tokens.px(4.0), tokens.px(4.0));
 
-                let title = match context {
-                    HudContext::Resting { .. } => t!("edit_hud.title.project"),
-                    HudContext::Notes { .. } => t!("edit_hud.title.notes"),
+                let mixed_subset = if matches!(context, HudContext::Mixed { .. }) {
+                    host.mixed_subset
+                } else {
+                    None
+                };
+                let title = match (context, mixed_subset) {
+                    (HudContext::Resting { .. }, _) => t!("edit_hud.title.project"),
+                    (HudContext::Notes { .. }, _) => t!("edit_hud.title.notes"),
+                    (HudContext::RegionDefaults { .. }, _) => {
+                        t!("edit_hud.title.region_defaults")
+                    }
+                    (HudContext::Draft { .. }, _) => t!("edit_hud.title.region_draft"),
+                    (HudContext::Regions { .. }, _) => t!("edit_hud.title.regions"),
+                    (HudContext::Mixed { .. }, Some(MixedSubset::Notes)) => {
+                        t!("edit_hud.title.notes")
+                    }
+                    (HudContext::Mixed { .. }, Some(MixedSubset::Regions)) => {
+                        t!("edit_hud.title.regions")
+                    }
+                    (HudContext::Mixed { .. }, None) => t!("edit_hud.title.mixed"),
+                    (HudContext::Invalid { .. }, _) => t!("edit_hud.title.edit"),
                 };
                 let count_text = match context {
-                    HudContext::Resting { project_notes } => project_notes.to_string(),
-                    HudContext::Notes { summary } => summary.count.to_string(),
+                    HudContext::Resting { project_notes } => Some(project_notes.to_string()),
+                    HudContext::Notes { summary } => Some(summary.count.to_string()),
+                    HudContext::RegionDefaults { .. } => None,
+                    HudContext::Draft { .. } => Some("1".to_string()),
+                    HudContext::Regions { summary, .. } => Some(summary.object_count.to_string()),
+                    HudContext::Mixed {
+                        note_summary,
+                        region_ids,
+                        ..
+                    } => Some(match mixed_subset {
+                        Some(MixedSubset::Notes) => note_summary.count.to_string(),
+                        Some(MixedSubset::Regions) => region_ids.len().to_string(),
+                        None => format!("{} / {}", note_summary.count, region_ids.len()),
+                    }),
+                    HudContext::Invalid { .. } => None,
                 };
                 let controls_w = tokens.px(BTN_SIZE) * 3.0 + tokens.px(2.0) * 2.0;
                 let title_w = (ui.available_width() - controls_w - tokens.px(4.0)).max(1.0);
@@ -250,8 +547,14 @@ pub(crate) fn show_panel(
                         egui::Sense::click_and_drag()
                     };
                     let resp = ui.interact(title_rect, hud_id.with("title_drag"), title_sense);
-                    let header_text = if prefs.collapsed || !context.is_resting() {
-                        format!("{title} · {count_text}")
+                    let show_count = prefs.collapsed
+                        || (!context.is_resting()
+                            && !matches!(context, HudContext::RegionDefaults { .. }));
+                    let header_text = if show_count {
+                        match &count_text {
+                            Some(count) => format!("{title} · {count}"),
+                            None => title.to_string(),
+                        }
                     } else {
                         title.to_string()
                     };
@@ -335,12 +638,21 @@ pub(crate) fn show_panel(
 
                 if !prefs.collapsed {
                     ui.add_space(tokens.px(2.0));
-                    egui::ScrollArea::vertical()
+                    let min_body = host.body_height.min(max_body_h);
+                    let scroll_out = egui::ScrollArea::vertical()
                         .id_salt(hud_id.with("body_scroll"))
                         .max_height(max_body_h)
+                        .min_scrolled_height(min_body)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_width(inner_w);
+                            let region_target = field_target.unwrap_or(
+                                crate::selection::note_fields::FieldTargetKey {
+                                    doc_id: 0,
+                                    revision: 0,
+                                    selection_hash: 0,
+                                },
+                            );
                             match context {
                                 HudContext::Resting { project_notes } => {
                                     let text = t!("edit_hud.project_notes", n = project_notes);
@@ -357,7 +669,7 @@ pub(crate) fn show_panel(
                                     if let Some(target) = field_target {
                                         field_edit =
                                             crate::selection::note_fields::show_note_fields(
-                                                ui, &tokens, &summary, target, true,
+                                                ui, &tokens, summary, target, true,
                                             );
                                     } else {
                                         let text = t!("edit_hud.notes_count", n = summary.count);
@@ -371,8 +683,169 @@ pub(crate) fn show_panel(
                                         );
                                     }
                                 }
+                                HudContext::RegionDefaults {
+                                    defaults,
+                                    effective_velocity,
+                                    fallback_grid,
+                                } => {
+                                    region_edit = region::show_region_panel(
+                                        ui,
+                                        &tokens,
+                                        region_target,
+                                        RegionPanelInput::Defaults {
+                                            defaults: defaults.clone(),
+                                            effective_velocity: *effective_velocity,
+                                            fallback_grid: *fallback_grid,
+                                        },
+                                    );
+                                }
+                                HudContext::Draft {
+                                    velocity,
+                                    grid,
+                                    gradient,
+                                    generated,
+                                    writable,
+                                    fallback_grid,
+                                } => {
+                                    region_edit = region::show_region_panel(
+                                        ui,
+                                        &tokens,
+                                        region_target,
+                                        RegionPanelInput::Draft {
+                                            velocity: *velocity,
+                                            grid: *grid,
+                                            gradient: gradient.clone(),
+                                            generated: *generated,
+                                            writable: *writable,
+                                            fallback_grid: *fallback_grid,
+                                        },
+                                    );
+                                }
+                                HudContext::Regions {
+                                    ids,
+                                    summary,
+                                    writable,
+                                    fallback_grid,
+                                } => {
+                                    region_ids = ids.clone();
+                                    region_edit = region::show_region_panel(
+                                        ui,
+                                        &tokens,
+                                        region_target,
+                                        RegionPanelInput::Permanent {
+                                            summary: summary.clone(),
+                                            writable: *writable,
+                                            fallback_grid: *fallback_grid,
+                                        },
+                                    );
+                                }
+                                HudContext::Mixed {
+                                    note_summary,
+                                    region_ids: mixed_ids,
+                                    region_summary,
+                                    region_writable,
+                                    fallback_grid,
+                                    ..
+                                } => {
+                                    let note_label = format!(
+                                        "{} {}",
+                                        t!("edit_hud.title.notes"),
+                                        note_summary.count
+                                    );
+                                    let region_label = format!(
+                                        "{} {}",
+                                        t!("edit_hud.title.regions"),
+                                        mixed_ids.len()
+                                    );
+                                    let options = [note_label, region_label];
+                                    let refs: Vec<&str> =
+                                        options.iter().map(|s| s.as_str()).collect();
+                                    let mut active = host.mixed_subset.map(|s| match s {
+                                        MixedSubset::Notes => 0usize,
+                                        MixedSubset::Regions => 1usize,
+                                    });
+                                    if crate::ui_kit::controls::segmented_control_optional(
+                                        ui,
+                                        &tokens,
+                                        &refs,
+                                        &mut active,
+                                        &format!(
+                                            "hud_mixed_subset_{}_{}",
+                                            region_target.doc_id, region_target.revision
+                                        ),
+                                        true,
+                                    ) {
+                                        host.mixed_subset = active.map(|i| {
+                                            if i == 0 {
+                                                MixedSubset::Notes
+                                            } else {
+                                                MixedSubset::Regions
+                                            }
+                                        });
+                                    }
+                                    match host.mixed_subset {
+                                        Some(MixedSubset::Notes) => {
+                                            if let Some(target) = field_target {
+                                                field_edit =
+                                                    crate::selection::note_fields::show_note_fields(
+                                                        ui,
+                                                        &tokens,
+                                                        note_summary,
+                                                        target,
+                                                        true,
+                                                    );
+                                            }
+                                        }
+                                        Some(MixedSubset::Regions) => {
+                                            region_ids = mixed_ids.clone();
+                                            ui.add_space(tokens.px(2.0));
+                                            region_edit = region::show_region_panel(
+                                                ui,
+                                                &tokens,
+                                                region_target,
+                                                RegionPanelInput::Permanent {
+                                                    summary: region_summary.clone(),
+                                                    writable: *region_writable,
+                                                    fallback_grid: *fallback_grid,
+                                                },
+                                            );
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                HudContext::Invalid {
+                                    note_count,
+                                    region_count,
+                                } => {
+                                    let text = t!("edit_hud.target.invalid");
+                                    let _ = typography::text_wrapped(
+                                        ui,
+                                        &tokens,
+                                        TypeStyle::Body,
+                                        tokens.palette.text_2,
+                                        text.as_ref(),
+                                        inner_w,
+                                    );
+                                    let counts = t!(
+                                        "edit_hud.target.invalid_counts",
+                                        notes = note_count,
+                                        regions = region_count
+                                    );
+                                    let _ = typography::text_wrapped(
+                                        ui,
+                                        &tokens,
+                                        TypeStyle::Caption,
+                                        tokens.palette.text_3,
+                                        counts.as_ref(),
+                                        inner_w,
+                                    );
+                                }
                             }
                         });
+                    if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
+                        host.body_height = scroll_out.content_size.y;
+                        ctx.request_repaint();
+                    }
                 }
             })
             .response
@@ -426,6 +899,8 @@ pub(crate) fn show_panel(
         prefs_changed,
         hidden_now: prefs.hidden,
         edit: field_edit,
+        region_edit,
+        region_ids,
     }
 }
 
@@ -441,9 +916,8 @@ impl crate::app::App {
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         };
-        let context = resolve_context(&ctx, doc);
-        let field_target = matches!(context, HudContext::Notes { .. })
-            .then(|| crate::selection::note_fields::FieldTargetKey::from_doc(doc));
+        let context = resolve_context(&ctx, doc, self.active_tool);
+        let field_target = Some(crate::selection::note_fields::FieldTargetKey::from_doc(doc));
         let mut prefs = self.settings.audio().layout.edit_hud.clone();
         if !should_render(&context, &prefs) {
             self.layout.edit_hud.drag = None;
@@ -453,7 +927,7 @@ impl crate::app::App {
         let result = show_panel(
             &ctx,
             view_rect,
-            context,
+            &context,
             field_target,
             &mut prefs,
             &mut self.layout.edit_hud,
@@ -473,6 +947,64 @@ impl crate::app::App {
                 crate::selection::note_fields::apply_request_to_doc(doc, &edit).map(|a| (a, ()))
             });
         }
+        if let Some(edit) = result.region_edit
+            && let Some(target) = field_target
+        {
+            self.apply_hud_region_edit(edit, result.region_ids, target);
+        }
+    }
+
+    /// 应用 HUD 区域参数请求：默认值只改文档会话默认，草稿进入局部历史，
+    /// 永久区域走一次工程撤销/通知；目标版本过期时拒绝写入。
+    fn apply_hud_region_edit(
+        &mut self,
+        edit: RegionEditRequest,
+        region_ids: Vec<RegionId>,
+        target: crate::selection::note_fields::FieldTargetKey,
+    ) {
+        if matches!(edit, RegionEditRequest::Permanent(_)) {
+            let label = t!("undo.region_edit");
+            let _ = self.with_undo_result(label.as_ref(), |doc| {
+                apply_region_request_to_doc(doc, &edit, &region_ids, target).map(|a| (a, ()))
+            });
+        } else if let Some(idx) = self.docs.workspace().active_doc
+            && let Some(doc) = self.docs.workspace_mut().documents.get_mut(idx)
+        {
+            let _ = apply_region_request_to_doc(doc, &edit, &region_ids, target);
+        }
+    }
+}
+
+/// 把已通过目标版本校验的 HUD 区域请求写入文档。
+///
+/// 默认值/草稿不产生工程撤销（草稿走局部历史），永久区域返回待入栈动作；
+/// 调用方负责 `push_undo`/通知。
+pub(crate) fn apply_region_request_to_doc(
+    doc: &mut Document,
+    edit: &RegionEditRequest,
+    region_ids: &[RegionId],
+    target: crate::selection::note_fields::FieldTargetKey,
+) -> Option<yinhe_editor_core::history::UndoAction> {
+    if crate::selection::note_fields::FieldTargetKey::from_doc(doc) != target {
+        return None;
+    }
+    match edit {
+        RegionEditRequest::Defaults(defaults) => {
+            if doc.edit.region_create_defaults == *defaults {
+                return None;
+            }
+            doc.edit.region_create_defaults = defaults.clone();
+            None
+        }
+        RegionEditRequest::Draft {
+            velocity,
+            grid,
+            gradient,
+        } => {
+            doc.update_region_draft_generation(*velocity, *grid, gradient.clone());
+            None
+        }
+        RegionEditRequest::Permanent(op) => doc.apply_region_edit(region_ids, op.clone()),
     }
 }
 
@@ -589,10 +1121,11 @@ mod tests {
         // 连续帧时间推进，避免点击/拖动被当作同一帧。
         raw.time = Some(ctx.input(|i| i.time) + 0.05);
         let out = ctx.run_ui(raw, |ui| {
+            let ctx = context();
             let r = show_panel(
                 ui.ctx(),
                 state.view,
-                context(),
+                &ctx,
                 None,
                 &mut state.prefs,
                 &mut state.host,
@@ -786,13 +1319,13 @@ mod tests {
             .with_size(egui::vec2(800.0, 600.0))
             .build_ui_state(
                 move |ui, st: &mut FieldTestState| {
-                    let context = resolve_context(ui.ctx(), &st.doc);
+                    let context = resolve_context(ui.ctx(), &st.doc, Tool::Select);
                     let target = matches!(context, HudContext::Notes { .. })
                         .then(|| crate::selection::note_fields::FieldTargetKey::from_doc(&st.doc));
                     let r = show_panel(
                         ui.ctx(),
                         st.view,
-                        context,
+                        &context,
                         target,
                         &mut st.prefs,
                         &mut st.host,
@@ -936,7 +1469,7 @@ mod tests {
         assert_eq!(velocities(&h.state().doc), vec![40, 80]);
         assert_eq!(h.state().changes, 0);
         assert_eq!(h.state().doc.undo_past_len(), 0);
-        let context = resolve_context(&h.ctx, &h.state().doc);
+        let context = resolve_context(&h.ctx, &h.state().doc, Tool::Select);
         assert!(matches!(context, HudContext::Notes { summary } if summary.count == 2));
     }
 
@@ -968,10 +1501,18 @@ mod tests {
         let light = Palette::light();
         assert_ne!(dark.bg, light.bg);
         // 静息更透、交互更实：两档都由同一主题底色派生。
+        let base = crate::theme::island_bg();
         let dark_resting = island_fill(RESTING_ALPHA);
         let dark_active = island_fill(ACTIVE_ALPHA);
         assert!(dark_resting.a() < dark_active.a());
-        assert_eq!(dark_resting.r(), crate::theme::island_bg().r());
+        assert_eq!(dark_resting.a(), (RESTING_ALPHA * 255.0).round() as u8);
+        let premultiplied = egui::Color32::from_rgba_unmultiplied(
+            base.r(),
+            base.g(),
+            base.b(),
+            (RESTING_ALPHA * 255.0).round() as u8,
+        );
+        assert_eq!(dark_resting, premultiplied);
         assert_eq!(light.bg.r(), crate::ui_kit::tokens::Palette::light().bg.r());
     }
 
@@ -1009,7 +1550,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut doc = doc_with_two_notes();
         reset_summary_cache_misses_for_test();
-        let context = resolve_context(&ctx, &doc);
+        let context = resolve_context(&ctx, &doc, Tool::Select);
         assert!(matches!(context, HudContext::Notes { summary } if summary.count == 2));
         // 侧栏与批处理同帧/连续帧读取同一份摘要。
         let side = compute_cached(&ctx, &doc).expect("selection");
@@ -1024,7 +1565,7 @@ mod tests {
             &ops,
         )
         .unwrap();
-        let context = resolve_context(&ctx, &doc);
+        let context = resolve_context(&ctx, &doc, Tool::Select);
         assert!(
             matches!(context, HudContext::Notes { summary } if summary.velocity_range == Some((45, 85)))
         );
@@ -1098,7 +1639,7 @@ mod tests {
                         let _ = show_panel(
                             ui.ctx(),
                             st.view,
-                            st.context,
+                            &st.context,
                             st.target,
                             &mut st.prefs,
                             &mut st.host,

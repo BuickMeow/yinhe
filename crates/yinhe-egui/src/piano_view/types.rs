@@ -235,6 +235,8 @@ pub struct PianoViewFeedback<'a> {
     pub blocked_edit: &'a mut Option<PrBlockedEdit>,
     /// 本帧有效音乐绘图区（已扣除琴键/标尺/事件行/AM 面板/滚动条）；供编辑 HUD 定位。
     pub view_rect: &'a mut egui::Rect,
+    /// 当前文档的新建区域默认参数（草稿初始化用；按值复制避免借用文档）。
+    pub region_create_defaults: yinhe_editor_core::edit_state::RegionCreateDefaults,
 }
 
 /// 钢琴卷帘顶部时间标尺高度（占位常量，实际值来自 theme）。

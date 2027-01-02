@@ -233,7 +233,8 @@ pub(crate) fn dispatch(
             "scissors_drag",
         );
     } else if effective_tool == Tool::Line {
-        ghost_notes = super::region_tool::frame(
+        let defaults = feedback.region_create_defaults.clone();
+        ghost_notes = super::region_tool::frame_with_defaults(
             ui,
             content_rect,
             music_rect,
@@ -252,6 +253,7 @@ pub(crate) fn dispatch(
             bar_line_data,
             total_ticks,
             write_track,
+            &defaults,
             &mut region_event,
         );
     } else if effective_tool == Tool::Brush {
@@ -505,6 +507,8 @@ mod tests {
         let mut preview_reqs = Vec::new();
         let mut blocked_edit = None;
         let mut view_rect = egui::Rect::NOTHING;
+        let region_create_defaults: yinhe_editor_core::edit_state::RegionCreateDefaults =
+            Default::default();
         let mut out = ctx.run_ui(raw, |ui| {
             let mut feedback = PianoViewFeedback {
                 auto_edit_events: &mut auto_edit_events,
@@ -525,6 +529,7 @@ mod tests {
                 preview_reqs: &mut preview_reqs,
                 blocked_edit: &mut blocked_edit,
                 view_rect: &mut view_rect,
+                region_create_defaults: region_create_defaults.clone(),
             };
             let _ = dispatch(
                 ui,
