@@ -323,11 +323,10 @@ impl App {
                         self.cancel_humanize_task(ui.ctx());
                     }
                     let settings = self.settings.audio_mut();
-                    settings.layout.edit_hud.hidden = show_edit_hud;
-                    if show_edit_hud {
-                        self.layout.edit_hud.drag = None;
-                    }
+                    settings.layout.edit_hud.set_menu_visible(show_edit_hud);
                     settings.save();
+                    self.layout.edit_hud.drag = None;
+                    self.layout.edit_hud.visible_last_frame = false;
                     continue;
                 }
                 MenuAction::ToggleEditHudRestingLine => {

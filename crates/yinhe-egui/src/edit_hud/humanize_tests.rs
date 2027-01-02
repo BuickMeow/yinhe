@@ -965,6 +965,50 @@ fn small_view_clamps_task_panel_and_keeps_footer_reachable() {
 }
 
 #[test]
+fn collapse_preserves_humanize_task_seed_params_and_preview() {
+    let (doc, mut task) = fresh_task();
+    task.seed = 0xCAFE_BABE_1234_5678;
+    task.velocity = 12;
+    task.refresh_preview();
+    let preview = task.preview_notes();
+    task.audio_live = true;
+    let mut h = task_harness(doc, task);
+    h.run();
+    h.run();
+    click_button(&mut h, t!("edit_hud.action.collapse").as_ref());
+    for _ in 0..12 {
+        h.step();
+    }
+    assert!(h.state().prefs.collapsed);
+    let task = h
+        .state()
+        .host
+        .humanize_task
+        .as_ref()
+        .expect("收起不得取消任务");
+    assert_eq!(task.seed, 0xCAFE_BABE_1234_5678);
+    assert_eq!(task.velocity, 12);
+    assert_eq!(task.target_count(), 2);
+    assert_eq!(task.preview_notes(), preview);
+    assert!(task.audio_live, "收起不改类人化试听策略");
+    assert!(!task.original_compare, "收起释放按住对比");
+    assert_eq!(h.state().doc.undo_past_len(), 0);
+    // 展开后恢复原任务控件。
+    click_button(&mut h, t!("edit_hud.action.expand").as_ref());
+    for _ in 0..12 {
+        h.step();
+    }
+    assert!(!h.state().prefs.collapsed);
+    assert!(h.state().host.humanize_task.is_some());
+    assert!(
+        h.query_all_by_role_and_label(Role::Button, &lbl_apply())
+            .next()
+            .is_some(),
+        "展开后应恢复任务底栏"
+    );
+}
+
+#[test]
 fn replacing_task_slot_returns_old_task_and_new_preview_has_no_old_target_residue() {
     let mut doc = make_doc();
     add_note(&mut doc, 100, 200, 60, 100);

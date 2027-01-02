@@ -944,6 +944,39 @@ mod followup_input_tests {
     }
 
     #[test]
+    fn collapsed_hud_only_blocks_small_button_and_frees_old_panel_area() {
+        let mut h = InputHarness::new(vec![]);
+        h.prefs.collapsed = true;
+        let o = opts_hud();
+        for _ in 0..3 {
+            h.step(vec![], o);
+        }
+        let small = h.hud_rect;
+        assert!(
+            small.width() < 50.0 && small.height() < 50.0,
+            "收起后应为小按钮: {small:?}"
+        );
+        let freed = egui::pos2(680.0, 100.0);
+        assert!(!small.contains(freed));
+        h.step(vec![moved(freed)], o);
+        h.step(vec![button(freed, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Canvas));
+        h.step(vec![button(freed, false)], o);
+        assert!(h.cursor_tick.is_some(), "收起后空出区域应可编辑画布");
+        // 小按钮自身点击归 HUD 并展开。
+        let center = small.center();
+        h.step(vec![moved(center)], o);
+        h.step(vec![button(center, true)], o);
+        assert_eq!(h.last_owner, Some(PointerGestureOwner::Hud));
+        h.step(vec![button(center, false)], o);
+        assert!(h.last_blocked);
+        for _ in 0..8 {
+            h.step(vec![], o);
+        }
+        assert!(!h.prefs.collapsed, "点击小按钮原位展开");
+    }
+
+    #[test]
     fn scrollbar_drag_released_over_pr_scrolls_without_seek() {
         let mut h = InputHarness::new(vec![]);
         let o = FrameOpts {

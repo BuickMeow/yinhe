@@ -4,9 +4,7 @@
 //! 内容与编辑命令独立拆分子模块。当前阶段实现宿主与静息/选区数量。
 
 use eframe::egui;
-use egui_material_icons::icons::{
-    ICON_EXPAND_LESS, ICON_EXPAND_MORE, ICON_PUSH_PIN, ICON_VISIBILITY_OFF,
-};
+use egui_material_icons::icons::{ICON_EXPAND_LESS, ICON_EXPAND_MORE, ICON_PUSH_PIN};
 use rust_i18n::t;
 use yinhe_editor_core::audio_settings::layout::{EditHudCorner, EditHudPreferences};
 use yinhe_editor_core::batch_ops::SelectedNoteSummary;
@@ -17,6 +15,7 @@ use yinhe_types::{RegionGrid, RegionGridAlign, RegionId, VelocityGradient};
 mod humanize;
 mod region;
 
+use crate::menu_model::{Menu, MenuItem};
 use crate::tool::Tool;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
@@ -59,6 +58,8 @@ pub(crate) struct EditHudHost {
     pub(crate) body_height: f32,
     /// 进行中的非模态专项任务（当前只有类人化）；不落盘、不跨启动恢复。
     pub(crate) humanize_task: Option<HumanizeTask>,
+    /// 上一帧 HUD 是否实际渲染（首帧/从隐藏或任务唤出时直接落目标，不播展开动画）。
+    pub(crate) visible_last_frame: bool,
 }
 
 impl Default for EditHudHost {
@@ -71,6 +72,7 @@ impl Default for EditHudHost {
             mixed_subset: None,
             body_height: 0.0,
             humanize_task: None,
+            visible_last_frame: false,
         }
     }
 }
@@ -413,9 +415,60 @@ pub(crate) fn island_fill(alpha: f32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha * 255.0).round() as u8)
 }
 
-/// 无目标且关闭静息行时 HUD 完全不占位。
+/// 无目标且关闭静息行时 HUD 完全不占位；主动收起的小按钮始终保留，
+/// 不被静息显示偏好吞掉；菜单主动隐藏 hidden 仍完全隐藏。
 pub(crate) fn should_render(ctx: &HudContext, prefs: &EditHudPreferences) -> bool {
-    !prefs.hidden && !(ctx.is_resting() && !prefs.show_resting)
+    !prefs.hidden && (prefs.collapsed || !(ctx.is_resting() && !prefs.show_resting))
+}
+
+fn corner_on_right(corner: EditHudCorner) -> bool {
+    matches!(corner, EditHudCorner::TopRight | EditHudCorner::BottomRight)
+}
+
+fn corner_on_bottom(corner: EditHudCorner) -> bool {
+    matches!(
+        corner,
+        EditHudCorner::BottomLeft | EditHudCorner::BottomRight
+    )
+}
+
+/// 展开面板的自然外框高度：按已观测正文高度估算，供收起/展开尺寸动画使用。
+fn expanded_panel_height(
+    tokens: &Tokens,
+    body_height: f32,
+    scroll_max_h: f32,
+    footer_h: f32,
+    max_h: f32,
+) -> f32 {
+    let pad = tokens.px(PAD);
+    let header = tokens.px(HEADER_H);
+    let body = (body_height.max(0.0)).min(scroll_max_h);
+    (pad * 2.0 + header + tokens.px(2.0) + body + footer_h)
+        .clamp(tokens.px(HEADER_H + PAD * 2.0), max_h)
+}
+
+fn collapse_toggle_button(ui: &mut egui::Ui, tokens: &Tokens, collapsed: bool) -> egui::Response {
+    let name = if collapsed {
+        t!("edit_hud.action.expand")
+    } else {
+        t!("edit_hud.action.collapse")
+    };
+    let icon = if collapsed {
+        ICON_EXPAND_MORE
+    } else {
+        ICON_EXPAND_LESS
+    };
+    let resp = crate::ui_kit::controls::icon_button_sized(
+        ui,
+        tokens,
+        icon,
+        name.as_ref(),
+        false,
+        true,
+        BTN_SIZE,
+    );
+    crate::widgets::hint::hover(ui.ctx(), &resp, name.as_ref());
+    resp
 }
 
 /// 纯渲染入口：不读写文档与全局设置，供主窗/分离窗与无头测试共用。
@@ -478,7 +531,6 @@ pub(crate) fn show_panel(
     let mut new_drag = host.drag;
     let mut clicked_collapse = false;
     let mut clicked_pin = false;
-    let mut clicked_hide = false;
     let mut drag_started = false;
     let mut drag_stopped = false;
     let mut field_edit = None;
@@ -494,10 +546,26 @@ pub(crate) fn show_panel(
         ACTIVE_ALPHA
     });
     let radius = tokens.px(crate::theme::ISLAND_RADIUS).round().max(0.0) as u8;
+    let expanded_h =
+        expanded_panel_height(&tokens, host.body_height, scroll_max_h, footer_h, max_h);
+    let collapsed_w = tokens.px(PAD * 2.0 + BTN_SIZE);
+    let collapsed_h = tokens.px(PAD * 2.0 + HEADER_H);
+    let collapse_open = crate::ui_kit::animation::animate_f32(
+        ctx,
+        hud_id.with("collapse_open"),
+        if prefs.collapsed { 0.0 } else { 1.0 },
+        crate::ui_kit::animation::duration::PANEL,
+        host.visible_last_frame,
+    );
+    let anim_w = egui::lerp(collapsed_w..=width, collapse_open);
+    let anim_h = egui::lerp(collapsed_h..=expanded_h, collapse_open);
+    let focused_before = ctx.memory(|m| m.focused());
+    let mut suppress_edits = false;
+
     let frame = egui::Frame::new()
         .fill(fill)
         .corner_radius(egui::CornerRadius::same(radius))
-        .inner_margin(egui::Margin::same(tokens.px(PAD).round() as i8))
+        .inner_margin(egui::Margin::ZERO)
         .shadow(ctx.global_style().visuals.popup_shadow);
 
     let area = egui::Area::new(hud_id)
@@ -511,190 +579,209 @@ pub(crate) fn show_panel(
     let area_out = area.show(ctx, |ui| {
         frame
             .show(ui, |ui| {
-                ui.set_width(inner_w);
-                ui.spacing_mut().item_spacing = egui::vec2(tokens.px(4.0), tokens.px(4.0));
-
-                let mixed_subset = if matches!(context, HudContext::Mixed { .. }) {
-                    host.mixed_subset
-                } else {
-                    None
-                };
-                let title = match (context, mixed_subset) {
-                    (HudContext::Resting { .. }, _) => t!("edit_hud.title.project"),
-                    (HudContext::Notes { .. }, _) => t!("edit_hud.title.notes"),
-                    (HudContext::RegionDefaults { .. }, _) => {
-                        t!("edit_hud.title.region_defaults")
-                    }
-                    (HudContext::Draft { .. }, _) => t!("edit_hud.title.region_draft"),
-                    (HudContext::Regions { .. }, _) => t!("edit_hud.title.regions"),
-                    (HudContext::Mixed { .. }, Some(MixedSubset::Notes)) => {
-                        t!("edit_hud.title.notes")
-                    }
-                    (HudContext::Mixed { .. }, Some(MixedSubset::Regions)) => {
-                        t!("edit_hud.title.regions")
-                    }
-                    (HudContext::Mixed { .. }, None) => t!("edit_hud.title.mixed"),
-                    (HudContext::Invalid { .. }, _) => t!("edit_hud.title.edit"),
-                    (HudContext::Humanize { .. }, _) => t!("dialog.humanize.title"),
-                };
-                let count_text = match context {
-                    HudContext::Resting { project_notes } => Some(project_notes.to_string()),
-                    HudContext::Notes { summary } => Some(summary.count.to_string()),
-                    HudContext::RegionDefaults { .. } => None,
-                    HudContext::Draft { .. } => Some("1".to_string()),
-                    HudContext::Regions { summary, .. } => Some(summary.object_count.to_string()),
-                    HudContext::Mixed {
-                        note_summary,
-                        region_ids,
-                        ..
-                    } => Some(match mixed_subset {
-                        Some(MixedSubset::Notes) => note_summary.count.to_string(),
-                        Some(MixedSubset::Regions) => region_ids.len().to_string(),
-                        None => format!("{} / {}", note_summary.count, region_ids.len()),
-                    }),
-                    HudContext::Invalid { .. } => None,
-                    HudContext::Humanize { target_count } => Some(target_count.to_string()),
-                };
-                let controls_w = tokens.px(BTN_SIZE) * 3.0 + tokens.px(2.0) * 2.0;
-                let title_w = (ui.available_width() - controls_w - tokens.px(4.0)).max(1.0);
-                let header_h = tokens.px(HEADER_H);
-                let mut title_resp = None;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = tokens.px(2.0);
-                    let (title_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(title_w, header_h), egui::Sense::hover());
-                    let title_sense = if prefs.fixed {
-                        egui::Sense::click()
+                ui.set_min_size(egui::vec2(anim_w, anim_h));
+                ui.set_max_size(egui::vec2(anim_w, anim_h));
+                let (panel_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(anim_w, anim_h), egui::Sense::hover());
+                let show_header_button = collapse_open > 0.5;
+                if collapse_open > 0.001 {
+                    let dx = if corner_on_right(prefs.corner) {
+                        anim_w - width
                     } else {
-                        egui::Sense::click_and_drag()
+                        0.0
                     };
-                    let resp = ui.interact(title_rect, hud_id.with("title_drag"), title_sense);
-                    let show_count = prefs.collapsed
-                        || (!context.is_resting()
-                            && !matches!(context, HudContext::RegionDefaults { .. }));
-                    let header_text = if show_count {
-                        match &count_text {
-                            Some(count) => format!("{title} · {count}"),
-                            None => title.to_string(),
-                        }
+                    let dy = if corner_on_bottom(prefs.corner) {
+                        anim_h - expanded_h
                     } else {
-                        title.to_string()
+                        0.0
                     };
-                    let color = tokens.palette.text;
-                    let galley = typography::layout_truncated(
-                        ui.painter(),
-                        &tokens,
-                        TypeStyle::Body,
-                        color,
-                        &header_text,
-                        title_rect.width(),
+                    let content_rect = egui::Rect::from_min_size(
+                        panel_rect.min + egui::vec2(dx, dy),
+                        egui::vec2(width, expanded_h),
                     );
-                    ui.painter().galley(
-                        egui::pos2(
-                            title_rect.min.x,
-                            title_rect.center().y - galley.size().y * 0.5,
-                        ),
-                        galley,
-                        color,
+                    let inner_rect = content_rect.shrink(tokens.px(PAD));
+                    let clip = panel_rect.intersect(ui.clip_rect());
+                    let mut content_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
-                    title_resp = Some(resp);
+                    content_ui.set_clip_rect(clip);
+                    content_ui.multiply_opacity(collapse_open.clamp(0.0, 1.0));
+                    {
+                        let ui = &mut content_ui;
+                        ui.set_width(inner_w);
+                        ui.spacing_mut().item_spacing = egui::vec2(tokens.px(4.0), tokens.px(4.0));
 
-                    let collapse_name = if prefs.collapsed {
-                        t!("edit_hud.action.expand")
-                    } else {
-                        t!("edit_hud.action.collapse")
-                    };
-                    let collapse_icon = if prefs.collapsed {
-                        ICON_EXPAND_MORE
-                    } else {
-                        ICON_EXPAND_LESS
-                    };
-                    if crate::ui_kit::controls::icon_button_sized(
-                        ui,
-                        &tokens,
-                        collapse_icon,
-                        collapse_name.as_ref(),
-                        false,
-                        true,
-                        BTN_SIZE,
-                    )
-                    .clicked()
-                    {
-                        clicked_collapse = true;
-                    }
-                    if crate::ui_kit::controls::icon_button_sized(
-                        ui,
-                        &tokens,
-                        ICON_PUSH_PIN,
-                        t!("edit_hud.action.pin").as_ref(),
-                        prefs.fixed,
-                        true,
-                        BTN_SIZE,
-                    )
-                    .clicked()
-                    {
-                        clicked_pin = true;
-                    }
-                    if crate::ui_kit::controls::icon_button_sized(
-                        ui,
-                        &tokens,
-                        ICON_VISIBILITY_OFF,
-                        t!("edit_hud.action.hide").as_ref(),
-                        false,
-                        true,
-                        BTN_SIZE,
-                    )
-                    .clicked()
-                    {
-                        clicked_hide = true;
-                    }
-                });
-                if let Some(resp) = title_resp {
-                    if resp.drag_started() && !prefs.fixed {
-                        drag_started = true;
-                    }
-                    if resp.drag_stopped() && !prefs.fixed {
-                        drag_stopped = true;
-                    }
-                }
-
-                if !prefs.collapsed {
-                    ui.add_space(tokens.px(2.0));
-                    let min_body = host.body_height.min(scroll_max_h);
-                    let scroll_out = egui::ScrollArea::vertical()
-                        .id_salt(hud_id.with("body_scroll"))
-                        .max_height(scroll_max_h)
-                        .min_scrolled_height(min_body)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.set_width(inner_w);
-                            let region_target = field_target.unwrap_or(
-                                crate::selection::note_fields::FieldTargetKey {
-                                    doc_id: 0,
-                                    revision: 0,
-                                    selection_hash: 0,
-                                },
+                        let mixed_subset = if matches!(context, HudContext::Mixed { .. }) {
+                            host.mixed_subset
+                        } else {
+                            None
+                        };
+                        let title = match (context, mixed_subset) {
+                            (HudContext::Resting { .. }, _) => t!("edit_hud.title.project"),
+                            (HudContext::Notes { .. }, _) => t!("edit_hud.title.notes"),
+                            (HudContext::RegionDefaults { .. }, _) => {
+                                t!("edit_hud.title.region_defaults")
+                            }
+                            (HudContext::Draft { .. }, _) => t!("edit_hud.title.region_draft"),
+                            (HudContext::Regions { .. }, _) => t!("edit_hud.title.regions"),
+                            (HudContext::Mixed { .. }, Some(MixedSubset::Notes)) => {
+                                t!("edit_hud.title.notes")
+                            }
+                            (HudContext::Mixed { .. }, Some(MixedSubset::Regions)) => {
+                                t!("edit_hud.title.regions")
+                            }
+                            (HudContext::Mixed { .. }, None) => t!("edit_hud.title.mixed"),
+                            (HudContext::Invalid { .. }, _) => t!("edit_hud.title.edit"),
+                            (HudContext::Humanize { .. }, _) => t!("dialog.humanize.title"),
+                        };
+                        let count_text = match context {
+                            HudContext::Resting { project_notes } => {
+                                Some(project_notes.to_string())
+                            }
+                            HudContext::Notes { summary } => Some(summary.count.to_string()),
+                            HudContext::RegionDefaults { .. } => None,
+                            HudContext::Draft { .. } => Some("1".to_string()),
+                            HudContext::Regions { summary, .. } => {
+                                Some(summary.object_count.to_string())
+                            }
+                            HudContext::Mixed {
+                                note_summary,
+                                region_ids,
+                                ..
+                            } => Some(match mixed_subset {
+                                Some(MixedSubset::Notes) => note_summary.count.to_string(),
+                                Some(MixedSubset::Regions) => region_ids.len().to_string(),
+                                None => format!("{} / {}", note_summary.count, region_ids.len()),
+                            }),
+                            HudContext::Invalid { .. } => None,
+                            HudContext::Humanize { target_count } => Some(target_count.to_string()),
+                        };
+                        let controls_w = if show_header_button {
+                            tokens.px(BTN_SIZE) + tokens.px(2.0)
+                        } else {
+                            0.0
+                        };
+                        let title_w = (ui.available_width() - controls_w).max(1.0);
+                        let header_h = tokens.px(HEADER_H);
+                        let mut title_resp = None;
+                        let left_controls = !corner_on_right(prefs.corner);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = tokens.px(2.0);
+                            if left_controls
+                                && show_header_button
+                                && collapse_toggle_button(ui, &tokens, prefs.collapsed).clicked()
+                            {
+                                clicked_collapse = true;
+                            }
+                            let (title_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(title_w, header_h),
+                                egui::Sense::hover(),
                             );
-                            match context {
-                                HudContext::Resting { project_notes } => {
-                                    let text = t!("edit_hud.project_notes", n = project_notes);
-                                    let _ = typography::text_wrapped(
-                                        ui,
-                                        &tokens,
-                                        TypeStyle::Body,
-                                        tokens.palette.text,
-                                        text.as_ref(),
-                                        inner_w,
-                                    );
+                            let title_sense = if prefs.fixed {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::click_and_drag()
+                            };
+                            let resp =
+                                ui.interact(title_rect, hud_id.with("title_drag"), title_sense);
+                            let show_count = !context.is_resting()
+                                && !matches!(context, HudContext::RegionDefaults { .. });
+                            let header_text = if show_count {
+                                match &count_text {
+                                    Some(count) => format!("{title} · {count}"),
+                                    None => title.to_string(),
                                 }
-                                HudContext::Notes { summary } => {
-                                    if let Some(target) = field_target {
-                                        field_edit =
-                                            crate::selection::note_fields::show_note_fields(
-                                                ui, &tokens, summary, target, true,
-                                            );
-                                    } else {
-                                        let text = t!("edit_hud.notes_count", n = summary.count);
+                            } else {
+                                title.to_string()
+                            };
+                            let color = tokens.palette.text;
+                            let galley = typography::layout_truncated(
+                                ui.painter(),
+                                &tokens,
+                                TypeStyle::Body,
+                                color,
+                                &header_text,
+                                title_rect.width(),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    title_rect.min.x,
+                                    title_rect.center().y - galley.size().y * 0.5,
+                                ),
+                                galley,
+                                color,
+                            );
+                            title_resp = Some(resp);
+                            if !left_controls
+                                && show_header_button
+                                && collapse_toggle_button(ui, &tokens, prefs.collapsed).clicked()
+                            {
+                                clicked_collapse = true;
+                            }
+                        });
+                        if let Some(resp) = title_resp.as_ref() {
+                            if resp.drag_started() && !prefs.fixed {
+                                drag_started = true;
+                            }
+                            if resp.drag_stopped() && !prefs.fixed {
+                                drag_stopped = true;
+                            }
+                            let pin_label = t!("edit_hud.action.pin").to_string();
+                            if crate::widgets::context_menu::show_for_response(resp, || {
+                                let mut menu: Menu<()> = Menu::new();
+                                menu.item(
+                                    MenuItem::new(pin_label, ())
+                                        .icon(ICON_PUSH_PIN)
+                                        .selected(prefs.fixed),
+                                );
+                                menu
+                            })
+                            .is_some()
+                            {
+                                clicked_pin = true;
+                            }
+                        }
+                        if clicked_collapse && !prefs.collapsed {
+                            // 收起当帧取消焦点与半输入缓冲，禁止隐式提交；已确认参数保持不变。
+                            suppress_edits = true;
+                            if let Some(fid) = focused_before
+                                && ctx.read_response(fid).is_some_and(|r| {
+                                    host.last_rect.is_positive()
+                                        && host.last_rect.contains(r.rect.center())
+                                })
+                            {
+                                ctx.memory_mut(|m| m.surrender_focus(fid));
+                                ctx.data_mut(|d| {
+                                    d.remove::<String>(fid.with("buf"));
+                                });
+                            }
+                            if let Some(task) = host.humanize_task.as_mut() {
+                                task.original_compare = false;
+                            }
+                        }
+
+                        // 展开正文（动画期间内容裁剪并淡入淡出，尺寸/opacity 由当前进度决定）。
+                        ui.add_space(tokens.px(2.0));
+                        let min_body = host.body_height.min(scroll_max_h);
+                        let scroll_out = egui::ScrollArea::vertical()
+                            .id_salt(hud_id.with("body_scroll"))
+                            .max_height(scroll_max_h)
+                            .min_scrolled_height(min_body)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                let region_target = field_target.unwrap_or(
+                                    crate::selection::note_fields::FieldTargetKey {
+                                        doc_id: 0,
+                                        revision: 0,
+                                        selection_hash: 0,
+                                    },
+                                );
+                                match context {
+                                    HudContext::Resting { project_notes } => {
+                                        let text = t!("edit_hud.project_notes", n = project_notes);
                                         let _ = typography::text_wrapped(
                                             ui,
                                             &tokens,
@@ -704,111 +791,129 @@ pub(crate) fn show_panel(
                                             inner_w,
                                         );
                                     }
-                                }
-                                HudContext::RegionDefaults {
-                                    defaults,
-                                    effective_velocity,
-                                    fallback_grid,
-                                } => {
-                                    region_edit = region::show_region_panel(
-                                        ui,
-                                        &tokens,
-                                        region_target,
-                                        RegionPanelInput::Defaults {
-                                            defaults: defaults.clone(),
-                                            effective_velocity: *effective_velocity,
-                                            fallback_grid: *fallback_grid,
-                                        },
-                                    );
-                                }
-                                HudContext::Draft {
-                                    velocity,
-                                    grid,
-                                    gradient,
-                                    generated,
-                                    writable,
-                                    fallback_grid,
-                                } => {
-                                    region_edit = region::show_region_panel(
-                                        ui,
-                                        &tokens,
-                                        region_target,
-                                        RegionPanelInput::Draft {
-                                            velocity: *velocity,
-                                            grid: *grid,
-                                            gradient: gradient.clone(),
-                                            generated: *generated,
-                                            writable: *writable,
-                                            fallback_grid: *fallback_grid,
-                                        },
-                                    );
-                                }
-                                HudContext::Regions {
-                                    ids,
-                                    summary,
-                                    writable,
-                                    fallback_grid,
-                                } => {
-                                    region_ids = ids.clone();
-                                    region_edit = region::show_region_panel(
-                                        ui,
-                                        &tokens,
-                                        region_target,
-                                        RegionPanelInput::Permanent {
-                                            summary: summary.clone(),
-                                            writable: *writable,
-                                            fallback_grid: *fallback_grid,
-                                        },
-                                    );
-                                }
-                                HudContext::Mixed {
-                                    note_summary,
-                                    region_ids: mixed_ids,
-                                    region_summary,
-                                    region_writable,
-                                    fallback_grid,
-                                    ..
-                                } => {
-                                    let note_label = format!(
-                                        "{} {}",
-                                        t!("edit_hud.title.notes"),
-                                        note_summary.count
-                                    );
-                                    let region_label = format!(
-                                        "{} {}",
-                                        t!("edit_hud.title.regions"),
-                                        mixed_ids.len()
-                                    );
-                                    let options = [note_label, region_label];
-                                    let refs: Vec<&str> =
-                                        options.iter().map(|s| s.as_str()).collect();
-                                    let mut active = host.mixed_subset.map(|s| match s {
-                                        MixedSubset::Notes => 0usize,
-                                        MixedSubset::Regions => 1usize,
-                                    });
-                                    if crate::ui_kit::controls::segmented_control_optional(
-                                        ui,
-                                        &tokens,
-                                        &refs,
-                                        &mut active,
-                                        &format!(
-                                            "hud_mixed_subset_{}_{}",
-                                            region_target.doc_id, region_target.revision
-                                        ),
-                                        true,
-                                    ) {
-                                        host.mixed_subset = active.map(|i| {
-                                            if i == 0 {
-                                                MixedSubset::Notes
-                                            } else {
-                                                MixedSubset::Regions
-                                            }
-                                        });
+                                    HudContext::Notes { summary } => {
+                                        if let Some(target) = field_target {
+                                            field_edit =
+                                                crate::selection::note_fields::show_note_fields(
+                                                    ui, &tokens, summary, target, true,
+                                                );
+                                        } else {
+                                            let text =
+                                                t!("edit_hud.notes_count", n = summary.count);
+                                            let _ = typography::text_wrapped(
+                                                ui,
+                                                &tokens,
+                                                TypeStyle::Body,
+                                                tokens.palette.text,
+                                                text.as_ref(),
+                                                inner_w,
+                                            );
+                                        }
                                     }
-                                    match host.mixed_subset {
-                                        Some(MixedSubset::Notes) => {
-                                            if let Some(target) = field_target {
-                                                field_edit =
+                                    HudContext::RegionDefaults {
+                                        defaults,
+                                        effective_velocity,
+                                        fallback_grid,
+                                    } => {
+                                        region_edit = region::show_region_panel(
+                                            ui,
+                                            &tokens,
+                                            region_target,
+                                            RegionPanelInput::Defaults {
+                                                defaults: defaults.clone(),
+                                                effective_velocity: *effective_velocity,
+                                                fallback_grid: *fallback_grid,
+                                            },
+                                        );
+                                    }
+                                    HudContext::Draft {
+                                        velocity,
+                                        grid,
+                                        gradient,
+                                        generated,
+                                        writable,
+                                        fallback_grid,
+                                    } => {
+                                        region_edit = region::show_region_panel(
+                                            ui,
+                                            &tokens,
+                                            region_target,
+                                            RegionPanelInput::Draft {
+                                                velocity: *velocity,
+                                                grid: *grid,
+                                                gradient: gradient.clone(),
+                                                generated: *generated,
+                                                writable: *writable,
+                                                fallback_grid: *fallback_grid,
+                                            },
+                                        );
+                                    }
+                                    HudContext::Regions {
+                                        ids,
+                                        summary,
+                                        writable,
+                                        fallback_grid,
+                                    } => {
+                                        region_ids = ids.clone();
+                                        region_edit = region::show_region_panel(
+                                            ui,
+                                            &tokens,
+                                            region_target,
+                                            RegionPanelInput::Permanent {
+                                                summary: summary.clone(),
+                                                writable: *writable,
+                                                fallback_grid: *fallback_grid,
+                                            },
+                                        );
+                                    }
+                                    HudContext::Mixed {
+                                        note_summary,
+                                        region_ids: mixed_ids,
+                                        region_summary,
+                                        region_writable,
+                                        fallback_grid,
+                                        ..
+                                    } => {
+                                        let note_label = format!(
+                                            "{} {}",
+                                            t!("edit_hud.title.notes"),
+                                            note_summary.count
+                                        );
+                                        let region_label = format!(
+                                            "{} {}",
+                                            t!("edit_hud.title.regions"),
+                                            mixed_ids.len()
+                                        );
+                                        let options = [note_label, region_label];
+                                        let refs: Vec<&str> =
+                                            options.iter().map(|s| s.as_str()).collect();
+                                        let mut active = host.mixed_subset.map(|s| match s {
+                                            MixedSubset::Notes => 0usize,
+                                            MixedSubset::Regions => 1usize,
+                                        });
+                                        if crate::ui_kit::controls::segmented_control_optional(
+                                            ui,
+                                            &tokens,
+                                            &refs,
+                                            &mut active,
+                                            &format!(
+                                                "hud_mixed_subset_{}_{}",
+                                                region_target.doc_id, region_target.revision
+                                            ),
+                                            true,
+                                        ) {
+                                            host.mixed_subset = active.map(|i| {
+                                                if i == 0 {
+                                                    MixedSubset::Notes
+                                                } else {
+                                                    MixedSubset::Regions
+                                                }
+                                            });
+                                        }
+                                        match host.mixed_subset {
+                                            Some(MixedSubset::Notes) => {
+                                                if let Some(target) = field_target {
+                                                    field_edit =
                                                     crate::selection::note_fields::show_note_fields(
                                                         ui,
                                                         &tokens,
@@ -816,77 +921,103 @@ pub(crate) fn show_panel(
                                                         target,
                                                         true,
                                                     );
+                                                }
                                             }
+                                            Some(MixedSubset::Regions) => {
+                                                region_ids = mixed_ids.clone();
+                                                ui.add_space(tokens.px(2.0));
+                                                region_edit = region::show_region_panel(
+                                                    ui,
+                                                    &tokens,
+                                                    region_target,
+                                                    RegionPanelInput::Permanent {
+                                                        summary: region_summary.clone(),
+                                                        writable: *region_writable,
+                                                        fallback_grid: *fallback_grid,
+                                                    },
+                                                );
+                                            }
+                                            None => {}
                                         }
-                                        Some(MixedSubset::Regions) => {
-                                            region_ids = mixed_ids.clone();
-                                            ui.add_space(tokens.px(2.0));
-                                            region_edit = region::show_region_panel(
-                                                ui,
-                                                &tokens,
-                                                region_target,
-                                                RegionPanelInput::Permanent {
-                                                    summary: region_summary.clone(),
-                                                    writable: *region_writable,
-                                                    fallback_grid: *fallback_grid,
-                                                },
-                                            );
+                                    }
+                                    HudContext::Humanize { .. } => {
+                                        if let Some(task) = host.humanize_task.as_mut() {
+                                            let (_, toggled) =
+                                                humanize::show_task_body(ui, &tokens, task);
+                                            task_audition_toggled |= toggled;
                                         }
-                                        None => {}
+                                    }
+                                    HudContext::Invalid {
+                                        note_count,
+                                        region_count,
+                                    } => {
+                                        let text = t!("edit_hud.target.invalid");
+                                        let _ = typography::text_wrapped(
+                                            ui,
+                                            &tokens,
+                                            TypeStyle::Body,
+                                            tokens.palette.text_2,
+                                            text.as_ref(),
+                                            inner_w,
+                                        );
+                                        let counts = t!(
+                                            "edit_hud.target.invalid_counts",
+                                            notes = note_count,
+                                            regions = region_count
+                                        );
+                                        let _ = typography::text_wrapped(
+                                            ui,
+                                            &tokens,
+                                            TypeStyle::Caption,
+                                            tokens.palette.text_3,
+                                            counts.as_ref(),
+                                            inner_w,
+                                        );
                                     }
                                 }
-                                HudContext::Humanize { .. } => {
-                                    if let Some(task) = host.humanize_task.as_mut() {
-                                        let (_, toggled) =
-                                            humanize::show_task_body(ui, &tokens, task);
-                                        task_audition_toggled |= toggled;
-                                    }
-                                }
-                                HudContext::Invalid {
-                                    note_count,
-                                    region_count,
-                                } => {
-                                    let text = t!("edit_hud.target.invalid");
-                                    let _ = typography::text_wrapped(
-                                        ui,
-                                        &tokens,
-                                        TypeStyle::Body,
-                                        tokens.palette.text_2,
-                                        text.as_ref(),
-                                        inner_w,
-                                    );
-                                    let counts = t!(
-                                        "edit_hud.target.invalid_counts",
-                                        notes = note_count,
-                                        regions = region_count
-                                    );
-                                    let _ = typography::text_wrapped(
-                                        ui,
-                                        &tokens,
-                                        TypeStyle::Caption,
-                                        tokens.palette.text_3,
-                                        counts.as_ref(),
-                                        inner_w,
-                                    );
-                                }
-                            }
-                        });
-                    if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
-                        host.body_height = scroll_out.content_size.y;
-                        ctx.request_repaint();
-                    }
-                    if is_task
-                        && let Some(task) = host.humanize_task.as_ref()
-                        && let Some(action) = humanize::show_task_footer(ui, &tokens, task)
-                    {
-                        task_action = Some(action);
+                            });
+                        if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
+                            host.body_height = scroll_out.content_size.y;
+                            ctx.request_repaint();
+                        }
+                        if is_task
+                            && let Some(task) = host.humanize_task.as_ref()
+                            && let Some(action) = humanize::show_task_footer(ui, &tokens, task)
+                        {
+                            task_action = Some(action);
+                        }
                     }
                 }
+                if collapse_open <= 0.5 {
+                    let size = tokens.px(BTN_SIZE);
+                    let center = egui::pos2(
+                        if corner_on_right(prefs.corner) {
+                            panel_rect.max.x - tokens.px(PAD) - size * 0.5
+                        } else {
+                            panel_rect.min.x + tokens.px(PAD) + size * 0.5
+                        },
+                        panel_rect.min.y + tokens.px(PAD) + tokens.px(HEADER_H) * 0.5,
+                    );
+                    let button_rect = egui::Rect::from_center_size(center, egui::vec2(size, size));
+                    let mut button_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(button_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    if collapse_toggle_button(&mut button_ui, &tokens, prefs.collapsed).clicked() {
+                        clicked_collapse = true;
+                    }
+                }
+                panel_rect
             })
-            .response
-            .rect
+            .inner
     });
     let panel_rect = area_out.inner;
+    if suppress_edits {
+        field_edit = None;
+        region_edit = None;
+        task_action = None;
+    }
 
     if drag_started {
         let start = ctx.input(|i| {
@@ -919,20 +1050,17 @@ pub(crate) fn show_panel(
         prefs.fixed = !prefs.fixed;
         prefs_changed = true;
     }
-    if clicked_hide {
-        if is_task {
-            // 隐藏活动任务等同取消预览，不改写用户的隐藏偏好。
-            task_action = Some(HumanizeTaskAction::Cancel);
-        } else {
-            prefs.hidden = true;
-            prefs_changed = true;
-            new_drag = None;
-        }
+    if prefs.collapsed
+        && let Some(task) = host.humanize_task.as_mut()
+    {
+        // 收起保留任务与已确认参数，但按住对比必须安全释放回预览。
+        task.original_compare = false;
     }
 
     host.owner = Some(viewport);
     host.last_rect = panel_rect;
     host.drag = new_drag;
+    host.visible_last_frame = true;
 
     HudRenderResult {
         rect: panel_rect,
@@ -947,16 +1075,33 @@ pub(crate) fn show_panel(
 }
 
 impl crate::app::App {
+    /// 显式启动专项任务时唤出 HUD 控件：取消主动隐藏与收起并直接展开，不播入场动画。
+    pub(crate) fn reveal_edit_hud_for_task(&mut self) {
+        let save = {
+            let hud = &mut self.settings.audio_mut().layout.edit_hud;
+            let changed = hud.hidden || hud.collapsed;
+            hud.reveal_for_task();
+            changed
+        };
+        if save {
+            self.settings.audio_mut().save();
+        }
+        self.layout.edit_hud.visible_last_frame = false;
+        self.layout.edit_hud.drag = None;
+    }
+
     /// 在 PR 有效绘图区绘制编辑 HUD；主窗与分离 PR 窗共用。
     pub(crate) fn show_edit_hud(&mut self, ui: &mut egui::Ui, idx: usize, view_rect: egui::Rect) {
         let ctx = ui.ctx().clone();
         if !view_rect.is_positive() {
+            self.layout.edit_hud.visible_last_frame = false;
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         }
         let viewport = ctx.viewport_id();
         let task_info = {
             let Some(doc) = self.docs.workspace().documents.get(idx) else {
+                self.layout.edit_hud.visible_last_frame = false;
                 crate::view_interaction::clear_hud_rect(&ctx);
                 return;
             };
@@ -978,6 +1123,7 @@ impl crate::app::App {
             self.cancel_humanize_task(&ctx);
         }
         let Some(doc) = self.docs.workspace().documents.get(idx) else {
+            self.layout.edit_hud.visible_last_frame = false;
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         };
@@ -992,6 +1138,7 @@ impl crate::app::App {
         let mut prefs = self.settings.audio().layout.edit_hud.clone();
         if !task_active && !should_render(&context, &prefs) {
             self.layout.edit_hud.drag = None;
+            self.layout.edit_hud.visible_last_frame = false;
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         }
@@ -1235,14 +1382,14 @@ mod tests {
         run_frame(ctx, state, vec![]);
     }
 
-    /// 按面板矩形推算标题栏从右向左第 `index` 个按钮中心（隐藏=0，固定=1，折叠=2）。
+    /// 标题栏唯一的收起/展开按钮中心（默认右上角；收起为同角小按钮）。
     fn header_button_pos(state: &HarnessState, index: usize) -> Pos2 {
+        assert_eq!(index, 0, "标题只保留一个收起按钮");
         let r = state.rect;
         let pad = PAD;
         let btn = BTN_SIZE;
-        let gap = 2.0;
         let right = r.max.x - pad;
-        let center_x = right - btn * 0.5 - index as f32 * (btn + gap);
+        let center_x = right - btn * 0.5;
         egui::pos2(center_x, r.min.y + pad + HEADER_H * 0.5)
     }
 
@@ -1252,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_renders_collapses_pins_hides_and_restores() {
+    fn panel_renders_collapses_and_restores_without_eye() {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
         let mut state = HarnessState {
@@ -1264,55 +1411,216 @@ mod tests {
         run_frame(&ctx, &mut state, vec![]);
         run_frame(&ctx, &mut state, vec![]);
         assert!(state.rect.is_positive());
-        let expanded_h = state.rect.height();
+        let expanded = state.rect;
         // 默认吸附右上角，位于有效绘图区内。
-        assert!(state.rect.max.x <= 600.0 && state.rect.min.y >= 0.0);
-        assert!((state.rect.max.x - 592.0).abs() < 1.5);
+        assert!(expanded.max.x <= 600.0 && expanded.min.y >= 0.0);
+        assert!((expanded.max.x - 592.0).abs() < 1.5);
 
-        // 折叠后只剩标题，且标题仍保留目标名与数量（文字形状存在）。
-        let collapse = header_button_pos(&state, 2);
+        // 点击唯一收起按钮 -> 动画收为角落小按钮。
+        let collapse = header_button_pos(&state, 0);
         click_at(&ctx, &mut state, collapse);
-        assert!(state.prefs.collapsed, "点击折叠按钮应写入偏好");
-        let collapsed_h = state.rect.height();
-        assert!(collapsed_h < expanded_h, "折叠后高度应缩小");
-        let pos = header_button_pos(&state, 2);
-        click_at(&ctx, &mut state, pos);
-        assert!(!state.prefs.collapsed);
-
-        // 固定位置后标题不可拖走。
-        let pos = header_button_pos(&state, 1);
-        click_at(&ctx, &mut state, pos);
-        assert!(state.prefs.fixed);
-        let before = state.rect;
-        let start = title_center(&state);
-        run_frame(&ctx, &mut state, vec![Event::PointerMoved(start)]);
-        run_frame(&ctx, &mut state, vec![click_event(start, true)]);
-        run_frame(
-            &ctx,
-            &mut state,
-            vec![Event::PointerMoved(egui::pos2(80.0, 320.0))],
+        for _ in 0..8 {
+            run_frame(&ctx, &mut state, vec![]);
+        }
+        assert!(state.prefs.collapsed, "点击收起按钮应写入偏好");
+        assert!(
+            state.rect.width() < expanded.width() && state.rect.height() < expanded.height(),
+            "收起后只剩小按钮: {:?}",
+            state.rect
         );
-        run_frame(
-            &ctx,
-            &mut state,
-            vec![click_event(egui::pos2(80.0, 320.0), false)],
+        assert!(
+            (state.rect.width() - 38.0).abs() < 1.5 && (state.rect.height() - 42.0).abs() < 1.5,
+            "收起尺寸应为单按钮岛: {:?}",
+            state.rect
         );
-        run_frame(&ctx, &mut state, vec![]);
-        assert_eq!(state.rect, before, "固定位置后标题拖动不得移动浮岛");
-        assert_eq!(state.prefs.corner, EditHudCorner::TopRight);
-        // 解除固定。
-        let pos = header_button_pos(&state, 1);
-        click_at(&ctx, &mut state, pos);
-        assert!(!state.prefs.fixed);
 
-        // 隐藏后可恢复。
+        // 原位点击展开并等待动画回稳。
         let pos = header_button_pos(&state, 0);
         click_at(&ctx, &mut state, pos);
-        assert!(state.prefs.hidden);
+        for _ in 0..8 {
+            run_frame(&ctx, &mut state, vec![]);
+        }
+        assert!(!state.prefs.collapsed);
+        assert!(
+            state.rect.height() > 60.0,
+            "展开后恢复完整面板高度: {:?}",
+            state.rect
+        );
+
+        // 菜单主动隐藏偏好仍独立：hidden=true 不渲染；恢复直接展开。
+        state.prefs.hidden = true;
+        run_frame(&ctx, &mut state, vec![]);
+        assert!(!should_render(&context(), &state.prefs));
         state.prefs.hidden = false;
+        state.prefs.collapsed = false;
+        for _ in 0..3 {
+            run_frame(&ctx, &mut state, vec![]);
+        }
+        assert!(state.rect.is_positive(), "菜单恢复后浮岛重新出现");
+    }
+
+    #[test]
+    fn collapse_animation_reverses_from_progress_and_hit_follows_visible_rect() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+        let mut state = HarnessState {
+            prefs: EditHudPreferences::default(),
+            host: EditHudHost::default(),
+            view: rect(),
+            rect: egui::Rect::NOTHING,
+        };
         run_frame(&ctx, &mut state, vec![]);
         run_frame(&ctx, &mut state, vec![]);
-        assert!(state.rect.is_positive(), "偏好恢复后浮岛重新出现");
+        let expanded = state.rect;
+        let button = header_button_pos(&state, 0);
+        let old_area = egui::pos2(expanded.max.x - 30.0, expanded.max.y - 20.0);
+
+        // 起手收起：不等待动画结束，逐帧采样中间高度。
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(button)]);
+        run_frame(&ctx, &mut state, vec![click_event(button, true)]);
+        run_frame(&ctx, &mut state, vec![click_event(button, false)]);
+        assert!(state.prefs.collapsed);
+        let mut heights = Vec::new();
+        let mut mid_rect = expanded;
+        for _ in 0..8 {
+            run_frame(&ctx, &mut state, vec![]);
+            heights.push(state.rect.height());
+            if state.rect.height() < expanded.height() - 1.0 && state.rect.height() > 43.0 {
+                mid_rect = state.rect;
+            }
+        }
+        assert!(
+            mid_rect.height() < expanded.height() - 1.0 && mid_rect.height() > 43.0,
+            "应捕获动画中间帧: {heights:?}"
+        );
+        // 命中只跟随当前可见矩形：空出的原面板右/下区域不再拦截。
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(old_area)]);
+        assert!(!crate::view_interaction::hud_blocks_pointer(&ctx));
+        let collapsed_center = state.rect.center();
+        run_frame(
+            &ctx,
+            &mut state,
+            vec![Event::PointerMoved(collapsed_center)],
+        );
+        assert!(crate::view_interaction::hud_blocks_pointer(&ctx));
+
+        // 收到中途后快速反向展开：从当前进度连续增大，不瞬移回退。
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(button)]);
+        run_frame(&ctx, &mut state, vec![click_event(button, true)]);
+        run_frame(&ctx, &mut state, vec![click_event(button, false)]);
+        let mid_h = state.rect.height();
+        let mut next_heights = Vec::new();
+        for _ in 0..8 {
+            run_frame(&ctx, &mut state, vec![]);
+            next_heights.push(state.rect.height());
+        }
+        assert!(!state.prefs.collapsed);
+        assert!(
+            next_heights.iter().all(|h| *h >= mid_h - 0.5),
+            "反向展开不得瞬移回更小尺寸: mid={mid_h} next={next_heights:?}"
+        );
+        assert!(
+            *next_heights.last().unwrap() > mid_h + 1.0,
+            "反向展开应推进到完整尺寸: {next_heights:?}"
+        );
+        assert!(
+            next_heights.windows(2).skip(1).all(|w| w[1] >= w[0] - 0.5),
+            "反向展开高度应单调增加: {next_heights:?}"
+        );
+        let collapsed_back_button = egui::pos2(
+            expanded.max.x - PAD - BTN_SIZE * 0.5,
+            expanded.min.y + PAD + HEADER_H * 0.5,
+        );
+        assert!(
+            (collapsed_back_button.x - button.x).abs() < 0.1
+                && (collapsed_back_button.y - button.y).abs() < 0.1,
+            "四角锚定的收起按钮位置固定"
+        );
+    }
+
+    #[test]
+    fn resting_preference_does_not_swallow_collapsed_button() {
+        let resting = context();
+        let mut prefs = EditHudPreferences {
+            show_resting: false,
+            ..Default::default()
+        };
+        assert!(!should_render(&resting, &prefs));
+        prefs.collapsed = true;
+        assert!(
+            should_render(&resting, &prefs),
+            "静息偏好关闭时，主动收起的小按钮仍要显示"
+        );
+        prefs.hidden = true;
+        assert!(!should_render(&resting, &prefs), "菜单主动隐藏仍完全隐藏");
+    }
+
+    #[test]
+    fn title_context_menu_toggles_pin_without_eye_or_header_pin() {
+        use eframe::egui::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        struct PinState {
+            prefs: EditHudPreferences,
+            host: EditHudHost,
+            view: egui::Rect,
+        }
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+                crate::theme::apply_to_ctx(ctx);
+            })
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(600.0, 400.0))
+            .build_ui_state(
+                |ui, st: &mut PinState| {
+                    let ctx = HudContext::Resting { project_notes: 7 };
+                    let r = show_panel(ui.ctx(), st.view, &ctx, None, &mut st.prefs, &mut st.host);
+                    if r.rect.is_positive() {
+                        crate::view_interaction::register_hud_rect(ui.ctx(), r.rect);
+                    }
+                },
+                PinState {
+                    prefs: EditHudPreferences::default(),
+                    host: EditHudHost::default(),
+                    view: rect(),
+                },
+            );
+        h.run();
+        h.run();
+        let r = h.state().host.last_rect;
+        assert!(r.is_positive());
+        // 标题只留收起按钮：固定与隐藏不再是标题按钮。
+        assert!(
+            h.query_all_by_role_and_label(Role::Button, t!("edit_hud.action.pin").as_ref())
+                .next()
+                .is_none(),
+            "标题不再有固定按钮"
+        );
+        assert!(
+            h.query_all_by_role_and_label(Role::Button, t!("edit_hud.action.hide").as_ref())
+                .next()
+                .is_none(),
+            "已移除眼睛隐藏按钮"
+        );
+        let title_pos = egui::pos2(r.min.x + PAD + 40.0, r.min.y + PAD + HEADER_H * 0.5);
+        crate::test_support::right_click_at(&mut h, title_pos);
+        h.run();
+        let pin_label = t!("edit_hud.action.pin").to_string();
+        let item = h.get_by_role_and_label(Role::Button, &pin_label);
+        item.click();
+        h.run();
+        h.run();
+        assert!(h.state().prefs.fixed, "标题菜单固定位置应写入偏好");
+        // 固定后标题仍显示同一菜单可解除。
+        let r = h.state().host.last_rect;
+        let title_pos = egui::pos2(r.min.x + PAD + 40.0, r.min.y + PAD + HEADER_H * 0.5);
+        crate::test_support::right_click_at(&mut h, title_pos);
+        h.run();
+        h.get_by_role_and_label(Role::Button, &pin_label).click();
+        h.run();
+        h.run();
+        assert!(!h.state().prefs.fixed, "再次菜单点击解除固定");
     }
 
     #[test]
@@ -1749,6 +2057,50 @@ mod tests {
             [width as usize, height as usize],
             &bytes,
         ))
+    }
+
+    #[test]
+    fn collapsing_hud_cancels_half_typed_field_without_implicit_commit() {
+        use eframe::egui::Key;
+        use eframe::egui::Role;
+        use egui_kittest::kittest::Queryable as _;
+        let label = crate::selection::note_fields::field_label(
+            yinhe_editor_core::document::note_edit::NoteField::Velocity,
+        )
+        .to_string();
+        let mut h = field_harness(doc_with_two_notes());
+        h.run();
+        let input = h.get_by_role_and_label(Role::TextInput, &label);
+        input.click();
+        h.step();
+        h.event(egui::Event::Text("+5".into()));
+        h.step();
+        // 未 Enter，直接点击收起按钮：不得隐式提交半输入文本。
+        let collapse = t!("edit_hud.action.collapse").to_string();
+        h.get_by_role_and_label(Role::Button, &collapse).click();
+        for _ in 0..10 {
+            h.step();
+        }
+        assert!(h.state().prefs.collapsed);
+        assert_eq!(velocities(&h.state().doc), vec![40, 80]);
+        assert_eq!(h.state().changes, 0);
+        assert_eq!(h.state().doc.undo_past_len(), 0);
+        // 展开后正常输入仍从原值提交，半输入缓冲不能残留成字段值。
+        let expand = t!("edit_hud.action.expand").to_string();
+        h.get_by_role_and_label(Role::Button, &expand).click();
+        for _ in 0..10 {
+            h.step();
+        }
+        assert!(!h.state().prefs.collapsed);
+        let input = h.get_by_role_and_label(Role::TextInput, &label);
+        input.click();
+        h.step();
+        h.event(egui::Event::Text("+10".into()));
+        h.key_press(Key::Enter);
+        h.step();
+        h.step();
+        assert_eq!(velocities(&h.state().doc), vec![50, 90]);
+        assert_eq!(h.state().changes, 1);
     }
 
     /// 离屏同状态截图（深/浅主题 + 音符属性 + 密集真实画布背景），默认忽略，按需手动生成。

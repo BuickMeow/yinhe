@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::right_panel_layout::{RightPanelLayout, SIDE_POOL_SCHEMA_VERSION, default_left_layout};
 
@@ -31,18 +31,17 @@ pub enum EditHudCorner {
 ///
 /// 只保存用户显式选择的位置/固定/折叠/显隐偏好；任务、临时目标、随机种子与
 /// 未提交文本不在此结构内。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EditHudPreferences {
     /// 吸附角落；面板无绝对屏幕坐标，窗口缩放/分离重并后按该角重新定位。
     pub corner: EditHudCorner,
     /// 固定位置：锁定当前角落，禁止通过标题拖动改变；不锁定选区/目标。
     pub fixed: bool,
-    /// 折叠为标题行：保留目标名与数量。
+    /// 收起为角落小图标按钮（不提交、不取消当前任务）；由按钮/菜单展开。
     pub collapsed: bool,
-    /// 整体隐藏；由视图菜单独立勾选项恢复。
+    /// 菜单主动整体隐藏；由视图菜单独立勾选项恢复（恢复时直接展开）。
     pub hidden: bool,
-    /// 无目标时显示一行“工程音符”；可在视图菜单关闭。
+    /// 无目标时显示一行“工程音符”；可在视图菜单关闭（不吞掉主动收起的小按钮）。
     pub show_resting: bool,
 }
 
@@ -55,6 +54,89 @@ impl Default for EditHudPreferences {
             hidden: false,
             show_resting: true,
         }
+    }
+}
+
+impl EditHudPreferences {
+    /// 视图菜单/原生菜单切换主动隐藏；恢复显示时直接展开（清除收起态）。
+    pub fn set_menu_visible(&mut self, visible: bool) {
+        self.hidden = !visible;
+        if visible {
+            self.collapsed = false;
+        }
+    }
+
+    /// 显式启动任务：唤出完整控件，取消隐藏与收起。
+    pub fn reveal_for_task(&mut self) {
+        self.hidden = false;
+        self.collapsed = false;
+    }
+}
+
+/// 旧版眼睛隐藏与新版菜单隐藏使用同一 `hidden` 字段。新格式写入
+/// `hud_v2: true` 作为一次迁移标记：旧配置缺此标记且 `hidden=true`
+/// 时，一次性迁移为用户主动收起（`collapsed=true, hidden=false`），
+/// 避免升级后小按钮消失；更新后的菜单隐藏因带标记会继续保留。
+#[derive(Debug, Deserialize)]
+struct EditHudPreferencesRaw {
+    #[serde(default)]
+    corner: EditHudCorner,
+    #[serde(default)]
+    fixed: bool,
+    #[serde(default)]
+    collapsed: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default = "hud_show_resting_default")]
+    show_resting: bool,
+    #[serde(default)]
+    hud_v2: Option<bool>,
+}
+
+fn hud_show_resting_default() -> bool {
+    true
+}
+
+impl Serialize for EditHudPreferences {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            corner: &'a EditHudCorner,
+            fixed: bool,
+            collapsed: bool,
+            hidden: bool,
+            show_resting: bool,
+            hud_v2: bool,
+        }
+        Wire {
+            corner: &self.corner,
+            fixed: self.fixed,
+            collapsed: self.collapsed,
+            hidden: self.hidden,
+            show_resting: self.show_resting,
+            hud_v2: true,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EditHudPreferences {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = EditHudPreferencesRaw::deserialize(deserializer)?;
+        let _ = raw.hud_v2;
+        let mut prefs = EditHudPreferences {
+            corner: raw.corner,
+            fixed: raw.fixed,
+            collapsed: raw.collapsed,
+            hidden: raw.hidden,
+            show_resting: raw.show_resting,
+        };
+        if !raw.hud_v2.unwrap_or(false) && prefs.hidden {
+            // 旧版只有眼睛/菜单共用的 hidden；升级后统一恢复为角落小按钮。
+            prefs.hidden = false;
+            prefs.collapsed = true;
+        }
+        Ok(prefs)
     }
 }
 
@@ -267,6 +349,36 @@ mod meter_layout_tests {
         let text = serde_json::to_string(&layout).expect("序列化");
         let back: LayoutSettings = serde_json::from_str(&text).expect("反序列化");
         assert_eq!(back.edit_hud, custom);
+        // 新格式里菜单隐藏保持隐藏，不会被误迁移成收起。
+        let hidden_menu: LayoutSettings =
+            serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert!(hidden_menu.edit_hud.hidden);
+
+        // 旧版（无 hud_v2 标记）hidden=true 来自眼睛/旧菜单：升级后恢复为收起小按钮。
+        let legacy: LayoutSettings = serde_json::from_str(
+            r#"{"edit_hud":{"corner":"bottom_left","fixed":true,"collapsed":false,"hidden":true,"show_resting":false}}"#,
+        )
+        .expect("旧配置应可读");
+        assert!(!legacy.edit_hud.hidden);
+        assert!(legacy.edit_hud.collapsed, "旧隐藏偏好升级为主动收起");
+        assert_eq!(legacy.edit_hud.corner, EditHudCorner::BottomLeft);
+        assert!(legacy.edit_hud.fixed);
+        assert!(!legacy.edit_hud.show_resting);
+
+        let mut menu = EditHudPreferences {
+            collapsed: true,
+            ..Default::default()
+        };
+        menu.set_menu_visible(false);
+        assert!(menu.hidden);
+        menu.set_menu_visible(true);
+        assert!(!menu.hidden && !menu.collapsed, "菜单恢复直接展开");
+        let mut task = EditHudPreferences {
+            collapsed: true,
+            ..Default::default()
+        };
+        task.reveal_for_task();
+        assert!(!task.hidden && !task.collapsed);
     }
 
     #[test]

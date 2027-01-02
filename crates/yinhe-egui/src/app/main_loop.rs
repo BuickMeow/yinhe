@@ -641,11 +641,10 @@ impl eframe::App for App {
                 self.cancel_humanize_task(ui.ctx());
             }
             let settings = self.settings.audio_mut();
-            settings.layout.edit_hud.hidden = !show;
-            if !show {
-                self.layout.edit_hud.drag = None;
-            }
+            settings.layout.edit_hud.set_menu_visible(show);
             settings.save();
+            self.layout.edit_hud.drag = None;
+            self.layout.edit_hud.visible_last_frame = false;
         }
         if let Some(show) = transport_response.set_edit_hud_resting {
             let settings = self.settings.audio_mut();
