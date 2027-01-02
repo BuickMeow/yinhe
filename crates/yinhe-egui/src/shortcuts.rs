@@ -445,6 +445,7 @@ pub fn action_label_key(action_id: &str) -> &'static str {
         sc::ACTION_RIFF_TASK => "menu.riff_task",
         sc::ACTION_WARP_TASK => "menu.warp_task",
         sc::ACTION_QUANTIZE_NOTES => "menu.quantize_notes",
+        sc::ACTION_SPLIT_NOTES => "menu.split_notes",
         sc::ACTION_RASTERIZE_REGIONS => "menu.rasterize_regions",
         sc::ACTION_MIRROR_COPY_HORIZONTAL => "sel.mirror_copy_horizontal",
         sc::ACTION_MIRROR_COPY_VERTICAL => "sel.mirror_copy_vertical",

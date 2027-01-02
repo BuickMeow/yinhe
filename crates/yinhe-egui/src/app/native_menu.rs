@@ -42,6 +42,7 @@ fn is_editor_menu_action(action: &crate::platform::MenuAction) -> bool {
             | M::RiffTask
             | M::WarpTask
             | M::QuantizeNotes
+            | M::SplitNotes
             | M::RasterizeRegions
             | M::MirrorCopyHorizontal
             | M::MirrorCopyVertical
@@ -247,6 +248,10 @@ impl App {
                 }
                 MenuAction::QuantizeNotes => {
                     self.handle_edit_action(crate::edit_action::EditAction::QuantizeNotes, ui_ctx);
+                    continue;
+                }
+                MenuAction::SplitNotes => {
+                    self.handle_edit_action(crate::edit_action::EditAction::SplitNotes, ui_ctx);
                     continue;
                 }
                 MenuAction::RasterizeRegions => {

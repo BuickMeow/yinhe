@@ -76,6 +76,8 @@ pub const ACTION_RIFF_TASK: &str = "riff_task";
 pub const ACTION_WARP_TASK: &str = "warp_task";
 /// 量化选中音符任务。
 pub const ACTION_QUANTIZE_NOTES: &str = "quantize_notes";
+/// 参数化切分任务。
+pub const ACTION_SPLIT_NOTES: &str = "split_notes";
 /// 栅格化：把选中 MIRINAE 区域转换为普通音符。
 pub const ACTION_RASTERIZE_REGIONS: &str = "rasterize_regions";
 /// 镜像复制：水平镜像生成副本。
@@ -200,6 +202,7 @@ pub const ALL_ACTION_IDS: &[&str] = &[
     ACTION_RIFF_TASK,
     ACTION_WARP_TASK,
     ACTION_QUANTIZE_NOTES,
+    ACTION_SPLIT_NOTES,
     ACTION_RASTERIZE_REGIONS,
     ACTION_MIRROR_COPY_HORIZONTAL,
     ACTION_MIRROR_COPY_VERTICAL,

@@ -11,7 +11,10 @@ use yinhe_editor_core::audio_settings::layout::EditHudPreferences;
 use yinhe_editor_core::history::UndoAction;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::time_warp::{FULL_BEND, warp_note};
-use yinhe_editor_core::{QuantizeGridContext, QuantizeNotesParams, quantize_note_with_context};
+use yinhe_editor_core::{
+    QuantizeGridContext, QuantizeNotesParams, SplitMode, SplitNotesParams, SplitParamError,
+    quantize_note_with_context, split_note_pieces,
+};
 
 fn make_doc() -> Document {
     let mut doc = Document::empty();
@@ -940,4 +943,363 @@ fn quantize_task_targets_passed_selection_not_current_doc_selection() {
     assert!(matches!(action, UndoAction::Notes(_)));
     assert_eq!(notes_on(&doc, 60), before60, "未在目标子集的音符不动");
     assert_eq!(notes_on(&doc, 64)[0].0, 240, "目标音符被量化到最近网格");
+}
+
+#[test]
+fn split_task_grid_equal_duty_counts_preview_commit_errors_and_bystanders() {
+    let mut doc = make_doc();
+    doc.edit.quantize_pianoroll = QuantizePreset::Absolute(100);
+    let id_long = add_note(&mut doc, 1, 50, 250, 60, 88);
+    let id_short = add_note(&mut doc, 1, 300, 310, 60, 77);
+    let bystander = add_note(&mut doc, 1, 500, 600, 64, 55);
+    select_rect(&mut doc, 0, 700, 60, 64, 1, 1);
+    // 只选目标两颗；旁观音符不动。
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(0, 400, 60, 60, 1, 1);
+    doc.edit.sel_rect.rects = vec![(0.0, 400.0, 60, 60)];
+    let task = SplitTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        &doc.edit.selected,
+        doc.edit.sel_rect.clone(),
+    )
+    .unwrap();
+    assert_eq!(task.mode, SplitMode::Grid);
+    assert_eq!(task.interval, 100);
+    assert_eq!(task.duty_percent, 100);
+    assert_eq!(
+        task.result_count, 4,
+        "长音按 100 网格 3 段 + 10 tick 短音 1 段"
+    );
+    let mut task = PrecisionTask::Split(task);
+    let bystander_notes = notes_on(&doc, 64);
+    let orig_long = doc.data.model.notes[60]
+        .iter()
+        .find(|n| n.id == id_long)
+        .copied()
+        .unwrap();
+    let orig_short = doc.data.model.notes[60]
+        .iter()
+        .find(|n| n.id == id_short)
+        .copied()
+        .unwrap();
+    // 预览逐字段与 split_note_pieces 一致。
+    let params = SplitNotesParams {
+        mode: SplitMode::Grid,
+        interval: 100,
+        parts: 2,
+        duty_percent: 100,
+    };
+    let mut expected = Vec::new();
+    for (note, key) in &task.base().originals {
+        for (s, e) in split_note_pieces(*note, &params).unwrap() {
+            expected.push((s, e, *key, note.track, note.velocity));
+        }
+    }
+    let mut ghosts = task.ghost_notes_in_window(60, 60, 0, 700, None);
+    ghosts.sort();
+    expected.sort();
+    assert_eq!(ghosts, expected);
+    let before = doc.capture_snapshot();
+    let action = doc
+        .with_selection_override(
+            task.base().selection.clone(),
+            task.base().sel_rect.clone(),
+            |doc| task.apply_with_current_selection(doc),
+        )
+        .expect("split commit");
+    doc.push_undo(action, "split", before);
+    let after60 = notes_on(&doc, 60);
+    assert_eq!(after60.len(), 4);
+    assert!(after60.iter().all(|n| n.2 == 88 || n.2 == 77));
+    let pieces_long: Vec<_> = after60.iter().filter(|n| n.2 == 88).collect();
+    assert_eq!(pieces_long.len(), 3);
+    assert!(after60.iter().any(|n| n.4 == id_long), "首段保留原 id");
+    assert_eq!(pieces_long.iter().map(|n| n.0).min().unwrap(), 50);
+    assert_eq!(pieces_long.iter().map(|n| n.1).max().unwrap(), 250);
+    assert_eq!(notes_on(&doc, 64), bystander_notes, "旁观者不动");
+    assert!(doc.undo());
+    assert_eq!(notes_on(&doc, 64), bystander_notes);
+    assert!(doc.data.model.notes[60].iter().any(|n| *n == orig_long));
+    assert!(doc.data.model.notes[60].iter().any(|n| *n == orig_short));
+    assert!(!doc.data.model.notes[60].iter().any(|n| n.id == bystander));
+
+    // 等分 10 tick / 3 + 50% 占空比 + 同一任务切长音。
+    if let PrecisionTask::Split(s) = &mut task {
+        s.mode = SplitMode::Equal;
+        s.parts = 3;
+        s.duty_percent = 100;
+        s.refresh();
+    }
+    assert!(matches!(&task, PrecisionTask::Split(s) if s.result_count == 6));
+    let mut doc2 = make_doc();
+    doc2.edit.quantize_pianoroll = QuantizePreset::Absolute(100);
+    add_note(&mut doc2, 1, 300, 310, 60, 77);
+    select_rect(&mut doc2, 300, 310, 60, 60, 1, 1);
+    let seg_task = SplitTask::start(
+        &doc2,
+        egui::ViewportId::ROOT,
+        &doc2.edit.selected,
+        doc2.edit.sel_rect.clone(),
+    )
+    .unwrap();
+    let mut seg_task = PrecisionTask::Split(seg_task);
+    if let PrecisionTask::Split(s) = &mut seg_task {
+        s.mode = SplitMode::Equal;
+        s.parts = 3;
+        s.duty_percent = 100;
+        s.refresh();
+    }
+    let pieces = split_note_pieces(
+        Note {
+            id: 1,
+            start_tick: 300,
+            end_tick: 310,
+            velocity: 77,
+            track: 1,
+        },
+        &SplitNotesParams {
+            mode: SplitMode::Equal,
+            interval: 100,
+            parts: 3,
+            duty_percent: 100,
+        },
+    )
+    .unwrap();
+    assert_eq!(pieces, vec![(300, 303), (303, 306), (306, 310)]);
+    assert_eq!(pieces.last().unwrap().1, 310, "10 tick 等分 3 段完整覆盖");
+    let ghosts = seg_task.ghost_notes_in_window(60, 60, 290, 320, None);
+    assert_eq!(ghosts.len(), 3);
+    // 50% 占空比：每段从自身起点缩短，至少 1 tick，不超段尾。
+    if let PrecisionTask::Split(s) = &mut seg_task {
+        s.duty_percent = 50;
+        s.refresh();
+        assert_eq!(s.result_count, 3);
+        assert!(s.has_changes);
+    }
+    let params50 = SplitNotesParams {
+        mode: SplitMode::Equal,
+        interval: 100,
+        parts: 3,
+        duty_percent: 50,
+    };
+    let pieces50 = split_note_pieces(
+        Note {
+            id: 1,
+            start_tick: 300,
+            end_tick: 310,
+            velocity: 77,
+            track: 1,
+        },
+        &params50,
+    )
+    .unwrap();
+    assert_eq!(pieces50[0].0, 300);
+    assert_eq!(pieces50[1].0, 303);
+    assert_eq!(pieces50[2].0, 306);
+    assert!(pieces50.iter().all(|(s, e)| e > s && e - s <= 4));
+    assert!(pieces50[0].1 < 303 && pieces50[1].1 < 306 && pieces50[2].1 < 310);
+
+    // 1 段 100% 无变化：结果数量等于原件数但应用禁用。
+    if let PrecisionTask::Split(s) = &mut seg_task {
+        s.parts = 1;
+        s.duty_percent = 100;
+        s.refresh();
+        assert_eq!(s.result_count, 1);
+        assert!(!s.has_changes);
+        assert!(s.error.is_none());
+    }
+    assert!(!seg_task.apply_allowed());
+
+    // 非法输入：整体拒绝、禁用应用、ghost 保持原件、不改文档。
+    let orig_doc_notes = notes_on(&doc2, 60);
+    let rev = doc2.data.revision;
+    for (params, expected_err) in [
+        (
+            SplitNotesParams {
+                mode: SplitMode::Equal,
+                interval: 100,
+                parts: 0,
+                duty_percent: 100,
+            },
+            SplitParamError::ZeroParts,
+        ),
+        (
+            SplitNotesParams {
+                mode: SplitMode::Equal,
+                interval: 100,
+                parts: 11,
+                duty_percent: 100,
+            },
+            SplitParamError::PartsExceedLength,
+        ),
+        (
+            SplitNotesParams {
+                mode: SplitMode::Grid,
+                interval: 0,
+                parts: 1,
+                duty_percent: 100,
+            },
+            SplitParamError::NoGrid,
+        ),
+        (
+            SplitNotesParams {
+                mode: SplitMode::Equal,
+                interval: 100,
+                parts: 2,
+                duty_percent: 0,
+            },
+            SplitParamError::InvalidDuty,
+        ),
+    ] {
+        if let PrecisionTask::Split(s) = &mut seg_task {
+            s.mode = params.mode;
+            s.interval = params.interval;
+            s.parts = params.parts;
+            s.duty_percent = params.duty_percent;
+            s.refresh();
+            assert_eq!(s.error, Some(expected_err));
+            assert!(!s.has_changes);
+        }
+        assert!(!seg_task.apply_allowed());
+        let ghosts = seg_task.ghost_notes_in_window(60, 60, 0, 1000, None);
+        assert_eq!(ghosts.len(), 1);
+        assert_eq!(ghosts[0].0, 300);
+        assert!(
+            doc2.with_selection_override(
+                seg_task.base().selection.clone(),
+                seg_task.base().sel_rect.clone(),
+                |doc| seg_task.apply_with_current_selection(doc)
+            )
+            .is_none()
+        );
+        assert_eq!(notes_on(&doc2, 60), orig_doc_notes);
+        assert_eq!(doc2.data.revision, rev);
+    }
+
+    // 混合/锁定/区域过滤与旁观区域。
+    let mut doc3 = make_doc();
+    doc3.edit.quantize_pianoroll = QuantizePreset::Absolute(10);
+    add_note(&mut doc3, 1, 100, 130, 60, 100);
+    doc3.edit.track_locked[2] = true;
+    add_note(&mut doc3, 2, 100, 130, 62, 90);
+    let (rid, _) = doc3
+        .create_region(
+            1,
+            yinhe_types::Region::swept_line((100.0, 60.0), (130.0, 60.0), 60.0),
+            Vec::new(),
+            90,
+        )
+        .unwrap();
+    select_rect(&mut doc3, 0, 200, 0, 127, 1, 2);
+    doc3.edit.selected.set_region_members([rid]);
+    let stask = SplitTask::start(
+        &doc3,
+        egui::ViewportId::ROOT,
+        &doc3.edit.selected,
+        doc3.edit.sel_rect.clone(),
+    )
+    .unwrap();
+    assert_eq!(stask.base.originals.len(), 1);
+    assert_eq!(stask.ignored_notes, 1);
+    assert_eq!(stask.ignored_regions, 1);
+    let mut stask = PrecisionTask::Split(stask);
+    if let PrecisionTask::Split(s) = &mut stask {
+        s.mode = SplitMode::Equal;
+        s.parts = 3;
+        s.duty_percent = 100;
+        s.refresh();
+    }
+    let locked_before = notes_on(&doc3, 62);
+    let regions_before = doc3.data.model.regions.len();
+    let action = doc3
+        .with_selection_override(
+            stask.base().selection.clone(),
+            stask.base().sel_rect.clone(),
+            |doc| stask.apply_with_current_selection(doc),
+        )
+        .unwrap();
+    assert!(matches!(action, UndoAction::Notes(_)));
+    assert_eq!(notes_on(&doc3, 62), locked_before);
+    assert_eq!(doc3.data.model.regions.len(), regions_before);
+    assert_eq!(notes_on(&doc3, 60).iter().filter(|n| n.2 == 100).count(), 3);
+}
+
+#[test]
+fn split_task_panel_disables_apply_for_invalid_input_and_reenables_after_fix() {
+    let mut doc = make_doc();
+    doc.edit.quantize_pianoroll = QuantizePreset::Absolute(100);
+    add_note(&mut doc, 1, 100, 110, 60, 100);
+    select_rect(&mut doc, 100, 110, 60, 60, 1, 1);
+    let mut stask = PrecisionTask::Split(
+        SplitTask::start(
+            &doc,
+            egui::ViewportId::ROOT,
+            &doc.edit.selected,
+            doc.edit.sel_rect.clone(),
+        )
+        .unwrap(),
+    );
+    if let PrecisionTask::Split(s) = &mut stask {
+        s.mode = SplitMode::Equal;
+        s.parts = 0;
+        s.refresh();
+    }
+    let mut h = task_harness(doc, stask);
+    h.run();
+    h.run();
+    assert!(apply_disabled(&h));
+    assert_eq!(
+        match h.state().host.precision_task.as_ref().unwrap() {
+            PrecisionTask::Split(s) => s.error,
+            _ => None,
+        },
+        Some(SplitParamError::ZeroParts)
+    );
+    if let Some(PrecisionTask::Split(s)) = h.state_mut().host.precision_task.as_mut() {
+        s.parts = 2;
+        s.refresh();
+    }
+    h.step();
+    h.step();
+    assert!(!apply_disabled(&h));
+}
+
+#[test]
+fn split_task_targets_passed_selection_not_current_doc_selection() {
+    let mut doc = make_doc();
+    doc.edit.quantize_pianoroll = QuantizePreset::Absolute(100);
+    add_note(&mut doc, 1, 50, 150, 60, 100);
+    let target_id = add_note(&mut doc, 1, 250, 350, 64, 90);
+    select_rect(&mut doc, 0, 200, 60, 60, 1, 1);
+    let mut target_selection = yinhe_core::Selection::default();
+    target_selection.add_rect_track(250, 350, 64, 64, 1, 1);
+    target_selection.set_members([target_id]);
+    let mut target_sel_rect = SelRectState::default();
+    target_sel_rect.push_rect((250.0, 350.0, 64, 64), false);
+    let stask = SplitTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        &target_selection,
+        target_sel_rect,
+    )
+    .unwrap();
+    assert_eq!(stask.base.originals.len(), 1);
+    assert_eq!(stask.base.originals[0].0.id, target_id);
+    assert_eq!(
+        stask.result_count, 2,
+        "50 tick 长音按 100 网格在内部切点 300 切成两段"
+    );
+    let stask = PrecisionTask::Split(stask);
+    let before60 = notes_on(&doc, 60);
+    let action = doc
+        .with_selection_override(
+            stask.base().selection.clone(),
+            stask.base().sel_rect.clone(),
+            |doc| stask.apply_with_current_selection(doc),
+        )
+        .unwrap();
+    assert!(matches!(action, UndoAction::Notes(_)));
+    assert_eq!(notes_on(&doc, 60), before60, "未在目标子集的音符不动");
+    assert_eq!(notes_on(&doc, 64).len(), 2);
 }

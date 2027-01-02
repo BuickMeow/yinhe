@@ -59,6 +59,8 @@ pub enum MenuAction {
     WarpTask,
     /// 编辑菜单「量化选中音符」任务。
     QuantizeNotes,
+    /// 编辑菜单「参数化切分」任务。
+    SplitNotes,
     /// 操作菜单「栅格化为音符」。
     RasterizeRegions,
     /// 操作菜单「水平镜像复制」。

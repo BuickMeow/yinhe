@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! 精确编辑任务公共容器：Riff 重复、时间渐变、选中量化、参数化切分。
 //!
 //! 每个任务启动时冻结文档身份/修订号与显式成员快照；调参只刷新纯预览与统计，
@@ -16,10 +15,12 @@ use crate::ui_kit::typography::{self, TypeStyle};
 
 pub(crate) mod task_quantize;
 pub(crate) mod task_riff;
+pub(crate) mod task_split;
 pub(crate) mod task_warp;
 
 pub(crate) use task_quantize::QuantizeTask;
 pub(crate) use task_riff::RiffTask;
+pub(crate) use task_split::SplitTask;
 pub(crate) use task_warp::WarpTask;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub(crate) enum PrecisionKind {
     Riff,
     Warp,
     Quantize,
+    Split,
 }
 
 impl PrecisionKind {
@@ -35,6 +37,7 @@ impl PrecisionKind {
             Self::Riff => "edit_hud.task.riff",
             Self::Warp => "edit_hud.task.warp",
             Self::Quantize => "edit_hud.task.quantize",
+            Self::Split => "edit_hud.task.split",
         }
     }
 
@@ -43,6 +46,7 @@ impl PrecisionKind {
             Self::Riff => 330.0,
             Self::Warp => 314.0,
             Self::Quantize => 300.0,
+            Self::Split => 300.0,
         }
     }
 }
@@ -223,6 +227,7 @@ pub(crate) enum PrecisionTask {
     Riff(RiffTask),
     Warp(WarpTask),
     Quantize(QuantizeTask),
+    Split(SplitTask),
 }
 
 impl PrecisionTask {
@@ -231,6 +236,7 @@ impl PrecisionTask {
             Self::Riff(_) => PrecisionKind::Riff,
             Self::Warp(_) => PrecisionKind::Warp,
             Self::Quantize(_) => PrecisionKind::Quantize,
+            Self::Split(_) => PrecisionKind::Split,
         }
     }
 
@@ -239,6 +245,7 @@ impl PrecisionTask {
             Self::Riff(task) => &task.base,
             Self::Warp(task) => &task.base,
             Self::Quantize(task) => &task.base,
+            Self::Split(task) => &task.base,
         }
     }
 
@@ -247,6 +254,7 @@ impl PrecisionTask {
             Self::Riff(task) => &mut task.base,
             Self::Warp(task) => &mut task.base,
             Self::Quantize(task) => &mut task.base,
+            Self::Split(task) => &mut task.base,
         }
     }
 
@@ -255,6 +263,7 @@ impl PrecisionTask {
             Self::Riff(task) => task.target_count(),
             Self::Warp(task) => task.base.originals.len(),
             Self::Quantize(task) => task.base.originals.len(),
+            Self::Split(task) => task.base.originals.len(),
         }
     }
 
@@ -275,6 +284,7 @@ impl PrecisionTask {
             Self::Riff(task) => task.verify_targets(doc),
             Self::Warp(task) => task.base.verify_note_targets(doc),
             Self::Quantize(task) => task.base.verify_note_targets(doc),
+            Self::Split(task) => task.base.verify_note_targets(doc),
         }
     }
 
@@ -283,6 +293,7 @@ impl PrecisionTask {
             Self::Riff(task) => task.preview_dirty,
             Self::Warp(task) => task.preview_dirty,
             Self::Quantize(task) => task.preview_dirty,
+            Self::Split(task) => task.preview_dirty,
         }
     }
 
@@ -291,11 +302,17 @@ impl PrecisionTask {
             Self::Riff(task) => task.has_changes,
             Self::Warp(task) => task.has_changes,
             Self::Quantize(task) => task.has_changes,
+            Self::Split(task) => task.has_changes,
         }
     }
 
     pub(crate) fn apply_allowed(&self) -> bool {
-        !self.preview_dirty() && self.has_changes()
+        !self.preview_dirty()
+            && self.has_changes()
+            && match self {
+                Self::Split(task) => task.error.is_none(),
+                _ => true,
+            }
     }
 
     /// 刷新纯预览/统计/可应用状态；不写工程、历史或选区。
@@ -304,6 +321,7 @@ impl PrecisionTask {
             Self::Riff(task) => task.refresh(doc),
             Self::Warp(task) => task.refresh(),
             Self::Quantize(task) => task.refresh(),
+            Self::Split(task) => task.refresh(),
         }
     }
 
@@ -320,6 +338,7 @@ impl PrecisionTask {
             Self::Riff(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi, model),
             Self::Warp(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi),
             Self::Quantize(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi),
+            Self::Split(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi),
         }
     }
 
@@ -339,6 +358,14 @@ impl PrecisionTask {
             Self::Quantize(task) => {
                 doc.quantize_notes_in_selection(&task.base.selection, &task.params())
             }
+            Self::Split(task) => {
+                if task.error.is_some() {
+                    return None;
+                }
+                doc.split_notes_in_selection(&task.base.selection, &task.params())
+                    .ok()
+                    .flatten()
+            }
         }
     }
 
@@ -347,6 +374,7 @@ impl PrecisionTask {
             Self::Riff(task) => task.show_body(ui, tokens),
             Self::Warp(task) => task.show_body(ui, tokens),
             Self::Quantize(task) => task.show_body(ui, tokens),
+            Self::Split(task) => task.show_body(ui, tokens),
         }
     }
 }
@@ -551,6 +579,9 @@ impl crate::app::App {
                 }
                 PrecisionKind::Quantize => QuantizeTask::start(doc, owner, &selection, sel_rect)
                     .map(PrecisionTask::Quantize),
+                PrecisionKind::Split => {
+                    SplitTask::start(doc, owner, &selection, sel_rect).map(PrecisionTask::Split)
+                }
             }
         };
         if let Some(task) = task {
@@ -701,6 +732,7 @@ impl crate::app::App {
             PrecisionKind::Riff => t!("undo.riff_task"),
             PrecisionKind::Warp => t!("undo.time_warp"),
             PrecisionKind::Quantize => t!("undo.quantize_notes"),
+            PrecisionKind::Split => t!("undo.split_notes"),
         };
         let _ = self.with_note_target_undo(label.as_ref(), selection, sel_rect, |doc| {
             task.apply_with_current_selection(doc)

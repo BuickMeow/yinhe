@@ -46,6 +46,8 @@ pub enum EditAction {
     WarpTask,
     /// 量化选中普通音符任务。
     QuantizeNotes,
+    /// 参数化切分任务。
+    SplitNotes,
     /// 栅格化：把选中区域转换为普通音符。
     RasterizeRegions,
     /// 水平镜像复制选中对象。
@@ -55,7 +57,7 @@ pub enum EditAction {
 }
 
 impl EditAction {
-    pub const ALL: [EditAction; 30] = [
+    pub const ALL: [EditAction; 31] = [
         EditAction::Undo,
         EditAction::Redo,
         EditAction::Cut,
@@ -86,6 +88,7 @@ impl EditAction {
         EditAction::RiffTask,
         EditAction::WarpTask,
         EditAction::QuantizeNotes,
+        EditAction::SplitNotes,
     ];
 
     pub const fn pinned_index(self) -> usize {
@@ -121,6 +124,7 @@ impl EditAction {
             EditAction::RiffTask => 27,
             EditAction::WarpTask => 28,
             EditAction::QuantizeNotes => 29,
+            EditAction::SplitNotes => 30,
         }
     }
 
@@ -153,6 +157,7 @@ impl EditAction {
             EditAction::RiffTask => shortcuts::ACTION_RIFF_TASK,
             EditAction::WarpTask => shortcuts::ACTION_WARP_TASK,
             EditAction::QuantizeNotes => shortcuts::ACTION_QUANTIZE_NOTES,
+            EditAction::SplitNotes => shortcuts::ACTION_SPLIT_NOTES,
             EditAction::RasterizeRegions => shortcuts::ACTION_RASTERIZE_REGIONS,
             EditAction::MirrorCopyHorizontal => shortcuts::ACTION_MIRROR_COPY_HORIZONTAL,
             EditAction::MirrorCopyVertical => shortcuts::ACTION_MIRROR_COPY_VERTICAL,
@@ -188,6 +193,7 @@ impl EditAction {
             EditAction::RiffTask => ICON_WEB_STORIES,
             EditAction::WarpTask => ICON_TIMELINE,
             EditAction::QuantizeNotes => ICON_STRAIGHTEN,
+            EditAction::SplitNotes => ICON_CONTENT_CUT,
             EditAction::RasterizeRegions => ICON_GRID_ON,
             EditAction::MirrorCopyHorizontal => ICON_FLIP,
             EditAction::MirrorCopyVertical => ICON_FLIP,
