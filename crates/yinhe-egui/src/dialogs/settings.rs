@@ -155,6 +155,12 @@ pub(crate) fn show_viewport(
 
     if let Some(s) = std::rc::Rc::into_inner(settings_rc).and_then(|rc| rc.into_inner()) {
         *settings = s;
+        // 字体微调（Hinting）即时生效：全局开关 + 立刻重建主界面 Visuals，不必关窗。
+        // 主循环每帧的 apply_to_ctx 随后也会按这个全局开关写回。
+        if crate::theme::font_hinting() != settings.font_hinting {
+            crate::theme::set_font_hinting(settings.font_hinting);
+            crate::theme::apply_to_ctx(ctx);
+        }
         let old_polyphony =
             yinhe_types::PolyphonyConfig::from_raw(prev_key_voice_limit, prev_max_voices)
                 .resolve(yinhe_types::DEFAULT_MAX_VOICES);
@@ -281,6 +287,7 @@ mod tests {
             "其他轨道变灰",
             "细节层次",
             "滚动模式",
+            "字体微调",
         ] {
             let it = SETTING_ITEMS.iter().find(|i| i.zh == zh);
             assert!(it.is_some(), "渲染设置项 {zh} 应存在");

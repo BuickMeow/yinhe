@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
 use std::sync::{OnceLock, RwLock};
 
@@ -10,6 +11,23 @@ pub use yinhe_theme::egui_colors::{contrast_text, derive_theme, rgba_to_color32}
 /// 当前应用主题（阶段 2 运行时层）。启动/设置页通过 [`set_theme_config`] 更新。
 #[cfg(not(test))]
 static CURRENT: OnceLock<RwLock<Theme>> = OnceLock::new();
+
+/// 字体 Hinting 开关（默认开启，与 egui 默认一致）。
+///
+/// [`apply_to_ctx`] 每帧都会用 `Visuals::dark()/light()` 重建主题（默认
+/// `font_hinting = true`），所以开关状态必须独立保存，由它写回
+/// `visuals.text_options.font_hinting`，否则切换主题或换帧就会把它冲掉。
+static FONT_HINTING: AtomicBool = AtomicBool::new(true);
+
+/// 设置字体微调（Hinting）开关；下一次 [`apply_to_ctx`] 起生效。
+pub fn set_font_hinting(enabled: bool) {
+    FONT_HINTING.store(enabled, Ordering::Relaxed);
+}
+
+/// 当前字体微调（Hinting）开关。
+pub fn font_hinting() -> bool {
+    FONT_HINTING.load(Ordering::Relaxed)
+}
 
 // 测试隔离：单元测试并行运行时各线程独立持有主题，避免 A 测试临时切亮色
 // 被 B 测试读到；未设置时同样回落到默认暗色，与生产初始状态一致。
@@ -250,6 +268,9 @@ pub fn apply_to_ctx(ctx: &egui::Context) {
             spread: 0,
             color: egui::Color32::from_black_alpha(if dark_mode() { 96 } else { 32 }),
         };
+        // 字体微调（Hinting）保持独立于主题：每次重建 Visuals 时写回当前开关，
+        // 否则切换主题/下一帧重跑本函数会把用户关闭的 Hinting 又打开。
+        visuals.text_options.font_hinting = font_hinting();
         visuals
     });
     ctx.all_styles_mut(|style| {
@@ -324,6 +345,28 @@ mod tests {
             );
         }
         set_theme(BaseColors::DARK);
+    }
+
+    /// 字体微调开关：写入 Visuals，且切换主题重跑 `apply_to_ctx` 后仍然保持。
+    #[test]
+    fn font_hinting_flag_survives_theme_reapply() {
+        set_font_hinting(false);
+        for base in [BaseColors::DARK, BaseColors::LIGHT, BaseColors::DARK] {
+            set_theme(base);
+            let ctx = egui::Context::default();
+            apply_to_ctx(&ctx);
+            assert!(
+                !ctx.global_style().visuals.text_options.font_hinting,
+                "关闭 Hinting 后主题重建不应把它恢复成默认开启"
+            );
+        }
+        set_font_hinting(true);
+        let ctx = egui::Context::default();
+        apply_to_ctx(&ctx);
+        assert!(
+            ctx.global_style().visuals.text_options.font_hinting,
+            "默认应保持 Hinting 开启"
+        );
     }
 
     /// 新增预设全部派生成功且 dark_mode 正确（100 套，含热门移植）

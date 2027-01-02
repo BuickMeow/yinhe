@@ -91,6 +91,11 @@ fn default_record_monitor() -> bool {
     true
 }
 
+/// 字体微调（Hinting）默认开启：与 egui 默认一致，保持升级前观感。
+fn default_font_hinting() -> bool {
+    true
+}
+
 fn default_show_note_labels() -> bool {
     true
 }
@@ -282,6 +287,10 @@ pub struct AudioSettings {
     pub favorite_plugins: Vec<String>,
     pub ui_scale: f32,
     pub font_scale: f32,
+    /// 字体微调（Hinting）：开（默认）= 字形轮廓对齐像素网格，小字号更锐利；
+    /// 关 = 保留字体原始轮廓，文字更柔和。经 `Visuals::text_options.font_hinting` 生效。
+    #[serde(default = "default_font_hinting")]
+    pub font_hinting: bool,
     /// 是否启用 LOD 摘要层（缩小视图时用摘要段替代逐音符绘制）。
     #[serde(default = "default_lod_enabled")]
     pub lod_enabled: bool,
@@ -368,6 +377,7 @@ impl Default for AudioSettings {
             favorite_plugins: Vec::new(),
             ui_scale: 1.0,
             font_scale: 1.0,
+            font_hinting: default_font_hinting(),
             lod_enabled: true,
             gray_other_tracks: false,
             square_note_lock: false,
@@ -915,6 +925,36 @@ mod theme_migration_tests {
             let json = serde_json::to_string(&settings).expect("serialize");
             let back: AudioSettings = serde_json::from_str(&json).expect("deserialize");
             assert_eq!(back.use_gpu_cull, value);
+        }
+    }
+
+    #[test]
+    fn font_hinting_defaults_on_for_old_saves_and_keeps_explicit_off() {
+        // 新建配置 / 恢复默认：Hinting 开启（保持升级前观感）。
+        assert!(AudioSettings::default().font_hinting);
+
+        // 旧存档没有 font_hinting 字段：按开启处理。
+        let mut v = serde_json::to_value(AudioSettings::default()).expect("serialize default");
+        v.as_object_mut()
+            .expect("settings serializes to object")
+            .remove("font_hinting");
+        let missing: AudioSettings =
+            serde_json::from_value(v).expect("old save without font_hinting loads");
+        assert!(missing.font_hinting, "缺字段必须默认开启 Hinting");
+
+        // 显式关闭必须原样保留（不能被默认值或旧配置迁移覆盖）。
+        let explicit_off: AudioSettings =
+            serde_json::from_value(serde_json::json!({"font_hinting": false}))
+                .expect("explicit false loads");
+        assert!(!explicit_off.font_hinting);
+        for value in [true, false] {
+            let settings = AudioSettings {
+                font_hinting: value,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize");
+            let back: AudioSettings = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back.font_hinting, value);
         }
     }
 }

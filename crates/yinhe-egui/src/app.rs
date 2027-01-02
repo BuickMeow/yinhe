@@ -277,6 +277,8 @@ impl App {
             &audio_settings.active_theme_config(),
             audio_settings.theme_mode,
         );
+        // 字体微调（Hinting）开关：独立于主题，由 apply_to_ctx 每帧写回 Visuals。
+        crate::theme::set_font_hinting(audio_settings.font_hinting);
         cc.egui_ctx.set_theme(if crate::theme::dark_mode() {
             egui::ThemePreference::Dark
         } else {

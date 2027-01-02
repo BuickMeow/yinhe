@@ -132,6 +132,13 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
         ko: "글꼴 크기",
     },
     SettingItem {
+        cat: 1,
+        zh: "字体微调",
+        en: "Font hinting",
+        ja: "フォントヒンティング",
+        ko: "글꼴 힌팅",
+    },
+    SettingItem {
         cat: 2,
         zh: "语言",
         en: "Language",

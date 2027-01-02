@@ -10,6 +10,17 @@ pub fn show_render_tab(ui: &mut egui::Ui, settings: &mut AudioSettings) -> bool 
     set_card(ui, |ui| {
         set_row(
             ui,
+            t!("settings.render.font_hinting_title").as_ref(),
+            t!("settings.render.font_hinting_hint").as_ref(),
+            |ui| {
+                if crate::ui_kit::compat::switch(ui, &mut settings.font_hinting).changed() {
+                    changed = true;
+                }
+            },
+        );
+
+        set_row(
+            ui,
             t!("settings.render.note_outline").as_ref(),
             t!("settings.render.note_outline_hint").as_ref(),
             |ui| {
