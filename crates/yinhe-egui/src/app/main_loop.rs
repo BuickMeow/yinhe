@@ -633,6 +633,19 @@ impl eframe::App for App {
             crate::widgets::relative_drag::cancel_all(ui.ctx());
             self.set_automation_panels(show);
         }
+        if let Some(show) = transport_response.set_edit_hud_visible {
+            let settings = self.settings.audio_mut();
+            settings.layout.edit_hud.hidden = !show;
+            if !show {
+                self.layout.edit_hud.drag = None;
+            }
+            settings.save();
+        }
+        if let Some(show) = transport_response.set_edit_hud_resting {
+            let settings = self.settings.audio_mut();
+            settings.layout.edit_hud.show_resting = show;
+            settings.save();
+        }
 
         // ── 工作区切换（视图菜单单选）──
         if let Some(profile) = transport_response.set_profile {

@@ -212,6 +212,7 @@ mod tests {
             float_meter: false,
             float_arrange: false,
             float_rects: Default::default(),
+            edit_hud: Default::default(),
         }
     }
 }

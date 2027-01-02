@@ -159,14 +159,7 @@ pub(super) fn show(
             ctx.settings,
             &mut response.pending_edit_action,
         );
-        show_view_menu(
-            &view_btn,
-            ctx,
-            &mut response.set_orientation,
-            &mut response.set_automation_panels,
-            &mut response.set_profile,
-            &mut response.customize_top_bar,
-        );
+        show_view_menu(&view_btn, ctx, &mut response);
         if let Some(action) = show_insert_menu(&insert_btn, has_active, ctx.settings) {
             response.pending_insert_action = Some(action);
         }

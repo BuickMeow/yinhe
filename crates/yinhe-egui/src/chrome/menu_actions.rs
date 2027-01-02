@@ -372,6 +372,10 @@ pub enum ViewAction {
     /// 自动化面板显隐开关：`show` = 当前是否显示；`enabled` = 当前是否可切换
     /// （纵向瀑布流不提供 AM 视图，始终不可选）。
     AutomationPanels { show: bool, enabled: bool },
+    /// 编辑 HUD 显隐（隐藏后仍由此项恢复）。
+    EditHud { show: bool },
+    /// 无目标时显示 HUD 静息行。
+    EditHudRestingLine { show: bool },
     /// 打开「自定义顶部栏」大号模态。
     CustomizeTopBar,
 }
@@ -402,6 +406,8 @@ impl PopupRow for ViewAction {
                 yinhe_types::Orientation::Vertical => ICON_SOUTH,
             },
             ViewAction::AutomationPanels { .. } => ICON_BAR_CHART,
+            ViewAction::EditHud { .. } => ICON_DASHBOARD,
+            ViewAction::EditHudRestingLine { .. } => ICON_BAR_CHART,
             ViewAction::CustomizeTopBar => ICON_TUNE,
         }
     }
@@ -419,6 +425,8 @@ impl PopupRow for ViewAction {
                 yinhe_types::Orientation::Vertical => "menu.orientation.vertical",
             },
             ViewAction::AutomationPanels { .. } => "menu.automation_panels",
+            ViewAction::EditHud { .. } => "menu.edit_hud",
+            ViewAction::EditHudRestingLine { .. } => "menu.edit_hud_resting_line",
             ViewAction::CustomizeTopBar => "menu.view.customize_top_bar",
         }
     }
@@ -429,6 +437,8 @@ impl PopupRow for ViewAction {
             ViewAction::Follow(_, selected) => selected,
             ViewAction::Orientation(_, selected) => selected,
             ViewAction::AutomationPanels { show, .. } => show,
+            ViewAction::EditHud { show } => show,
+            ViewAction::EditHudRestingLine { show } => show,
             ViewAction::CustomizeTopBar => false,
         }
     }
@@ -441,6 +451,7 @@ impl PopupRow for ViewAction {
             ViewAction::Follow(..) => true,
             ViewAction::Orientation(..) => has_active,
             ViewAction::AutomationPanels { enabled, .. } => has_active && enabled,
+            ViewAction::EditHud { .. } | ViewAction::EditHudRestingLine { .. } => true,
             ViewAction::CustomizeTopBar => true,
         }
     }
@@ -492,6 +503,10 @@ pub struct ActionBarResponse {
     pub set_profile: Option<Profile>,
     /// 视图菜单「自动化面板」开关（Some = 设为该值）。
     pub set_automation_panels: Option<bool>,
+    /// 视图菜单「编辑浮岛」显隐（Some = 设为可见）。
+    pub set_edit_hud_visible: Option<bool>,
+    /// 视图菜单「无目标时显示静息行」开关。
+    pub set_edit_hud_resting: Option<bool>,
     /// 循环开关（Some = 设为该值）。
     pub set_loop: Option<bool>,
     /// 循环区间设为当前选区。
@@ -524,6 +539,8 @@ impl ActionBarResponse {
         self.set_orientation = other.set_orientation.or(self.set_orientation);
         self.set_profile = other.set_profile.or(self.set_profile);
         self.set_automation_panels = other.set_automation_panels.or(self.set_automation_panels);
+        self.set_edit_hud_visible = other.set_edit_hud_visible.or(self.set_edit_hud_visible);
+        self.set_edit_hud_resting = other.set_edit_hud_resting.or(self.set_edit_hud_resting);
         self.set_loop = other.set_loop.or(self.set_loop);
         self.loop_selection |= other.loop_selection;
         self.pending_file_action = other.pending_file_action.or(self.pending_file_action);

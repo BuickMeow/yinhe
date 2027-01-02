@@ -87,6 +87,10 @@ pub enum MenuAction {
     SetOrientation(yinhe_types::Orientation),
     /// 视图菜单「自动化面板」显示开关。
     ToggleAutomationPanels,
+    /// 视图菜单「编辑浮岛」显示开关。
+    ToggleEditHud,
+    /// 视图菜单「无目标时显示静息行」开关。
+    ToggleEditHudRestingLine,
     /// 文件菜单「最近修改的文件」子菜单选中的路径。
     OpenRecent(String),
     /// 文件菜单「欢迎页面」：打开独立欢迎窗口（与启动欢迎窗口同款）。
@@ -118,6 +122,10 @@ pub struct ViewMenuState {
     pub has_active_doc: bool,
     /// 当前文档是否开启循环（macOS 播放菜单勾选同步）。
     pub loop_enabled: bool,
+    /// 编辑浮岛当前是否可见。
+    pub show_edit_hud: bool,
+    /// 无目标时是否显示 HUD 静息行。
+    pub show_edit_hud_resting_line: bool,
 }
 
 /// Handle to the native menu bar and its action receiver.

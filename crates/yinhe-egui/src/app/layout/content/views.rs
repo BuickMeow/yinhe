@@ -413,6 +413,7 @@ impl App {
             selection_warp,
             selection_velocity_delta,
             preview_reqs,
+            view_rect,
         ) = {
             let Self {
                 docs,
@@ -441,6 +442,7 @@ impl App {
             let mut velocity_ghost_notes: Vec<crate::piano_view::VelocityGhostNote> = Vec::new();
             let mut region_drag_preview: Option<(f64, f64)> = None;
             let mut preview_reqs: Vec<crate::piano_view::PreviewReq> = Vec::new();
+            let mut view_rect = egui::Rect::NOTHING;
             // 顶部工具栏（工作调式/显示模式 + 视图状态）。
             let project_tuple = crate::widgets::timecode::project_key_sig(doc);
             let project_key = yinhe_types::WorkingScale {
@@ -659,6 +661,7 @@ impl App {
                     velocity_edits: &mut velocity_edits,
                     preview_reqs: &mut preview_reqs,
                     blocked_edit: &mut blocked_edit,
+                    view_rect: &mut view_rect,
                 };
                 // PR 滚动条预览跟随 PR 专属显隐（track_pianoroll_visible），
                 // 与 PR 画布一致；AR/通道 AR 用 doc.density（track_visible）。
@@ -790,6 +793,7 @@ impl App {
                 selection_warp,
                 selection_velocity_delta,
                 preview_reqs,
+                view_rect,
             )
         };
 
@@ -1038,6 +1042,7 @@ impl App {
             .map(|d| d.doc_id)
             .unwrap_or(0);
         paint_pr_blocked_banner(ui, pr_content_rect, doc_id);
+        self.show_edit_hud(ui, idx, view_rect);
     }
 }
 

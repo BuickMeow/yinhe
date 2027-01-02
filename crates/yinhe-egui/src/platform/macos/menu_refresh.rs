@@ -91,6 +91,10 @@ pub(super) fn refresh_view_checks(
             native
                 .panels_check
                 .set_enabled(view.has_active_doc && !view.pr_vertical);
+            native.edit_hud_check.set_checked(view.show_edit_hud);
+            native
+                .edit_hud_resting_check
+                .set_checked(view.show_edit_hud_resting_line);
             native.loop_check.set_checked(view.loop_enabled);
             native.loop_check.set_enabled(view.has_active_doc);
         }

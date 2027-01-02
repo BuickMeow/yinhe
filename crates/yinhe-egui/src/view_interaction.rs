@@ -366,18 +366,74 @@ pub(crate) fn popup_blocks_pointer(ctx: &egui::Context) -> bool {
 /// or the pointer is over a popup/menu or toast.
 /// When true, lower layers must not process pointer events to avoid click-through.
 pub(crate) fn pointer_over_popup(ctx: &egui::Context) -> bool {
-    if popup_blocks_pointer(ctx) {
+    if popup_blocks_pointer(ctx) || hud_blocks_pointer(ctx) {
         return true;
     }
     let pos = ctx.input(|i| i.pointer.hover_pos());
     pos.is_some_and(|pos| overlay_at(ctx, pos))
 }
 
-/// 位置 `pos` 处是否有弹窗/浮层（Foreground/Tooltip）覆盖。
+fn hud_rects_id() -> egui::Id {
+    egui::Id::unique("yinhe_edit_hud_pointer_rects")
+}
+
+/// 登记当前视口编辑 HUD 的实际矩形，供画布输入层判断遮挡/手势归属。
+///
+/// HUD 自己不进入 `egui::Popup::is_any_open`，避免常驻浮岛永久屏蔽全局快捷键。
+pub(crate) fn register_hud_rect(ctx: &egui::Context, rect: egui::Rect) {
+    let vp = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeMap<egui::ViewportId, egui::Rect>>(
+            hud_rects_id(),
+        )
+        .insert(vp, rect);
+    });
+}
+
+/// 清除当前视口的 HUD 指针占用（HUD 隐藏或 PR 未渲染时）。
+pub(crate) fn clear_hud_rect(ctx: &egui::Context) {
+    let vp = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeMap<egui::ViewportId, egui::Rect>>(
+            hud_rects_id(),
+        )
+        .remove(&vp);
+    });
+}
+
+fn hud_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    let vp = ctx.viewport_id();
+    ctx.data(|d| {
+        d.get_temp::<std::collections::BTreeMap<egui::ViewportId, egui::Rect>>(hud_rects_id())
+            .and_then(|m| m.get(&vp).copied())
+    })
+}
+
+/// HUD 是否占用当前指针输入：
+/// - 指针悬停在 HUD 上：阻止画布滚动/点击穿过；
+/// - 手势起手于 HUD（按下原点在 HUD 内）：整个拖动/抬起期间都归 HUD，拖出面板也不落音符；
+/// - 手势起手于画布并穿越 HUD：仍由画布收到移动和松手（不阻止）。
+pub(crate) fn hud_blocks_pointer(ctx: &egui::Context) -> bool {
+    let Some(rect) = hud_rect(ctx) else {
+        return false;
+    };
+    let pointer = ctx.input(|i| i.pointer.clone());
+    if pointer.any_down() || pointer.primary_released() {
+        return pointer
+            .press_origin()
+            .is_some_and(|origin| rect.contains(origin));
+    }
+    pointer.hover_pos().is_some_and(|pos| rect.contains(pos))
+}
+
+/// 位置 `pos` 处是否有弹窗/浮层（Foreground/Tooltip）或常驻 HUD 覆盖。
 ///
 /// 该类浮层消费指针交互；视图交互与焦点判定用它排除"被遮挡的落点"
 /// （如点击下拉菜单项时，坐标仍在菜单下方的视图矩形内）。
 pub(crate) fn overlay_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    if hud_blocks_pointer(ctx) && hud_rect(ctx).is_some_and(|rect| rect.contains(pos)) {
+        return true;
+    }
     ctx.layer_id_at(pos)
         .is_some_and(|layer| matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip))
 }

@@ -269,6 +269,7 @@ impl App {
                 && self.layout.float_pianoroll
             {
                 // PR 是主视图：浮动窗口打开时主窗口让位（GPU 视图单实例）。
+                crate::view_interaction::clear_hud_rect(ui.ctx());
                 Self::paint_float_yielded(ui, layout.piano_rect);
             } else {
                 with_clip_rect(ui, layout.piano_rect, |ui| {
@@ -283,6 +284,8 @@ impl App {
                     );
                 });
             }
+        } else {
+            crate::view_interaction::clear_hud_rect(ui.ctx());
         }
 
         // 混音台面板（底部；可单独或与钢琴卷帘/走带同开）。

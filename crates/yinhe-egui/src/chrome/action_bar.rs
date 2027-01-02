@@ -543,6 +543,8 @@ pub fn show_with_top(
         set_orientation: None,
         set_profile: None,
         set_automation_panels: None,
+        set_edit_hud_visible: None,
+        set_edit_hud_resting: None,
         set_loop: play_actions.set_loop,
         loop_selection: play_actions.loop_selection,
         pending_file_action,

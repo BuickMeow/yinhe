@@ -81,12 +81,18 @@ impl App {
             })
             .unwrap_or((false, false, false));
         let has_active_doc = self.docs.workspace_mut().active_doc.is_some();
+        let (show_edit_hud, show_edit_hud_resting_line) = {
+            let hud = &self.settings.audio().layout.edit_hud;
+            (!hud.hidden, hud.show_resting)
+        };
         let view_menu_state = crate::platform::ViewMenuState {
             profile: self.settings.audio_mut().profile,
             pr_vertical,
             show_automation_panels,
             has_active_doc,
             loop_enabled,
+            show_edit_hud,
+            show_edit_hud_resting_line,
         };
         for action in self.platform.menu_bar.poll(
             &self.settings.audio().keybindings,
@@ -310,6 +316,21 @@ impl App {
                 MenuAction::ToggleAutomationPanels => {
                     // 与工具栏开关同款切换语义（本帧初值取反）。
                     self.set_automation_panels(!show_automation_panels);
+                    continue;
+                }
+                MenuAction::ToggleEditHud => {
+                    let settings = self.settings.audio_mut();
+                    settings.layout.edit_hud.hidden = show_edit_hud;
+                    if show_edit_hud {
+                        self.layout.edit_hud.drag = None;
+                    }
+                    settings.save();
+                    continue;
+                }
+                MenuAction::ToggleEditHudRestingLine => {
+                    let settings = self.settings.audio_mut();
+                    settings.layout.edit_hud.show_resting = !show_edit_hud_resting_line;
+                    settings.save();
                     continue;
                 }
                 MenuAction::SetTool(tool) => {

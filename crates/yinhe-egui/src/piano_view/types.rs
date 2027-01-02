@@ -233,6 +233,8 @@ pub struct PianoViewFeedback<'a> {
     pub preview_reqs: &'a mut Vec<PreviewReq>,
     /// 无有效编辑目标时尝试操作的非阻塞提示（调用方弹出 toast）。
     pub blocked_edit: &'a mut Option<PrBlockedEdit>,
+    /// 本帧有效音乐绘图区（已扣除琴键/标尺/事件行/AM 面板/滚动条）；供编辑 HUD 定位。
+    pub view_rect: &'a mut egui::Rect,
 }
 
 /// 钢琴卷帘顶部时间标尺高度（占位常量，实际值来自 theme）。

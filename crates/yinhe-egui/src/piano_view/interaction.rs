@@ -504,6 +504,7 @@ mod tests {
         let mut velocity_edits = Vec::new();
         let mut preview_reqs = Vec::new();
         let mut blocked_edit = None;
+        let mut view_rect = egui::Rect::NOTHING;
         let mut out = ctx.run_ui(raw, |ui| {
             let mut feedback = PianoViewFeedback {
                 auto_edit_events: &mut auto_edit_events,
@@ -523,6 +524,7 @@ mod tests {
                 velocity_edits: &mut velocity_edits,
                 preview_reqs: &mut preview_reqs,
                 blocked_edit: &mut blocked_edit,
+                view_rect: &mut view_rect,
             };
             let _ = dispatch(
                 ui,

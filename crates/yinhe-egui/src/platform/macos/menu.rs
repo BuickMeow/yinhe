@@ -81,6 +81,8 @@ pub(super) struct NativeMenu {
     pub(super) tool_checks: Vec<(crate::tool::Tool, CheckMenuItem)>,
     pub(super) orientation_checks: Vec<(yinhe_types::Orientation, &'static str, CheckMenuItem)>,
     pub(super) panels_check: CheckMenuItem,
+    pub(super) edit_hud_check: CheckMenuItem,
+    pub(super) edit_hud_resting_check: CheckMenuItem,
     pub(super) loop_check: CheckMenuItem,
 }
 
@@ -360,6 +362,19 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
     let panels_item = CheckMenuItem::new(t!("menu.automation_panels"), true, false, None);
     map.insert(panels_item.id().clone(), MenuAction::ToggleAutomationPanels);
     items.push(("menu.automation_panels", Box::new(panels_item.clone())));
+    let edit_hud_item = CheckMenuItem::new(t!("menu.edit_hud"), true, false, None);
+    map.insert(edit_hud_item.id().clone(), MenuAction::ToggleEditHud);
+    items.push(("menu.edit_hud", Box::new(edit_hud_item.clone())));
+    let edit_hud_resting_item =
+        CheckMenuItem::new(t!("menu.edit_hud_resting_line"), true, false, None);
+    map.insert(
+        edit_hud_resting_item.id().clone(),
+        MenuAction::ToggleEditHudRestingLine,
+    );
+    items.push((
+        "menu.edit_hud_resting_line",
+        Box::new(edit_hud_resting_item.clone()),
+    ));
 
     // 工作区子菜单：DAW / 黑乐谱（单选勾选）。DAW 暂隐藏时不生成该子菜单。
     const PROFILES: [(Profile, &str); 2] = [
@@ -400,6 +415,8 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
         view_items.push(item);
     }
     view_items.push(&panels_item);
+    view_items.push(&edit_hud_item);
+    view_items.push(&edit_hud_resting_item);
     let view_menu = Submenu::with_items(t!("menu.view"), true, &view_items)?;
     if let Some(menu) = &profile_menu {
         items.push(("menu.view.group.workspace", Box::new(menu.clone())));
@@ -468,6 +485,8 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
             tool_checks,
             orientation_checks,
             panels_check: panels_item,
+            edit_hud_check: edit_hud_item.clone(),
+            edit_hud_resting_check: edit_hud_resting_item.clone(),
             loop_check: (*loop_item).clone(),
         });
     });

@@ -23,6 +23,7 @@ mod dialog;
 mod dialog_buttons;
 mod dialogs;
 mod edit_action;
+mod edit_hud;
 mod escape;
 mod file_dialog;
 mod file_loader;

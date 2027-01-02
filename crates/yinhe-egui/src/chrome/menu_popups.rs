@@ -211,10 +211,7 @@ pub fn show_play_menu(
 pub fn show_view_menu(
     button: &egui::Response,
     ctx: &mut super::menu_actions::ActionBarContext<'_>,
-    set_orientation: &mut Option<yinhe_types::Orientation>,
-    set_automation_panels: &mut Option<bool>,
-    set_profile: &mut Option<Profile>,
-    customize_top_bar: &mut bool,
+    out: &mut super::menu_actions::ActionBarResponse,
 ) {
     use super::menu_actions::{ViewAction, ViewAction as V};
     let has_active = ctx.doc.is_some();
@@ -224,6 +221,10 @@ pub fn show_view_menu(
     // 自动化面板当前状态（无文档 = 关）与可用性（纵向瀑布流不提供 AM 视图）。
     let panels = ctx.doc.map(|d| d.edit.show_controller_panels);
     let panels_enabled = has_active && !vertical;
+    let (edit_hud_visible, edit_hud_resting) = {
+        let hud = &ctx.settings.layout.edit_hud;
+        (!hud.hidden, hud.show_resting)
+    };
     let follow_mode = &mut ctx.follow_mode;
     let settings = &mut ctx.settings;
 
@@ -251,6 +252,12 @@ pub fn show_view_menu(
             show: panels.unwrap_or(false),
             enabled: panels_enabled,
         },
+        V::EditHud {
+            show: edit_hud_visible,
+        },
+        V::EditHudRestingLine {
+            show: edit_hud_resting,
+        },
         V::CustomizeTopBar,
     ];
     let mut groups: Vec<MenuGroup<'_, ViewAction>> = Vec::with_capacity(3);
@@ -277,11 +284,13 @@ pub fn show_view_menu(
     );
     if let Some(action) = pending {
         match action {
-            V::Profile(profile, _) => *set_profile = Some(profile),
+            V::Profile(profile, _) => out.set_profile = Some(profile),
             V::Follow(mode, _) => **follow_mode = mode,
-            V::Orientation(orientation, _) => *set_orientation = Some(orientation),
-            V::AutomationPanels { show, .. } => *set_automation_panels = Some(!show),
-            V::CustomizeTopBar => *customize_top_bar = true,
+            V::Orientation(orientation, _) => out.set_orientation = Some(orientation),
+            V::AutomationPanels { show, .. } => out.set_automation_panels = Some(!show),
+            V::EditHud { show } => out.set_edit_hud_visible = Some(!show),
+            V::EditHudRestingLine { show } => out.set_edit_hud_resting = Some(!show),
+            V::CustomizeTopBar => out.customize_top_bar = true,
         }
     }
 }

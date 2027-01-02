@@ -378,6 +378,7 @@ impl App {
                         .rect
                         .map(floating::arr_to_rect),
                 },
+                edit_hud: crate::edit_hud::EditHudHost::default(),
             },
 
             // 启动不预置空白工程：无文档状态由欢迎页承接（用户显式新建才创建）。

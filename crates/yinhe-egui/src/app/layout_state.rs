@@ -48,4 +48,7 @@ pub(crate) struct LayoutHost {
     pub float_arrange: bool,
     /// 浮动窗口最近稳定矩形（停稳一帧后写入，持久化到 LayoutSettings）。
     pub float_rects: FloatRects,
+
+    /// 桌面编辑 HUD 运行期状态（位置拖动、字段手势、专项任务等）。
+    pub edit_hud: crate::edit_hud::EditHudHost,
 }

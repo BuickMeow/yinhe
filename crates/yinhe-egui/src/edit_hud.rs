@@ -1,0 +1,765 @@
+//! 桌面编辑 HUD：PR 有效绘图区内的常驻浮岛。
+//!
+//! 容器只管位置、显隐、折叠、焦点占用和密度；后续普通音符/区域/专项任务
+//! 内容与编辑命令独立拆分子模块。当前阶段实现宿主与静息/选区数量。
+
+use eframe::egui;
+use egui_material_icons::icons::{
+    ICON_EXPAND_LESS, ICON_EXPAND_MORE, ICON_PUSH_PIN, ICON_VISIBILITY_OFF,
+};
+use rust_i18n::t;
+use yinhe_editor_core::audio_settings::layout::{EditHudCorner, EditHudPreferences};
+use yinhe_editor_core::batch_ops::SelectedNoteSummary;
+use yinhe_editor_core::document::Document;
+
+use crate::ui_kit::tokens::Tokens;
+use crate::ui_kit::typography::{self, TypeStyle};
+
+/// 浮岛与有效绘图区边缘留白（逻辑点，经 Tokens 缩放）。
+const HUD_MARGIN: f32 = 8.0;
+/// 标题行高度（逻辑点）。
+const HEADER_H: f32 = 26.0;
+/// 面板内边距（逻辑点）。
+const PAD: f32 = 8.0;
+/// 静息背景不透明度（交互/选中时提高，文字保持清晰）。
+const RESTING_ALPHA: f32 = 0.72;
+const ACTIVE_ALPHA: f32 = 0.88;
+/// 标题控件尺寸（逻辑点）。
+const BTN_SIZE: f32 = 22.0;
+
+/// HUD 运行期状态：临时手势与最近矩形，不写工程、不跨启动恢复。
+pub(crate) struct EditHudHost {
+    /// 最近绘制该 HUD 的视口（主窗或分离 PR 窗）。
+    pub(crate) owner: Option<egui::ViewportId>,
+    /// 最近一帧实际面板矩形（用于分隔窗/吸附判定与测试）。
+    pub(crate) last_rect: egui::Rect,
+    /// 标题拖动会话：指针起手位置；释放时按最近角落吸附。
+    pub(crate) drag: Option<PanelDrag>,
+}
+
+impl Default for EditHudHost {
+    fn default() -> Self {
+        Self {
+            owner: None,
+            last_rect: egui::Rect::NOTHING,
+            drag: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PanelDrag {
+    pub(crate) pointer_start: egui::Pos2,
+}
+
+/// HUD 当前上下文（显示优先级由 resolve 统一决定）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HudContext {
+    /// 无目标：一行工程普通音符 + 已提交区域生成量。
+    Resting { project_notes: u64 },
+    /// 普通音符选区。
+    Notes { summary: SelectedNoteSummary },
+}
+
+impl HudContext {
+    pub(crate) fn is_resting(&self) -> bool {
+        matches!(self, Self::Resting { .. })
+    }
+}
+
+/// 一帧 HUD 渲染结果；App 据此持久化偏好、登记指针占用。
+pub(crate) struct HudRenderResult {
+    pub(crate) rect: egui::Rect,
+    pub(crate) prefs_changed: bool,
+    pub(crate) hidden_now: bool,
+}
+
+/// 解析 HUD 当前上下文（只读文档，不写历史、不物化音符）。
+pub(crate) fn resolve_context(doc: &Document) -> HudContext {
+    if !doc.edit.sel_rect.effective_rects().is_empty()
+        && let Some(data) = crate::selection::panel::compute(doc)
+        && let Some(summary) = data.summary
+        && summary.count > 0
+    {
+        return HudContext::Notes { summary };
+    }
+    HudContext::Resting {
+        project_notes: doc.data.model.view_note_count(),
+    }
+}
+
+/// 角落锚点（有效绘图区内侧留白后的面板角点）。
+pub(crate) fn corner_anchor(
+    view_rect: egui::Rect,
+    corner: EditHudCorner,
+    margin: f32,
+) -> egui::Pos2 {
+    let left = view_rect.min.x + margin;
+    let right = (view_rect.max.x - margin).max(left);
+    let top = view_rect.min.y + margin;
+    let bottom = (view_rect.max.y - margin).max(top);
+    match corner {
+        EditHudCorner::TopLeft => egui::pos2(left, top),
+        EditHudCorner::TopRight => egui::pos2(right, top),
+        EditHudCorner::BottomLeft => egui::pos2(left, bottom),
+        EditHudCorner::BottomRight => egui::pos2(right, bottom),
+    }
+}
+
+pub(crate) fn corner_pivot(corner: EditHudCorner) -> egui::Align2 {
+    match corner {
+        EditHudCorner::TopLeft => egui::Align2::LEFT_TOP,
+        EditHudCorner::TopRight => egui::Align2::RIGHT_TOP,
+        EditHudCorner::BottomLeft => egui::Align2::LEFT_BOTTOM,
+        EditHudCorner::BottomRight => egui::Align2::RIGHT_BOTTOM,
+    }
+}
+
+/// 松手吸附：按面板中心相对有效区中心落在哪个象限选择最近角落。
+pub(crate) fn snap_corner(panel: egui::Rect, view_rect: egui::Rect) -> EditHudCorner {
+    let left = panel.center().x < view_rect.center().x;
+    let top = panel.center().y < view_rect.center().y;
+    match (left, top) {
+        (true, true) => EditHudCorner::TopLeft,
+        (false, true) => EditHudCorner::TopRight,
+        (true, false) => EditHudCorner::BottomLeft,
+        (false, false) => EditHudCorner::BottomRight,
+    }
+}
+
+/// 按内容类型给期望宽度并夹紧到有效区可用宽度。
+pub(crate) fn desired_width(ctx: &HudContext, tokens: &Tokens, view_rect: egui::Rect) -> f32 {
+    let base = match ctx {
+        HudContext::Resting { .. } => 160.0,
+        HudContext::Notes { .. } => 236.0,
+    };
+    let margin = tokens.px(HUD_MARGIN * 2.0);
+    let max_w = (view_rect.width() - margin).max(tokens.px(96.0));
+    tokens.px(base).min(max_w)
+}
+
+/// 半透明主题岛表面：主题底色的 alpha 变体，不写死色号。
+pub(crate) fn island_fill(alpha: f32) -> egui::Color32 {
+    let c = crate::theme::island_bg();
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha * 255.0).round() as u8)
+}
+
+/// 无目标且关闭静息行时 HUD 完全不占位。
+pub(crate) fn should_render(ctx: &HudContext, prefs: &EditHudPreferences) -> bool {
+    !prefs.hidden && !(ctx.is_resting() && !prefs.show_resting)
+}
+
+/// 纯渲染入口：不读写文档与全局设置，供主窗/分离窗与无头测试共用。
+pub(crate) fn show_panel(
+    ctx: &egui::Context,
+    view_rect: egui::Rect,
+    context: HudContext,
+    prefs: &mut EditHudPreferences,
+    host: &mut EditHudHost,
+) -> HudRenderResult {
+    let tokens = Tokens::active(ctx);
+    let margin = tokens.px(HUD_MARGIN);
+    let width = desired_width(&context, &tokens, view_rect);
+    let inner_w = (width - tokens.px(PAD) * 2.0).max(1.0);
+    let max_h = (view_rect.height() - margin * 2.0).max(tokens.px(HEADER_H));
+    let max_body_h = (max_h - tokens.px(HEADER_H + PAD * 2.0 + 4.0)).max(1.0);
+
+    let viewport = ctx.viewport_id();
+    let hud_id = egui::Id::unique("yinhe_edit_hud").with(viewport);
+
+    // 拖动手势生命周期：失去捕获时安全取消（不吸附、不移动）。
+    let pointer = ctx.input(|i| i.pointer.clone());
+    if host.drag.is_some() && !pointer.any_down() && !pointer.primary_released() {
+        host.drag = None;
+    }
+    if prefs.fixed && host.drag.is_some() {
+        host.drag = None;
+    }
+    let drag_offset = host
+        .drag
+        .as_ref()
+        .and_then(|drag| {
+            pointer
+                .interact_pos()
+                .or_else(|| pointer.hover_pos())
+                .map(|pos| pos - drag.pointer_start)
+        })
+        .unwrap_or(egui::Vec2::ZERO);
+    let anchor_raw = corner_anchor(view_rect, prefs.corner, margin) + drag_offset;
+    let anchor = egui::pos2(
+        anchor_raw.x.clamp(view_rect.min.x, view_rect.max.x),
+        anchor_raw.y.clamp(view_rect.min.y, view_rect.max.y),
+    );
+
+    let mut new_drag = host.drag;
+    let mut clicked_collapse = false;
+    let mut clicked_pin = false;
+    let mut clicked_hide = false;
+    let mut drag_started = false;
+    let mut drag_stopped = false;
+
+    let pivot = corner_pivot(prefs.corner);
+    let fill = island_fill(if context.is_resting() {
+        RESTING_ALPHA
+    } else {
+        ACTIVE_ALPHA
+    });
+    let radius = tokens.px(crate::theme::ISLAND_RADIUS).round().max(0.0) as u8;
+    let frame = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(radius))
+        .inner_margin(egui::Margin::same(tokens.px(PAD).round() as i8))
+        .shadow(ctx.global_style().visuals.popup_shadow);
+
+    let area = egui::Area::new(hud_id)
+        .order(egui::Order::Middle)
+        .movable(false)
+        .interactable(true)
+        .sense(egui::Sense::click_and_drag())
+        .constrain_to(view_rect)
+        .pivot(pivot)
+        .fixed_pos(anchor);
+    let area_out = area.show(ctx, |ui| {
+        frame
+            .show(ui, |ui| {
+                ui.set_width(inner_w);
+                ui.spacing_mut().item_spacing = egui::vec2(tokens.px(4.0), tokens.px(4.0));
+
+                let title = match context {
+                    HudContext::Resting { .. } => t!("edit_hud.title.project"),
+                    HudContext::Notes { .. } => t!("edit_hud.title.notes"),
+                };
+                let count_text = match context {
+                    HudContext::Resting { project_notes } => project_notes.to_string(),
+                    HudContext::Notes { summary } => summary.count.to_string(),
+                };
+                let controls_w = tokens.px(BTN_SIZE) * 3.0 + tokens.px(2.0) * 2.0;
+                let title_w = (ui.available_width() - controls_w - tokens.px(4.0)).max(1.0);
+                let header_h = tokens.px(HEADER_H);
+                let mut title_resp = None;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens.px(2.0);
+                    let (title_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(title_w, header_h), egui::Sense::hover());
+                    let title_sense = if prefs.fixed {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::click_and_drag()
+                    };
+                    let resp = ui.interact(title_rect, hud_id.with("title_drag"), title_sense);
+                    let header_text = if prefs.collapsed {
+                        format!("{title} · {count_text}")
+                    } else {
+                        title.to_string()
+                    };
+                    let color = tokens.palette.text;
+                    let galley = typography::layout_truncated(
+                        ui.painter(),
+                        &tokens,
+                        TypeStyle::Body,
+                        color,
+                        &header_text,
+                        title_rect.width(),
+                    );
+                    ui.painter().galley(
+                        egui::pos2(
+                            title_rect.min.x,
+                            title_rect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        color,
+                    );
+                    title_resp = Some(resp);
+
+                    let collapse_name = if prefs.collapsed {
+                        t!("edit_hud.action.expand")
+                    } else {
+                        t!("edit_hud.action.collapse")
+                    };
+                    let collapse_icon = if prefs.collapsed {
+                        ICON_EXPAND_MORE
+                    } else {
+                        ICON_EXPAND_LESS
+                    };
+                    if crate::ui_kit::controls::icon_button_sized(
+                        ui,
+                        &tokens,
+                        collapse_icon,
+                        collapse_name.as_ref(),
+                        false,
+                        true,
+                        BTN_SIZE,
+                    )
+                    .clicked()
+                    {
+                        clicked_collapse = true;
+                    }
+                    if crate::ui_kit::controls::icon_button_sized(
+                        ui,
+                        &tokens,
+                        ICON_PUSH_PIN,
+                        t!("edit_hud.action.pin").as_ref(),
+                        prefs.fixed,
+                        true,
+                        BTN_SIZE,
+                    )
+                    .clicked()
+                    {
+                        clicked_pin = true;
+                    }
+                    if crate::ui_kit::controls::icon_button_sized(
+                        ui,
+                        &tokens,
+                        ICON_VISIBILITY_OFF,
+                        t!("edit_hud.action.hide").as_ref(),
+                        false,
+                        true,
+                        BTN_SIZE,
+                    )
+                    .clicked()
+                    {
+                        clicked_hide = true;
+                    }
+                });
+                if let Some(resp) = title_resp {
+                    if resp.drag_started() && !prefs.fixed {
+                        drag_started = true;
+                    }
+                    if resp.drag_stopped() && !prefs.fixed {
+                        drag_stopped = true;
+                    }
+                }
+
+                if !prefs.collapsed {
+                    ui.add_space(tokens.px(2.0));
+                    egui::ScrollArea::vertical()
+                        .id_salt(hud_id.with("body_scroll"))
+                        .max_height(max_body_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(inner_w);
+                            match context {
+                                HudContext::Resting { project_notes } => {
+                                    let text = t!("edit_hud.project_notes", n = project_notes);
+                                    let _ = typography::text_wrapped(
+                                        ui,
+                                        &tokens,
+                                        TypeStyle::Body,
+                                        tokens.palette.text,
+                                        text.as_ref(),
+                                        inner_w,
+                                    );
+                                }
+                                HudContext::Notes { summary } => {
+                                    let text = t!("edit_hud.notes_count", n = summary.count);
+                                    let _ = typography::text_wrapped(
+                                        ui,
+                                        &tokens,
+                                        TypeStyle::Body,
+                                        tokens.palette.text,
+                                        text.as_ref(),
+                                        inner_w,
+                                    );
+                                }
+                            }
+                        });
+                }
+            })
+            .response
+            .rect
+    });
+    let panel_rect = area_out.inner;
+
+    if drag_started {
+        let start = ctx.input(|i| {
+            i.pointer
+                .press_origin()
+                .or_else(|| i.pointer.interact_pos())
+                .unwrap_or_default()
+        });
+        new_drag = Some(PanelDrag {
+            pointer_start: start,
+        });
+    }
+    if drag_stopped {
+        new_drag = None;
+    }
+
+    let mut prefs_changed = false;
+    if drag_stopped {
+        let snapped = snap_corner(panel_rect, view_rect);
+        if snapped != prefs.corner {
+            prefs.corner = snapped;
+            prefs_changed = true;
+        }
+    }
+    if clicked_collapse {
+        prefs.collapsed = !prefs.collapsed;
+        prefs_changed = true;
+    }
+    if clicked_pin {
+        prefs.fixed = !prefs.fixed;
+        prefs_changed = true;
+    }
+    if clicked_hide {
+        prefs.hidden = true;
+        prefs_changed = true;
+        new_drag = None;
+    }
+
+    host.owner = Some(viewport);
+    host.last_rect = panel_rect;
+    host.drag = new_drag;
+
+    HudRenderResult {
+        rect: panel_rect,
+        prefs_changed,
+        hidden_now: prefs.hidden,
+    }
+}
+
+impl crate::app::App {
+    /// 在 PR 有效绘图区绘制编辑 HUD；主窗与分离 PR 窗共用。
+    pub(crate) fn show_edit_hud(&mut self, ui: &mut egui::Ui, idx: usize, view_rect: egui::Rect) {
+        let ctx = ui.ctx().clone();
+        if !view_rect.is_positive() {
+            crate::view_interaction::clear_hud_rect(&ctx);
+            return;
+        }
+        let Some(doc) = self.docs.workspace().documents.get(idx) else {
+            crate::view_interaction::clear_hud_rect(&ctx);
+            return;
+        };
+        let context = resolve_context(doc);
+        let mut prefs = self.settings.audio().layout.edit_hud.clone();
+        if !should_render(&context, &prefs) {
+            self.layout.edit_hud.drag = None;
+            crate::view_interaction::clear_hud_rect(&ctx);
+            return;
+        }
+        let result = show_panel(
+            &ctx,
+            view_rect,
+            context,
+            &mut prefs,
+            &mut self.layout.edit_hud,
+        );
+        if result.prefs_changed {
+            self.settings.audio_mut().layout.edit_hud = prefs;
+            self.settings.audio_mut().save();
+        }
+        if result.hidden_now {
+            crate::view_interaction::clear_hud_rect(&ctx);
+        } else if result.rect.is_positive() {
+            crate::view_interaction::register_hud_rect(&ctx, result.rect);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2};
+
+    fn rect() -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(600.0, 400.0))
+    }
+
+    fn context() -> HudContext {
+        HudContext::Resting { project_notes: 7 }
+    }
+
+    fn tokens() -> Tokens {
+        Tokens {
+            palette: crate::ui_kit::tokens::Palette::dark(),
+            factor: 1.0,
+        }
+    }
+
+    #[test]
+    fn corners_anchor_inside_effective_rect_with_margin() {
+        let r = rect();
+        assert_eq!(
+            corner_anchor(r, EditHudCorner::TopLeft, 8.0),
+            egui::pos2(8.0, 8.0)
+        );
+        assert_eq!(
+            corner_anchor(r, EditHudCorner::TopRight, 8.0),
+            egui::pos2(592.0, 8.0)
+        );
+        assert_eq!(
+            corner_anchor(r, EditHudCorner::BottomLeft, 8.0),
+            egui::pos2(8.0, 392.0)
+        );
+        assert_eq!(
+            corner_anchor(r, EditHudCorner::BottomRight, 8.0),
+            egui::pos2(592.0, 392.0)
+        );
+        let tiny = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(4.0, 4.0));
+        assert_eq!(
+            corner_anchor(tiny, EditHudCorner::BottomRight, 8.0),
+            egui::pos2(8.0, 8.0)
+        );
+    }
+
+    #[test]
+    fn snap_corner_picks_nearest_quadrant() {
+        let view = rect();
+        let panel =
+            |x: f32, y: f32| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(120.0, 60.0));
+        assert_eq!(snap_corner(panel(10.0, 10.0), view), EditHudCorner::TopLeft);
+        assert_eq!(
+            snap_corner(panel(430.0, 10.0), view),
+            EditHudCorner::TopRight
+        );
+        assert_eq!(
+            snap_corner(panel(10.0, 300.0), view),
+            EditHudCorner::BottomLeft
+        );
+        assert_eq!(
+            snap_corner(panel(430.0, 300.0), view),
+            EditHudCorner::BottomRight
+        );
+    }
+
+    #[test]
+    fn desired_width_clamps_to_narrow_view_rect() {
+        let ctx = context();
+        let tokens = tokens();
+        let wide = rect();
+        assert_eq!(desired_width(&ctx, &tokens, wide), 160.0);
+        let narrow = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 200.0));
+        assert_eq!(desired_width(&ctx, &tokens, narrow), 104.0);
+    }
+
+    #[test]
+    fn resting_line_hidden_when_preference_off_but_selection_still_shows() {
+        let mut prefs = EditHudPreferences::default();
+        let resting = context();
+        let notes = HudContext::Notes {
+            summary: SelectedNoteSummary {
+                count: 1,
+                ..Default::default()
+            },
+        };
+        assert!(should_render(&resting, &prefs));
+        prefs.show_resting = false;
+        assert!(!should_render(&resting, &prefs));
+        assert!(should_render(&notes, &prefs));
+        prefs.hidden = true;
+        assert!(!should_render(&notes, &prefs));
+    }
+
+    struct HarnessState {
+        prefs: EditHudPreferences,
+        host: EditHudHost,
+        view: egui::Rect,
+        rect: egui::Rect,
+    }
+
+    fn run_frame(ctx: &egui::Context, state: &mut HarnessState, events: Vec<Event>) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        // 连续帧时间推进，避免点击/拖动被当作同一帧。
+        raw.time = Some(ctx.input(|i| i.time) + 0.05);
+        let out = ctx.run_ui(raw, |ui| {
+            let r = show_panel(
+                ui.ctx(),
+                state.view,
+                context(),
+                &mut state.prefs,
+                &mut state.host,
+            );
+            state.rect = r.rect;
+            if r.hidden_now {
+                crate::view_interaction::clear_hud_rect(ui.ctx());
+            } else if r.rect.is_positive() {
+                crate::view_interaction::register_hud_rect(ui.ctx(), r.rect);
+            }
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    fn click_event(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn click_at(ctx: &egui::Context, state: &mut HarnessState, pos: Pos2) {
+        run_frame(ctx, state, vec![Event::PointerMoved(pos)]);
+        run_frame(ctx, state, vec![click_event(pos, true)]);
+        run_frame(ctx, state, vec![click_event(pos, false)]);
+        run_frame(ctx, state, vec![]);
+    }
+
+    /// 按面板矩形推算标题栏从右向左第 `index` 个按钮中心（隐藏=0，固定=1，折叠=2）。
+    fn header_button_pos(state: &HarnessState, index: usize) -> Pos2 {
+        let r = state.rect;
+        let pad = PAD;
+        let btn = BTN_SIZE;
+        let gap = 2.0;
+        let right = r.max.x - pad;
+        let center_x = right - btn * 0.5 - index as f32 * (btn + gap);
+        egui::pos2(center_x, r.min.y + pad + HEADER_H * 0.5)
+    }
+
+    fn title_center(state: &HarnessState) -> Pos2 {
+        let r = state.rect;
+        egui::pos2(r.min.x + PAD + 40.0, r.min.y + PAD + HEADER_H * 0.5)
+    }
+
+    #[test]
+    fn panel_renders_collapses_pins_hides_and_restores() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+        let mut state = HarnessState {
+            prefs: EditHudPreferences::default(),
+            host: EditHudHost::default(),
+            view: rect(),
+            rect: egui::Rect::NOTHING,
+        };
+        run_frame(&ctx, &mut state, vec![]);
+        run_frame(&ctx, &mut state, vec![]);
+        assert!(state.rect.is_positive());
+        let expanded_h = state.rect.height();
+        // 默认吸附右上角，位于有效绘图区内。
+        assert!(state.rect.max.x <= 600.0 && state.rect.min.y >= 0.0);
+        assert!((state.rect.max.x - 592.0).abs() < 1.5);
+
+        // 折叠后只剩标题，且标题仍保留目标名与数量（文字形状存在）。
+        let collapse = header_button_pos(&state, 2);
+        click_at(&ctx, &mut state, collapse);
+        assert!(state.prefs.collapsed, "点击折叠按钮应写入偏好");
+        let collapsed_h = state.rect.height();
+        assert!(collapsed_h < expanded_h, "折叠后高度应缩小");
+        let pos = header_button_pos(&state, 2);
+        click_at(&ctx, &mut state, pos);
+        assert!(!state.prefs.collapsed);
+
+        // 固定位置后标题不可拖走。
+        let pos = header_button_pos(&state, 1);
+        click_at(&ctx, &mut state, pos);
+        assert!(state.prefs.fixed);
+        let before = state.rect;
+        let start = title_center(&state);
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(start)]);
+        run_frame(&ctx, &mut state, vec![click_event(start, true)]);
+        run_frame(
+            &ctx,
+            &mut state,
+            vec![Event::PointerMoved(egui::pos2(80.0, 320.0))],
+        );
+        run_frame(
+            &ctx,
+            &mut state,
+            vec![click_event(egui::pos2(80.0, 320.0), false)],
+        );
+        run_frame(&ctx, &mut state, vec![]);
+        assert_eq!(state.rect, before, "固定位置后标题拖动不得移动浮岛");
+        assert_eq!(state.prefs.corner, EditHudCorner::TopRight);
+        // 解除固定。
+        let pos = header_button_pos(&state, 1);
+        click_at(&ctx, &mut state, pos);
+        assert!(!state.prefs.fixed);
+
+        // 隐藏后可恢复。
+        let pos = header_button_pos(&state, 0);
+        click_at(&ctx, &mut state, pos);
+        assert!(state.prefs.hidden);
+        state.prefs.hidden = false;
+        run_frame(&ctx, &mut state, vec![]);
+        run_frame(&ctx, &mut state, vec![]);
+        assert!(state.rect.is_positive(), "偏好恢复后浮岛重新出现");
+    }
+
+    #[test]
+    fn title_drag_snaps_to_nearest_corner_and_stays_inside_view() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+        let mut state = HarnessState {
+            prefs: EditHudPreferences::default(),
+            host: EditHudHost::default(),
+            view: rect(),
+            rect: egui::Rect::NOTHING,
+        };
+        run_frame(&ctx, &mut state, vec![]);
+        run_frame(&ctx, &mut state, vec![]);
+        let start = title_center(&state);
+        let end = egui::pos2(80.0, 320.0);
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(start)]);
+        run_frame(&ctx, &mut state, vec![click_event(start, true)]);
+        run_frame(
+            &ctx,
+            &mut state,
+            vec![Event::PointerMoved(egui::pos2(260.0, 180.0))],
+        );
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(end)]);
+        run_frame(&ctx, &mut state, vec![click_event(end, false)]);
+        run_frame(&ctx, &mut state, vec![]);
+        run_frame(&ctx, &mut state, vec![]);
+        assert_eq!(state.prefs.corner, EditHudCorner::BottomLeft);
+        assert!(state.rect.min.x >= 0.0 && state.rect.max.x <= 600.0);
+        assert!(state.rect.min.y >= 0.0 && state.rect.max.y <= 400.0);
+        assert!((state.rect.min.x - 8.0).abs() < 1.5);
+        assert!((state.rect.max.y - 392.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn hud_blocks_hover_and_hud_started_drag_but_lets_canvas_drag_cross() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+        let mut state = HarnessState {
+            prefs: EditHudPreferences::default(),
+            host: EditHudHost::default(),
+            view: rect(),
+            rect: egui::Rect::NOTHING,
+        };
+        run_frame(&ctx, &mut state, vec![]);
+        run_frame(&ctx, &mut state, vec![]);
+        let hud = state.rect;
+        let inside = hud.center();
+        let outside = egui::pos2(80.0, 320.0);
+
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(inside)]);
+        assert!(
+            crate::view_interaction::hud_blocks_pointer(&ctx),
+            "悬停 HUD 应阻止画布输入"
+        );
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(outside)]);
+        assert!(
+            !crate::view_interaction::hud_blocks_pointer(&ctx),
+            "画布上悬停仍可缩放/交互"
+        );
+
+        // HUD 起手拖动移到画布外：整个手势期间仍归 HUD。
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(inside)]);
+        run_frame(&ctx, &mut state, vec![click_event(inside, true)]);
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(outside)]);
+        assert!(
+            crate::view_interaction::hud_blocks_pointer(&ctx),
+            "HUD 起手拖出面板仍应占用指针"
+        );
+        run_frame(&ctx, &mut state, vec![click_event(outside, false)]);
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(outside)]);
+
+        // 画布起手拖动穿越 HUD：不阻止画布继续收到移动/松手。
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(outside)]);
+        run_frame(&ctx, &mut state, vec![click_event(outside, true)]);
+        run_frame(&ctx, &mut state, vec![Event::PointerMoved(inside)]);
+        assert!(
+            !crate::view_interaction::hud_blocks_pointer(&ctx),
+            "画布起手穿越 HUD 不得被截断"
+        );
+        run_frame(&ctx, &mut state, vec![click_event(inside, false)]);
+    }
+}
