@@ -339,6 +339,8 @@ impl App {
         follow_mode: &mut crate::view_interaction::FollowMode,
         sel_hint: Option<&SelHintInfo>,
     ) {
+        // 任务预览每帧入口先做 O(1) 归属/版本校验，失效任务立即取消并清理试听。
+        self.sync_humanize_task_before_pr(ui.ctx(), idx);
         // ── 顶部工具栏（仅 PR 带内）──
         // 工具横向常驻在钢琴卷帘顶部，不再占用左侧竖条。
         let tool_rect = egui::Rect::from_min_max(
@@ -427,6 +429,15 @@ impl App {
                 active_tool,
                 ..
             } = self;
+            let task_preview_task = {
+                let doc_ref = &docs.workspace().documents[idx];
+                layout.edit_hud.humanize_task.as_ref().filter(|task| {
+                    task.doc_id == doc_ref.doc_id
+                        && task.revision == doc_ref.data.revision
+                        && task.owner == ui.ctx().viewport_id()
+                        && !task.original_compare
+                })
+            };
             let doc = &mut docs.workspace_mut().documents[idx];
             let piano_rect = pr_content_rect;
 
@@ -664,6 +675,8 @@ impl App {
                     blocked_edit: &mut blocked_edit,
                     view_rect: &mut view_rect,
                     region_create_defaults,
+                    task_preview: task_preview_task
+                        .map(|task| piano_view::TaskPreviewOverlay { task }),
                 };
                 // PR 滚动条预览跟随 PR 专属显隐（track_pianoroll_visible），
                 // 与 PR 画布一致；AR/通道 AR 用 doc.density（track_visible）。
@@ -806,6 +819,14 @@ impl App {
 
         // 音符听觉预览（铅笔新建/拖拽、选框拖拽触发）。
         // PR 拖动/铅笔：替换式预览（拖动时不叠加，只响当前组）。
+        if !preview_reqs.is_empty()
+            && let Some(task) = self.layout.edit_hud.humanize_task.as_mut()
+            && task.audio_live
+        {
+            // 其他手势接管了 PR 试听会话：任务试听开关关闭，避免两个预览叠加。
+            task.audio_live = false;
+            task.original_compare = false;
+        }
         self.send_note_previews(&preview_reqs);
 
         // Handle piano-view events

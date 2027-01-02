@@ -482,9 +482,6 @@ impl App {
             crate::dialogs::batch::show_viewport(&ctx, &mut self.dialogs.batch_open, doc);
         }
 
-        // ── 类人化参数弹窗 ──
-        self.show_humanize_dialog(&ctx);
-
         // ── 音符去重（OR）弹窗 ──
         self.show_overlap_remover_dialog(&ctx);
 
@@ -557,6 +554,7 @@ impl App {
         ctx: &egui::Context,
         owner: egui::ViewportId,
     ) {
+        self.cancel_humanize_task_for_owner(ctx, owner);
         self.dialogs.cancel_owned_by(owner);
         if self.jobs.export.show_bit_depth && self.jobs.export.dialog_owner == owner {
             self.jobs.export.show_bit_depth = false;
@@ -572,6 +570,7 @@ impl App {
 
     /// 活动文档切换/关闭：取消绑定旧文档的编辑弹窗与导出设置。
     pub(in crate::app) fn cancel_doc_bound_modals(&mut self, ctx: &egui::Context) {
+        self.cancel_humanize_task(ctx);
         self.dialogs.cancel_doc_bound();
         self.jobs.export.show_bit_depth = false;
         self.jobs.midi_import.cancel_pending_confirm();
@@ -666,7 +665,6 @@ impl App {
     pub(in crate::app) fn show_viewport_owned_modals(&mut self, ctx: &egui::Context) {
         self.show_new_track_dialog(ctx);
         self.show_insert_dialogs(ctx);
-        self.show_humanize_dialog(ctx);
         self.show_overlap_remover_dialog(ctx);
         self.show_automation_picker(ctx);
         self.show_scale_dialog(ctx);
@@ -705,37 +703,6 @@ impl App {
             } => self.apply_overlap_remover_dialog(doc_id, options, revision),
             OverlapRemoverAction::Cancel => self.dialogs.overlap_remover.close(),
             OverlapRemoverAction::None => {}
-        }
-    }
-
-    /// 类人化参数弹窗：每帧渲染并在确认时按打开时绑定的文档/目标执行。
-    fn show_humanize_dialog(&mut self, ctx: &egui::Context) {
-        use crate::dialogs::humanize::HumanizeDialogAction;
-        if !self.dialogs.humanize.open {
-            return;
-        }
-        let doc_id = self.dialogs.humanize.doc_id();
-        if !self
-            .docs
-            .workspace()
-            .documents
-            .iter()
-            .any(|doc| doc.doc_id == doc_id)
-        {
-            self.dialogs.humanize.close();
-            return;
-        }
-        match self.dialogs.humanize.show_modal(ctx) {
-            HumanizeDialogAction::Confirm {
-                doc_id,
-                target,
-                params,
-                seed,
-            } => {
-                self.apply_humanize_dialog(doc_id, target, params, seed);
-            }
-            HumanizeDialogAction::Cancel => self.dialogs.humanize.close(),
-            HumanizeDialogAction::None => {}
         }
     }
 

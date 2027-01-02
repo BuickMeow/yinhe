@@ -319,6 +319,9 @@ impl App {
                     continue;
                 }
                 MenuAction::ToggleEditHud => {
+                    if !show_edit_hud {
+                        self.cancel_humanize_task(ui.ctx());
+                    }
                     let settings = self.settings.audio_mut();
                     settings.layout.edit_hud.hidden = show_edit_hud;
                     if show_edit_hud {

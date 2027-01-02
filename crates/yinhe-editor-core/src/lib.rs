@@ -40,7 +40,8 @@ pub use clipboard::{
 pub use config::{ProjectSfConfig, SfEntry};
 pub use document::automation_edit::AnchorField;
 pub use document::note_edit::{
-    FlipAxis, HumanizeDistribution, HumanizeGateUnit, HumanizeParams, HumanizeTimingUnit, NoteField,
+    FlipAxis, HumanizeDistribution, HumanizeGateUnit, HumanizeParams, HumanizeTimingUnit,
+    NoteField, humanize_preview_notes,
 };
 pub use document::note_edit::{
     analyze_overlap_removal_on_model, analyze_overlap_removal_on_model_cancellable,

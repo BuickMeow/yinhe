@@ -322,19 +322,7 @@ pub fn show(
     let ui_input_span = tracy_client::span!("UI::Input");
     update_follow(view, *cursor_tick, is_playing, follow_mode, ui, &layout);
 
-    let interaction::InteractionOutput {
-        effective_tool,
-        ghost_notes,
-        ghost_selected,
-        hidden_notes,
-        pencil_event,
-        eraser_event,
-        quick_delete_event,
-        quick_erase_event,
-        erase_preview,
-        brush_event,
-        region_event,
-    } = interaction::dispatch(
+    let mut interaction_out = interaction::dispatch(
         ui,
         view,
         rect,
@@ -367,6 +355,43 @@ pub fn show(
         feedback,
         default_gate,
     );
+    // 专项任务预览：仅在当前没有其他拖动手势预览时叠加，避免两份预览并存；
+    // ghost 只按视口窗口生成，原件通过按身份隐藏表替换。
+    let mut task_hidden: Option<&yinhe_types::HiddenNotes> = None;
+    if let Some(preview) = feedback.task_preview.as_ref()
+        && interaction_out.ghost_notes.is_empty()
+        && interaction_out.hidden_notes.is_empty()
+    {
+        let (key_lo, key_hi) = view
+            .visible_cross_range(view.cross_axis_len(content_rect.width(), content_rect.height()));
+        let (tick_lo_f, tick_hi_f) = view
+            .visible_main_range(view.main_axis_len(content_rect.width(), content_rect.height()));
+        let tick_lo = tick_lo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let tick_hi = tick_hi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
+        interaction_out.ghost_notes = preview
+            .task
+            .ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi);
+        interaction_out.ghost_selected = true;
+        task_hidden = Some(preview.task.hidden_originals());
+    }
+    let interaction::InteractionOutput {
+        effective_tool,
+        ghost_notes,
+        ghost_selected,
+        hidden_notes,
+        pencil_event,
+        eraser_event,
+        quick_delete_event,
+        quick_erase_event,
+        erase_preview,
+        brush_event,
+        region_event,
+    } = interaction_out;
+    let hidden_filter: &dyn yinhe_types::HiddenFilter = task_hidden
+        .map_or(&hidden_notes as &dyn yinhe_types::HiddenFilter, |hidden| {
+            hidden
+        });
 
     interaction::update_hover_cursor(
         ui,
@@ -520,7 +545,7 @@ pub fn show(
             track_visible,
             track_selected,
             write_track,
-            &hidden_notes,
+            hidden_filter,
             track_colors,
             revision,
             doc_id,

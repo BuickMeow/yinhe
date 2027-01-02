@@ -199,7 +199,6 @@ impl App {
             || self.dialogs.insert_bpm.open
             || self.dialogs.insert_timesig.open
             || self.dialogs.insert_pc.open
-            || self.dialogs.humanize.open
             || self.dialogs.overlap_remover.open
             || self.dialogs.project_settings.open
             || self.dialogs.pending_ppq_paste.is_some()

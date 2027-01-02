@@ -88,6 +88,7 @@ impl App {
             ViewSwitch::Pianoroll => {
                 self.layout.float_pianoroll = float;
                 if float {
+                    self.cancel_humanize_task(ctx);
                     self.layout.show_pianoroll_in_arrange = false;
                     crate::dialog::raise_viewport(ctx, pianoroll_id());
                 } else {

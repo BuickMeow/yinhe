@@ -529,6 +529,7 @@ impl App {
             self.teardown_audio();
         }
         let removed_doc_id = self.docs.workspace().documents[index].doc_id;
+        self.cancel_humanize_task_for_doc(removed_doc_id);
         self.dialogs.cancel_for_doc(removed_doc_id);
         self.platform
             .notifications

@@ -154,6 +154,11 @@ pub(crate) struct NotePreview {
 /// 力度拖动实时 ghost：`(start_tick, end_tick, key, track, new_velocity)`。
 pub type VelocityGhostNote = (u32, u32, u8, u16, u8);
 
+/// 专项任务预览叠加：按当前视口窗口获取 ghost，并隐藏启动目标原件。
+pub(crate) struct TaskPreviewOverlay<'a> {
+    pub(crate) task: &'a crate::edit_hud::HumanizeTask,
+}
+
 /// piano_view 给外部的反馈通道（合并多个 &mut 出参）。
 /// PR 编辑被阻止的原因（用于非阻塞提示）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +242,8 @@ pub struct PianoViewFeedback<'a> {
     pub view_rect: &'a mut egui::Rect,
     /// 当前文档的新建区域默认参数（草稿初始化用；按值复制避免借用文档）。
     pub region_create_defaults: yinhe_editor_core::edit_state::RegionCreateDefaults,
+    /// 活动专项任务预览（None = 无预览或正在原始对比）。
+    pub task_preview: Option<TaskPreviewOverlay<'a>>,
 }
 
 /// 钢琴卷帘顶部时间标尺高度（占位常量，实际值来自 theme）。

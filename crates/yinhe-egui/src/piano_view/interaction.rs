@@ -530,6 +530,7 @@ mod tests {
                 blocked_edit: &mut blocked_edit,
                 view_rect: &mut view_rect,
                 region_create_defaults: region_create_defaults.clone(),
+                task_preview: None,
             };
             let _ = dispatch(
                 ui,

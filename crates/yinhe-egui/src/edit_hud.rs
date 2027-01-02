@@ -14,11 +14,14 @@ use yinhe_editor_core::document::Document;
 use yinhe_editor_core::edit_state::RegionCreateDefaults;
 use yinhe_types::{RegionGrid, RegionGridAlign, RegionId, VelocityGradient};
 
+mod humanize;
 mod region;
 
 use crate::tool::Tool;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
+pub(crate) use humanize::HumanizeTask;
+use humanize::HumanizeTaskAction;
 use region::{RegionEditRequest, RegionPanelInput, RegionParamSummary};
 
 /// 浮岛与有效绘图区边缘留白（逻辑点，经 Tokens 缩放）。
@@ -54,6 +57,8 @@ pub(crate) struct EditHudHost {
     /// 上一帧正文内容的自然高度（点）；滚动区据此在内容切换后扩张而不被
     /// Area 上一帧尺寸卡住，也不把正常高度写成固定高度。
     pub(crate) body_height: f32,
+    /// 进行中的非模态专项任务（当前只有类人化）；不落盘、不跨启动恢复。
+    pub(crate) humanize_task: Option<HumanizeTask>,
 }
 
 impl Default for EditHudHost {
@@ -65,6 +70,7 @@ impl Default for EditHudHost {
             mixed_key: None,
             mixed_subset: None,
             body_height: 0.0,
+            humanize_task: None,
         }
     }
 }
@@ -117,6 +123,8 @@ pub(crate) enum HudContext {
         note_count: usize,
         region_count: usize,
     },
+    /// 专项任务：锁定启动目标，面板参数直接修改 host 中的任务状态。
+    Humanize { target_count: usize },
 }
 
 impl HudContext {
@@ -133,6 +141,8 @@ pub(crate) struct HudRenderResult {
     pub(crate) edit: Option<crate::selection::note_fields::NoteFieldEditRequest>,
     pub(crate) region_edit: Option<RegionEditRequest>,
     pub(crate) region_ids: Vec<RegionId>,
+    pub(crate) task_action: Option<HumanizeTaskAction>,
+    pub(crate) task_audition_toggled: bool,
 }
 
 /// 当前 PR 可写轨（与区域工具一致：主轨可见、未锁、MIDI）。
@@ -390,6 +400,7 @@ pub(crate) fn desired_width(ctx: &HudContext, tokens: &Tokens, view_rect: egui::
         | HudContext::Draft { .. }
         | HudContext::Regions { .. }
         | HudContext::Mixed { .. } => 252.0,
+        HudContext::Humanize { .. } => 288.0,
     };
     let margin = tokens.px(HUD_MARGIN * 2.0);
     let max_w = (view_rect.width() - margin).max(tokens.px(96.0));
@@ -421,7 +432,14 @@ pub(crate) fn show_panel(
     let width = desired_width(context, &tokens, view_rect);
     let inner_w = (width - tokens.px(PAD) * 2.0).max(1.0);
     let max_h = (view_rect.height() - margin * 2.0).max(tokens.px(HEADER_H));
+    let is_task = matches!(context, HudContext::Humanize { .. });
+    let footer_h = if is_task {
+        crate::ui_kit::control::h(ctx) + tokens.px(4.0)
+    } else {
+        0.0
+    };
     let max_body_h = (max_h - tokens.px(HEADER_H + PAD * 2.0 + 4.0)).max(1.0);
+    let scroll_max_h = (max_body_h - footer_h).max(tokens.px(1.0));
 
     let viewport = ctx.viewport_id();
     let hud_id = egui::Id::unique("yinhe_edit_hud").with(viewport);
@@ -466,6 +484,8 @@ pub(crate) fn show_panel(
     let mut field_edit = None;
     let mut region_edit: Option<RegionEditRequest> = None;
     let mut region_ids: Vec<RegionId> = Vec::new();
+    let mut task_action: Option<HumanizeTaskAction> = None;
+    let mut task_audition_toggled = false;
 
     let pivot = corner_pivot(prefs.corner);
     let fill = island_fill(if context.is_resting() {
@@ -515,6 +535,7 @@ pub(crate) fn show_panel(
                     }
                     (HudContext::Mixed { .. }, None) => t!("edit_hud.title.mixed"),
                     (HudContext::Invalid { .. }, _) => t!("edit_hud.title.edit"),
+                    (HudContext::Humanize { .. }, _) => t!("dialog.humanize.title"),
                 };
                 let count_text = match context {
                     HudContext::Resting { project_notes } => Some(project_notes.to_string()),
@@ -532,6 +553,7 @@ pub(crate) fn show_panel(
                         None => format!("{} / {}", note_summary.count, region_ids.len()),
                     }),
                     HudContext::Invalid { .. } => None,
+                    HudContext::Humanize { target_count } => Some(target_count.to_string()),
                 };
                 let controls_w = tokens.px(BTN_SIZE) * 3.0 + tokens.px(2.0) * 2.0;
                 let title_w = (ui.available_width() - controls_w - tokens.px(4.0)).max(1.0);
@@ -638,10 +660,10 @@ pub(crate) fn show_panel(
 
                 if !prefs.collapsed {
                     ui.add_space(tokens.px(2.0));
-                    let min_body = host.body_height.min(max_body_h);
+                    let min_body = host.body_height.min(scroll_max_h);
                     let scroll_out = egui::ScrollArea::vertical()
                         .id_salt(hud_id.with("body_scroll"))
-                        .max_height(max_body_h)
+                        .max_height(scroll_max_h)
                         .min_scrolled_height(min_body)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
@@ -813,6 +835,13 @@ pub(crate) fn show_panel(
                                         None => {}
                                     }
                                 }
+                                HudContext::Humanize { .. } => {
+                                    if let Some(task) = host.humanize_task.as_mut() {
+                                        let (_, toggled) =
+                                            humanize::show_task_body(ui, &tokens, task);
+                                        task_audition_toggled |= toggled;
+                                    }
+                                }
                                 HudContext::Invalid {
                                     note_count,
                                     region_count,
@@ -845,6 +874,12 @@ pub(crate) fn show_panel(
                     if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
                         host.body_height = scroll_out.content_size.y;
                         ctx.request_repaint();
+                    }
+                    if is_task
+                        && let Some(task) = host.humanize_task.as_ref()
+                        && let Some(action) = humanize::show_task_footer(ui, &tokens, task)
+                    {
+                        task_action = Some(action);
                     }
                 }
             })
@@ -885,9 +920,14 @@ pub(crate) fn show_panel(
         prefs_changed = true;
     }
     if clicked_hide {
-        prefs.hidden = true;
-        prefs_changed = true;
-        new_drag = None;
+        if is_task {
+            // 隐藏活动任务等同取消预览，不改写用户的隐藏偏好。
+            task_action = Some(HumanizeTaskAction::Cancel);
+        } else {
+            prefs.hidden = true;
+            prefs_changed = true;
+            new_drag = None;
+        }
     }
 
     host.owner = Some(viewport);
@@ -897,10 +937,12 @@ pub(crate) fn show_panel(
     HudRenderResult {
         rect: panel_rect,
         prefs_changed,
-        hidden_now: prefs.hidden,
+        hidden_now: prefs.hidden && !is_task,
         edit: field_edit,
         region_edit,
         region_ids,
+        task_action,
+        task_audition_toggled,
     }
 }
 
@@ -912,14 +954,43 @@ impl crate::app::App {
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         }
+        let viewport = ctx.viewport_id();
+        let task_info = {
+            let Some(doc) = self.docs.workspace().documents.get(idx) else {
+                crate::view_interaction::clear_hud_rect(&ctx);
+                return;
+            };
+            match self.layout.edit_hud.humanize_task.as_ref() {
+                Some(task) => {
+                    if task.owner == viewport
+                        && task.doc_id == doc.doc_id
+                        && task.matches_revision(doc)
+                    {
+                        Some(Some(task.target_count()))
+                    } else {
+                        Some(None)
+                    }
+                }
+                None => None,
+            }
+        };
+        if matches!(task_info, Some(None)) {
+            self.cancel_humanize_task(&ctx);
+        }
         let Some(doc) = self.docs.workspace().documents.get(idx) else {
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         };
-        let context = resolve_context(&ctx, doc, self.active_tool);
+        let task_count = task_info.flatten();
+        let task_active = task_count.is_some();
+        let context = if let Some(target_count) = task_count {
+            HudContext::Humanize { target_count }
+        } else {
+            resolve_context(&ctx, doc, self.active_tool)
+        };
         let field_target = Some(crate::selection::note_fields::FieldTargetKey::from_doc(doc));
         let mut prefs = self.settings.audio().layout.edit_hud.clone();
-        if !should_render(&context, &prefs) {
+        if !task_active && !should_render(&context, &prefs) {
             self.layout.edit_hud.drag = None;
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
@@ -940,6 +1011,14 @@ impl crate::app::App {
             crate::view_interaction::clear_hud_rect(&ctx);
         } else if result.rect.is_positive() {
             crate::view_interaction::register_hud_rect(&ctx, result.rect);
+        }
+        if task_active {
+            self.handle_humanize_task_result(
+                &ctx,
+                result.task_action,
+                result.task_audition_toggled,
+            );
+            return;
         }
         if let Some(edit) = result.edit {
             let label = t!("undo.batch_edit");
