@@ -85,7 +85,7 @@
 
 ### 验收覆盖（Raw 关 LOD 为主 + 真摘要补充）
 
-- 最终专项（同一代码 `0831816ab`，保护文件未计入）：
+- 最终专项（`0831816ab` 起，`e6834c7f2` 仅调整测试布局夹具；保护文件未计入）：
   - `cargo test -p yinhe-egui --bin yinhe-egui piano_view::progressive::tests -- --test-threads=1`：120 passed / 0 failed（debug，`c5-final-tests.log`）。
   - `cargo test --release -p yinhe-egui --bin yinhe-egui piano_view::progressive::tests -- --test-threads=1`：120 passed / 0 failed（release，`c5-release-tests.log`）。
   - `cargo test -p yinhe-wgpu --lib -- --test-threads=1`：212 passed / 12 ignored（`c5-wgpu-lib.log`；ignored 为真实设备/大样本条件项）。
@@ -183,7 +183,11 @@ single_track_ab（5 轮中位 [min~max] ms）：
 ### bench quick 与最终检查
 
 - `cargo xtask bench quick --no-history --rounds 3`：`ok=true, workload_ok=true`；16 用例全部 correctness/workload_ok 通过，所有 Undo/Redo 用例 `stats_rescan_notes=0`（`target/pr-presentation-closeout/bench-quick.log`）；未覆盖基线、未改基线。
-- 最终快照 guard/quality/app：待执行后补入（代码快照 `0831816ab`；保护性 `TODOS.md` 与外部未跟踪文件不计入）。
+- 最终干净提交快照：先以 `e6834c7f2` 在独立 detached worktree（`/private/var/folders/gs/_prs479j56bdvpc9ggv9c9880000gn/T/opencode/yinhe-closeout-guard`）运行，保护性 `TODOS.md` 与外部未跟踪文件不在快照内，不拿主工作树冒充提交。
+- 修前首次 guard 失败（保留证据 `guard-first-failure-architecture.log`）：`architecture` 检查失败 1 项，`piano_view/progressive/tests/cpu_render_thread.rs → crate::app`（共享渐进测试直接引用业务布局）。以 `e6834c7f2` 在视图层增加 `#[cfg(test)]` 布局夹具转发（仍调用 `app::layout` 生产布局计算），渐进测试改引视图夹具；不改变生产路径。
+- `cargo xtask guard --plan --base 5aea0aac6`（`guard-plan-final.log`）核对端点 `5aea0aac6… → e6834c7f2…`、19 个变更文件与 30 项选测检查后执行 `cargo xtask guard --base 5aea0aac6`：总体状态通过，30 项全部通过（无失败/无零命中；条件项正常执行；日志 `guard-base-final.log`、复制报告 `guard-report-final.md/json`；原报告 `/private/var/folders/gs/_prs479j56bdvpc9ggv9c9880000gn/T/opencode/yinhe-closeout-guard/target/guard/run-1798857795-45017`；构建 8492ms，检查 31291ms）。重点有效用例：`egui-progressive` 156 通过、`egui-render-context` 9 通过、`egui-gpu-view` 2 通过、`wgpu-pr` 59 通过/4 既有忽略、`document-edit` 23 通过、`architecture` 3 通过、`bench-quick` 16 通过；其他既有忽略数保持（egui-actions 1、egui-automation 4、wgpu-am 4、wgpu-common 2、wgpu-pianoroll 2、wgpu-pr 4），未新增忽略/跳过。
+- `cargo xtask quality --base 5aea0aac6`（`quality.log`）：完成；核心对象字段 `App 42→42`、`Document 11→11`、`InstanceRenderer 32→32`、`ProgressiveState 25→25` 均不变；新增规则实现 `CoverageState 0→1`；多参数豁免行 351→353；`piano_view.rs 955→1006`、`gpu.rs 1094→1130`、`note_cache.rs 1613→1860`、`render_thread.rs 686→1013`、`cpu_render_thread.rs 3195→5249`、`progressive/tests.rs 2625→2636`；源码行数 459527→462508（+2981），非空文件 1061→1061。
+- `cargo xtask app`（`app.log`）：成功生成 `target/release/bundle/osx/Yinhe.app`，版本 `Yinhe 0.1.0 Build 4528 (e6834c7f2)`（未签名/未打 dmg，不发布；日志显示 release 构建与 bundle）。
 
 ## 交付汇总
 
@@ -197,25 +201,25 @@ single_track_ab（5 轮中位 [min~max] ms）：
 | C4 动画与重复工作 | `red-c4-payload.log` 在途每帧整窗复制 (1,1)；`red-c4-ghost-map.log` 隐藏源仍建表 1；动画容量抖动 | `c4-ar-animation.log` 24 组、`c4-final-tests.log` 119 passed、`c4-payload.log` V=24 复制1次、`c4-ghost.log` K=128 建表0/模型查询+1 | 容量按未截断布局尺寸；载荷延迟到真实发送；Ghost Vec 转移所有权/按需建表；模型存在性同帧复用；选区 key 位图惰性生成 | 删除同键在途重复复制、Ghost 每帧 clone/无效建表、重复模型查询；不新增缓存/阈值；保留慢生产者暂停门与真实换代恢复 |
 | C5 验收 | 缺少同几何重音+跨轨旁观+真实选框+立即 Undo/Redo+连续滚动同状态逐像素对照 | `c5-accent-undo.log`、`c5-final-tests.log` 120 passed、`c5-release-tests.log` 120 passed、相关矩阵表、性能/Tracy/bench quick | 验收测试补齐；无新生产逻辑改变 | 保留双后端及 Raw/摘要差异，不扩大范围 |
 
-### 净变化（5aea0aac6..代码 0831816ab，git numstat）
+### 净变化（5aea0aac6..e6834c7f2，git numstat）
 
-- 独立测试文件：`+2158/-28`（净 +2130），含 `cpu_render_thread.rs`、`partial_refresh.rs`、`progressive/tests.rs`、`app/layout.rs` 测试专用生产布局辅助。
-- 生产文件：`+1302/-506`；其中生产文件内的内联测试/测试钩子约 +370/-10（`render_thread` 测试信号/暂停钩子、`note_cache` 计数与单测、`ghost_handoff` 计数、`gpu/progressive` cfg(test) 小段），生产逻辑约 `+932/-496`（净 +436）。
-- 测试合计（含内联）约 `+2528/-38`（净 +2490）；文档 `docs/2027-01/pr-presentation-closeout-progress.md` 新增（净量为记录本身，不进入生产代码）。全部测试与文档未通过压行/删注释/弱化测试换净减。
+- 独立测试文件：`+2166/-28`（净 +2138），含 `cpu_render_thread.rs`、`partial_refresh.rs`、`progressive/tests.rs`、`app/layout.rs` 测试专用生产布局辅助。
+- 生产文件（按路径分组）：`+1349/-506`；其中生产文件内的内联测试/测试钩子约 +417/-10（`render_thread` 测试信号/暂停钩子、`note_cache` 计数与单测、`ghost_handoff` 计数、`gpu/progressive/piano_view` cfg(test) 夹具），生产逻辑约 `+932/-496`（净 +436）。
+- 测试合计（含内联）约 `+2583/-38`（净 +2545）；文档 `docs/2027-01/pr-presentation-closeout-progress.md` 为记录本身（约 +240 行，不进入生产代码）。全部测试与文档未通过压行/删注释/弱化测试换净减。
 - 新增持久状态与归属：`SubmittedFrameMeta.target_token/lod_block` 与 `CpuDisplayedFrame.target_token/epoch/lod_block` 由渲染线程实际提交/UI 封存发布者唯一维护；`RenderThreadHandle` 持有实际已上传层键与写权/提交互斥；`NoteLayerData.payload_attached` 描述本次载荷是否完整；`GhostHandoffFacts.retained_in_model` 为同帧复用事实（不跨帧缓存）。失效：文档/目标代次/容量变化重建并使旧写权/提交失效，模式切换清 CPU 显示事实，任务拒收保留有效载荷，`GhostHandoff` 随 doc_id/模型/隐藏变化清理。测试计数（`Cell`/字段、`cached_copy_calls`、`profile_stats`）仅 `cfg(test)`/`test-support`，不进入生产构建。
 - 保留差异理由：CPU 仍走窗口实例异步线程+双缓冲，GPU 仍全曲驻留+渐进/环形调度；差异来自数据供给/显存/执行阶段，不统一算法也不新增并行状态机/线程/缓存/阈值。
 
 ## 状态分类
 
-- 通过：C0–C4 反例红转绿与回归、C5 覆盖矩阵/重做对照、离屏像素/状态（CPU/GPU、Raw/真摘要）、headless release 5 轮交替、headless Tracy 归因、bench quick、最终 fmt/clippy/专项。
+- 通过：C0–C4 反例红转绿与回归、C5 覆盖矩阵/重做对照、离屏像素/状态（CPU/GPU、Raw/真摘要）、headless release 5 轮交替、headless Tracy 归因、bench quick、fmt/clippy/专项、最终提交快照 guard（30 项）/quality/app。
 - 未测（不声称通过）：真实 macOS 前台窗口逐帧录屏与真实鼠标/触控板交互手感、真实前台输入到采样/present 与前台 Tracy（`UI::*`/`Pump::WaitLock`/前台帧）；Windows 真机驱动兼容；1 亿音符真实工程端到端；真实音频设备播放跟随；Android/iOS（未改，不适用）。
-- 受阻：当前会话无交互前台窗口、无 Windows 设备；主工作树有保护性 `TODOS.md` 与外部未跟踪文件，最终 guard 需在干净提交快照执行，不拿工作树冒充提交。
-- 失败：待最终 guard/quality 执行后核对（无静默忽略）。
+- 受阻：当前会话无交互前台窗口、无 Windows 设备；主工作树有保护性 `TODOS.md` 与外部未跟踪文件，已在干净 detached worktree 提交快照执行最终 guard/quality，不拿工作树冒充提交。
+- 失败：首次 guard 的 architecture 1 项失败已由 `e6834c7f2` 修正并复跑全量通过；无未解决失败。
 - 不适用：移动端、裁剪算法、默认/显存策略、发布打包（不发布）。
 
 ## Windows WorkBuddy 复测单（缺 Windows 设备，未执行）
 
-1. 记录基线与候选：基线 `5aea0aac6`，候选代码 `0831816ab`（最终仅文档提交变化）；Windows 版本、GPU/驱动、wgpu 后端（DX12/Vulkan）、窗口分辨率与缩放（100%/150%）、MIDI 样本（Broken World 或同规模副本）及音符数、CPU/GPU 模式、Raw 关闭 LOD 为主并补开启真摘要 LOD。
+1. 记录基线与候选：基线 `5aea0aac6`，候选代码 `e6834c7f2`；Windows 版本、GPU/驱动、wgpu 后端（DX12/Vulkan）、窗口分辨率与缩放（100%/150%）、MIDI 样本（Broken World 或同规模副本）及音符数、CPU/GPU 模式、Raw 关闭 LOD 为主并补开启真摘要 LOD。
 2. 构建：`cargo xtask app`（或 Windows `cargo build --release` 对应入口）生成候选；先运行 `cargo xtask bench quick --no-history --rounds 3`、`cargo test --release -p yinhe-egui --bin yinhe-egui piano_view::progressive::tests -- --test-threads=1` 记录实际用例数。
 3. 优先前台序列（每步录屏逐帧 + 保留日志）：快速切页互切（两工程同尺寸同视口来回切，确认旧文档不串帧/首屏正确）；AR 收起/展开同时连续滚动并中途反转（确认旧图跟手、新露出区域按布局出现、停稳追平且静止无重复纹理更新、容量仅真实变化时重建）；选框按下立即拖动并向视口边缘拖（旧位置不残留、Ghost 恰一份、旁观/重音颜色正确）；松手提交后立即 Undo/Redo 并继续滚动（与未走历史同状态路径画面对照）；Esc 取消提交、隐藏集合 A→B→取消、合法空/恢复；CPU↔GPU 快速往返（含任务在途）；首显无输入（冷/暖启动）。
 4. 模式：显式 CPU 与 GPU 各跑 Raw 关闭 LOD 全序列，再跑真摘要 LOD 补充（断言/观察实际摘要档 16-tick），记录当前模式/图层/容量代次与提交/丢弃计数。
