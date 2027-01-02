@@ -16,6 +16,28 @@ pub mod selection_ops;
 pub mod velocity_gate;
 
 pub use sel_rect::{ResizeSide, SelRectState};
+use yinhe_types::{RegionGrid, VelocityGradient};
+
+/// 新建 MIRINAE 区域的文档级默认值（只影响后续新建，不改已有对象，不落盘）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionCreateDefaults {
+    /// 固定力度；None = 跟随该轨最近修改力度/100。
+    pub velocity: Option<u8>,
+    /// 新区域网格；None = 不切格（连续填充）。
+    pub grid: Option<RegionGrid>,
+    /// 力度渐变默认；Linear 在提交/预览前按几何拟合为水平线性。
+    pub velocity_gradient: VelocityGradient,
+}
+
+impl Default for RegionCreateDefaults {
+    fn default() -> Self {
+        Self {
+            velocity: None,
+            grid: None,
+            velocity_gradient: VelocityGradient::Fixed,
+        }
+    }
+}
 
 /// 明确的区域编辑状态（避免多个字段组合出僵死状态）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +170,8 @@ pub struct EditState {
     pub region_id: Option<RegionId>,
     /// 未闭合区域草稿及其局部撤销/重做历史（每文档独立）。
     pub region_draft: Option<RegionDraft>,
+    /// 后续新建 MIRINAE 区域的默认参数（只影响新建，不落盘）。
+    pub region_create_defaults: RegionCreateDefaults,
     /// 剪刀工具待确认的锚点线（✓ 切割后清空）。
     pub scissors_line: Option<AnchorLine>,
     pub arr_sel_rect: Vec<(f64, f64, usize, usize)>,
@@ -229,6 +253,7 @@ impl Default for EditState {
             region_links: Vec::new(),
             region_id: None,
             region_draft: None,
+            region_create_defaults: RegionCreateDefaults::default(),
             scissors_line: None,
             arr_sel_rect: Vec::new(),
             chan_ar_sel: Vec::new(),
@@ -287,6 +312,13 @@ impl EditState {
     /// 其余勾选轨；PR 渲染与滚动条密度预览共用本规则，避免两边漂移。
     pub fn pr_visible(&self) -> Vec<bool> {
         self.track_pianoroll_visible.clone()
+    }
+
+    /// 新建区域的生效力度：显式默认优先，否则跟随该轨最近修改/100。
+    pub fn effective_region_velocity(&self, track: u16) -> u8 {
+        self.region_create_defaults
+            .velocity
+            .unwrap_or_else(|| self.default_velocity(track))
     }
 
     /// 写入目标轨 = 主音轨，无选中时回退到首个非 Conductor 轨

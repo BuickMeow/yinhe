@@ -100,6 +100,45 @@ pub enum VelocityGradient {
     },
 }
 
+impl VelocityGradient {
+    /// 按区域几何外接范围规范化渐变坐标：
+    /// - `Linear` 固定为水平线性（左右跨度为区域最小/最大 tick，垂直居中）；
+    /// - `Row` / `Fixed` 原样返回。
+    ///
+    /// 新建默认值/草稿没有稳定几何时用此规则在提交前收敛到同一空间渐变，
+    /// 永久区域的渐变坐标已保存，不经过这里改写。
+    pub fn fitted_to_geometry(&self, geometry: &Region) -> Self {
+        match self {
+            Self::Linear {
+                start_velocity,
+                end_velocity,
+                ..
+            } => {
+                let Some((min_t, max_t, min_k, max_k)) = geometry.rough_bounds() else {
+                    return self.clone();
+                };
+                let mid_key = (min_k + max_k) * 0.5;
+                Self::Linear {
+                    start_velocity: (*start_velocity).clamp(1, 127),
+                    end_velocity: (*end_velocity).clamp(1, 127),
+                    start_tick: min_t,
+                    start_key: mid_key,
+                    end_tick: max_t,
+                    end_key: mid_key,
+                }
+            }
+            Self::Row {
+                start_velocity,
+                end_velocity,
+            } => Self::Row {
+                start_velocity: (*start_velocity).clamp(1, 127),
+                end_velocity: (*end_velocity).clamp(1, 127),
+            },
+            Self::Fixed => Self::Fixed,
+        }
+    }
+}
+
 /// 区域生成出的音符槽位（含按渐变计算的起音力度）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegionNote {

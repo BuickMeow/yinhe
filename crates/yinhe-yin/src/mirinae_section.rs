@@ -177,6 +177,8 @@ mod tests {
     #[test]
     fn section_roundtrip_preserves_grid_and_velocity_gradient() {
         let mut model = sample_model();
+        let ppq = model.meta.ppq;
+        let geometry = model.region(RegionId(7)).unwrap().geometry.clone();
         let r = model.region_mut(RegionId(7)).unwrap();
         r.grid = Some(yinhe_types::RegionGrid::new(
             60,
@@ -193,11 +195,28 @@ mod tests {
         };
         let grid = r.grid;
         let gradient = r.velocity_gradient.clone();
+        let generated_before = r.generated_notes(ppq);
         let bytes = encode_mirinae_section(&model, 3).unwrap().unwrap();
         let payload = decode_mirinae_section(&bytes).unwrap();
         let loaded = &payload.regions[0];
+        assert_eq!(loaded.id, RegionId(7));
+        assert_eq!(loaded.track, 2);
+        assert_eq!(loaded.geometry, geometry);
+        assert_eq!(loaded.velocity, 100);
         assert_eq!(loaded.grid, grid);
         assert_eq!(loaded.velocity_gradient, gradient);
+
+        // 应用回模型（保存副本重开路径）：身份/参数/轮廓/生成内容逐项一致。
+        let mut reopened = YinModel::default();
+        assert!(apply_mirinae_payload(&mut reopened, payload).unwrap());
+        let region = reopened.region(RegionId(7)).unwrap();
+        assert_eq!(region.id, RegionId(7));
+        assert_eq!(region.track, 2);
+        assert_eq!(region.geometry, geometry);
+        assert_eq!(region.velocity, 100);
+        assert_eq!(region.grid, grid);
+        assert_eq!(region.velocity_gradient, gradient);
+        assert_eq!(region.generated_notes(reopened.meta.ppq), generated_before);
     }
 
     #[test]
