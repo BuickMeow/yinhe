@@ -332,6 +332,7 @@ impl App {
                 left_panel_open: audio_settings.layout.left_panel_open,
                 left_panel_layout: audio_settings.layout.left_panel_layout.clone(),
                 info_content: None,
+                sidebar_temp: None,
                 show_pianoroll_in_arrange: audio_settings.layout.show_pianoroll_in_arrange,
                 show_arrange: audio_settings.layout.show_arrange,
                 show_bottom_dock: audio_settings.layout.show_bottom_dock,

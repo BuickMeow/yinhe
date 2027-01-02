@@ -356,6 +356,13 @@ impl App {
                     settings.save();
                     continue;
                 }
+                MenuAction::CustomizePanels => {
+                    crate::panel_customize::open(
+                        self.settings.audio_mut(),
+                        yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right,
+                    );
+                    continue;
+                }
                 MenuAction::SetTool(tool) => {
                     self.active_tool = tool;
                     continue;

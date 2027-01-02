@@ -379,6 +379,15 @@ pub(super) fn init_native_menu() -> muda::Result<()> {
         "menu.edit_hud_resting_line",
         Box::new(edit_hud_resting_item.clone()),
     ));
+    let customize_panels_item = MenuItem::new(t!("menu.view.customize_panels"), true, None);
+    map.insert(
+        customize_panels_item.id().clone(),
+        MenuAction::CustomizePanels,
+    );
+    items.push((
+        "menu.view.customize_panels",
+        Box::new(customize_panels_item.clone()),
+    ));
 
     // 工作区子菜单：DAW / 黑乐谱（单选勾选）。DAW 暂隐藏时不生成该子菜单。
     const PROFILES: [(Profile, &str); 2] = [

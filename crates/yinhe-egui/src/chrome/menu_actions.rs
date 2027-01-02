@@ -210,33 +210,11 @@ impl PopupRow for EditAction {
     fn label_key(self) -> &'static str {
         self.label_key()
     }
-    /// 需要存在选择（框选/自动化锚点）才可执行的动作。
+    /// 需要存在选择（框选/自动化锚点）才可执行的动作；规则唯一来源在 EditAction。
     fn needs_selection(self) -> bool {
-        matches!(
-            self,
-            EditAction::Cut
-                | EditAction::Copy
-                | EditAction::Duplicate
-                | EditAction::Delete
-                | EditAction::TransposeUp
-                | EditAction::TransposeDown
-                | EditAction::Humanize
-                | EditAction::FillGaps
-                | EditAction::MergeNotes
-                | EditAction::LengthDouble
-                | EditAction::LengthHalf
-                | EditAction::FlipHorizontal
-                | EditAction::FlipVertical
-                | EditAction::GridSplit
-                | EditAction::RiffTask
-                | EditAction::WarpTask
-                | EditAction::QuantizeNotes
-                | EditAction::SplitNotes
-                | EditAction::RasterizeRegions
-                | EditAction::MirrorCopyHorizontal
-                | EditAction::MirrorCopyVertical
-        )
+        EditAction::needs_selection(self)
     }
+
     fn is_enabled(self, has_active: bool, _loading: bool) -> bool {
         self.is_enabled(has_active)
     }
@@ -382,6 +360,8 @@ pub enum ViewAction {
     EditHudRestingLine { show: bool },
     /// 打开「自定义顶部栏」大号模态。
     CustomizeTopBar,
+    /// 打开统一「自定义面板」窗口。
+    CustomizePanels,
 }
 
 impl PopupRow for ViewAction {
@@ -412,7 +392,7 @@ impl PopupRow for ViewAction {
             ViewAction::AutomationPanels { .. } => ICON_BAR_CHART,
             ViewAction::EditHud { .. } => ICON_DASHBOARD,
             ViewAction::EditHudRestingLine { .. } => ICON_BAR_CHART,
-            ViewAction::CustomizeTopBar => ICON_TUNE,
+            ViewAction::CustomizeTopBar | ViewAction::CustomizePanels => ICON_TUNE,
         }
     }
 
@@ -432,6 +412,7 @@ impl PopupRow for ViewAction {
             ViewAction::EditHud { .. } => "menu.edit_hud",
             ViewAction::EditHudRestingLine { .. } => "menu.edit_hud_resting_line",
             ViewAction::CustomizeTopBar => "menu.view.customize_top_bar",
+            ViewAction::CustomizePanels => "menu.view.customize_panels",
         }
     }
 
@@ -443,7 +424,7 @@ impl PopupRow for ViewAction {
             ViewAction::AutomationPanels { show, .. } => show,
             ViewAction::EditHud { show } => show,
             ViewAction::EditHudRestingLine { show } => show,
-            ViewAction::CustomizeTopBar => false,
+            ViewAction::CustomizeTopBar | ViewAction::CustomizePanels => false,
         }
     }
 
@@ -456,7 +437,7 @@ impl PopupRow for ViewAction {
             ViewAction::Orientation(..) => has_active,
             ViewAction::AutomationPanels { enabled, .. } => has_active && enabled,
             ViewAction::EditHud { .. } | ViewAction::EditHudRestingLine { .. } => true,
-            ViewAction::CustomizeTopBar => true,
+            ViewAction::CustomizeTopBar | ViewAction::CustomizePanels => true,
         }
     }
 }
@@ -522,6 +503,8 @@ pub struct ActionBarResponse {
     pub pending_open_path: Option<String>,
     /// 请求打开「自定义顶部栏」模态（顶部栏右键 / 视图菜单）。
     pub customize_top_bar: bool,
+    /// 请求打开统一「自定义面板」窗口（视图菜单 / 右键 / 原生菜单）。
+    pub customize_panels: bool,
     /// 顶部操作栏工具切换。
     pub set_tool: Option<crate::tool::Tool>,
     /// 顶部操作栏 AR / PR 量化（值与磁吸关闭时保留的上次网格）。
@@ -551,6 +534,7 @@ impl ActionBarResponse {
         self.pending_edit_action = other.pending_edit_action.or(self.pending_edit_action);
         self.pending_insert_action = other.pending_insert_action.or(self.pending_insert_action);
         self.customize_top_bar |= other.customize_top_bar;
+        self.customize_panels |= other.customize_panels;
         self.set_tool = other.set_tool.or(self.set_tool);
         self.set_quantize_arrange = other.set_quantize_arrange.or(self.set_quantize_arrange);
         self.set_quantize_arrange_last = other

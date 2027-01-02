@@ -4,24 +4,34 @@
 //! 内容与编辑命令独立拆分子模块。当前阶段实现宿主与静息/选区数量。
 
 use eframe::egui;
-use egui_material_icons::icons::{ICON_EXPAND_LESS, ICON_EXPAND_MORE, ICON_PUSH_PIN};
+use egui_material_icons::icons::{
+    ICON_ADD, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_CLOSE, ICON_EXPAND_LESS,
+    ICON_EXPAND_MORE, ICON_HOME, ICON_KEEP, ICON_PUSH_PIN, ICON_TIMELINE,
+};
 use rust_i18n::t;
 use yinhe_editor_core::audio_settings::layout::{EditHudCorner, EditHudPreferences};
 use yinhe_editor_core::batch_ops::SelectedNoteSummary;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::edit_state::RegionCreateDefaults;
+use yinhe_editor_core::right_panel_layout::PanelKind;
 use yinhe_types::{RegionGrid, RegionGridAlign, RegionId, VelocityGradient};
 
 mod humanize;
+pub(crate) mod nav;
+#[cfg(test)]
+mod nav_tests;
 mod precision;
 mod region;
+#[cfg(test)]
+mod task_host_tests;
 
 use crate::menu_model::{Menu, MenuItem};
+use crate::theme;
 use crate::tool::Tool;
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 pub(crate) use humanize::HumanizeTask;
-use humanize::HumanizeTaskAction;
+pub(crate) use humanize::HumanizeTaskAction;
 pub(crate) use precision::{PrecisionKind, PrecisionTask, PrecisionTaskAction};
 use region::{RegionEditRequest, RegionPanelInput, RegionParamSummary};
 
@@ -36,6 +46,8 @@ const RESTING_ALPHA: f32 = 0.72;
 const ACTIVE_ALPHA: f32 = 0.88;
 /// 标题控件尺寸（逻辑点）。
 const BTN_SIZE: f32 = 22.0;
+/// 内容标题行高度（逻辑点）。
+const TITLE_ROW_H: f32 = 22.0;
 
 /// HUD 运行期状态：临时手势与最近矩形，不写工程、不跨启动恢复。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +76,10 @@ pub(crate) struct EditHudHost {
     pub(crate) precision_task: Option<PrecisionTask>,
     /// 上一帧 HUD 是否实际渲染（首帧/从隐藏或任务唤出时直接落目标，不播展开动画）。
     pub(crate) visible_last_frame: bool,
+    /// HUD 多组导航/首页/临时页运行期状态（不落盘）。
+    pub(crate) nav: nav::HudNav,
+    /// 当前活动任务正文实际宿主容器（只绘制一次可交互正文）。
+    pub(crate) task_host: yinhe_editor_core::audio_settings::ui_session::PanelContainer,
 }
 
 impl Default for EditHudHost {
@@ -78,6 +94,8 @@ impl Default for EditHudHost {
             humanize_task: None,
             precision_task: None,
             visible_last_frame: false,
+            nav: nav::HudNav::default(),
+            task_host: yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
         }
     }
 }
@@ -88,6 +106,7 @@ pub(crate) struct PanelDrag {
 }
 
 /// HUD 当前上下文（显示优先级由 resolve 统一决定）。
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) enum HudContext {
     /// 无目标：一行工程普通音符 + 已提交区域生成量。
@@ -165,6 +184,7 @@ pub(crate) struct HudRenderResult {
     pub(crate) task_audition_toggled: bool,
     pub(crate) precision_action: Option<PrecisionTaskAction>,
     pub(crate) precision_changed: bool,
+    pub(crate) requests: Vec<nav::HudRequest>,
 }
 
 /// 当前 PR 可写轨（与区域工具一致：主轨可见、未锁、MIDI）。
@@ -416,15 +436,15 @@ pub(crate) fn snap_corner(panel: egui::Rect, view_rect: egui::Rect) -> EditHudCo
 /// 按内容类型给期望宽度并夹紧到有效区可用宽度。
 pub(crate) fn desired_width(ctx: &HudContext, tokens: &Tokens, view_rect: egui::Rect) -> f32 {
     let base = match ctx {
-        HudContext::Resting { .. } | HudContext::Invalid { .. } => 160.0,
-        HudContext::Notes { .. } => 236.0,
+        HudContext::Resting { .. } | HudContext::Invalid { .. } => 300.0,
+        HudContext::Notes { .. } => 320.0,
         HudContext::RegionDefaults { .. }
         | HudContext::Draft { .. }
         | HudContext::Regions { .. }
-        | HudContext::Mixed { .. } => 252.0,
-        HudContext::Humanize { .. } => 288.0,
-        HudContext::Precision { kind, .. } => kind.width(),
-        HudContext::RiffDrag { .. } | HudContext::WarpDrag { .. } => 288.0,
+        | HudContext::Mixed { .. } => 330.0,
+        HudContext::Humanize { .. } => 330.0,
+        HudContext::Precision { kind, .. } => kind.width().max(300.0),
+        HudContext::RiffDrag { .. } | HudContext::WarpDrag { .. } => 320.0,
     };
     let margin = tokens.px(HUD_MARGIN * 2.0);
     let max_w = (view_rect.width() - margin).max(tokens.px(96.0));
@@ -439,8 +459,39 @@ pub(crate) fn island_fill(alpha: f32) -> egui::Color32 {
 
 /// 无目标且关闭静息行时 HUD 完全不占位；主动收起的小按钮始终保留，
 /// 不被静息显示偏好吞掉；菜单主动隐藏 hidden 仍完全隐藏。
+#[allow(dead_code)]
 pub(crate) fn should_render(ctx: &HudContext, prefs: &EditHudPreferences) -> bool {
     !prefs.hidden && (prefs.collapsed || !(ctx.is_resting() && !prefs.show_resting))
+}
+
+/// 带多组导航的渲染判定：关闭静息只抑制空闲智能内容，不隐藏主动打开的
+/// 首页/变换/添加、临时页、手动页、任务或已收起的小按钮。
+pub(crate) fn should_render_host(
+    ctx: &HudContext,
+    prefs: &EditHudPreferences,
+    host: &EditHudHost,
+) -> bool {
+    if prefs.hidden {
+        return false;
+    }
+    if prefs.collapsed
+        || host.nav.overlay != nav::HudOverlay::None
+        || host.nav.temp_page.is_some()
+        || host.humanize_task.is_some()
+        || host.precision_task.is_some()
+    {
+        return true;
+    }
+    let manual_page = prefs
+        .groups
+        .columns
+        .iter()
+        .find_map(|c| c.active_kind())
+        .is_some_and(|k| k != PanelKind::Smart);
+    if manual_page {
+        return true;
+    }
+    !(ctx.is_resting() && !prefs.show_resting)
 }
 
 fn corner_on_right(corner: EditHudCorner) -> bool {
@@ -452,21 +503,6 @@ fn corner_on_bottom(corner: EditHudCorner) -> bool {
         corner,
         EditHudCorner::BottomLeft | EditHudCorner::BottomRight
     )
-}
-
-/// 展开面板的自然外框高度：按已观测正文高度估算，供收起/展开尺寸动画使用。
-fn expanded_panel_height(
-    tokens: &Tokens,
-    body_height: f32,
-    scroll_max_h: f32,
-    footer_h: f32,
-    max_h: f32,
-) -> f32 {
-    let pad = tokens.px(PAD);
-    let header = tokens.px(HEADER_H);
-    let body = (body_height.max(0.0)).min(scroll_max_h);
-    (pad * 2.0 + header + tokens.px(2.0) + body + footer_h)
-        .clamp(tokens.px(HEADER_H + PAD * 2.0), max_h)
 }
 
 fn collapse_toggle_button(ui: &mut egui::Ui, tokens: &Tokens, collapsed: bool) -> egui::Response {
@@ -493,7 +529,2076 @@ fn collapse_toggle_button(ui: &mut egui::Ui, tokens: &Tokens, collapsed: bool) -
     resp
 }
 
-/// 纯渲染入口：不读写文档与全局设置，供主窗/分离窗与无头测试共用。
+#[derive(Default)]
+struct HudBodyOut {
+    field_edit: Option<crate::selection::note_fields::NoteFieldEditRequest>,
+    region_edit: Option<RegionEditRequest>,
+    region_ids: Vec<RegionId>,
+    task_action: Option<HumanizeTaskAction>,
+    task_audition_toggled: bool,
+    precision_action: Option<PrecisionTaskAction>,
+    precision_changed: bool,
+    request: Option<nav::HudRequest>,
+}
+
+impl HudBodyOut {
+    fn merge(&mut self, other: HudBodyOut) {
+        if self.field_edit.is_none() {
+            self.field_edit = other.field_edit;
+        }
+        if self.region_edit.is_none() {
+            self.region_edit = other.region_edit;
+            self.region_ids = other.region_ids;
+        }
+        if self.task_action.is_none() {
+            self.task_action = other.task_action;
+        }
+        self.task_audition_toggled |= other.task_audition_toggled;
+        if self.precision_action.is_none() {
+            self.precision_action = other.precision_action;
+        }
+        self.precision_changed |= other.precision_changed;
+        if self.request.is_none() {
+            self.request = other.request;
+        }
+    }
+}
+
+fn mixed_subset_selector(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    host: &mut EditHudHost,
+    note_count: usize,
+    region_count: usize,
+    target: crate::selection::note_fields::FieldTargetKey,
+) -> bool {
+    let note_label = format!("{} {}", t!("edit_hud.title.notes"), note_count);
+    let region_label = format!("{} {}", t!("edit_hud.title.regions"), region_count);
+    let options = [note_label, region_label];
+    let refs: Vec<&str> = options.iter().map(|s| s.as_str()).collect();
+    let mut active = host.mixed_subset.map(|s| match s {
+        MixedSubset::Notes => 0usize,
+        MixedSubset::Regions => 1usize,
+    });
+    let changed = ui
+        .push_id(("hud_mixed_subset", target.doc_id, target.revision), |ui| {
+            crate::ui_kit::controls::segmented_control_optional(
+                ui,
+                tokens,
+                &refs,
+                &mut active,
+                "hud_mixed_subset",
+                true,
+            )
+        })
+        .inner;
+    if changed {
+        host.mixed_subset = active.map(|i| {
+            if i == 0 {
+                MixedSubset::Notes
+            } else {
+                MixedSubset::Regions
+            }
+        });
+    }
+    changed
+}
+
+fn context_title_count(context: &HudContext, host: &EditHudHost) -> (String, Option<String>) {
+    let mixed_subset = if matches!(context, HudContext::Mixed { .. }) {
+        host.mixed_subset
+    } else {
+        None
+    };
+    let title = match (context, mixed_subset) {
+        (HudContext::Resting { .. }, _) => t!("edit_hud.title.project"),
+        (HudContext::Notes { .. }, _) => t!("edit_hud.title.notes"),
+        (HudContext::RegionDefaults { .. }, _) => t!("edit_hud.title.region_defaults"),
+        (HudContext::Draft { .. }, _) => t!("edit_hud.title.region_draft"),
+        (HudContext::Regions { .. }, _) => t!("edit_hud.title.regions"),
+        (HudContext::Mixed { .. }, Some(MixedSubset::Notes)) => t!("edit_hud.title.notes"),
+        (HudContext::Mixed { .. }, Some(MixedSubset::Regions)) => t!("edit_hud.title.regions"),
+        (HudContext::Mixed { .. }, None) => t!("edit_hud.title.mixed"),
+        (HudContext::Invalid { .. }, _) => t!("edit_hud.title.edit"),
+        (HudContext::Humanize { .. }, _) => t!("dialog.humanize.title"),
+        (HudContext::Precision { kind, .. }, _) => {
+            let key = kind.title_key();
+            t!(key)
+        }
+        (HudContext::RiffDrag { .. }, _) => t!("edit_hud.title.riff_drag"),
+        (HudContext::WarpDrag { .. }, _) => t!("edit_hud.title.warp_drag"),
+    }
+    .to_string();
+    let count = match context {
+        HudContext::Resting { project_notes } => Some(project_notes.to_string()),
+        HudContext::Notes { summary } => Some(summary.count.to_string()),
+        HudContext::RegionDefaults { .. } => None,
+        HudContext::Draft { .. } => Some("1".to_string()),
+        HudContext::Regions { summary, .. } => Some(summary.object_count.to_string()),
+        HudContext::Mixed {
+            note_summary,
+            region_ids,
+            ..
+        } => Some(match mixed_subset {
+            Some(MixedSubset::Notes) => note_summary.count.to_string(),
+            Some(MixedSubset::Regions) => region_ids.len().to_string(),
+            None => format!("{} / {}", note_summary.count, region_ids.len()),
+        }),
+        HudContext::Invalid { .. } => None,
+        HudContext::Humanize { target_count } | HudContext::Precision { target_count, .. } => {
+            Some(target_count.to_string())
+        }
+        HudContext::RiffDrag { .. } | HudContext::WarpDrag { .. } => None,
+    };
+    (title, count)
+}
+
+fn context_count_for_launch(context: &HudContext) -> Option<String> {
+    match context {
+        HudContext::Notes { summary } => Some(summary.count.to_string()),
+        HudContext::Regions { summary, .. } => Some(summary.object_count.to_string()),
+        HudContext::Mixed {
+            note_summary,
+            region_ids,
+            ..
+        } => Some(format!("{} / {}", note_summary.count, region_ids.len())),
+        HudContext::Resting { project_notes } => Some(project_notes.to_string()),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_context_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    inner_w: f32,
+    context: &HudContext,
+    field_target: Option<crate::selection::note_fields::FieldTargetKey>,
+    host: &mut EditHudHost,
+) -> HudBodyOut {
+    let mut out = HudBodyOut::default();
+    let region_target = field_target.unwrap_or(crate::selection::note_fields::FieldTargetKey {
+        doc_id: 0,
+        revision: 0,
+        selection_hash: 0,
+    });
+    match context {
+        HudContext::Resting { project_notes } => {
+            let text = t!("edit_hud.project_notes", n = project_notes);
+            let _ = typography::text_wrapped(
+                ui,
+                tokens,
+                TypeStyle::Body,
+                tokens.palette.text,
+                text.as_ref(),
+                inner_w,
+            );
+        }
+        HudContext::Notes { summary } => {
+            if let Some(target) = field_target {
+                out.field_edit = crate::selection::note_fields::show_note_fields(
+                    ui, tokens, summary, target, true,
+                );
+            } else {
+                let text = t!("edit_hud.notes_count", n = summary.count);
+                let _ = typography::text_wrapped(
+                    ui,
+                    tokens,
+                    TypeStyle::Body,
+                    tokens.palette.text,
+                    text.as_ref(),
+                    inner_w,
+                );
+            }
+        }
+        HudContext::RegionDefaults {
+            defaults,
+            effective_velocity,
+            fallback_grid,
+        } => {
+            out.region_edit = region::show_region_panel(
+                ui,
+                tokens,
+                region_target,
+                RegionPanelInput::Defaults {
+                    defaults: defaults.clone(),
+                    effective_velocity: *effective_velocity,
+                    fallback_grid: *fallback_grid,
+                },
+            );
+        }
+        HudContext::Draft {
+            velocity,
+            grid,
+            gradient,
+            generated,
+            writable,
+            fallback_grid,
+        } => {
+            out.region_edit = region::show_region_panel(
+                ui,
+                tokens,
+                region_target,
+                RegionPanelInput::Draft {
+                    velocity: *velocity,
+                    grid: *grid,
+                    gradient: gradient.clone(),
+                    generated: *generated,
+                    writable: *writable,
+                    fallback_grid: *fallback_grid,
+                },
+            );
+        }
+        HudContext::Regions {
+            ids,
+            summary,
+            writable,
+            fallback_grid,
+        } => {
+            out.region_ids = ids.clone();
+            out.region_edit = region::show_region_panel(
+                ui,
+                tokens,
+                region_target,
+                RegionPanelInput::Permanent {
+                    summary: summary.clone(),
+                    writable: *writable,
+                    fallback_grid: *fallback_grid,
+                },
+            );
+        }
+        HudContext::Mixed {
+            note_summary,
+            region_ids: mixed_ids,
+            region_summary,
+            region_writable,
+            fallback_grid,
+            ..
+        } => {
+            mixed_subset_selector(
+                ui,
+                tokens,
+                host,
+                note_summary.count as usize,
+                mixed_ids.len(),
+                region_target,
+            );
+            match host.mixed_subset {
+                Some(MixedSubset::Notes) => {
+                    if let Some(target) = field_target {
+                        out.field_edit = crate::selection::note_fields::show_note_fields(
+                            ui,
+                            tokens,
+                            note_summary,
+                            target,
+                            true,
+                        );
+                    }
+                }
+                Some(MixedSubset::Regions) => {
+                    out.region_ids = mixed_ids.clone();
+                    ui.add_space(tokens.px(2.0));
+                    out.region_edit = region::show_region_panel(
+                        ui,
+                        tokens,
+                        region_target,
+                        RegionPanelInput::Permanent {
+                            summary: region_summary.clone(),
+                            writable: *region_writable,
+                            fallback_grid: *fallback_grid,
+                        },
+                    );
+                }
+                None => {}
+            }
+        }
+        HudContext::Humanize { .. } => {
+            if let Some(task) = host.humanize_task.as_mut() {
+                let (_, toggled) = humanize::show_task_body(ui, tokens, task);
+                out.task_audition_toggled |= toggled;
+            }
+        }
+        HudContext::Precision { .. } => {
+            if let Some(task) = host.precision_task.as_mut() {
+                out.precision_changed = task.show_body(ui, tokens) || out.precision_changed;
+            }
+        }
+        HudContext::RiffDrag { feedback } => {
+            let (full_x, tail_x) = crate::piano_view::drag::riff_extent_breakdown(
+                feedback.extent_ticks,
+                feedback.period_ticks,
+            );
+            let (full_y, tail_y) = crate::piano_view::drag::riff_extent_breakdown(
+                feedback.extent_keys,
+                feedback.period_keys,
+            );
+            let step = t!(
+                "edit_hud.task.riff.step",
+                ticks = feedback.period_ticks,
+                keys = feedback.period_keys
+            );
+            let line_x = t!(
+                "edit_hud.task.riff.live_x",
+                extent = format!("{:+}", feedback.extent_ticks),
+                full = full_x,
+                tail = tail_x
+            );
+            let line_y = t!(
+                "edit_hud.task.riff.live_y",
+                extent = format!("{:+}", feedback.extent_keys),
+                full = full_y,
+                tail = tail_y
+            );
+            for line in [step, line_x, line_y] {
+                precision::body_text(ui, tokens, line.as_ref());
+            }
+        }
+        HudContext::WarpDrag { feedback } => {
+            let line = t!(
+                "edit_hud.task.warp.live",
+                bend = format!("{:+.2}", feedback.bend),
+                front = feedback.front_percent,
+                back = feedback.back_percent
+            );
+            precision::body_text(ui, tokens, line.as_ref());
+            let chart_w = ui.available_width().max(tokens.px(80.0));
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(chart_w, tokens.px(108.0)), egui::Sense::hover());
+            crate::widgets::warp_curve::paint_warp_curve(ui, tokens, rect, feedback.bend);
+        }
+        HudContext::Invalid {
+            note_count,
+            region_count,
+        } => {
+            let text = t!("edit_hud.target.invalid");
+            let _ = typography::text_wrapped(
+                ui,
+                tokens,
+                TypeStyle::Body,
+                tokens.palette.text_2,
+                text.as_ref(),
+                inner_w,
+            );
+            let counts = t!(
+                "edit_hud.target.invalid_counts",
+                notes = note_count,
+                regions = region_count
+            );
+            let _ = typography::text_wrapped(
+                ui,
+                tokens,
+                TypeStyle::Caption,
+                tokens.palette.text_3,
+                counts.as_ref(),
+                inner_w,
+            );
+        }
+    }
+    out
+}
+
+fn show_manual_notes_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    inner_w: f32,
+    context: &HudContext,
+    field_target: Option<crate::selection::note_fields::FieldTargetKey>,
+    host: &mut EditHudHost,
+) -> HudBodyOut {
+    let mut out = HudBodyOut::default();
+    let region_target = field_target.unwrap_or(crate::selection::note_fields::FieldTargetKey {
+        doc_id: 0,
+        revision: 0,
+        selection_hash: 0,
+    });
+    match context {
+        HudContext::Notes { summary } => {
+            if let Some(target) = field_target {
+                out.field_edit = crate::selection::note_fields::show_note_fields(
+                    ui, tokens, summary, target, true,
+                );
+            } else {
+                let text = t!("edit_hud.notes_count", n = summary.count);
+                let _ = typography::text_wrapped(
+                    ui,
+                    tokens,
+                    TypeStyle::Body,
+                    tokens.palette.text,
+                    text.as_ref(),
+                    inner_w,
+                );
+            }
+        }
+        HudContext::Mixed {
+            note_summary,
+            region_ids,
+            ..
+        } => {
+            mixed_subset_selector(
+                ui,
+                tokens,
+                host,
+                note_summary.count as usize,
+                region_ids.len(),
+                region_target,
+            );
+            match host.mixed_subset {
+                Some(MixedSubset::Notes) => {
+                    if let Some(target) = field_target {
+                        out.field_edit = crate::selection::note_fields::show_note_fields(
+                            ui,
+                            tokens,
+                            note_summary,
+                            target,
+                            true,
+                        );
+                    }
+                }
+                _ => {
+                    let text = t!("edit_hud.page.no_note_target");
+                    let _ = typography::text_wrapped(
+                        ui,
+                        tokens,
+                        TypeStyle::Body,
+                        tokens.palette.text_3,
+                        text.as_ref(),
+                        inner_w,
+                    );
+                }
+            }
+        }
+        _ => {
+            let text = t!("edit_hud.page.no_note_target");
+            let _ = typography::text_wrapped(
+                ui,
+                tokens,
+                TypeStyle::Body,
+                tokens.palette.text_3,
+                text.as_ref(),
+                inner_w,
+            );
+        }
+    }
+    out
+}
+
+fn show_manual_mirinae_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    inner_w: f32,
+    context: &HudContext,
+    field_target: Option<crate::selection::note_fields::FieldTargetKey>,
+    host: &mut EditHudHost,
+) -> HudBodyOut {
+    let mut out = HudBodyOut::default();
+    let region_target = field_target.unwrap_or(crate::selection::note_fields::FieldTargetKey {
+        doc_id: 0,
+        revision: 0,
+        selection_hash: 0,
+    });
+    match context {
+        HudContext::RegionDefaults {
+            defaults,
+            effective_velocity,
+            fallback_grid,
+        } => {
+            out.region_edit = region::show_region_panel(
+                ui,
+                tokens,
+                region_target,
+                RegionPanelInput::Defaults {
+                    defaults: defaults.clone(),
+                    effective_velocity: *effective_velocity,
+                    fallback_grid: *fallback_grid,
+                },
+            );
+        }
+        HudContext::Draft {
+            velocity,
+            grid,
+            gradient,
+            generated,
+            writable,
+            fallback_grid,
+        } => {
+            out.region_edit = region::show_region_panel(
+                ui,
+                tokens,
+                region_target,
+                RegionPanelInput::Draft {
+                    velocity: *velocity,
+                    grid: *grid,
+                    gradient: gradient.clone(),
+                    generated: *generated,
+                    writable: *writable,
+                    fallback_grid: *fallback_grid,
+                },
+            );
+        }
+        HudContext::Regions {
+            ids,
+            summary,
+            writable,
+            fallback_grid,
+        } => {
+            out.region_ids = ids.clone();
+            out.region_edit = region::show_region_panel(
+                ui,
+                tokens,
+                region_target,
+                RegionPanelInput::Permanent {
+                    summary: summary.clone(),
+                    writable: *writable,
+                    fallback_grid: *fallback_grid,
+                },
+            );
+        }
+        HudContext::Mixed {
+            note_summary,
+            region_ids,
+            region_summary,
+            region_writable,
+            fallback_grid,
+            ..
+        } => {
+            mixed_subset_selector(
+                ui,
+                tokens,
+                host,
+                note_summary.count as usize,
+                region_ids.len(),
+                region_target,
+            );
+            if host.mixed_subset == Some(MixedSubset::Regions) {
+                out.region_ids = region_ids.clone();
+                out.region_edit = region::show_region_panel(
+                    ui,
+                    tokens,
+                    region_target,
+                    RegionPanelInput::Permanent {
+                        summary: region_summary.clone(),
+                        writable: *region_writable,
+                        fallback_grid: *fallback_grid,
+                    },
+                );
+            } else if host.mixed_subset == Some(MixedSubset::Notes) {
+                let text = t!("edit_hud.page.no_region_target");
+                let _ = typography::text_wrapped(
+                    ui,
+                    tokens,
+                    TypeStyle::Body,
+                    tokens.palette.text_3,
+                    text.as_ref(),
+                    inner_w,
+                );
+            }
+        }
+        _ => {
+            let text = t!("edit_hud.page.no_region_target");
+            let _ = typography::text_wrapped(
+                ui,
+                tokens,
+                TypeStyle::Body,
+                tokens.palette.text_3,
+                text.as_ref(),
+                inner_w,
+            );
+            ui.add_space(tokens.px(4.0));
+            let label = t!("edit_hud.page.enter_region_tool").to_string();
+            if crate::ui_kit::controls::button_ex(
+                ui,
+                tokens,
+                &label,
+                crate::ui_kit::controls::ButtonKind::Secondary,
+                crate::ui_kit::controls::ButtonSize::Small,
+                None,
+                true,
+            )
+            .clicked()
+            {
+                out.request = Some(nav::HudRequest::ActivateCatalog {
+                    id: crate::panel_catalog::CatalogId::Tool(Tool::Line),
+                    from_recent: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn compact_row(ui: &mut egui::Ui, label: &str, value: String) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(
+            egui::RichText::new(label.to_string())
+                .size(crate::theme::BODY_FONT)
+                .color(crate::theme::text_secondary()),
+        );
+        ui.label(
+            egui::RichText::new(value)
+                .size(crate::theme::BODY_FONT)
+                .color(crate::theme::text_primary()),
+        );
+    });
+}
+
+fn show_compact_stats_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    kind: PanelKind,
+    context: &HudContext,
+    doc: Option<&Document>,
+    host: &EditHudHost,
+) -> HudBodyOut {
+    let out = HudBodyOut::default();
+    match kind {
+        PanelKind::Summary => {
+            let project_notes = doc
+                .map(|d| d.data.model.view_note_count())
+                .or(match context {
+                    HudContext::Resting { project_notes } => Some(*project_notes),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            compact_row(
+                ui,
+                t!("edit_hud.page.project_notes").as_ref(),
+                project_notes.to_string(),
+            );
+            if let Some(doc) = doc {
+                compact_row(
+                    ui,
+                    t!("edit_hud.page.track_count").as_ref(),
+                    doc.data.model.tracks.len().to_string(),
+                );
+                if let Some(track) = doc
+                    .edit
+                    .track_selected
+                    .iter()
+                    .next()
+                    .copied()
+                    .map(|i| i as usize)
+                    .filter(|i| *i < doc.data.model.tracks.len())
+                {
+                    compact_row(
+                        ui,
+                        t!("edit_hud.page.selected_track").as_ref(),
+                        doc.data.model.tracks[track].name.clone(),
+                    );
+                    if let Some(info) = doc.edit.track_cache.info.get(track) {
+                        compact_row(
+                            ui,
+                            t!("edit_hud.page.track_notes").as_ref(),
+                            info.note_count.to_string(),
+                        );
+                        compact_row(
+                            ui,
+                            t!("edit_hud.page.track_events").as_ref(),
+                            info.event_count.to_string(),
+                        );
+                    }
+                }
+            } else {
+                let (_, count) = context_title_count(context, host);
+                if let Some(count) = count {
+                    compact_row(ui, t!("edit_hud.title.notes").as_ref(), count);
+                }
+            }
+        }
+        PanelKind::Song => {
+            if let Some(doc) = doc {
+                let meta = &doc.data.model.meta;
+                compact_row(
+                    ui,
+                    t!("edit_hud.page.project_name").as_ref(),
+                    meta.name.clone(),
+                );
+                compact_row(ui, t!("edit_hud.page.ppq").as_ref(), meta.ppq.to_string());
+                compact_row(
+                    ui,
+                    t!("edit_hud.page.track_count").as_ref(),
+                    doc.data.model.tracks.len().to_string(),
+                );
+                compact_row(
+                    ui,
+                    t!("edit_hud.page.project_notes").as_ref(),
+                    doc.data.model.view_note_count().to_string(),
+                );
+            } else if let HudContext::Resting { project_notes } = context {
+                compact_row(
+                    ui,
+                    t!("edit_hud.page.project_notes").as_ref(),
+                    project_notes.to_string(),
+                );
+            } else {
+                let text = t!("edit_hud.page.no_document");
+                let _ = typography::text_wrapped(
+                    ui,
+                    tokens,
+                    TypeStyle::Body,
+                    tokens.palette.text_3,
+                    text.as_ref(),
+                    ui.available_width(),
+                );
+            }
+        }
+        PanelKind::Selection => {
+            if let Some(doc) = doc {
+                if let Some(data) = crate::selection::panel::compute_cached(ui.ctx(), doc) {
+                    compact_row(
+                        ui,
+                        t!("edit_hud.page.selection_rects").as_ref(),
+                        match data.view {
+                            crate::selection::panel::SelView::Pr => data.pr_rects.len(),
+                            crate::selection::panel::SelView::Ar => data.ar_rects.len(),
+                            crate::selection::panel::SelView::Am => {
+                                data.am_rects.iter().map(|(_, rs)| rs.len()).sum()
+                            }
+                        }
+                        .to_string(),
+                    );
+                    compact_row(
+                        ui,
+                        t!("edit_hud.page.selection_notes").as_ref(),
+                        data.summary
+                            .as_ref()
+                            .map(|s| s.count.to_string())
+                            .unwrap_or_else(|| "0".to_string()),
+                    );
+                    compact_row(
+                        ui,
+                        t!("edit_hud.page.tick_span").as_ref(),
+                        format!(
+                            "{} – {}",
+                            crate::selection::panel::fmt_tick(data.t0),
+                            crate::selection::panel::fmt_tick(data.t1)
+                        ),
+                    );
+                } else {
+                    let text = t!("edit_hud.page.no_selection");
+                    let _ = typography::text_wrapped(
+                        ui,
+                        tokens,
+                        TypeStyle::Body,
+                        tokens.palette.text_3,
+                        text.as_ref(),
+                        ui.available_width(),
+                    );
+                }
+            } else {
+                let (_, count) = context_title_count(context, host);
+                if let Some(count) = count {
+                    compact_row(ui, t!("edit_hud.page.selection_notes").as_ref(), count);
+                }
+            }
+        }
+        PanelKind::Track => {
+            if let Some(doc) = doc {
+                if let Some(track) = doc
+                    .edit
+                    .track_selected
+                    .iter()
+                    .next()
+                    .copied()
+                    .map(|i| i as usize)
+                    .filter(|i| *i < doc.data.model.tracks.len())
+                {
+                    let t = &doc.data.model.tracks[track];
+                    compact_row(
+                        ui,
+                        t!("edit_hud.page.selected_track").as_ref(),
+                        t.name.clone(),
+                    );
+                    compact_row(
+                        ui,
+                        t!("edit_hud.page.channel").as_ref(),
+                        t.channel.to_string(),
+                    );
+                    if let Some(info) = doc.edit.track_cache.info.get(track) {
+                        compact_row(
+                            ui,
+                            t!("edit_hud.page.track_notes").as_ref(),
+                            info.note_count.to_string(),
+                        );
+                        compact_row(
+                            ui,
+                            t!("edit_hud.page.track_events").as_ref(),
+                            info.event_count.to_string(),
+                        );
+                    }
+                } else {
+                    let text = t!("edit_hud.page.no_track");
+                    let _ = typography::text_wrapped(
+                        ui,
+                        tokens,
+                        TypeStyle::Body,
+                        tokens.palette.text_3,
+                        text.as_ref(),
+                        ui.available_width(),
+                    );
+                }
+            } else {
+                let text = t!("edit_hud.page.no_track");
+                let _ = typography::text_wrapped(
+                    ui,
+                    tokens,
+                    TypeStyle::Body,
+                    tokens.palette.text_3,
+                    text.as_ref(),
+                    ui.available_width(),
+                );
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub(crate) fn active_task_panel_kind(host: &EditHudHost) -> Option<PanelKind> {
+    if host.humanize_task.is_some() {
+        return Some(PanelKind::Humanize);
+    }
+    host.precision_task.as_ref().map(|task| match task.kind() {
+        PrecisionKind::Riff => PanelKind::RiffTask,
+        PrecisionKind::Warp => PanelKind::WarpTask,
+        PrecisionKind::Quantize => PanelKind::QuantizeTask,
+        PrecisionKind::Split => PanelKind::SplitTask,
+    })
+}
+
+fn task_panel_kind_for_precision(kind: PrecisionKind) -> PanelKind {
+    match kind {
+        PrecisionKind::Riff => PanelKind::RiffTask,
+        PrecisionKind::Warp => PanelKind::WarpTask,
+        PrecisionKind::Quantize => PanelKind::QuantizeTask,
+        PrecisionKind::Split => PanelKind::SplitTask,
+    }
+}
+
+fn active_task_kind_for_context(context: &HudContext) -> Option<PanelKind> {
+    match context {
+        HudContext::Humanize { .. } => Some(PanelKind::Humanize),
+        HudContext::Precision { kind, .. } => Some(task_panel_kind_for_precision(*kind)),
+        _ => None,
+    }
+}
+
+/// 当前帧 HUD 是否正在显示活动任务正文（返回任务页面类型）。
+fn hud_showing_task_kind(
+    context: &HudContext,
+    prefs: &EditHudPreferences,
+    host: &EditHudHost,
+) -> Option<PanelKind> {
+    if let Some(kind) = active_task_kind_for_context(context) {
+        return Some(kind);
+    }
+    let active = active_task_panel_kind(host)?;
+    if host.task_host != yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud {
+        return None;
+    }
+    if host.nav.temp_task_active {
+        return Some(active);
+    }
+    if host.nav.overlay == nav::HudOverlay::None && host.nav.temp_page.is_none() {
+        for col in &prefs.groups.columns {
+            if col.active_kind() == Some(active) && !col.collapsed {
+                return Some(active);
+            }
+        }
+    }
+    None
+}
+
+fn show_task_launch_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    inner_w: f32,
+    kind: PanelKind,
+    host: &EditHudHost,
+    surface: yinhe_editor_core::audio_settings::ui_session::PanelContainer,
+) -> HudBodyOut {
+    let mut out = HudBodyOut::default();
+    let active = active_task_panel_kind(host);
+    if let Some(active_kind) = active
+        && active_kind != kind
+    {
+        let text = t!("edit_hud.task.active_other");
+        let _ = typography::text_wrapped(
+            ui,
+            tokens,
+            TypeStyle::Body,
+            tokens.palette.text_2,
+            text.as_ref(),
+            inner_w,
+        );
+        ui.add_space(tokens.px(4.0));
+        let label = t!("edit_hud.task.return").to_string();
+        if crate::ui_kit::controls::button_ex(
+            ui,
+            tokens,
+            &label,
+            crate::ui_kit::controls::ButtonKind::Secondary,
+            crate::ui_kit::controls::ButtonSize::Small,
+            None,
+            true,
+        )
+        .clicked()
+        {
+            out.request = Some(nav::HudRequest::FocusTaskHost);
+        }
+        return out;
+    }
+    let entry = crate::panel_catalog::entry_for_id(crate::panel_catalog::CatalogId::Panel(kind));
+    let avail = entry
+        .as_ref()
+        .map(|e| crate::panel_catalog::availability(e, host.nav.catalog_input))
+        .unwrap_or(crate::panel_catalog::CatalogAvailability {
+            enabled: false,
+            reason: Some(t!("catalog.reason.no_document")),
+        });
+    let label = t!("edit_hud.task.start").to_string();
+    let resp = crate::ui_kit::controls::button_ex(
+        ui,
+        tokens,
+        &label,
+        crate::ui_kit::controls::ButtonKind::Primary,
+        crate::ui_kit::controls::ButtonSize::Small,
+        None,
+        avail.enabled,
+    );
+    if let Some(reason) = avail.reason.as_deref() {
+        let _ = resp.clone().on_hover_text(reason);
+        if resp.has_focus() {
+            let _ = egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                resp.layer_id,
+                resp.id,
+                egui::PopupAnchor::ParentRect(resp.rect),
+            )
+            .show(|ui| {
+                ui.label(reason);
+            });
+        }
+        crate::widgets::hint::hover(ui.ctx(), &resp, reason);
+    }
+    if avail.enabled && resp.clicked() {
+        out.request = Some(
+            if surface == yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud {
+                nav::HudRequest::StartTask { kind }
+            } else {
+                nav::HudRequest::StartTaskOn {
+                    kind,
+                    host: surface,
+                }
+            },
+        );
+    }
+    out
+}
+
+fn show_task_page_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    inner_w: f32,
+    kind: PanelKind,
+    context: &HudContext,
+    host: &mut EditHudHost,
+    surface: yinhe_editor_core::audio_settings::ui_session::PanelContainer,
+) -> HudBodyOut {
+    let active = active_task_panel_kind(host);
+    if active != Some(kind) {
+        return show_task_launch_body(ui, tokens, inner_w, kind, host, surface);
+    }
+    if host.task_host != surface {
+        let mut out = HudBodyOut::default();
+        let text = t!("edit_hud.task.active_elsewhere");
+        let _ = typography::text_wrapped(
+            ui,
+            tokens,
+            TypeStyle::Body,
+            tokens.palette.text_2,
+            text.as_ref(),
+            inner_w,
+        );
+        ui.add_space(tokens.px(4.0));
+        let label = t!("edit_hud.task.return").to_string();
+        if crate::ui_kit::controls::button_ex(
+            ui,
+            tokens,
+            &label,
+            crate::ui_kit::controls::ButtonKind::Secondary,
+            crate::ui_kit::controls::ButtonSize::Small,
+            None,
+            true,
+        )
+        .clicked()
+        {
+            out.request = Some(nav::HudRequest::FocusTaskHost);
+        }
+        return out;
+    }
+    let mut out = HudBodyOut::default();
+    match kind {
+        PanelKind::Humanize => {
+            if let Some(task) = host.humanize_task.as_mut() {
+                let (_, toggled) = humanize::show_task_body(ui, tokens, task);
+                out.task_audition_toggled |= toggled;
+            }
+        }
+        PanelKind::RiffTask
+        | PanelKind::WarpTask
+        | PanelKind::QuantizeTask
+        | PanelKind::SplitTask => {
+            if let Some(task) = host.precision_task.as_mut() {
+                out.precision_changed = task.show_body(ui, tokens) || out.precision_changed;
+            }
+        }
+        _ => {}
+    }
+    let _ = context;
+    out
+}
+
+fn page_title_count(
+    kind: PanelKind,
+    context: &HudContext,
+    doc: Option<&Document>,
+    host: &EditHudHost,
+) -> (String, Option<String>) {
+    match kind {
+        PanelKind::Smart => context_title_count(context, host),
+        PanelKind::Notes => (
+            t!("panel.tab.notes").to_string(),
+            match context {
+                HudContext::Notes { summary } => Some(summary.count.to_string()),
+                HudContext::Mixed { note_summary, .. } => Some(note_summary.count.to_string()),
+                _ => None,
+            },
+        ),
+        PanelKind::Mirinae => (
+            t!("panel.tab.mirinae").to_string(),
+            match context {
+                HudContext::Regions { summary, .. } => Some(summary.object_count.to_string()),
+                HudContext::Mixed { region_ids, .. } => Some(region_ids.len().to_string()),
+                HudContext::Draft { .. } => Some("1".to_string()),
+                _ => None,
+            },
+        ),
+        PanelKind::Summary | PanelKind::Song | PanelKind::Track | PanelKind::Selection => {
+            let count = match kind {
+                PanelKind::Summary | PanelKind::Song => doc
+                    .map(|d| d.data.model.view_note_count())
+                    .or(match context {
+                        HudContext::Resting { project_notes } => Some(*project_notes),
+                        _ => None,
+                    }),
+                PanelKind::Selection => match context {
+                    HudContext::Notes { summary } => Some(summary.count as u64),
+                    HudContext::Regions { summary, .. } => Some(summary.object_count as u64),
+                    HudContext::Mixed {
+                        note_summary,
+                        region_ids,
+                        ..
+                    } => Some(note_summary.count as u64 + region_ids.len() as u64),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let key = kind.label_key();
+            (t!(key).to_string(), count.map(|c| c.to_string()))
+        }
+        kind if kind.is_task() => {
+            let count = if active_task_panel_kind(host) == Some(kind) {
+                host.humanize_task
+                    .as_ref()
+                    .map(|t| t.target_count())
+                    .or_else(|| host.precision_task.as_ref().map(|t| t.target_count()))
+                    .map(|n| n.to_string())
+            } else {
+                context_count_for_launch(context)
+            };
+            let key = kind.label_key();
+            (t!(key).to_string(), count)
+        }
+        _ => {
+            let key = kind.label_key();
+            (t!(key).to_string(), None)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_page_body(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    inner_w: f32,
+    kind: PanelKind,
+    context: &HudContext,
+    field_target: Option<crate::selection::note_fields::FieldTargetKey>,
+    doc: Option<&Document>,
+    host: &mut EditHudHost,
+    surface: yinhe_editor_core::audio_settings::ui_session::PanelContainer,
+) -> HudBodyOut {
+    match kind {
+        PanelKind::Smart => show_context_body(ui, tokens, inner_w, context, field_target, host),
+        PanelKind::Notes => {
+            show_manual_notes_body(ui, tokens, inner_w, context, field_target, host)
+        }
+        PanelKind::Mirinae => {
+            show_manual_mirinae_body(ui, tokens, inner_w, context, field_target, host)
+        }
+        PanelKind::Summary | PanelKind::Song | PanelKind::Selection | PanelKind::Track => {
+            show_compact_stats_body(ui, tokens, kind, context, doc, host)
+        }
+        kind if kind.is_task() => {
+            show_task_page_body(ui, tokens, inner_w, kind, context, host, surface)
+        }
+        _ => show_compact_stats_body(ui, tokens, kind, context, doc, host),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HudTabMenuAction {
+    Remove(PanelKind),
+    MoveToGroup { kind: PanelKind, column: usize },
+    MoveNewGroup { kind: PanelKind, at: usize },
+    Customize,
+}
+
+fn build_hud_tab_menu(
+    kind: PanelKind,
+    gi: usize,
+    prefs: &EditHudPreferences,
+    host: &EditHudHost,
+) -> Menu<HudTabMenuAction> {
+    let locked = active_task_panel_kind(host) == Some(kind);
+    let mut menu = Menu::new();
+    let mut groups = Menu::new();
+    for (idx, col) in prefs.groups.columns.iter().enumerate() {
+        if idx == gi {
+            continue;
+        }
+        let label = match col.tabs.first() {
+            Some(first) => {
+                let first_key = first.label_key();
+                format!(
+                    "{} · {}",
+                    t!("panel.menu.group_n", n = idx + 1),
+                    t!(first_key)
+                )
+            }
+            None => t!("panel.menu.group_n", n = idx + 1).to_string(),
+        };
+        groups.item(
+            MenuItem::new(label, HudTabMenuAction::MoveToGroup { kind, column: idx })
+                .enabled(!locked),
+        );
+    }
+    groups.item(
+        MenuItem::new(
+            t!("panel.menu.new_group"),
+            HudTabMenuAction::MoveNewGroup { kind, at: gi + 1 },
+        )
+        .enabled(!locked),
+    );
+    menu.submenu(crate::menu_model::Submenu::new(
+        t!("panel.menu.move_to_group"),
+        groups,
+    ));
+    menu.separator();
+    menu.item(
+        MenuItem::new(t!("panel.menu.customize"), HudTabMenuAction::Customize)
+            .icon(egui_material_icons::icons::ICON_TUNE),
+    );
+    menu.separator();
+    menu.item(
+        MenuItem::new(t!("panel.menu.unpin_hud"), HudTabMenuAction::Remove(kind))
+            .icon(ICON_KEEP)
+            .enabled(!locked),
+    );
+    menu.item(
+        MenuItem::new(t!("panel.menu.remove_tab"), HudTabMenuAction::Remove(kind))
+            .icon(ICON_CLOSE)
+            .enabled(!locked),
+    );
+    let _ = host;
+    menu
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HudGroupMenuAction {
+    AddPanel,
+    AddGroup(PanelKind),
+    ToggleCollapse(usize),
+    CollapseOthers(usize),
+    CollapseAll,
+    ExpandAll,
+    MoveUp(usize),
+    MoveDown(usize),
+    Customize,
+    ResetHud,
+}
+
+fn build_hud_group_menu(
+    gi: usize,
+    collapsed: bool,
+    prefs: &EditHudPreferences,
+) -> Menu<HudGroupMenuAction> {
+    let mut menu = Menu::new();
+    menu.item(MenuItem::new(
+        t!("panel.menu.add_panel"),
+        HudGroupMenuAction::AddPanel,
+    ));
+    let mut child = Menu::new();
+    for kind in PanelKind::ALL.into_iter().filter(|k| k.allows_hud()) {
+        let key = kind.label_key();
+        child.item(
+            MenuItem::new(t!(key), HudGroupMenuAction::AddGroup(kind))
+                .icon(crate::panel_catalog::panel_icon(kind)),
+        );
+    }
+    let _ = &mut child;
+    menu.submenu(crate::menu_model::Submenu::new(
+        t!("panel.menu.add_group"),
+        child,
+    ));
+    menu.separator();
+    menu.item(MenuItem::new(
+        if collapsed {
+            t!("panel.menu.expand_group").to_string()
+        } else {
+            t!("panel.menu.collapse_group").to_string()
+        },
+        HudGroupMenuAction::ToggleCollapse(gi),
+    ));
+    menu.item(MenuItem::new(
+        t!("panel.menu.collapse_others").to_string(),
+        HudGroupMenuAction::CollapseOthers(gi),
+    ));
+    menu.item(MenuItem::new(
+        t!("panel.menu.collapse_all").to_string(),
+        HudGroupMenuAction::CollapseAll,
+    ));
+    menu.item(MenuItem::new(
+        t!("panel.menu.expand_all").to_string(),
+        HudGroupMenuAction::ExpandAll,
+    ));
+    if prefs.groups.columns.len() > 1 {
+        menu.separator();
+        menu.item(
+            MenuItem::new(
+                t!("panel.menu.move_group_up"),
+                HudGroupMenuAction::MoveUp(gi),
+            )
+            .enabled(gi > 0),
+        );
+        menu.item(
+            MenuItem::new(
+                t!("panel.menu.move_group_down"),
+                HudGroupMenuAction::MoveDown(gi),
+            )
+            .enabled(gi + 1 < prefs.groups.columns.len()),
+        );
+    }
+    menu.separator();
+    menu.item(
+        MenuItem::new(t!("panel.menu.customize"), HudGroupMenuAction::Customize)
+            .icon(egui_material_icons::icons::ICON_TUNE),
+    );
+    menu.item(MenuItem::new(
+        t!("panel.menu.reset_hud"),
+        HudGroupMenuAction::ResetHud,
+    ));
+    menu
+}
+
+fn apply_hud_group_action(
+    action: HudGroupMenuAction,
+    prefs: &mut EditHudPreferences,
+    host: &mut EditHudHost,
+    requests: &mut Vec<nav::HudRequest>,
+) -> bool {
+    let mut changed = false;
+    match action {
+        HudGroupMenuAction::AddPanel => {
+            let active_group = prefs
+                .groups
+                .columns
+                .iter()
+                .position(|c| c.active_kind().is_some())
+                .unwrap_or(0);
+            host.nav.overlay = nav::HudOverlay::Add;
+            host.nav.temp_page = None;
+            host.nav.temp_task_active = false;
+            host.nav.add_query.clear();
+            host.nav.focus_search = true;
+            let _ = active_group;
+        }
+        HudGroupMenuAction::AddGroup(kind) => {
+            if active_task_panel_kind(host) == Some(kind) && prefs.groups.contains(kind) {
+                return false;
+            }
+            let at = prefs.groups.columns.len();
+            changed |= prefs.groups.add_group_with(kind, at).is_some();
+        }
+        HudGroupMenuAction::ToggleCollapse(gi) => {
+            if let Some(col) = prefs.groups.columns.get_mut(gi) {
+                col.collapsed = !col.collapsed;
+                changed = true;
+            }
+        }
+        HudGroupMenuAction::CollapseOthers(gi) => {
+            for (i, col) in prefs.groups.columns.iter_mut().enumerate() {
+                let target = i != gi;
+                if col.collapsed != target {
+                    col.collapsed = target;
+                    changed = true;
+                }
+            }
+        }
+        HudGroupMenuAction::CollapseAll => {
+            changed |= prefs.groups.set_all_collapsed(true);
+        }
+        HudGroupMenuAction::ExpandAll => {
+            changed |= prefs.groups.set_all_collapsed(false);
+        }
+        HudGroupMenuAction::MoveUp(gi) => {
+            changed |= prefs.groups.move_column(gi, gi.saturating_sub(1));
+        }
+        HudGroupMenuAction::MoveDown(gi) => {
+            changed |= prefs.groups.move_column(
+                gi,
+                (gi + 1).min(prefs.groups.columns.len().saturating_sub(1)),
+            );
+        }
+        HudGroupMenuAction::Customize => {
+            requests.push(nav::HudRequest::OpenCustomize(
+                yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
+            ));
+        }
+        HudGroupMenuAction::ResetHud => {
+            if active_task_panel_kind(host).is_some() {
+                return false;
+            }
+            let reset = yinhe_editor_core::right_panel_layout::default_hud_layout();
+            if prefs.groups != reset {
+                prefs.groups = reset;
+                changed = true;
+            }
+            host.nav.exit_overlay();
+        }
+    }
+    changed
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HudTitleMenuAction {
+    TogglePin,
+    AddContent,
+    CollapseGroups,
+    ExpandGroups,
+    Customize,
+}
+
+fn apply_hud_title_action(
+    action: HudTitleMenuAction,
+    prefs: &mut EditHudPreferences,
+    host: &mut EditHudHost,
+    requests: &mut Vec<nav::HudRequest>,
+) -> bool {
+    match action {
+        HudTitleMenuAction::TogglePin => {
+            prefs.fixed = !prefs.fixed;
+            true
+        }
+        HudTitleMenuAction::AddContent => {
+            host.nav.overlay = nav::HudOverlay::Add;
+            host.nav.temp_page = None;
+            host.nav.temp_task_active = false;
+            host.nav.add_query.clear();
+            host.nav.focus_search = true;
+            false
+        }
+        HudTitleMenuAction::CollapseGroups => {
+            if prefs.groups.columns.len() <= 1 {
+                if prefs.collapsed {
+                    return false;
+                }
+                prefs.collapsed = true;
+                true
+            } else {
+                prefs.groups.set_all_collapsed(true)
+            }
+        }
+        HudTitleMenuAction::ExpandGroups => {
+            if prefs.groups.columns.len() <= 1 {
+                if !prefs.collapsed {
+                    return false;
+                }
+                prefs.collapsed = false;
+                true
+            } else {
+                prefs.groups.set_all_collapsed(false)
+            }
+        }
+        HudTitleMenuAction::Customize => {
+            requests.push(nav::HudRequest::OpenCustomize(
+                yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
+            ));
+            false
+        }
+    }
+}
+
+fn hud_title_menu(prefs: &EditHudPreferences) -> Menu<HudTitleMenuAction> {
+    let mut menu = Menu::new();
+    menu.item(
+        MenuItem::new(t!("edit_hud.action.pin"), HudTitleMenuAction::TogglePin)
+            .icon(ICON_PUSH_PIN)
+            .selected(prefs.fixed),
+    );
+    menu.item(MenuItem::new(
+        t!("panel.menu.add_content"),
+        HudTitleMenuAction::AddContent,
+    ));
+    menu.separator();
+    menu.item(MenuItem::new(
+        t!("panel.menu.collapse_all"),
+        HudTitleMenuAction::CollapseGroups,
+    ));
+    menu.item(MenuItem::new(
+        t!("panel.menu.expand_all"),
+        HudTitleMenuAction::ExpandGroups,
+    ));
+    menu.separator();
+    menu.item(
+        MenuItem::new(t!("panel.menu.customize"), HudTitleMenuAction::Customize)
+            .icon(egui_material_icons::icons::ICON_TUNE),
+    );
+    menu
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_hud_title_row(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    inner_w: f32,
+    title: &str,
+    count: Option<&str>,
+    prefs: &mut EditHudPreferences,
+    host: &mut EditHudHost,
+    requests: &mut Vec<nav::HudRequest>,
+    id_salt: impl std::hash::Hash + std::fmt::Debug + Copy,
+    can_pin_temp: Option<PanelKind>,
+) -> (bool, bool, bool) {
+    let row_h = tokens.px(TITLE_ROW_H);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(inner_w, row_h), egui::Sense::hover());
+    let sense = if prefs.fixed {
+        egui::Sense::click()
+    } else {
+        egui::Sense::click_and_drag()
+    };
+    let resp = ui.interact(rect, ui.scope_id().with(("hud_title", id_salt)), sense);
+    let mut changed = false;
+    let mut pin_clicked = false;
+    let mut pin_content = false;
+    let mut text_right = rect.max.x;
+    if can_pin_temp.is_some() {
+        let btn_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.max.x - tokens.px(11.0), rect.center().y),
+            egui::vec2(tokens.px(20.0), tokens.px(20.0)),
+        );
+        let btn = ui.interact(
+            btn_rect,
+            ui.scope_id().with(("hud_title_pin_content", id_salt)),
+            egui::Sense::click(),
+        );
+        crate::ui_kit::a11y::name_button(&btn, t!("panel.menu.pin_current_group").to_string());
+        if btn.hovered() {
+            ui.painter().rect_filled(
+                btn_rect,
+                tokens.px(4.0),
+                crate::theme::hover_color(crate::theme::island_bg()),
+            );
+        }
+        ui.painter().text(
+            btn_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            ICON_KEEP.codepoint,
+            egui::FontId::new(tokens.px(14.0), ICON_KEEP.font_family()),
+            tokens.palette.text_2,
+        );
+        crate::widgets::hint::hover(ui.ctx(), &btn, t!("panel.menu.pin_current_group"));
+        if btn.clicked() {
+            pin_content = true;
+        }
+        text_right = btn_rect.min.x - tokens.px(4.0);
+    }
+    let text = match count {
+        Some(c) => format!("{title} · {c}"),
+        None => title.to_string(),
+    };
+    let color = tokens.palette.text;
+    let galley = typography::layout_truncated(
+        ui.painter(),
+        tokens,
+        TypeStyle::Body,
+        color,
+        &text,
+        (text_right - rect.min.x).max(1.0),
+    );
+    ui.painter().galley(
+        egui::pos2(rect.min.x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    if let Some(action) =
+        crate::widgets::context_menu::show_for_response(&resp, || hud_title_menu(prefs))
+    {
+        changed |= apply_hud_title_action(action, prefs, host, requests);
+        if matches!(action, HudTitleMenuAction::TogglePin) {
+            pin_clicked = true;
+        }
+    }
+    if pin_content && let Some(kind) = can_pin_temp {
+        let gi = prefs
+            .groups
+            .columns
+            .iter()
+            .position(|c| c.active_kind().is_some())
+            .unwrap_or(0);
+        changed |= nav::pin_to_group(prefs, kind, gi, false);
+        changed |= nav::activate_existing_tab(prefs, &mut host.nav, kind);
+        host.nav.temp_page = None;
+    }
+    let drag_started = resp.drag_started() && !prefs.fixed;
+    let drag_stopped = resp.drag_stopped() && !prefs.fixed;
+    let _ = pin_clicked;
+    (drag_started, drag_stopped, changed)
+}
+
+/// 绘制一个组的标签条；返回 (布局变化, 每个标签矩形, 请求)。
+#[allow(clippy::too_many_arguments)]
+fn paint_hud_tab_strip(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    rect: egui::Rect,
+    gi: usize,
+    prefs: &mut EditHudPreferences,
+    host: &mut EditHudHost,
+    requests: &mut Vec<nav::HudRequest>,
+) -> (bool, Vec<egui::Rect>, bool) {
+    let mut changed = false;
+    let mut chips = Vec::new();
+    let mut clicked_nav = false;
+    if gi >= prefs.groups.columns.len() {
+        return (false, chips, false);
+    }
+    let tabs = prefs.groups.columns[gi].tabs.clone();
+    let active = prefs.groups.columns[gi].active;
+    let tab_size = tokens.px(BTN_SIZE);
+    let gap = tokens.px(2.0);
+    let title_gap = tokens.px(3.0);
+    let icon_size = tokens.px(15.0);
+    let icon_pad = (tab_size - icon_size) * 0.5;
+    let label_offset = icon_pad + icon_size + title_gap;
+    let avail_w = rect.width().max(0.0);
+    let clip_rect = rect.intersect(ui.clip_rect());
+
+    // 溢出时预留左右滚动按钮。
+    let arrows_reserve = if tabs.len() > 1 {
+        tokens.px(16.0) * 2.0 + tokens.px(2.0)
+    } else {
+        0.0
+    };
+    let mut scroll_x: f32 = ui
+        .data(|d| {
+            d.get_temp(egui::Id::unique((
+                "hud_tab_scroll",
+                gi,
+                tabs.first().copied(),
+            )))
+        })
+        .unwrap_or(0.0);
+
+    struct HudTabPlan {
+        kind: PanelKind,
+        label: String,
+        galley: std::sync::Arc<egui::Galley>,
+        icon: egui_material_icons::MaterialIcon,
+        selected: bool,
+        target_w: f32,
+        progress: f32,
+        width: f32,
+        rect: egui::Rect,
+    }
+    let build_plans = |max_label_w: f32, ui: &egui::Ui| -> Vec<HudTabPlan> {
+        tabs.iter()
+            .enumerate()
+            .map(|(ti, &kind)| {
+                let selected = ti == active;
+                let key = kind.label_key();
+                let label = t!(key).to_string();
+                let galley = typography::layout_truncated(
+                    ui.painter(),
+                    tokens,
+                    TypeStyle::Label,
+                    egui::Color32::PLACEHOLDER,
+                    &label,
+                    max_label_w.max(0.0),
+                );
+                let expanded_w = tab_size + title_gap + galley.size().x;
+                let target_w = if selected { expanded_w } else { tab_size };
+                let progress = crate::ui_kit::animation::animate_f32(
+                    ui.ctx(),
+                    egui::Id::unique(("hud_tab_select", gi, kind)),
+                    if selected { 1.0 } else { 0.0 },
+                    crate::ui_kit::animation::duration::MOVE,
+                    true,
+                );
+                let width = tab_size + (expanded_w - tab_size).max(0.0) * progress.clamp(0.0, 1.0);
+                HudTabPlan {
+                    kind,
+                    label,
+                    galley,
+                    icon: crate::panel_catalog::panel_icon(kind),
+                    selected,
+                    target_w,
+                    progress,
+                    width,
+                    rect: egui::Rect::ZERO,
+                }
+            })
+            .collect()
+    };
+
+    let full_plans = build_plans((avail_w - tab_size - title_gap).max(0.0), ui);
+    let full_total = full_plans.iter().map(|p| p.target_w).sum::<f32>()
+        + gap * full_plans.len().saturating_sub(1) as f32;
+    let overflow = full_total > avail_w + 0.5 && avail_w > 0.0;
+    let tabs_right = if overflow {
+        (rect.max.x - arrows_reserve).max(rect.min.x)
+    } else {
+        rect.max.x
+    };
+    let clip_w = (tabs_right - rect.min.x).max(0.0);
+    let mut plans = if overflow {
+        build_plans((clip_w - tab_size - title_gap).max(0.0), ui)
+    } else {
+        full_plans
+    };
+    // 选中标题优先缩短，仍放不下再横向滚动。
+    let total_w =
+        plans.iter().map(|p| p.target_w).sum::<f32>() + gap * plans.len().saturating_sub(1) as f32;
+    let max_scroll = (total_w - clip_w).max(0.0);
+    scroll_x = scroll_x.clamp(0.0, max_scroll);
+    let scroll_id = egui::Id::unique(("hud_tab_scroll", gi, tabs.first().copied()));
+    let active_id = scroll_id.with("active");
+    let last_active: Option<usize> = ui.data(|d| d.get_temp(active_id));
+    if last_active != Some(active) {
+        if let Some(sel_idx) = plans.iter().position(|p| p.selected) {
+            let before: f32 = plans[..sel_idx].iter().map(|p| p.target_w + gap).sum();
+            let sel_right = before + plans[sel_idx].target_w;
+            if before < scroll_x {
+                scroll_x = before;
+            } else if sel_right > scroll_x + clip_w {
+                scroll_x = (sel_right - clip_w).min(max_scroll);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(active_id, active));
+    }
+    scroll_x = scroll_x.clamp(0.0, max_scroll);
+    let mut x = rect.min.x - scroll_x;
+    let chip_y = rect.center().y - tab_size * 0.5;
+    for plan in &mut plans {
+        plan.rect =
+            egui::Rect::from_min_size(egui::pos2(x, chip_y), egui::vec2(plan.width, tab_size));
+        x += plan.width + gap;
+    }
+    let tabs_clip = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x, rect.min.y),
+        egui::pos2(tabs_right.max(rect.min.x), rect.max.y),
+    )
+    .intersect(clip_rect);
+    let clip_painter = ui.painter().with_clip_rect(tabs_clip);
+    let mut menu_action: Option<HudTabMenuAction> = None;
+    for (ti, plan) in plans.iter().enumerate() {
+        chips.push(plan.rect);
+        let visible = plan.rect.intersect(tabs_clip);
+        if !visible.is_positive() {
+            continue;
+        }
+        let resp = ui.interact(
+            visible,
+            ui.scope_id().with(("hud_tab", gi, ti, plan.kind)),
+            egui::Sense::click_and_drag(),
+        );
+        crate::ui_kit::a11y::name_tab(&resp, plan.label.clone(), plan.selected);
+        crate::ui_kit::a11y::set_command_id(
+            &resp,
+            &format!("panel.{}", crate::panel_catalog::panel_id(plan.kind)),
+        );
+        let hovered = resp.hovered();
+        let hover_t = crate::ui_kit::animation::animate_f32(
+            ui.ctx(),
+            egui::Id::unique(("hud_tab_hover", gi, plan.kind)),
+            if hovered && !plan.selected { 1.0 } else { 0.0 },
+            crate::ui_kit::animation::duration::HOVER,
+            true,
+        );
+        let color = crate::ui_kit::animation::lerp_color(
+            theme::text_primary(),
+            theme::accent_text(),
+            plan.progress,
+        );
+        let radius = tokens.px(4.0);
+        let hover_bg = crate::ui_kit::animation::lerp_color(
+            egui::Color32::TRANSPARENT,
+            theme::hover_color(theme::island_bg()),
+            hover_t,
+        );
+        let bg =
+            crate::ui_kit::animation::lerp_color(hover_bg, theme::accent_soft(), plan.progress);
+        if bg.a() > 0 {
+            clip_painter.rect_filled(plan.rect, radius, bg);
+        }
+        let icon_center = egui::pos2(
+            plan.rect.min.x + icon_pad + icon_size * 0.5,
+            plan.rect.center().y,
+        );
+        clip_painter.text(
+            icon_center,
+            egui::Align2::CENTER_CENTER,
+            plan.icon.codepoint,
+            egui::FontId::new(icon_size, plan.icon.font_family()),
+            color,
+        );
+        let text_alpha = ((plan.progress - 0.4) / 0.5).clamp(0.0, 1.0);
+        if text_alpha > 0.0 {
+            let pos = egui::pos2(
+                plan.rect.min.x + label_offset,
+                plan.rect.center().y - plan.galley.size().y * 0.5,
+            );
+            let text_clip = plan.rect.intersect(tabs_clip);
+            ui.painter().with_clip_rect(text_clip).galley(
+                pos,
+                plan.galley.clone(),
+                color.gamma_multiply(text_alpha),
+            );
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                plan.rect.expand(tokens.px(1.5)),
+                radius + tokens.px(1.5),
+                egui::Stroke::new(tokens.px(1.5), tokens.palette.accent_border),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let hint = match crate::panel_catalog::entry_for_id(crate::panel_catalog::CatalogId::Panel(
+            plan.kind,
+        ))
+        .and_then(|e| {
+            if e.action_id.is_empty() {
+                None
+            } else {
+                crate::shortcuts::shortcut_text_for(ui.ctx(), e.action_id)
+            }
+        }) {
+            Some(sc) => format!("{} · {}", plan.label, sc),
+            None => plan.label.clone(),
+        };
+        crate::widgets::hint::hover(ui.ctx(), &resp, hint);
+        if resp.clicked() {
+            let mut layout_changed = false;
+            if let Some(col) = prefs.groups.columns.get_mut(gi) {
+                if col.active != ti {
+                    col.active = ti;
+                    layout_changed = true;
+                }
+                if col.collapsed {
+                    col.collapsed = false;
+                    layout_changed = true;
+                }
+            }
+            host.nav.exit_overlay();
+            host.nav.temp_page = None;
+            host.nav.temp_task_active = false;
+            changed |= layout_changed;
+            clicked_nav = true;
+        }
+        if resp.drag_started() && active_task_panel_kind(host) != Some(plan.kind) {
+            host.nav.tab_drag = Some(nav::HudTabDrag {
+                kind: plan.kind,
+                started: true,
+            });
+        }
+        if let Some(action) = crate::widgets::context_menu::show_for_response(&resp, || {
+            build_hud_tab_menu(plan.kind, gi, prefs, host)
+        }) {
+            menu_action = Some(action);
+        }
+    }
+    if let Some(action) = menu_action {
+        let protected = active_task_panel_kind(host);
+        match action {
+            HudTabMenuAction::Remove(kind) => {
+                if protected != Some(kind) {
+                    changed |= prefs.groups.remove_tab(kind);
+                }
+            }
+            HudTabMenuAction::MoveToGroup { kind, column } => {
+                if protected != Some(kind) {
+                    prefs.groups.move_tab(kind, column, usize::MAX);
+                    if let Some(col) = prefs.groups.columns.get_mut(column) {
+                        col.collapsed = false;
+                    }
+                    changed = true;
+                }
+            }
+            HudTabMenuAction::MoveNewGroup { kind, at } => {
+                if protected != Some(kind) {
+                    changed |= prefs.groups.add_group_with(kind, at).is_some();
+                }
+            }
+            HudTabMenuAction::Customize => {
+                requests.push(nav::HudRequest::OpenCustomize(
+                    yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
+                ));
+            }
+        }
+    }
+    if overflow && avail_w > 0.0 {
+        let btn = tokens.px(16.0);
+        let y = rect.center().y - btn * 0.5;
+        let right_rect =
+            egui::Rect::from_min_size(egui::pos2(rect.max.x - btn, y), egui::vec2(btn, btn));
+        let left_rect =
+            egui::Rect::from_min_size(egui::pos2(right_rect.min.x - btn, y), egui::vec2(btn, btn));
+        let step = (clip_w * 0.6).max(tokens.px(24.0));
+        for (rect, id, icon, enabled, delta) in [
+            (
+                left_rect,
+                "hud_tab_scroll_left",
+                ICON_CHEVRON_LEFT,
+                scroll_x > 0.5,
+                -step,
+            ),
+            (
+                right_rect,
+                "hud_tab_scroll_right",
+                ICON_CHEVRON_RIGHT,
+                scroll_x < max_scroll - 0.5,
+                step,
+            ),
+        ] {
+            let resp = ui.interact(
+                rect,
+                ui.scope_id().with((id, gi)),
+                if enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            let scroll_key = if delta < 0.0 {
+                "hint.panel.tab_scroll_left"
+            } else {
+                "hint.panel.tab_scroll_right"
+            };
+            crate::ui_kit::a11y::name_button(&resp, t!(scroll_key).to_string());
+            if enabled && resp.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    tokens.px(4.0),
+                    theme::hover_color(theme::island_bg()),
+                );
+            }
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                icon.codepoint,
+                egui::FontId::new(tokens.px(14.0), icon.font_family()),
+                if enabled {
+                    theme::text_secondary()
+                } else {
+                    theme::text_disabled()
+                },
+            );
+            if enabled && resp.clicked() {
+                scroll_x = (scroll_x + delta).clamp(0.0, max_scroll);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(scroll_id, scroll_x));
+    (changed, chips, clicked_nav)
+}
+
+fn resolve_hud_tab_drag(
+    ctx: &egui::Context,
+    prefs: &mut EditHudPreferences,
+    host: &mut EditHudHost,
+    header_rects: &[egui::Rect],
+    chip_rects: &[Vec<egui::Rect>],
+) -> bool {
+    let Some(drag) = host.nav.tab_drag else {
+        return false;
+    };
+    let pointer = ctx.input(|i| i.pointer.clone());
+    if crate::escape::cancel_gesture_if_requested(ctx, drag.started) {
+        host.nav.tab_drag = None;
+        return false;
+    }
+    if !pointer.any_down() && !pointer.any_released() {
+        host.nav.tab_drag = None;
+        return false;
+    }
+    if !pointer.any_released() {
+        return false;
+    }
+    let pos = pointer.interact_pos().or_else(|| pointer.hover_pos());
+    host.nav.tab_drag = None;
+    let Some(pos) = pos else {
+        return false;
+    };
+    if active_task_panel_kind(host) == Some(drag.kind) {
+        return false;
+    }
+    let Some((gi, _)) = header_rects
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.contains(pos))
+    else {
+        return false;
+    };
+    if gi >= prefs.groups.columns.len() {
+        return false;
+    }
+    let insert = chip_rects
+        .get(gi)
+        .map(|chips| chips.iter().filter(|r| r.center().x < pos.x).count())
+        .unwrap_or(0);
+    let before = prefs.groups.clone();
+    prefs.groups.move_tab(drag.kind, gi, insert);
+    if let Some(col) = prefs.groups.columns.get_mut(gi) {
+        col.collapsed = false;
+    }
+    prefs.groups != before
+}
+
+pub(crate) struct SidebarPanelOut {
+    pub(crate) doc_changed: bool,
+    pub(crate) requests: Vec<nav::HudRequest>,
+    pub(crate) task_action: Option<HumanizeTaskAction>,
+    pub(crate) task_audition_toggled: bool,
+    pub(crate) precision_action: Option<PrecisionTaskAction>,
+    pub(crate) precision_changed: bool,
+}
+
+fn catalog_input_for(
+    doc: &Document,
+    host: &EditHudHost,
+) -> crate::panel_catalog::CatalogAvailabilityInput {
+    let selection_available = !doc.edit.sel_rect.effective_rects().is_empty()
+        || !doc.edit.arr_sel_rect.is_empty()
+        || !doc.edit.chan_ar_sel.is_empty()
+        || !doc.edit.selected.is_empty();
+    let task_active = host.humanize_task.is_some() || host.precision_task.is_some();
+    crate::panel_catalog::CatalogAvailabilityInput {
+        has_doc: true,
+        selection_available,
+        task_active,
+        commands_blocked: false,
+    }
+}
+
+/// 侧栏共享面板/任务页面渲染入口：与 HUD 共用同一份字段、区域、任务 UI 与写入规则。
+pub(crate) fn show_sidebar_panel(
+    ui: &mut egui::Ui,
+    kind: PanelKind,
+    doc: &mut Document,
+    active_tool: Tool,
+    host: &mut EditHudHost,
+    surface: yinhe_editor_core::audio_settings::ui_session::PanelContainer,
+) -> SidebarPanelOut {
+    let tokens = Tokens::active(ui.ctx());
+    let inner_w = ui.available_width().max(1.0);
+    host.nav.catalog_input = catalog_input_for(doc, host);
+    let context = resolve_context(ui.ctx(), doc, active_tool);
+    let field_target = crate::selection::note_fields::FieldTargetKey::from_doc(doc);
+    let mut out = if kind.is_task() {
+        show_task_page_body(ui, &tokens, inner_w, kind, &context, host, surface)
+    } else {
+        show_page_body(
+            ui,
+            &tokens,
+            inner_w,
+            kind,
+            &context,
+            Some(field_target),
+            Some(&*doc),
+            host,
+            surface,
+        )
+    };
+    let active = active_task_panel_kind(host);
+    if kind.is_task() && active == Some(kind) && host.task_host == surface {
+        ui.add_space(tokens.px(2.0));
+        match kind {
+            PanelKind::Humanize => {
+                if let Some(task) = host.humanize_task.as_ref()
+                    && let Some(action) = humanize::show_task_footer(ui, &tokens, task)
+                {
+                    out.task_action = Some(action);
+                }
+            }
+            PanelKind::RiffTask
+            | PanelKind::WarpTask
+            | PanelKind::QuantizeTask
+            | PanelKind::SplitTask => {
+                if let Some(task) = host.precision_task.as_ref()
+                    && let Some(action) = precision::show_task_footer(ui, &tokens, task)
+                {
+                    out.precision_action = Some(action);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut doc_changed = false;
+    if let Some(edit) = out.field_edit.take() {
+        let label = t!("undo.batch_edit");
+        if crate::selection::note_fields::commit_request_to_doc(doc, &edit, label.as_ref()) {
+            doc_changed = true;
+        }
+    }
+    if let Some(edit) = out.region_edit.take() {
+        if matches!(edit, RegionEditRequest::Permanent(_)) {
+            let before = doc.capture_snapshot();
+            if let Some(action) =
+                apply_region_request_to_doc(doc, &edit, &out.region_ids, field_target)
+            {
+                let label = t!("undo.region_edit");
+                doc.push_undo(action, label.as_ref(), before);
+                doc.finish_history_change();
+                doc_changed = true;
+            }
+        } else {
+            let _ = apply_region_request_to_doc(doc, &edit, &out.region_ids, field_target);
+        }
+    }
+    SidebarPanelOut {
+        doc_changed,
+        requests: out.request.into_iter().collect(),
+        task_action: out.task_action,
+        task_audition_toggled: out.task_audition_toggled,
+        precision_action: out.precision_action,
+        precision_changed: out.precision_changed,
+    }
+}
+
+/// 纯渲染入口（测试/无文档）：不读写文档与全局设置。
+#[allow(dead_code)]
 pub(crate) fn show_panel(
     ctx: &egui::Context,
     view_rect: egui::Rect,
@@ -502,16 +2607,29 @@ pub(crate) fn show_panel(
     prefs: &mut EditHudPreferences,
     host: &mut EditHudHost,
 ) -> HudRenderResult {
+    show_panel_with_doc(ctx, view_rect, context, field_target, prefs, host, None)
+}
+
+/// 带文档只读快照的渲染入口（App 主窗/分离窗用；用于统计页复用数据口径）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_panel_with_doc(
+    ctx: &egui::Context,
+    view_rect: egui::Rect,
+    context: &HudContext,
+    field_target: Option<crate::selection::note_fields::FieldTargetKey>,
+    prefs: &mut EditHudPreferences,
+    host: &mut EditHudHost,
+    doc: Option<&Document>,
+) -> HudRenderResult {
     let tokens = Tokens::active(ctx);
     let margin = tokens.px(HUD_MARGIN);
     let width = desired_width(context, &tokens, view_rect);
     let inner_w = (width - tokens.px(PAD) * 2.0).max(1.0);
     let max_h = (view_rect.height() - margin * 2.0).max(tokens.px(HEADER_H));
-    let is_task = matches!(
-        context,
-        HudContext::Humanize { .. } | HudContext::Precision { .. }
-    );
-    let footer_h = if is_task {
+    let legacy_task = active_task_kind_for_context(context);
+    let showing_task_kind = hud_showing_task_kind(context, prefs, host);
+    let is_task = legacy_task.is_some() || showing_task_kind.is_some();
+    let footer_h = if showing_task_kind.is_some() {
         crate::ui_kit::control::h(ctx) + tokens.px(4.0)
     } else {
         0.0
@@ -529,7 +2647,11 @@ pub(crate) fn show_panel(
         host.mixed_subset = None;
     }
 
-    // 拖动手势生命周期：失去捕获时安全取消（不吸附、不移动）。
+    // 单组不再维护第二套组收起状态：整体收起由 prefs.collapsed 表达。
+    if prefs.groups.columns.len() == 1 && prefs.groups.columns[0].collapsed {
+        prefs.groups.columns[0].collapsed = false;
+    }
+
     let pointer = ctx.input(|i| i.pointer.clone());
     if host.drag.is_some() && !pointer.any_down() && !pointer.primary_released() {
         host.drag = None;
@@ -555,26 +2677,58 @@ pub(crate) fn show_panel(
 
     let mut new_drag = host.drag;
     let mut clicked_collapse = false;
-    let mut clicked_pin = false;
     let mut drag_started = false;
     let mut drag_stopped = false;
-    let mut field_edit = None;
-    let mut region_edit: Option<RegionEditRequest> = None;
-    let mut region_ids: Vec<RegionId> = Vec::new();
-    let mut task_action: Option<HumanizeTaskAction> = None;
-    let mut task_audition_toggled = false;
-    let mut precision_action: Option<PrecisionTaskAction> = None;
-    let mut precision_changed = false;
+    let mut prefs_changed = false;
+    let mut body_out = HudBodyOut::default();
+    let mut requests: Vec<nav::HudRequest> = Vec::new();
+    let mut suppress_edits = false;
+    let mut header_rects: Vec<egui::Rect> = Vec::new();
+    let mut chip_rects: Vec<Vec<egui::Rect>> = Vec::new();
 
     let pivot = corner_pivot(prefs.corner);
-    let fill = island_fill(if context.is_resting() {
-        RESTING_ALPHA
-    } else {
-        ACTIVE_ALPHA
-    });
+    let fill = island_fill(
+        if context.is_resting() && host.nav.overlay == nav::HudOverlay::None {
+            RESTING_ALPHA
+        } else {
+            ACTIVE_ALPHA
+        },
+    );
     let radius = tokens.px(crate::theme::ISLAND_RADIUS).round().max(0.0) as u8;
+
+    let body_est = if host.nav.overlay != nav::HudOverlay::None {
+        tokens.px(TITLE_ROW_H + 260.0)
+    } else if showing_task_kind.is_some()
+        || host.nav.temp_page.is_some()
+        || prefs.groups.columns.len() == 1
+    {
+        host.body_height.max(tokens.px(30.0))
+    } else if prefs.groups.columns.is_empty() {
+        tokens.px(28.0)
+    } else {
+        prefs
+            .groups
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(gi, col)| {
+                tokens.px(HEADER_H)
+                    + if col.collapsed {
+                        0.0
+                    } else {
+                        host.nav
+                            .group_heights
+                            .get(gi)
+                            .copied()
+                            .unwrap_or(tokens.px(40.0))
+                            .max(tokens.px(30.0))
+                    }
+            })
+            .sum()
+    };
     let expanded_h =
-        expanded_panel_height(&tokens, host.body_height, scroll_max_h, footer_h, max_h);
+        (tokens.px(PAD) * 2.0 + tokens.px(HEADER_H) + tokens.px(2.0) + body_est + footer_h)
+            .clamp(tokens.px(HEADER_H + PAD * 2.0), max_h);
     let collapsed_w = tokens.px(PAD * 2.0 + BTN_SIZE);
     let collapsed_h = tokens.px(PAD * 2.0 + HEADER_H);
     let collapse_open = crate::ui_kit::animation::animate_f32(
@@ -587,7 +2741,6 @@ pub(crate) fn show_panel(
     let anim_w = egui::lerp(collapsed_w..=width, collapse_open);
     let anim_h = egui::lerp(collapsed_h..=expanded_h, collapse_open);
     let focused_before = ctx.memory(|m| m.focused());
-    let mut suppress_edits = false;
 
     let frame = egui::Frame::new()
         .fill(fill)
@@ -610,7 +2763,6 @@ pub(crate) fn show_panel(
                 ui.set_max_size(egui::vec2(anim_w, anim_h));
                 let (panel_rect, _) =
                     ui.allocate_exact_size(egui::vec2(anim_w, anim_h), egui::Sense::hover());
-                let show_header_button = collapse_open > 0.5;
                 if collapse_open > 0.001 {
                     let dx = if corner_on_right(prefs.corner) {
                         anim_w - width
@@ -638,147 +2790,225 @@ pub(crate) fn show_panel(
                     {
                         let ui = &mut content_ui;
                         ui.set_width(inner_w);
-                        ui.spacing_mut().item_spacing = egui::vec2(tokens.px(4.0), tokens.px(4.0));
+                        ui.spacing_mut().item_spacing = egui::vec2(tokens.px(4.0), tokens.px(2.0));
 
-                        let mixed_subset = if matches!(context, HudContext::Mixed { .. }) {
-                            host.mixed_subset
-                        } else {
-                            None
-                        };
-                        let title = match (context, mixed_subset) {
-                            (HudContext::Resting { .. }, _) => t!("edit_hud.title.project"),
-                            (HudContext::Notes { .. }, _) => t!("edit_hud.title.notes"),
-                            (HudContext::RegionDefaults { .. }, _) => {
-                                t!("edit_hud.title.region_defaults")
-                            }
-                            (HudContext::Draft { .. }, _) => t!("edit_hud.title.region_draft"),
-                            (HudContext::Regions { .. }, _) => t!("edit_hud.title.regions"),
-                            (HudContext::Mixed { .. }, Some(MixedSubset::Notes)) => {
-                                t!("edit_hud.title.notes")
-                            }
-                            (HudContext::Mixed { .. }, Some(MixedSubset::Regions)) => {
-                                t!("edit_hud.title.regions")
-                            }
-                            (HudContext::Mixed { .. }, None) => t!("edit_hud.title.mixed"),
-                            (HudContext::Invalid { .. }, _) => t!("edit_hud.title.edit"),
-                            (HudContext::Humanize { .. }, _) => t!("dialog.humanize.title"),
-                            (HudContext::Precision { kind, .. }, _) => t!(kind.title_key()),
-                            (HudContext::RiffDrag { .. }, _) => t!("edit_hud.title.riff_drag"),
-                            (HudContext::WarpDrag { .. }, _) => t!("edit_hud.title.warp_drag"),
-                        };
-                        let count_text = match context {
-                            HudContext::Resting { project_notes } => {
-                                Some(project_notes.to_string())
-                            }
-                            HudContext::Notes { summary } => Some(summary.count.to_string()),
-                            HudContext::RegionDefaults { .. } => None,
-                            HudContext::Draft { .. } => Some("1".to_string()),
-                            HudContext::Regions { summary, .. } => {
-                                Some(summary.object_count.to_string())
-                            }
-                            HudContext::Mixed {
-                                note_summary,
-                                region_ids,
-                                ..
-                            } => Some(match mixed_subset {
-                                Some(MixedSubset::Notes) => note_summary.count.to_string(),
-                                Some(MixedSubset::Regions) => region_ids.len().to_string(),
-                                None => format!("{} / {}", note_summary.count, region_ids.len()),
-                            }),
-                            HudContext::Invalid { .. } => None,
-                            HudContext::Humanize { target_count }
-                            | HudContext::Precision { target_count, .. } => {
-                                Some(target_count.to_string())
-                            }
-                            HudContext::RiffDrag { .. } | HudContext::WarpDrag { .. } => None,
-                        };
-                        let controls_w = if show_header_button {
-                            tokens.px(BTN_SIZE) + tokens.px(2.0)
-                        } else {
-                            0.0
-                        };
-                        let title_w = (ui.available_width() - controls_w).max(1.0);
-                        let header_h = tokens.px(HEADER_H);
-                        let mut title_resp = None;
-                        let left_controls = !corner_on_right(prefs.corner);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = tokens.px(2.0);
-                            if left_controls
-                                && show_header_button
-                                && collapse_toggle_button(ui, &tokens, prefs.collapsed).clicked()
-                            {
-                                clicked_collapse = true;
-                            }
-                            let (title_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(title_w, header_h),
-                                egui::Sense::hover(),
-                            );
-                            let title_sense = if prefs.fixed {
-                                egui::Sense::click()
+                        let active_task = active_task_panel_kind(host);
+                        let showing_task_on_hud = showing_task_kind.is_some();
+                        let show_marker = active_task.is_some() && !showing_task_on_hud;
+                        let btn_size = tokens.px(BTN_SIZE);
+                        let gap = tokens.px(2.0);
+                        let row_h = tokens.px(HEADER_H);
+                        let single = prefs.groups.columns.len() == 1;
+
+                        // ── 顶部导航行：首页 + 标签/拖动区 + 变换 + 添加 + 任务标记 + 整体收起 ──
+                        let include_transform = inner_w >= btn_size * 4.0 + gap * 3.0;
+                        let include_marker = show_marker && inner_w >= btn_size * 5.0 + gap * 4.0;
+                        let buttons = 3.0
+                            + f32::from(include_transform)
+                            + f32::from(include_marker);
+                        let mid_w =
+                            (inner_w - buttons * btn_size - buttons * gap).max(0.0);
+                        let mut clicked_home = false;
+                        let mut clicked_transform = false;
+                        let mut clicked_add = false;
+                        let mut clicked_marker = false;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(inner_w, row_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                let home_label = t!("edit_hud.nav.home").to_string();
+                                let home = crate::ui_kit::controls::icon_button_sized(
+                                    ui,
+                                    &tokens,
+                                    ICON_HOME,
+                                    &home_label,
+                                    host.nav.overlay == nav::HudOverlay::Home,
+                                    true,
+                                    BTN_SIZE,
+                                );
+                                crate::widgets::hint::hover(ui.ctx(), &home, &home_label);
+                                clicked_home = home.clicked();
+                                if mid_w > 0.0 {
+                                    let (mid_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(mid_w, row_h),
+                                        egui::Sense::hover(),
+                                    );
+                                    if single {
+                                        let (changed, chips, nav_clicked) =
+                                            paint_hud_tab_strip(
+                                                ui,
+                                                &tokens,
+                                                mid_rect,
+                                                0,
+                                                prefs,
+                                                host,
+                                                &mut requests,
+                                            );
+                                        prefs_changed |= changed;
+                                        header_rects = vec![mid_rect];
+                                        chip_rects = vec![chips];
+                                        if nav_clicked {
+                                            drag_started = false;
+                                        }
+                                    } else {
+                                        let title = t!("edit_hud.title.edit").to_string();
+                                        let resp = ui.interact(
+                                            mid_rect,
+                                            ui.scope_id().with("hud_multi_toolbar_drag"),
+                                            if prefs.fixed {
+                                                egui::Sense::click()
+                                            } else {
+                                                egui::Sense::click_and_drag()
+                                            },
+                                        );
+                                        let g = typography::layout_truncated(
+                                            ui.painter(),
+                                            &tokens,
+                                            TypeStyle::Label,
+                                            tokens.palette.text_2,
+                                            &title,
+                                            mid_rect.width(),
+                                        );
+                                        ui.painter().galley(
+                                            egui::pos2(
+                                                mid_rect.min.x,
+                                                mid_rect.center().y - g.size().y * 0.5,
+                                            ),
+                                            g,
+                                            tokens.palette.text_2,
+                                        );
+                                        if let Some(action) =
+                                            crate::widgets::context_menu::show_for_response(
+                                                &resp,
+                                                || hud_title_menu(prefs),
+                                            )
+                                        {
+                                            prefs_changed |= apply_hud_title_action(
+                                                action,
+                                                prefs,
+                                                host,
+                                                &mut requests,
+                                            );
+                                        }
+                                        drag_started |= resp.drag_started() && !prefs.fixed;
+                                        drag_stopped |= resp.drag_stopped() && !prefs.fixed;
+                                    }
+                                }
+                                if include_transform {
+                                    let transform_label =
+                                        t!("panel.category.transform").to_string();
+                                    let transform = crate::ui_kit::controls::icon_button_sized(
+                                        ui,
+                                        &tokens,
+                                        ICON_TIMELINE,
+                                        &transform_label,
+                                        host.nav.overlay == nav::HudOverlay::Transform,
+                                        true,
+                                        BTN_SIZE,
+                                    );
+                                    crate::widgets::hint::hover(
+                                        ui.ctx(),
+                                        &transform,
+                                        &transform_label,
+                                    );
+                                    clicked_transform = transform.clicked();
+                                }
+                                let add_label = t!("edit_hud.nav.add").to_string();
+                                let add = crate::ui_kit::controls::icon_button_sized(
+                                    ui,
+                                    &tokens,
+                                    ICON_ADD,
+                                    &add_label,
+                                    host.nav.overlay == nav::HudOverlay::Add,
+                                    true,
+                                    BTN_SIZE,
+                                );
+                                crate::widgets::hint::hover(ui.ctx(), &add, &add_label);
+                                clicked_add = add.clicked();
+                                if include_marker
+                                    && let Some(kind) = active_task
+                                {
+                                    let marker_key = kind.label_key();
+                                    let marker_label = format!(
+                                        "{} · {}",
+                                        t!("edit_hud.task.return"),
+                                        t!(marker_key)
+                                    );
+                                    let icon = crate::panel_catalog::panel_icon(kind);
+                                    let marker = crate::ui_kit::controls::icon_button_sized(
+                                        ui,
+                                        &tokens,
+                                        icon,
+                                        &marker_label,
+                                        false,
+                                        true,
+                                        BTN_SIZE,
+                                    );
+                                    crate::widgets::hint::hover(ui.ctx(), &marker, &marker_label);
+                                    clicked_marker = marker.clicked();
+                                }
+                                if collapse_toggle_button(ui, &tokens, prefs.collapsed).clicked() {
+                                    clicked_collapse = true;
+                                }
+                            },
+                        );
+                        if clicked_home {
+                            if host.nav.overlay == nav::HudOverlay::Home {
+                                host.nav.exit_overlay();
                             } else {
-                                egui::Sense::click_and_drag()
-                            };
-                            let resp =
-                                ui.interact(title_rect, hud_id.with("title_drag"), title_sense);
-                            let show_count = !context.is_resting()
-                                && !matches!(context, HudContext::RegionDefaults { .. });
-                            let header_text = if show_count {
-                                match &count_text {
-                                    Some(count) => format!("{title} · {count}"),
-                                    None => title.to_string(),
+                                host.nav.overlay = nav::HudOverlay::Home;
+                                host.nav.temp_page = None;
+                                host.nav.temp_task_active = false;
+                                host.nav.focus_search = true;
+                                host.nav.selected_result = 0;
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        if clicked_transform {
+                            if host.nav.overlay == nav::HudOverlay::Transform {
+                                host.nav.exit_overlay();
+                            } else {
+                                host.nav.overlay = nav::HudOverlay::Transform;
+                                host.nav.temp_page = None;
+                                host.nav.temp_task_active = false;
+                                host.nav.selected_result = 0;
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        if clicked_add {
+                            if host.nav.overlay == nav::HudOverlay::Add {
+                                host.nav.exit_overlay();
+                            } else {
+                                host.nav.overlay = nav::HudOverlay::Add;
+                                host.nav.temp_page = None;
+                                host.nav.temp_task_active = false;
+                                host.nav.add_query.clear();
+                                host.nav.focus_search = true;
+                                host.nav.selected_result = 0;
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        if clicked_marker {
+                            if let Some(kind) = active_task {
+                                if host.task_host
+                                    == yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud
+                                {
+                                    if let Some((ci, ti)) = prefs.groups.find_tab(kind) {
+                                        prefs.groups.columns[ci].active = ti;
+                                        prefs.groups.columns[ci].collapsed = false;
+                                        prefs_changed = true;
+                                    }
+                                    host.nav.temp_task_active = true;
+                                } else {
+                                    requests.push(nav::HudRequest::FocusTaskHost);
                                 }
                             } else {
-                                title.to_string()
-                            };
-                            let color = tokens.palette.text;
-                            let galley = typography::layout_truncated(
-                                ui.painter(),
-                                &tokens,
-                                TypeStyle::Body,
-                                color,
-                                &header_text,
-                                title_rect.width(),
-                            );
-                            ui.painter().galley(
-                                egui::pos2(
-                                    title_rect.min.x,
-                                    title_rect.center().y - galley.size().y * 0.5,
-                                ),
-                                galley,
-                                color,
-                            );
-                            title_resp = Some(resp);
-                            if !left_controls
-                                && show_header_button
-                                && collapse_toggle_button(ui, &tokens, prefs.collapsed).clicked()
-                            {
-                                clicked_collapse = true;
+                                requests.push(nav::HudRequest::FocusTaskHost);
                             }
-                        });
-                        if let Some(resp) = title_resp.as_ref() {
-                            if resp.drag_started() && !prefs.fixed {
-                                drag_started = true;
-                            }
-                            if resp.drag_stopped() && !prefs.fixed {
-                                drag_stopped = true;
-                            }
-                            let pin_label = t!("edit_hud.action.pin").to_string();
-                            if crate::widgets::context_menu::show_for_response(resp, || {
-                                let mut menu: Menu<()> = Menu::new();
-                                menu.item(
-                                    MenuItem::new(pin_label, ())
-                                        .icon(ICON_PUSH_PIN)
-                                        .selected(prefs.fixed),
-                                );
-                                menu
-                            })
-                            .is_some()
-                            {
-                                clicked_pin = true;
-                            }
+                            ui.ctx().request_repaint();
                         }
                         if clicked_collapse && !prefs.collapsed {
-                            // 收起当帧取消焦点与半输入缓冲，禁止隐式提交；已确认参数保持不变。
                             suppress_edits = true;
                             if let Some(fid) = focused_before
                                 && ctx.read_response(fid).is_some_and(|r| {
@@ -798,299 +3028,444 @@ pub(crate) fn show_panel(
                                 task.base_mut().original_compare = false;
                             }
                         }
-
-                        // 展开正文（动画期间内容裁剪并淡入淡出，尺寸/opacity 由当前进度决定）。
                         ui.add_space(tokens.px(2.0));
-                        let min_body = host.body_height.min(scroll_max_h);
-                        let scroll_out = egui::ScrollArea::vertical()
-                            .id_salt(hud_id.with("body_scroll"))
-                            .max_height(scroll_max_h)
-                            .min_scrolled_height(min_body)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_width(inner_w);
-                                let region_target = field_target.unwrap_or(
-                                    crate::selection::note_fields::FieldTargetKey {
-                                        doc_id: 0,
-                                        revision: 0,
-                                        selection_hash: 0,
-                                    },
-                                );
-                                match context {
-                                    HudContext::Resting { project_notes } => {
-                                        let text = t!("edit_hud.project_notes", n = project_notes);
-                                        let _ = typography::text_wrapped(
+
+                        // ── 正文：覆盖页 / 任务 / 临时页 / 多组 ──
+                        let body_max_h = scroll_max_h;
+                        if host.nav.overlay != nav::HudOverlay::None && !showing_task_on_hud {
+                            let overlay_key = host
+                                .nav
+                                .overlay
+                                .title_key()
+                                .unwrap_or("edit_hud.nav.home");
+                            let title = t!(overlay_key).to_string();
+                            let (ds, dst, ch) = paint_hud_title_row(
+                                ui,
+                                &tokens,
+                                inner_w,
+                                &title,
+                                None,
+                                prefs,
+                                host,
+                                &mut requests,
+                                ("overlay", host.nav.overlay),
+                                None,
+                            );
+                            drag_started |= ds;
+                            drag_stopped |= dst;
+                            prefs_changed |= ch;
+                            let out = nav::show_catalog_page(
+                                ui,
+                                &tokens,
+                                inner_w,
+                                prefs,
+                                host,
+                                width,
+                            );
+                            prefs_changed |= out.changed;
+                            if let Some(req) = out.request {
+                                requests.push(req);
+                            }
+                        } else if showing_task_on_hud {
+                            let kind = showing_task_kind.unwrap_or(PanelKind::Humanize);
+                            let (title, count) = if let Some(k) = legacy_task {
+                                if k == PanelKind::Humanize {
+                                    (t!("dialog.humanize.title").to_string(), context_count_for_launch(context))
+                                } else {
+                                    context_title_count(context, host)
+                                }
+                            } else {
+                                page_title_count(kind, context, doc, host)
+                            };
+                            let scroll_out = egui::ScrollArea::vertical()
+                                .id_salt(("hud_task_body_scroll", kind))
+                                .max_height(body_max_h)
+                                .min_scrolled_height(host.body_height.min(body_max_h))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(inner_w);
+                                    let (ds, dst, ch) = paint_hud_title_row(
+                                        ui,
+                                        &tokens,
+                                        inner_w,
+                                        &title,
+                                        count.as_deref(),
+                                        prefs,
+                                        host,
+                                        &mut requests,
+                                        ("task_title", kind),
+                                        None,
+                                    );
+                                    drag_started |= ds;
+                                    drag_stopped |= dst;
+                                    prefs_changed |= ch;
+                                    let out = if legacy_task.is_some() {
+                                        show_context_body(
                                             ui,
                                             &tokens,
-                                            TypeStyle::Body,
-                                            tokens.palette.text,
-                                            text.as_ref(),
                                             inner_w,
+                                            context,
+                                            field_target,
+                                            host,
+                                        )
+                                    } else {
+                                        show_task_page_body(
+                                            ui,
+                                            &tokens,
+                                            inner_w,
+                                            kind,
+                                            context,
+                                            host,
+                                            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
+                                        )
+                                    };
+                                    body_out.merge(out);
+                                });
+                            if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
+                                host.body_height = scroll_out.content_size.y;
+                                ctx.request_repaint();
+                            }
+                        } else if let Some(kind) = host.nav.temp_page {
+                            let (title, count) = page_title_count(kind, context, doc, host);
+                            let scroll_out = egui::ScrollArea::vertical()
+                                .id_salt(("hud_temp_page_scroll", kind))
+                                .max_height(body_max_h)
+                                .min_scrolled_height(host.body_height.min(body_max_h))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(inner_w);
+                                    let (ds, dst, ch) = paint_hud_title_row(
+                                        ui,
+                                        &tokens,
+                                        inner_w,
+                                        &title,
+                                        count.as_deref(),
+                                        prefs,
+                                        host,
+                                        &mut requests,
+                                        ("temp_title", kind),
+                                        kind.allows_hud().then_some(kind),
+                                    );
+                                    drag_started |= ds;
+                                    drag_stopped |= dst;
+                                    prefs_changed |= ch;
+                                    ui.push_id(("hud_temp_page", kind), |ui| {
+                                        let out = show_page_body(
+                                            ui,
+                                            &tokens,
+                                            inner_w,
+                                            kind,
+                                            context,
+                                            field_target,
+                                            doc,
+                                            host,
+                                            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
                                         );
-                                    }
-                                    HudContext::Notes { summary } => {
-                                        if let Some(target) = field_target {
-                                            field_edit =
-                                                crate::selection::note_fields::show_note_fields(
-                                                    ui, &tokens, summary, target, true,
-                                                );
+                                        body_out.merge(out);
+                                    });
+                                });
+                            if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
+                                host.body_height = scroll_out.content_size.y;
+                                ctx.request_repaint();
+                            }
+                        } else if prefs.groups.columns.is_empty() {
+                            let text = t!("panel.empty.hud");
+                            let _ = typography::text_wrapped(
+                                ui,
+                                &tokens,
+                                TypeStyle::Body,
+                                tokens.palette.text_3,
+                                text.as_ref(),
+                                inner_w,
+                            );
+                        } else {
+                            // 多组/单组正文。外层滚动约束总高度；每组内层滚动保留独立位置。
+                            let multi = prefs.groups.columns.len() > 1;
+                            if header_rects.len() < prefs.groups.columns.len() {
+                                header_rects.resize(prefs.groups.columns.len(), egui::Rect::NOTHING);
+                            }
+                            if chip_rects.len() < prefs.groups.columns.len() {
+                                chip_rects.resize(prefs.groups.columns.len(), Vec::new());
+                            }
+                            if host.nav.group_heights.len() != prefs.groups.columns.len() {
+                                host.nav
+                                    .group_heights
+                                    .resize(prefs.groups.columns.len(), 0.0);
+                            }
+                            let outer = egui::ScrollArea::vertical()
+                                .id_salt("hud_groups_outer")
+                                .max_height(body_max_h)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(inner_w);
+                                    ui.spacing_mut().item_spacing.y = tokens.px(2.0);
+                                    let mut single_height = 0.0f32;
+                                    for gi in 0..prefs.groups.columns.len() {
+                                        let col_kind = prefs.groups.columns[gi].active_kind();
+                                        let progress = if multi {
+                                            crate::ui_kit::animation::animate_f32(
+                                                ui.ctx(),
+                                                egui::Id::unique((
+                                                    "hud_group_open",
+                                                    gi,
+                                                    prefs.groups.columns[gi]
+                                                        .tabs
+                                                        .first()
+                                                        .copied(),
+                                                )),
+                                                if prefs.groups.columns[gi].collapsed {
+                                                    0.0
+                                                } else {
+                                                    1.0
+                                                },
+                                                crate::ui_kit::animation::duration::PANEL,
+                                                true,
+                                            )
+                                            .clamp(0.0, 1.0)
                                         } else {
-                                            let text =
-                                                t!("edit_hud.notes_count", n = summary.count);
-                                            let _ = typography::text_wrapped(
+                                            1.0
+                                        };
+                                        if multi {
+                                            let (row_rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(inner_w, row_h),
+                                                egui::Sense::hover(),
+                                            );
+                                            header_rects[gi] = row_rect;
+                                            let collapse_w = btn_size + gap;
+                                            let tabs_rect = egui::Rect::from_min_max(
+                                                row_rect.min,
+                                                egui::pos2(
+                                                    (row_rect.max.x - collapse_w).max(row_rect.min.x),
+                                                    row_rect.max.y,
+                                                ),
+                                            );
+                                            let bg_resp = ui.interact(
+                                                tabs_rect,
+                                                ui.scope_id().with(("hud_group_header", gi)),
+                                                egui::Sense::click_and_drag(),
+                                            );
+                                            if bg_resp.drag_started() {
+                                                host.nav.group_drag = Some(nav::HudGroupDrag {
+                                                    from_group: gi,
+                                                    started: true,
+                                                });
+                                            }
+                                            if let Some(action) =
+                                                crate::widgets::context_menu::show_for_response(
+                                                    &bg_resp,
+                                                    || {
+                                                        build_hud_group_menu(
+                                                            gi,
+                                                            prefs.groups.columns[gi].collapsed,
+                                                            prefs,
+                                                        )
+                                                    },
+                                                )
+                                            {
+                                                prefs_changed |= apply_hud_group_action(
+                                                    action,
+                                                    prefs,
+                                                    host,
+                                                    &mut requests,
+                                                );
+                                            }
+                                            let (changed, chips, _) = paint_hud_tab_strip(
                                                 ui,
                                                 &tokens,
-                                                TypeStyle::Body,
-                                                tokens.palette.text,
-                                                text.as_ref(),
-                                                inner_w,
+                                                tabs_rect,
+                                                gi,
+                                                prefs,
+                                                host,
+                                                &mut requests,
                                             );
-                                        }
-                                    }
-                                    HudContext::RegionDefaults {
-                                        defaults,
-                                        effective_velocity,
-                                        fallback_grid,
-                                    } => {
-                                        region_edit = region::show_region_panel(
-                                            ui,
-                                            &tokens,
-                                            region_target,
-                                            RegionPanelInput::Defaults {
-                                                defaults: defaults.clone(),
-                                                effective_velocity: *effective_velocity,
-                                                fallback_grid: *fallback_grid,
-                                            },
-                                        );
-                                    }
-                                    HudContext::Draft {
-                                        velocity,
-                                        grid,
-                                        gradient,
-                                        generated,
-                                        writable,
-                                        fallback_grid,
-                                    } => {
-                                        region_edit = region::show_region_panel(
-                                            ui,
-                                            &tokens,
-                                            region_target,
-                                            RegionPanelInput::Draft {
-                                                velocity: *velocity,
-                                                grid: *grid,
-                                                gradient: gradient.clone(),
-                                                generated: *generated,
-                                                writable: *writable,
-                                                fallback_grid: *fallback_grid,
-                                            },
-                                        );
-                                    }
-                                    HudContext::Regions {
-                                        ids,
-                                        summary,
-                                        writable,
-                                        fallback_grid,
-                                    } => {
-                                        region_ids = ids.clone();
-                                        region_edit = region::show_region_panel(
-                                            ui,
-                                            &tokens,
-                                            region_target,
-                                            RegionPanelInput::Permanent {
-                                                summary: summary.clone(),
-                                                writable: *writable,
-                                                fallback_grid: *fallback_grid,
-                                            },
-                                        );
-                                    }
-                                    HudContext::Mixed {
-                                        note_summary,
-                                        region_ids: mixed_ids,
-                                        region_summary,
-                                        region_writable,
-                                        fallback_grid,
-                                        ..
-                                    } => {
-                                        let note_label = format!(
-                                            "{} {}",
-                                            t!("edit_hud.title.notes"),
-                                            note_summary.count
-                                        );
-                                        let region_label = format!(
-                                            "{} {}",
-                                            t!("edit_hud.title.regions"),
-                                            mixed_ids.len()
-                                        );
-                                        let options = [note_label, region_label];
-                                        let refs: Vec<&str> =
-                                            options.iter().map(|s| s.as_str()).collect();
-                                        let mut active = host.mixed_subset.map(|s| match s {
-                                            MixedSubset::Notes => 0usize,
-                                            MixedSubset::Regions => 1usize,
-                                        });
-                                        if crate::ui_kit::controls::segmented_control_optional(
-                                            ui,
-                                            &tokens,
-                                            &refs,
-                                            &mut active,
-                                            &format!(
-                                                "hud_mixed_subset_{}_{}",
-                                                region_target.doc_id, region_target.revision
-                                            ),
-                                            true,
-                                        ) {
-                                            host.mixed_subset = active.map(|i| {
-                                                if i == 0 {
-                                                    MixedSubset::Notes
-                                                } else {
-                                                    MixedSubset::Regions
-                                                }
-                                            });
-                                        }
-                                        match host.mixed_subset {
-                                            Some(MixedSubset::Notes) => {
-                                                if let Some(target) = field_target {
-                                                    field_edit =
-                                                    crate::selection::note_fields::show_note_fields(
-                                                        ui,
-                                                        &tokens,
-                                                        note_summary,
-                                                        target,
-                                                        true,
-                                                    );
-                                                }
-                                            }
-                                            Some(MixedSubset::Regions) => {
-                                                region_ids = mixed_ids.clone();
-                                                ui.add_space(tokens.px(2.0));
-                                                region_edit = region::show_region_panel(
-                                                    ui,
-                                                    &tokens,
-                                                    region_target,
-                                                    RegionPanelInput::Permanent {
-                                                        summary: region_summary.clone(),
-                                                        writable: *region_writable,
-                                                        fallback_grid: *fallback_grid,
-                                                    },
+                                            prefs_changed |= changed;
+                                            chip_rects[gi] = chips;
+                                            let collapsed =
+                                                prefs.groups.columns[gi].collapsed;
+                                            let arrow_label = if collapsed {
+                                                t!("panel.menu.expand_group").to_string()
+                                            } else {
+                                                t!("panel.menu.collapse_group").to_string()
+                                            };
+                                            let arrow_rect = egui::Rect::from_center_size(
+                                                egui::pos2(
+                                                    row_rect.max.x - btn_size * 0.5,
+                                                    row_rect.center().y,
+                                                ),
+                                                egui::vec2(btn_size, btn_size),
+                                            );
+                                            let arrow = ui.interact(
+                                                arrow_rect,
+                                                ui.scope_id().with(("hud_group_collapse", gi)),
+                                                egui::Sense::click(),
+                                            );
+                                            crate::ui_kit::a11y::name_button(&arrow, &arrow_label);
+                                            let icon = if collapsed {
+                                                ICON_EXPAND_MORE
+                                            } else {
+                                                ICON_EXPAND_LESS
+                                            };
+                                            if arrow.hovered() {
+                                                ui.painter().rect_filled(
+                                                    arrow_rect,
+                                                    tokens.px(4.0),
+                                                    crate::theme::hover_color(
+                                                        crate::theme::island_bg(),
+                                                    ),
                                                 );
                                             }
-                                            None => {}
-                                        }
-                                    }
-                                    HudContext::Humanize { .. } => {
-                                        if let Some(task) = host.humanize_task.as_mut() {
-                                            let (_, toggled) =
-                                                humanize::show_task_body(ui, &tokens, task);
-                                            task_audition_toggled |= toggled;
-                                        }
-                                    }
-                                    HudContext::Precision { .. } => {
-                                        if let Some(task) = host.precision_task.as_mut() {
-                                            precision_changed =
-                                                task.show_body(ui, &tokens) || precision_changed;
-                                        }
-                                    }
-                                    HudContext::RiffDrag { feedback } => {
-                                        let (full_x, tail_x) =
-                                            crate::piano_view::drag::riff_extent_breakdown(
-                                                feedback.extent_ticks,
-                                                feedback.period_ticks,
+                                            ui.painter().text(
+                                                arrow_rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                icon.codepoint,
+                                                egui::FontId::new(
+                                                    tokens.px(16.0),
+                                                    icon.font_family(),
+                                                ),
+                                                if arrow.hovered() {
+                                                    tokens.palette.text
+                                                } else {
+                                                    tokens.palette.text_2
+                                                },
                                             );
-                                        let (full_y, tail_y) =
-                                            crate::piano_view::drag::riff_extent_breakdown(
-                                                feedback.extent_keys,
-                                                feedback.period_keys,
+                                            crate::widgets::hint::hover(
+                                                ui.ctx(),
+                                                &arrow,
+                                                &arrow_label,
                                             );
-                                        let step = t!(
-                                            "edit_hud.task.riff.step",
-                                            ticks = feedback.period_ticks,
-                                            keys = feedback.period_keys
-                                        );
-                                        let line_x = t!(
-                                            "edit_hud.task.riff.live_x",
-                                            extent = format!("{:+}", feedback.extent_ticks),
-                                            full = full_x,
-                                            tail = tail_x
-                                        );
-                                        let line_y = t!(
-                                            "edit_hud.task.riff.live_y",
-                                            extent = format!("{:+}", feedback.extent_keys),
-                                            full = full_y,
-                                            tail = tail_y
-                                        );
-                                        for line in [step, line_x, line_y] {
-                                            precision::body_text(ui, &tokens, line.as_ref());
+                                            if arrow.clicked() {
+                                                prefs.groups.columns[gi].collapsed = !collapsed;
+                                                prefs_changed = true;
+                                            }
+                                            if let Some(action) =
+                                                crate::widgets::context_menu::show_for_response(
+                                                    &arrow,
+                                                    || {
+                                                        build_hud_group_menu(
+                                                            gi,
+                                                            prefs.groups.columns[gi].collapsed,
+                                                            prefs,
+                                                        )
+                                                    },
+                                                )
+                                            {
+                                                prefs_changed |= apply_hud_group_action(
+                                                    action,
+                                                    prefs,
+                                                    host,
+                                                    &mut requests,
+                                                );
+                                            }
+                                        }
+                                        if multi && progress <= 0.001 {
+                                            continue;
+                                        }
+                                        let Some(kind) = col_kind else { continue };
+                                        let (title, count) =
+                                            page_title_count(kind, context, doc, host);
+                                        let inner_max_h = if multi {
+                                            let stored = host
+                                                .nav
+                                                .group_heights
+                                                .get(gi)
+                                                .copied()
+                                                .unwrap_or(tokens.px(40.0))
+                                                .max(tokens.px(48.0));
+                                            (stored * progress)
+                                                .clamp(tokens.px(1.0), body_max_h.min(tokens.px(240.0)))
+                                        } else {
+                                            body_max_h
+                                        };
+                                        let scroll_out = egui::ScrollArea::vertical()
+                                            .id_salt(("hud_group_scroll", gi))
+                                            .max_height(inner_max_h)
+                                            .min_scrolled_height(
+                                                if multi {
+                                                    0.0
+                                                } else {
+                                                    host.body_height.min(body_max_h)
+                                                },
+                                            )
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                ui.set_width(inner_w);
+                                                ui.multiply_opacity(progress.clamp(0.0, 1.0));
+                                                let (ds, dst, ch) = paint_hud_title_row(
+                                                    ui,
+                                                    &tokens,
+                                                    inner_w,
+                                                    &title,
+                                                    count.as_deref(),
+                                                    prefs,
+                                                    host,
+                                                    &mut requests,
+                                                    ("group_title", gi),
+                                                    None,
+                                                );
+                                                drag_started |= ds;
+                                                drag_stopped |= dst;
+                                                prefs_changed |= ch;
+                                                ui.push_id(("hud_group_page", gi), |ui| {
+                                                    let out = show_page_body(
+                                                        ui,
+                                                        &tokens,
+                                                        inner_w,
+                                                        kind,
+                                                        context,
+                                                        field_target,
+                                                        doc,
+                                                        host,
+                                                        yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
+                                                    );
+                                                    body_out.merge(out);
+                                                });
+                                            });
+                                        if !multi {
+                                            single_height = scroll_out.content_size.y;
+                                            if (scroll_out.content_size.y - host.body_height).abs()
+                                                > 0.5
+                                            {
+                                                host.body_height = scroll_out.content_size.y;
+                                                ctx.request_repaint();
+                                            }
+                                        } else if progress >= 0.99
+                                            && !prefs.groups.columns[gi].collapsed
+                                        {
+                                            let stored =
+                                                host.nav.group_heights.get(gi).copied().unwrap_or(0.0);
+                                            if (scroll_out.content_size.y - stored).abs() > 0.5 {
+                                                host.nav.group_heights[gi] =
+                                                    scroll_out.content_size.y;
+                                                ctx.request_repaint();
+                                            }
                                         }
                                     }
-                                    HudContext::WarpDrag { feedback } => {
-                                        let line = t!(
-                                            "edit_hud.task.warp.live",
-                                            bend = format!("{:+.2}", feedback.bend),
-                                            front = feedback.front_percent,
-                                            back = feedback.back_percent
-                                        );
-                                        precision::body_text(ui, &tokens, line.as_ref());
-                                        let chart_w = ui.available_width().max(tokens.px(80.0));
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(chart_w, tokens.px(108.0)),
-                                            egui::Sense::hover(),
-                                        );
-                                        crate::widgets::warp_curve::paint_warp_curve(
-                                            ui,
-                                            &tokens,
-                                            rect,
-                                            feedback.bend,
-                                        );
-                                    }
-                                    HudContext::Invalid {
-                                        note_count,
-                                        region_count,
-                                    } => {
-                                        let text = t!("edit_hud.target.invalid");
-                                        let _ = typography::text_wrapped(
-                                            ui,
-                                            &tokens,
-                                            TypeStyle::Body,
-                                            tokens.palette.text_2,
-                                            text.as_ref(),
-                                            inner_w,
-                                        );
-                                        let counts = t!(
-                                            "edit_hud.target.invalid_counts",
-                                            notes = note_count,
-                                            regions = region_count
-                                        );
-                                        let _ = typography::text_wrapped(
-                                            ui,
-                                            &tokens,
-                                            TypeStyle::Caption,
-                                            tokens.palette.text_3,
-                                            counts.as_ref(),
-                                            inner_w,
-                                        );
-                                    }
-                                }
-                            });
-                        if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
-                            host.body_height = scroll_out.content_size.y;
-                            ctx.request_repaint();
+                                    let _ = single_height;
+                                });
+                            let _ = outer;
                         }
-                        if is_task {
-                            match context {
-                                HudContext::Humanize { .. } => {
+
+                        if showing_task_on_hud {
+                            let kind = showing_task_kind.unwrap_or(PanelKind::Humanize);
+                            ui.add_space(tokens.px(2.0));
+                            match kind {
+                                PanelKind::Humanize => {
                                     if let Some(task) = host.humanize_task.as_ref()
                                         && let Some(action) =
                                             humanize::show_task_footer(ui, &tokens, task)
                                     {
-                                        task_action = Some(action);
+                                        body_out.task_action = Some(action);
                                     }
                                 }
-                                HudContext::Precision { .. } => {
+                                PanelKind::RiffTask
+                                | PanelKind::WarpTask
+                                | PanelKind::QuantizeTask
+                                | PanelKind::SplitTask => {
                                     if let Some(task) = host.precision_task.as_ref()
                                         && let Some(action) =
                                             precision::show_task_footer(ui, &tokens, task)
                                     {
-                                        precision_action = Some(action);
+                                        body_out.precision_action = Some(action);
                                     }
                                 }
                                 _ => {}
@@ -1123,12 +3498,41 @@ pub(crate) fn show_panel(
             .inner
     });
     let panel_rect = area_out.inner;
+
+    // 拖放落点处理（标签跨组排序 / 首页结果拖到 HUD 页签）。
+    if host.nav.tab_drag.is_some() {
+        prefs_changed |= resolve_hud_tab_drag(ctx, prefs, host, &header_rects, &chip_rects);
+    }
+    if let Some(drag) = host.nav.group_drag {
+        let pointer = ctx.input(|i| i.pointer.clone());
+        if crate::escape::cancel_gesture_if_requested(ctx, drag.started)
+            || (!pointer.any_down() && !pointer.any_released())
+        {
+            host.nav.group_drag = None;
+        } else if pointer.any_released() {
+            host.nav.group_drag = None;
+            if let Some(pos) = pointer.interact_pos().or_else(|| pointer.hover_pos())
+                && let Some(to) = header_rects.iter().position(|r| r.contains(pos))
+                && drag.from_group != to
+                && to < prefs.groups.columns.len()
+                && drag.from_group < prefs.groups.columns.len()
+            {
+                prefs_changed |= prefs.groups.move_column(drag.from_group, to);
+            }
+        }
+    }
+    if host.nav.catalog_drag.is_some() {
+        host.nav.tab_bar_rects = header_rects.clone();
+        prefs_changed |= nav::resolve_catalog_drop(ctx, prefs, &mut host.nav);
+    }
+
     if suppress_edits {
-        field_edit = None;
-        region_edit = None;
-        task_action = None;
-        precision_action = None;
-        precision_changed = false;
+        body_out.field_edit = None;
+        body_out.region_edit = None;
+        body_out.task_action = None;
+        body_out.precision_action = None;
+        body_out.precision_changed = false;
+        body_out.task_audition_toggled = false;
     }
 
     if drag_started {
@@ -1145,8 +3549,6 @@ pub(crate) fn show_panel(
     if drag_stopped {
         new_drag = None;
     }
-
-    let mut prefs_changed = false;
     if drag_stopped {
         let snapped = snap_corner(panel_rect, view_rect);
         if snapped != prefs.corner {
@@ -1158,12 +3560,7 @@ pub(crate) fn show_panel(
         prefs.collapsed = !prefs.collapsed;
         prefs_changed = true;
     }
-    if clicked_pin {
-        prefs.fixed = !prefs.fixed;
-        prefs_changed = true;
-    }
     if prefs.collapsed {
-        // 收起保留任务与已确认参数，但按住对比必须安全释放回预览。
         if let Some(task) = host.humanize_task.as_mut() {
             task.original_compare = false;
         }
@@ -1171,6 +3568,12 @@ pub(crate) fn show_panel(
             task.base_mut().original_compare = false;
         }
     }
+    if body_out.request.is_none()
+        && let Some(req) = requests.into_iter().next()
+    {
+        body_out.request = Some(req);
+    }
+    let requests = body_out.request.into_iter().collect();
 
     host.owner = Some(viewport);
     host.last_rect = panel_rect;
@@ -1181,13 +3584,14 @@ pub(crate) fn show_panel(
         rect: panel_rect,
         prefs_changed,
         hidden_now: prefs.hidden && !is_task,
-        edit: field_edit,
-        region_edit,
-        region_ids,
-        task_action,
-        task_audition_toggled,
-        precision_action,
-        precision_changed,
+        edit: body_out.field_edit,
+        region_edit: body_out.region_edit,
+        region_ids: body_out.region_ids,
+        task_action: body_out.task_action,
+        task_audition_toggled: body_out.task_audition_toggled,
+        precision_action: body_out.precision_action,
+        precision_changed: body_out.precision_changed,
+        requests,
     }
 }
 
@@ -1215,6 +3619,354 @@ impl crate::app::App {
         }
         self.layout.edit_hud.visible_last_frame = false;
         self.layout.edit_hud.drag = None;
+    }
+
+    /// 当前目录可用性输入（与菜单/快捷键共用原目标规则）。
+    fn catalog_availability_input(
+        &self,
+        doc: &Document,
+    ) -> crate::panel_catalog::CatalogAvailabilityInput {
+        let selection_available = !doc.edit.sel_rect.effective_rects().is_empty()
+            || !doc.edit.arr_sel_rect.is_empty()
+            || !doc.edit.chan_ar_sel.is_empty()
+            || !doc.edit.selected.is_empty();
+        let task_active = self.layout.edit_hud.humanize_task.is_some()
+            || self.layout.edit_hud.precision_task.is_some();
+        crate::panel_catalog::CatalogAvailabilityInput {
+            has_doc: true,
+            selection_available,
+            task_active,
+            commands_blocked: false,
+        }
+    }
+
+    fn surrender_text_focus(&self, ctx: &egui::Context) {
+        if let Some(fid) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(fid));
+        }
+    }
+
+    fn push_catalog_recent(&mut self, id: crate::panel_catalog::CatalogId) {
+        let stable = id.stable_id();
+        let changed = crate::panel_catalog::push_recent(
+            &mut self.settings.audio_mut().layout.edit_hud.recent_items,
+            &stable,
+        );
+        if changed {
+            self.settings.audio_mut().save();
+        }
+    }
+
+    fn open_panel_in_sidebar(&mut self, kind: PanelKind) -> bool {
+        if let Some((ci, ti)) = self.layout.left_panel_layout.find_tab(kind) {
+            self.layout.left_panel_layout.columns[ci].active = ti;
+            self.layout.left_panel_layout.columns[ci].collapsed = false;
+            self.layout.left_panel_open = true;
+            self.layout.sidebar_temp = None;
+            self.layout_needs_save = true;
+            return true;
+        }
+        if let Some((ci, ti)) = self.layout.right_panel_layout.find_tab(kind) {
+            self.layout.right_panel_layout.columns[ci].active = ti;
+            self.layout.right_panel_layout.columns[ci].collapsed = false;
+            self.layout.right_tab = Some(crate::panel_state::RightTab::Info);
+            self.layout.sidebar_temp = None;
+            self.layout_needs_save = true;
+            return true;
+        }
+        // 未放置：在合适侧栏以临时页打开，不写用户布局；提供固定入口。
+        let side = match kind {
+            PanelKind::Layers
+            | PanelKind::Soundfont
+            | PanelKind::EventBrowser
+            | PanelKind::History => crate::right_panel::dock::DockSide::Left,
+            _ => crate::right_panel::dock::DockSide::Right,
+        };
+        self.layout.sidebar_temp = Some((side, kind));
+        match side {
+            crate::right_panel::dock::DockSide::Left => self.layout.left_panel_open = true,
+            crate::right_panel::dock::DockSide::Right => {
+                self.layout.right_tab = Some(crate::panel_state::RightTab::Info)
+            }
+        }
+        false
+    }
+
+    fn start_task_from_catalog(&mut self, ctx: &egui::Context, kind: PanelKind) -> bool {
+        if self.layout.edit_hud.task_host
+            == yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud
+        {
+            // 保持当前宿主（由 on-host 入口提前设置）；直接目录/HUD 入口默认 Hud。
+        }
+        if self.layout.edit_hud.humanize_task.is_some()
+            || self.layout.edit_hud.precision_task.is_some()
+        {
+            return false;
+        }
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return false;
+        };
+        let doc = &self.docs.workspace().documents[idx];
+        let input = self.catalog_availability_input(doc);
+        let entry =
+            crate::panel_catalog::entry_for_id(crate::panel_catalog::CatalogId::Panel(kind));
+        if let Some(entry) = entry
+            && !crate::panel_catalog::availability(&entry, input).enabled
+        {
+            self.layout.edit_hud.nav.temp_task_active = false;
+            return false;
+        }
+        let selection = doc.edit.selected.clone();
+        let sel_rect = doc.edit.sel_rect.clone();
+        match kind {
+            PanelKind::Humanize => {
+                if !yinhe_editor_core::batch_ops::any_selected(&doc.data.model, &doc.edit.selected)
+                {
+                    self.layout.edit_hud.nav.temp_task_active = false;
+                    return false;
+                }
+                self.start_humanize_task_with_selection_current_host(ctx, selection, sel_rect);
+            }
+            PanelKind::RiffTask => self.start_precision_task_with_selection_current_host(
+                ctx,
+                PrecisionKind::Riff,
+                selection,
+                sel_rect,
+            ),
+            PanelKind::WarpTask => self.start_precision_task_with_selection_current_host(
+                ctx,
+                PrecisionKind::Warp,
+                selection,
+                sel_rect,
+            ),
+            PanelKind::QuantizeTask => self.start_precision_task_with_selection_current_host(
+                ctx,
+                PrecisionKind::Quantize,
+                selection,
+                sel_rect,
+            ),
+            PanelKind::SplitTask => self.start_precision_task_with_selection_current_host(
+                ctx,
+                PrecisionKind::Split,
+                selection,
+                sel_rect,
+            ),
+            _ => return false,
+        }
+        let started = self.layout.edit_hud.humanize_task.is_some()
+            || self.layout.edit_hud.precision_task.is_some();
+        if started {
+            self.layout.edit_hud.nav.temp_task_active = true;
+            self.push_catalog_recent(crate::panel_catalog::CatalogId::Panel(kind));
+        } else {
+            self.layout.edit_hud.nav.temp_task_active = false;
+        }
+        started
+    }
+
+    fn start_task_from_catalog_on(
+        &mut self,
+        ctx: &egui::Context,
+        kind: PanelKind,
+        host: yinhe_editor_core::audio_settings::ui_session::PanelContainer,
+    ) -> bool {
+        self.layout.edit_hud.task_host = host;
+        let started = self.start_task_from_catalog(ctx, kind);
+        if started {
+            self.layout.edit_hud.task_host = host;
+            if host != yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud {
+                self.layout.edit_hud.nav.temp_task_active = false;
+            }
+        }
+        started
+    }
+
+    fn handle_catalog_activate(
+        &mut self,
+        ctx: &egui::Context,
+        id: crate::panel_catalog::CatalogId,
+    ) {
+        let Some(entry) = crate::panel_catalog::entry_for_id(id) else {
+            return;
+        };
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return;
+        };
+        let input = {
+            let doc = &self.docs.workspace().documents[idx];
+            self.catalog_availability_input(doc)
+        };
+        if !crate::panel_catalog::availability(&entry, input).enabled {
+            return;
+        }
+        match id {
+            crate::panel_catalog::CatalogId::Panel(kind) => {
+                if kind.is_task() {
+                    self.start_task_from_catalog(ctx, kind);
+                } else if !kind.allows_hud() {
+                    let _ = self.open_panel_in_sidebar(kind);
+                    self.push_catalog_recent(id);
+                    self.layout.edit_hud.nav.exit_overlay();
+                    self.layout.edit_hud.nav.temp_task_active = false;
+                } else {
+                    // 共享页面的本地导航通常已在 UI 内完成；这里兜底临时查看。
+                    self.layout.edit_hud.nav.exit_overlay();
+                    self.layout.edit_hud.nav.temp_page = Some(kind);
+                    self.layout.edit_hud.nav.temp_task_active = false;
+                    self.push_catalog_recent(id);
+                }
+            }
+            crate::panel_catalog::CatalogId::Tool(tool) => {
+                self.active_tool = tool;
+                self.layout.edit_hud.nav.exit_overlay();
+                self.layout.edit_hud.nav.temp_task_active = false;
+                self.push_catalog_recent(id);
+                ctx.request_repaint();
+            }
+            crate::panel_catalog::CatalogId::Action(action) => {
+                self.surrender_text_focus(ctx);
+                if action == crate::edit_action::EditAction::OverlapRemover {
+                    self.open_overlap_remover_dialog(ctx);
+                } else {
+                    self.handle_edit_action(action, ctx);
+                }
+                self.layout.edit_hud.nav.exit_overlay();
+                self.layout.edit_hud.nav.temp_task_active = false;
+                self.push_catalog_recent(id);
+                ctx.request_repaint();
+            }
+            crate::panel_catalog::CatalogId::BatchDialog => {
+                self.dialogs.batch_open = true;
+                self.layout.edit_hud.nav.exit_overlay();
+                self.layout.edit_hud.nav.temp_task_active = false;
+                self.push_catalog_recent(id);
+            }
+        }
+    }
+
+    fn handle_catalog_execute(&mut self, ctx: &egui::Context, id: crate::panel_catalog::CatalogId) {
+        let Some(entry) = crate::panel_catalog::entry_for_id(id) else {
+            return;
+        };
+        let Some(idx) = self.docs.workspace().active_doc else {
+            return;
+        };
+        let input = {
+            let doc = &self.docs.workspace().documents[idx];
+            self.catalog_availability_input(doc)
+        };
+        if !crate::panel_catalog::availability(&entry, input).enabled {
+            return;
+        }
+        if let crate::panel_catalog::CatalogId::Action(action) = id {
+            self.surrender_text_focus(ctx);
+            if action == crate::edit_action::EditAction::OverlapRemover {
+                self.open_overlap_remover_dialog(ctx);
+            } else {
+                self.handle_edit_action(action, ctx);
+            }
+            self.layout.edit_hud.nav.exit_overlay();
+            self.layout.edit_hud.nav.temp_task_active = false;
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn focus_active_task_host(&mut self, ctx: &egui::Context) {
+        let Some(kind) = active_task_panel_kind(&self.layout.edit_hud) else {
+            return;
+        };
+        let host = self.layout.edit_hud.task_host;
+        if host != yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud {
+            let side = match host {
+                yinhe_editor_core::audio_settings::ui_session::PanelContainer::Left => {
+                    crate::right_panel::dock::DockSide::Left
+                }
+                _ => crate::right_panel::dock::DockSide::Right,
+            };
+            let (layout, other) = match side {
+                crate::right_panel::dock::DockSide::Left => (
+                    &mut self.layout.left_panel_layout,
+                    &mut self.layout.right_panel_layout,
+                ),
+                crate::right_panel::dock::DockSide::Right => (
+                    &mut self.layout.right_panel_layout,
+                    &mut self.layout.left_panel_layout,
+                ),
+            };
+            if let Some((ci, ti)) = layout.find_tab(kind) {
+                layout.columns[ci].active = ti;
+                layout.columns[ci].collapsed = false;
+                let _ = other;
+                match side {
+                    crate::right_panel::dock::DockSide::Left => self.layout.left_panel_open = true,
+                    crate::right_panel::dock::DockSide::Right => {
+                        self.layout.right_tab = Some(crate::panel_state::RightTab::Info)
+                    }
+                }
+                self.layout.sidebar_temp = None;
+                self.layout_needs_save = true;
+            } else {
+                self.layout.sidebar_temp = Some((side, kind));
+                match side {
+                    crate::right_panel::dock::DockSide::Left => self.layout.left_panel_open = true,
+                    crate::right_panel::dock::DockSide::Right => {
+                        self.layout.right_tab = Some(crate::panel_state::RightTab::Info)
+                    }
+                }
+            }
+            self.layout.edit_hud.nav.temp_task_active = false;
+            ctx.request_repaint();
+            return;
+        }
+        // 优先激活 HUD 上已有的任务承载标签；否则展开临时任务界面。
+        let groups = &mut self.settings.audio_mut().layout.edit_hud.groups;
+        if let Some((ci, ti)) = groups.find_tab(kind) {
+            groups.columns[ci].active = ti;
+            groups.columns[ci].collapsed = false;
+            self.settings.audio_mut().save();
+            self.layout.edit_hud.nav.temp_task_active = false;
+        } else {
+            self.layout.edit_hud.nav.temp_task_active = true;
+        }
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn handle_hud_requests(
+        &mut self,
+        ctx: &egui::Context,
+        requests: Vec<nav::HudRequest>,
+    ) {
+        for request in requests {
+            match request {
+                nav::HudRequest::StartTask { kind } => {
+                    self.layout.edit_hud.task_host =
+                        yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud;
+                    let _ = self.start_task_from_catalog(ctx, kind);
+                }
+                nav::HudRequest::StartTaskOn { kind, host } => {
+                    let _ = self.start_task_from_catalog_on(ctx, kind, host);
+                }
+                nav::HudRequest::ActivateCatalog { id, from_recent: _ } => {
+                    self.handle_catalog_activate(ctx, id);
+                }
+                nav::HudRequest::ExecuteCatalog(id) => {
+                    self.handle_catalog_execute(ctx, id);
+                }
+                nav::HudRequest::OpenSidebar(kind) => {
+                    let opened = self.open_panel_in_sidebar(kind);
+                    let _ = opened;
+                    self.push_catalog_recent(crate::panel_catalog::CatalogId::Panel(kind));
+                    self.layout.edit_hud.nav.exit_overlay();
+                    self.layout.edit_hud.nav.temp_task_active = false;
+                }
+                nav::HudRequest::OpenCustomize(source) => {
+                    crate::panel_customize::open(self.settings.audio_mut(), source);
+                }
+                nav::HudRequest::FocusTaskHost => {
+                    self.focus_active_task_host(ctx);
+                }
+            }
+        }
     }
 
     /// 在 PR 有效绘图区绘制编辑 HUD；主窗与分离 PR 窗共用。
@@ -1266,40 +4018,44 @@ impl crate::app::App {
         if cancel_precision {
             self.cancel_precision_task(&ctx);
         }
-        // 两类任务互斥；若异常同时有效，优先保留已在前景的类人化。
         if humanize_count.is_some() && precision_info.is_some() {
             self.cancel_precision_task(&ctx);
             precision_info = None;
+        }
+        let task_active = humanize_count.is_some() || precision_info.is_some();
+        if !task_active {
+            self.layout.edit_hud.nav.temp_task_active = false;
+            self.layout.edit_hud.task_host =
+                yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud;
         }
         let Some(doc) = self.docs.workspace().documents.get(idx) else {
             self.layout.edit_hud.visible_last_frame = false;
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         };
-        let task_active = humanize_count.is_some() || precision_info.is_some();
-        let context = if let Some(target_count) = humanize_count {
-            HudContext::Humanize { target_count }
-        } else if let Some((kind, target_count)) = precision_info {
-            HudContext::Precision { kind, target_count }
-        } else {
-            live_drag_context(&ctx).unwrap_or_else(|| resolve_context(&ctx, doc, self.active_tool))
-        };
+        let context =
+            live_drag_context(&ctx).unwrap_or_else(|| resolve_context(&ctx, doc, self.active_tool));
         let field_target = Some(crate::selection::note_fields::FieldTargetKey::from_doc(doc));
         let mut prefs = self.settings.audio().layout.edit_hud.clone();
-        if !task_active && !should_render(&context, &prefs) {
+        self.layout.edit_hud.nav.catalog_input = self.catalog_availability_input(doc);
+        if !should_render_host(&context, &prefs, &self.layout.edit_hud) {
             self.layout.edit_hud.drag = None;
             self.layout.edit_hud.visible_last_frame = false;
             crate::view_interaction::clear_hud_rect(&ctx);
             return;
         }
-        let result = show_panel(
-            &ctx,
-            view_rect,
-            &context,
-            field_target,
-            &mut prefs,
-            &mut self.layout.edit_hud,
-        );
+        let result = {
+            let host = &mut self.layout.edit_hud;
+            show_panel_with_doc(
+                &ctx,
+                view_rect,
+                &context,
+                field_target,
+                &mut prefs,
+                host,
+                Some(doc),
+            )
+        };
         if result.prefs_changed {
             self.settings.audio_mut().layout.edit_hud = prefs;
             self.settings.audio_mut().save();
@@ -1308,6 +4064,9 @@ impl crate::app::App {
             crate::view_interaction::clear_hud_rect(&ctx);
         } else if result.rect.is_positive() {
             crate::view_interaction::register_hud_rect(&ctx, result.rect);
+        }
+        if !result.requests.is_empty() {
+            self.handle_hud_requests(&ctx, result.requests);
         }
         if humanize_count.is_some() {
             self.handle_humanize_task_result(
@@ -1463,7 +4222,7 @@ mod tests {
         let ctx = context();
         let tokens = tokens();
         let wide = rect();
-        assert_eq!(desired_width(&ctx, &tokens, wide), 160.0);
+        assert_eq!(desired_width(&ctx, &tokens, wide), 300.0);
         let narrow = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(120.0, 200.0));
         assert_eq!(desired_width(&ctx, &tokens, narrow), 104.0);
     }
@@ -1553,7 +4312,10 @@ mod tests {
 
     fn title_center(state: &HarnessState) -> Pos2 {
         let r = state.rect;
-        egui::pos2(r.min.x + PAD + 40.0, r.min.y + PAD + HEADER_H * 0.5)
+        egui::pos2(
+            r.min.x + PAD + 40.0,
+            r.min.y + PAD + HEADER_H + 2.0 + TITLE_ROW_H * 0.5,
+        )
     }
 
     #[test]
@@ -1761,7 +4523,10 @@ mod tests {
                 .is_none(),
             "已移除眼睛隐藏按钮"
         );
-        let title_pos = egui::pos2(r.min.x + PAD + 40.0, r.min.y + PAD + HEADER_H * 0.5);
+        let title_pos = egui::pos2(
+            r.min.x + PAD + 40.0,
+            r.min.y + PAD + HEADER_H + 2.0 + TITLE_ROW_H * 0.5,
+        );
         crate::test_support::right_click_at(&mut h, title_pos);
         h.run();
         let pin_label = t!("edit_hud.action.pin").to_string();
@@ -1772,7 +4537,10 @@ mod tests {
         assert!(h.state().prefs.fixed, "标题菜单固定位置应写入偏好");
         // 固定后标题仍显示同一菜单可解除。
         let r = h.state().host.last_rect;
-        let title_pos = egui::pos2(r.min.x + PAD + 40.0, r.min.y + PAD + HEADER_H * 0.5);
+        let title_pos = egui::pos2(
+            r.min.x + PAD + 40.0,
+            r.min.y + PAD + HEADER_H + 2.0 + TITLE_ROW_H * 0.5,
+        );
         crate::test_support::right_click_at(&mut h, title_pos);
         h.run();
         h.get_by_role_and_label(Role::Button, &pin_label).click();
@@ -2532,7 +5300,7 @@ mod tests {
         run_frame(&ctx, &mut state, vec![]);
         run_frame(&ctx, &mut state, vec![]);
         let hud = state.rect;
-        let inside = hud.center();
+        let inside = egui::pos2(hud.center().x, hud.max.y - 10.0);
         let outside = egui::pos2(80.0, 320.0);
 
         run_frame(&ctx, &mut state, vec![Event::PointerMoved(inside)]);

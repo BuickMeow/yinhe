@@ -259,6 +259,7 @@ pub fn show_view_menu(
             show: edit_hud_resting,
         },
         V::CustomizeTopBar,
+        V::CustomizePanels,
     ];
     let mut groups: Vec<MenuGroup<'_, ViewAction>> = Vec::with_capacity(3);
     if !workspace_items.is_empty() {
@@ -291,6 +292,7 @@ pub fn show_view_menu(
             V::EditHud { show } => out.set_edit_hud_visible = Some(!show),
             V::EditHudRestingLine { show } => out.set_edit_hud_resting = Some(!show),
             V::CustomizeTopBar => out.customize_top_bar = true,
+            V::CustomizePanels => out.customize_panels = true,
         }
     }
 }

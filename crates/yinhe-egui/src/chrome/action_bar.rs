@@ -552,6 +552,7 @@ pub fn show_with_top(
         pending_insert_action,
         pending_open_path: None,
         customize_top_bar,
+        customize_panels: false,
         set_tool: top_response.set_tool,
         set_quantize_arrange: top_response.set_quantize_arrange,
         set_quantize_arrange_last: top_response.set_quantize_arrange_last,

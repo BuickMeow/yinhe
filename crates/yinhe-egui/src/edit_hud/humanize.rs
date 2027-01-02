@@ -1084,8 +1084,20 @@ impl crate::app::App {
         self.start_humanize_task_with_selection(ctx, selection, sel_rect);
     }
 
-    /// 以预先解析的显式目标启动任务（选区/右键单音符入口共用）。
+    /// 以预先解析的显式目标启动任务（选区/右键单音符入口共用；默认 HUD 宿主）。
     pub(crate) fn start_humanize_task_with_selection(
+        &mut self,
+        ctx: &egui::Context,
+        selection: yinhe_core::Selection,
+        sel_rect: SelRectState,
+    ) {
+        self.layout.edit_hud.task_host =
+            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud;
+        self.start_humanize_task_with_selection_current_host(ctx, selection, sel_rect);
+    }
+
+    /// 在调用方已设置的宿主容器上启动类人化任务（侧栏启动页用）。
+    pub(crate) fn start_humanize_task_with_selection_current_host(
         &mut self,
         ctx: &egui::Context,
         selection: yinhe_core::Selection,
@@ -1104,7 +1116,14 @@ impl crate::app::App {
     }
 
     fn install_humanize_task(&mut self, ctx: &egui::Context, task: HumanizeTask) {
-        self.reveal_edit_hud_for_task();
+        let on_hud = self.layout.edit_hud.task_host
+            == yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud;
+        if on_hud {
+            self.reveal_edit_hud_for_task();
+            self.layout.edit_hud.nav.temp_task_active = true;
+        } else {
+            self.layout.edit_hud.nav.temp_task_active = false;
+        }
         self.cancel_precision_task(ctx);
         let previous = replace_humanize_task(&mut self.layout.edit_hud, task);
         if previous.is_some() {

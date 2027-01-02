@@ -22,6 +22,11 @@ pub(crate) struct LayoutHost {
     /// 左栏多栏选项卡布局（默认图层/事件/历史）。
     pub left_panel_layout: yinhe_editor_core::right_panel_layout::RightPanelLayout,
     pub info_content: Option<crate::panel_state::InfoContent>,
+    /// 未固定侧栏页面的临时查看位置（运行期，不写布局；固定后才持久化）。
+    pub sidebar_temp: Option<(
+        crate::right_panel::dock::DockSide,
+        yinhe_editor_core::right_panel_layout::PanelKind,
+    )>,
 
     // ── 底部设备栏 / 混音台 / 主输出表 ──
     /// 工程走带视图是否显示（至少一个视图必须开着）。

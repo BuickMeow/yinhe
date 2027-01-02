@@ -2,7 +2,7 @@
 
 use egui_material_icons::icons::*;
 
-#[derive(PartialEq, Clone, Copy, Debug)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Debug)]
 pub enum Tool {
     Select,
     SelectVertical,

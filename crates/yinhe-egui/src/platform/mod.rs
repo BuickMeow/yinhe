@@ -99,6 +99,8 @@ pub enum MenuAction {
     ToggleEditHud,
     /// 视图菜单「无目标时显示静息行」开关。
     ToggleEditHudRestingLine,
+    /// 视图菜单「自定义面板…」。
+    CustomizePanels,
     /// 文件菜单「最近修改的文件」子菜单选中的路径。
     OpenRecent(String),
     /// 文件菜单「欢迎页面」：打开独立欢迎窗口（与启动欢迎窗口同款）。

@@ -420,6 +420,12 @@ impl eframe::App for App {
         if transport_response.customize_top_bar {
             crate::chrome::top_bar_customize::open(self.settings.audio_mut());
         }
+        if transport_response.customize_panels {
+            crate::panel_customize::open(
+                self.settings.audio_mut(),
+                yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right,
+            );
+        }
 
         // status_bar 的 MEM 数字：memtrace 开启时用分类追踪的堆内存，
         // 关闭时用系统 RSS（sys_monitor）。
@@ -760,6 +766,18 @@ impl eframe::App for App {
             crate::theme::workspace_bg(),
         );
 
+        // 统一自定义面板窗口打开时：实时布局从设置同步到真实宿主，不提前写盘。
+        if self.settings.audio().ui_session.show_panel_customize {
+            let (left, right) = {
+                let l = &self.settings.audio().layout;
+                (l.left_panel_layout.clone(), l.right_panel_layout.clone())
+            };
+            self.layout.left_panel_layout = left;
+            self.layout.right_panel_layout = right;
+            self.layout.left_panel_open = true;
+            self.layout.right_tab = Some(crate::panel_state::RightTab::Info);
+            self.layout.sidebar_temp = None;
+        }
         // 双击岛分割线/侧栏边缘重置默认布局的缓动先于占位计算。
         self.apply_layout_reset_animations(ui.ctx());
         // 音源预设目录：后台枚举并发布到 UI 上下文（绘制阶段只读快照）。
@@ -825,6 +843,18 @@ impl eframe::App for App {
         self.show_midi7z_ui(ui.ctx());
         self.poll_flp_export(ui.ctx());
         crate::chrome::top_bar_customize::show(ui.ctx(), self.settings.audio_mut());
+        let active_task_kind = crate::edit_hud::active_task_panel_kind(&self.layout.edit_hud);
+        let customize_closed =
+            crate::panel_customize::show(ui.ctx(), self.settings.audio_mut(), active_task_kind);
+        if customize_closed {
+            let (left, right) = {
+                let l = &self.settings.audio().layout;
+                (l.left_panel_layout.clone(), l.right_panel_layout.clone())
+            };
+            self.layout.left_panel_layout = left;
+            self.layout.right_panel_layout = right;
+            self.layout.left_panel_open = self.settings.audio().layout.left_panel_open;
+        }
         self.show_unsaved_dialog(ui);
         self.show_dialogs(ui);
         self.show_pending_ppq_paste(ui.ctx());

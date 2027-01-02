@@ -39,6 +39,8 @@ mod menu_model;
 mod mix;
 mod modal;
 mod paint_budget;
+mod panel_catalog;
+mod panel_customize;
 mod panel_state;
 #[cfg(test)]
 mod perf_audit_bench;

@@ -488,3 +488,149 @@ anim_frames=60 anim_med_ms={anim_med:.3} anim_p95_ms={anim_p95:.3} anim_max_ms={
     assert!(reversed_mid > 0, "快速反向应出现中间帧");
     assert!(anim_max < 100.0, "单帧动画计算不应出现秒级停顿");
 }
+
+#[test]
+#[ignore = "面板系统首页搜索/共享摘要/多组动画 release 基准"]
+fn panel_system_bench() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
+    let notes = env_u64("HUD_BENCH_NOTES", 50_000);
+    let (doc, _selection, _sel_rect) = build_doc_and_selection(notes);
+    let ctx = egui::Context::default();
+    crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+    crate::theme::apply_to_ctx(&ctx);
+
+    // 同一统计侧栏/HUD 共显：共享摘要缓存只扫一次。
+    crate::selection::panel::reset_summary_cache_misses_for_test();
+    let mut summary_samples = Vec::new();
+    for _ in 0..200 {
+        let t0 = Instant::now();
+        let a = crate::selection::panel::summarize_selected_cached(&ctx, &doc);
+        let b = crate::selection::panel::summarize_selected_cached(&ctx, &doc);
+        std::hint::black_box((a.count, b.count));
+        summary_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    let misses = crate::selection::panel::summary_cache_misses_for_test();
+    assert_eq!(misses, 1, "同一版本/选区摘要只应扫描一次");
+    let (summary_med, summary_p95, summary_max) = stats(summary_samples);
+
+    // HUD 首页搜索：60 帧渲染（选中音符后量化结果可用）。
+    let mut prefs = yinhe_editor_core::audio_settings::layout::EditHudPreferences::default();
+    let mut host = crate::edit_hud::EditHudHost::default();
+    host.nav.overlay = crate::edit_hud::nav::HudOverlay::Home;
+    host.nav.home_query = "量化".into();
+    host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
+        has_doc: true,
+        selection_available: true,
+        task_active: false,
+        commands_blocked: false,
+    };
+    let context = crate::edit_hud::resolve_context(&ctx, &doc, crate::tool::Tool::Select);
+    let target = crate::selection::note_fields::FieldTargetKey::from_doc(&doc);
+    let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 500.0));
+    let mut search_samples = Vec::new();
+    for frame in 0..60 {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 500.0),
+            )),
+            time: Some(frame as f64 / 60.0),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let mut ms = 0.0;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let t0 = Instant::now();
+            #[cfg(feature = "tracy")]
+            let _span = tracy_client::Span::new("Panel::HomeQuery");
+            let r = crate::edit_hud::show_panel_with_doc(
+                ui.ctx(),
+                view,
+                &context,
+                Some(target),
+                &mut prefs,
+                &mut host,
+                Some(&doc),
+            );
+            std::hint::black_box(r.rect);
+            ms = t0.elapsed().as_secs_f64() * 1000.0;
+        });
+        out.textures_delta.clear();
+        search_samples.push(ms);
+        ctx.request_repaint();
+    }
+    let (search_med, search_p95, search_max) = stats(search_samples);
+
+    // 多组折叠/反向动画 60 帧，权重不变。
+    let mut prefs = yinhe_editor_core::audio_settings::layout::EditHudPreferences {
+        groups: yinhe_editor_core::right_panel_layout::RightPanelLayout {
+            columns: vec![
+                yinhe_editor_core::right_panel_layout::PanelColumn {
+                    tabs: vec![yinhe_editor_core::right_panel_layout::PanelKind::Smart],
+                    active: 0,
+                    height_weight: 2.0,
+                    collapsed: false,
+                },
+                yinhe_editor_core::right_panel_layout::PanelColumn {
+                    tabs: vec![
+                        yinhe_editor_core::right_panel_layout::PanelKind::Notes,
+                        yinhe_editor_core::right_panel_layout::PanelKind::Mirinae,
+                    ],
+                    active: 0,
+                    height_weight: 1.0,
+                    collapsed: false,
+                },
+            ],
+        },
+        ..Default::default()
+    };
+    let mut host = crate::edit_hud::EditHudHost::default();
+    let resting = crate::edit_hud::HudContext::Resting { project_notes: 7 };
+    let mut anim_samples = Vec::new();
+    for frame in 0..60 {
+        let col = (6..=8).contains(&frame) || frame >= 15;
+        prefs.groups.columns[1].collapsed = col;
+        if frame == 9 {
+            prefs.groups.columns[1].collapsed = false;
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 420.0),
+            )),
+            time: Some(frame as f64 / 60.0),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let mut ms = 0.0;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let t0 = Instant::now();
+            #[cfg(feature = "tracy")]
+            let _span = tracy_client::Span::new("Panel::GroupAnimation");
+            let r = crate::edit_hud::show_panel_with_doc(
+                ui.ctx(),
+                view,
+                &resting,
+                None,
+                &mut prefs,
+                &mut host,
+                None,
+            );
+            std::hint::black_box(r.rect);
+            ms = t0.elapsed().as_secs_f64() * 1000.0;
+        });
+        out.textures_delta.clear();
+        anim_samples.push(ms);
+        ctx.request_repaint();
+    }
+    assert_eq!(prefs.groups.columns[0].height_weight, 2.0);
+    assert_eq!(prefs.groups.columns[1].height_weight, 1.0);
+    let (anim_med, anim_p95, anim_max) = stats(anim_samples);
+    eprintln!(
+        "[panel_system_bench] notes={notes} summary_misses={misses} summary_med_ms={summary_med:.3} summary_p95_ms={summary_p95:.3} summary_max_ms={summary_max:.3} search_med_ms={search_med:.3} search_p95_ms={search_p95:.3} search_max_ms={search_max:.3} group_anim_med_ms={anim_med:.3} group_anim_p95_ms={anim_p95:.3} group_anim_max_ms={anim_max:.3} rss_mb={:.1}",
+        current_rss_mb()
+    );
+    #[cfg(feature = "tracy")]
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}

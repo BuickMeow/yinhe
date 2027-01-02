@@ -18,32 +18,14 @@ pub(crate) fn load_audio_settings() -> AudioSettings {
         settings.save();
     }
     let mut layout_changed = false;
-    // 侧栏布局迁移：旧版左右侧栏各自持有面板（可能重复），升级为共用组件池。
-    if settings.layout.side_pool_layout_version
-        < yinhe_editor_core::right_panel_layout::SIDE_POOL_SCHEMA_VERSION
-    {
-        yinhe_editor_core::right_panel_layout::migrate_side_pools(
-            &mut settings.layout.left_panel_layout,
-            &mut settings.layout.right_panel_layout,
-        );
-        settings.layout.side_pool_layout_version =
-            yinhe_editor_core::right_panel_layout::SIDE_POOL_SCHEMA_VERSION;
-        layout_changed = true;
-    }
-    // 新增面板补齐（幂等）：当前布局与各工作区快照都补上「音色库」，
-    // 不重置用户已调整过的排列。
-    let ensure_soundfont = |layout: &mut yinhe_editor_core::audio_settings::LayoutSettings| {
-        yinhe_editor_core::right_panel_layout::ensure_soundfont_panel(
-            &mut layout.left_panel_layout,
-            &mut layout.right_panel_layout,
-        )
-    };
-    layout_changed |= ensure_soundfont(&mut settings.layout);
+    // 面板布局迁移与规范化：仅在版本升级时补齐一次旧默认面板；之后只做非破坏性
+    // 规范化，用户主动删空的标签不会因加载复活。工作区布局快照各自保留版本。
+    layout_changed |= settings.layout.migrate_panel_layout();
     if let Some(layout) = settings.daw_layout.as_mut() {
-        layout_changed |= ensure_soundfont(layout);
+        layout_changed |= layout.migrate_panel_layout();
     }
     if let Some(layout) = settings.black_midi_layout.as_mut() {
-        layout_changed |= ensure_soundfont(layout);
+        layout_changed |= layout.migrate_panel_layout();
     }
     if layout_changed {
         settings.save();

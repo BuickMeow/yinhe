@@ -1,6 +1,8 @@
 pub mod dock;
 pub mod event_browser;
 pub mod info_panel;
+#[cfg(test)]
+mod panel_system_tests;
 pub(crate) mod panel_ui;
 #[cfg(test)]
 mod panel_ui_tests;
@@ -12,14 +14,39 @@ use eframe::egui;
 use rust_i18n::t;
 
 use yinhe_editor_core::audio_settings::AudioSettings;
+use yinhe_editor_core::audio_settings::ui_session::PanelContainer;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::profile::{Cap, Profile};
 use yinhe_editor_core::right_panel_layout::{PanelKind, RightPanelLayout};
 
 use self::dock::DockSide;
+use crate::edit_hud::EditHudHost;
+use crate::edit_hud::nav::HudRequest;
 use crate::panel_state::{DockContext, InfoContent, RightTab};
-/// 侧栏面板一帧的返回值：结构变化、跳转请求、历史跳转、宽度变化、
-/// 混音改动、路由改动、改动前混音快照、请求打开内置音源配置。
+use crate::tool::Tool;
+/// 侧栏面板一帧的结构/跳转/任务结果（共享内容与任务承载）。
+#[derive(Default)]
+pub(crate) struct PanelSystemOut {
+    pub changed: bool,
+    pub jump_request: Option<event_browser::JumpRequest>,
+    pub history_jump: Option<usize>,
+    pub layout_changed: bool,
+    pub mixer_changed: bool,
+    pub routing_changed: bool,
+    pub mixer_before: Option<Box<yinhe_mixer::MixerParams>>,
+    pub open_synth_config: Option<u8>,
+    pub soundfont_changed: bool,
+    pub automation_picker_req: Option<usize>,
+    pub dock_req: Option<DockContext>,
+    pub requests: Vec<HudRequest>,
+    pub task_action: Option<crate::edit_hud::HumanizeTaskAction>,
+    pub task_audition_toggled: bool,
+    pub precision_action: Option<crate::edit_hud::PrecisionTaskAction>,
+    pub precision_changed: bool,
+    pub temp_pin: Option<PanelKind>,
+    pub temp_close: bool,
+}
+
 type PanelShowOut = (
     bool,
     Option<event_browser::JumpRequest>,
@@ -34,21 +61,33 @@ type PanelShowOut = (
     Option<DockContext>,
 );
 
-/// Render the right panel (if a tab is active).
-///
-/// `rect` 是属性栏岛的矩形；岛间 gap 的拖拽由 App::show_panels_and_overlays 处理。  Returns `true` if the audio engine
-/// needs to be reloaded (soundfont config changed), plus whether the width
-/// drag just ended this frame (layout settings persist trigger).
-#[allow(clippy::too_many_arguments)] // 上下文透传参数，见 AGENTS 约定
+impl From<PanelSystemOut> for PanelShowOut {
+    fn from(o: PanelSystemOut) -> Self {
+        (
+            o.changed,
+            o.jump_request,
+            o.history_jump,
+            o.layout_changed,
+            o.mixer_changed,
+            o.routing_changed,
+            o.mixer_before,
+            o.open_synth_config,
+            o.soundfont_changed,
+            o.automation_picker_req,
+            o.dock_req,
+        )
+    }
+}
+
+/// Render the right panel (if a tab is active). Old tuple wrapper for tests/gallery.
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     right_panel_width: &mut f32,
     right_tab: &mut Option<RightTab>,
     layout: &mut RightPanelLayout,
-    // 对侧（左栏）布局：同一组件池，标签可跨左右侧栏拖动。
     other_layout: &mut RightPanelLayout,
-    // MIX 视图：图层选项卡显示通道级图层（MIX 图层）。
     is_mix: bool,
     profile: Profile,
     doc: Option<&mut Document>,
@@ -58,19 +97,58 @@ pub fn show(
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
 ) -> PanelShowOut {
+    show_system(
+        ui,
+        rect,
+        right_panel_width,
+        right_tab,
+        layout,
+        other_layout,
+        is_mix,
+        profile,
+        doc,
+        settings,
+        audio,
+        event_browser_state,
+        info_content,
+        automation_drag_ghost,
+        None,
+        Tool::Select,
+        PanelContainer::Right,
+        None,
+    )
+    .into()
+}
+
+/// 右栏渲染（App 用：共享内容与任务承载）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_system(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    right_panel_width: &mut f32,
+    right_tab: &mut Option<RightTab>,
+    layout: &mut RightPanelLayout,
+    other_layout: &mut RightPanelLayout,
+    is_mix: bool,
+    profile: Profile,
+    doc: Option<&mut Document>,
+    settings: Option<&mut AudioSettings>,
+    audio: Option<&yinhe_audio::CpalAudioHandle>,
+    event_browser_state: &mut event_browser::EventBrowserState,
+    info_content: &mut Option<InfoContent>,
+    automation_drag_ghost: Option<(u32, f32)>,
+    hud: Option<&mut EditHudHost>,
+    active_tool: Tool,
+    surface: PanelContainer,
+    temp_kind: Option<PanelKind>,
+) -> PanelSystemOut {
     let _ = right_panel_width;
     let Some(tab) = *right_tab else {
-        return (
-            false, None, None, false, false, false, None, None, false, None, None,
-        );
+        return PanelSystemOut::default();
     };
-    // 旧入口（右键/快捷键 focus Info/EventBrowser）→ 仅在切换的那一帧定位选项卡，
-    // 避免每帧重置用户手动选择的选项卡。
     let focus_id = ui.scope_id().with("rpanel_focus_hint");
     let last: Option<RightTab> = ui.data_mut(|d| d.get_temp(focus_id));
     if last != Some(tab) {
-        // MIX 语境下「属性」默认指向通道属性，其它视图指向音轨属性；
-        // 侧栏共用组件池，目标面板可能在左栏。
         let kind = if is_mix {
             PanelKind::Channel
         } else {
@@ -82,8 +160,6 @@ pub fn show(
         ui.data_mut(|d| d.insert_temp(focus_id, tab));
     }
 
-    // 通道/音轨焦点切换：点击 MIX 通道行时自动切到「通道属性」，
-    // 点击轨道行时切回「音轨属性」。只在判别式变化的那一帧 focus。
     let content_focus_id = ui.scope_id().with("rpanel_content_focus");
     let content_tag = match info_content {
         Some(InfoContent::Channel(_)) => 1u8,
@@ -105,7 +181,7 @@ pub fn show(
         ui.data_mut(|d| d.insert_temp(content_focus_id, content_tag));
     }
 
-    show_layout(
+    show_layout_inner(
         ui,
         rect,
         DockSide::Right,
@@ -120,11 +196,15 @@ pub fn show(
         info_content,
         automation_drag_ghost,
         Some(t!("hint.panel.right_panel").as_ref()),
+        hud,
+        active_tool,
+        surface,
+        temp_kind,
     )
 }
 
-/// 左栏渲染入口：与右栏共用同一套停靠/内容渲染，只是默认标签不同且不做焦点跳转。
-#[allow(clippy::too_many_arguments)]
+/// 左栏渲染入口（旧 tuple wrapper，测试/工具兼容）。
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn show_left(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -139,7 +219,48 @@ pub fn show_left(
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
 ) -> PanelShowOut {
-    show_layout(
+    show_left_system(
+        ui,
+        rect,
+        layout,
+        other_layout,
+        is_mix,
+        profile,
+        doc,
+        settings,
+        audio,
+        event_browser_state,
+        info_content,
+        automation_drag_ghost,
+        None,
+        Tool::Select,
+        PanelContainer::Left,
+        None,
+    )
+    .into()
+}
+
+/// 左栏渲染（App 用：共享内容与任务承载）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_left_system(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    layout: &mut RightPanelLayout,
+    other_layout: &mut RightPanelLayout,
+    is_mix: bool,
+    profile: Profile,
+    doc: Option<&mut Document>,
+    settings: Option<&mut AudioSettings>,
+    audio: Option<&yinhe_audio::CpalAudioHandle>,
+    event_browser_state: &mut event_browser::EventBrowserState,
+    info_content: &mut Option<InfoContent>,
+    automation_drag_ghost: Option<(u32, f32)>,
+    hud: Option<&mut EditHudHost>,
+    active_tool: Tool,
+    surface: PanelContainer,
+    temp_kind: Option<PanelKind>,
+) -> PanelSystemOut {
+    show_layout_inner(
         ui,
         rect,
         DockSide::Left,
@@ -154,6 +275,10 @@ pub fn show_left(
         info_content,
         automation_drag_ghost,
         Some(t!("hint.panel.left_panel").as_ref()),
+        hud,
+        active_tool,
+        surface,
+        temp_kind,
     )
 }
 
@@ -183,7 +308,7 @@ fn apply_drum_locate(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn show_layout(
+fn show_layout_inner(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     side: DockSide,
@@ -198,7 +323,11 @@ fn show_layout(
     info_content: &mut Option<InfoContent>,
     automation_drag_ghost: Option<(u32, f32)>,
     region_hint: Option<&str>,
-) -> PanelShowOut {
+    mut hud: Option<&mut EditHudHost>,
+    active_tool: Tool,
+    surface: PanelContainer,
+    temp_kind: Option<PanelKind>,
+) -> PanelSystemOut {
     // 状态栏讲解行：悬停侧栏面板本身（控件提示由各控件以高优先级覆盖）
     if let Some(text) = region_hint
         && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
@@ -225,6 +354,13 @@ fn show_layout(
     let mut automation_picker_req: Option<usize> = None;
     let mut dock_req: Option<DockContext> = None;
     let midi_only = !profile.has(Cap::MixerAutomation) && !profile.has(Cap::PluginInstrument);
+    let mut requests: Vec<HudRequest> = Vec::new();
+    let mut task_action = None;
+    let mut task_audition_toggled = false;
+    let mut precision_action = None;
+    let mut precision_changed = false;
+    let mut temp_pin = None;
+    let mut temp_close = false;
 
     // 边距由 dock 按「标签卡 / 内容」分别施加：分割线因此能铺满整宽。
     let mut layout_changed = false;
@@ -234,15 +370,166 @@ fn show_layout(
         crate::ui_kit::Tokens::active(ui.ctx()).palette.bg,
     );
 
+    // 未固定侧栏临时页：渲染在侧栏顶部，提供固定/关闭入口；不改持久化布局。
+    let mut dock_rect = content_rect;
+    let temp_for_side = temp_kind.filter(|kind| {
+        let expected = match side {
+            DockSide::Left => PanelContainer::Left,
+            DockSide::Right => PanelContainer::Right,
+        };
+        surface == expected && !layout.contains(*kind)
+    });
+    if let Some(kind) = temp_for_side {
+        let header_h = 26.0;
+        let total_h = content_rect.height();
+        let temp_h = if total_h >= 220.0 {
+            (total_h * 0.55).clamp(140.0, total_h - 80.0)
+        } else {
+            total_h
+        };
+        let temp_rect =
+            egui::Rect::from_min_size(content_rect.min, egui::vec2(content_rect.width(), temp_h));
+        let rest = egui::Rect::from_min_max(
+            egui::pos2(content_rect.min.x, temp_rect.max.y + 2.0),
+            content_rect.max,
+        );
+        if rest.height() > 40.0 {
+            dock_rect = rest;
+        }
+        let mut temp_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(temp_rect)
+                .id_salt(("sidebar_temp_page", side)),
+        );
+        temp_ui.set_clip_rect(temp_rect.intersect(ui.clip_rect()));
+        temp_ui
+            .painter()
+            .rect_filled(temp_rect, 0.0, crate::theme::island_bg());
+        let tokens = crate::ui_kit::Tokens::active(ui.ctx());
+        let label_key = kind.label_key();
+        let label = rust_i18n::t!(label_key).to_string();
+        let mut pin_clicked = false;
+        let mut close_clicked = false;
+        temp_ui.allocate_ui_with_layout(
+            egui::vec2(temp_rect.width(), header_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = tokens.px(2.0);
+                ui.add_space(tokens.px(4.0));
+                let g = crate::ui_kit::typography::layout_truncated(
+                    ui.painter(),
+                    &tokens,
+                    crate::ui_kit::typography::TypeStyle::Label,
+                    tokens.palette.text,
+                    &label,
+                    (ui.available_width() - tokens.px(56.0)).max(1.0),
+                );
+                let (text_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(g.size().x, header_h), egui::Sense::hover());
+                ui.painter().galley(
+                    egui::pos2(text_rect.min.x, text_rect.center().y - g.size().y * 0.5),
+                    g,
+                    tokens.palette.text,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close_label = rust_i18n::t!("common.close").to_string();
+                    if crate::ui_kit::controls::icon_button_sized(
+                        ui,
+                        &tokens,
+                        egui_material_icons::icons::ICON_CLOSE,
+                        &close_label,
+                        false,
+                        true,
+                        22.0,
+                    )
+                    .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                    let pin_label = rust_i18n::t!("panel.menu.pin_current_group").to_string();
+                    if crate::ui_kit::controls::icon_button_sized(
+                        ui,
+                        &tokens,
+                        egui_material_icons::icons::ICON_KEEP,
+                        &pin_label,
+                        false,
+                        true,
+                        22.0,
+                    )
+                    .clicked()
+                    {
+                        pin_clicked = true;
+                    }
+                });
+            },
+        );
+        if pin_clicked {
+            temp_pin = Some(kind);
+        }
+        if close_clicked {
+            temp_close = true;
+        }
+        let body_h = (temp_rect.height() - header_h - 2.0).max(1.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("sidebar_temp_scroll", side))
+            .max_height(body_h)
+            .auto_shrink([false, false])
+            .show(&mut temp_ui, |ui| {
+                ui.set_width((temp_rect.width() - tokens.px(16.0)).max(1.0));
+                if let (Some(doc), Some(host)) = (doc.as_deref_mut(), hud.as_deref_mut()) {
+                    let out = crate::edit_hud::show_sidebar_panel(
+                        ui,
+                        kind,
+                        doc,
+                        active_tool,
+                        host,
+                        surface,
+                    );
+                    port_changed |= out.doc_changed;
+                    requests.extend(out.requests);
+                    if out.task_action.is_some() {
+                        task_action = out.task_action;
+                    }
+                    task_audition_toggled |= out.task_audition_toggled;
+                    if out.precision_action.is_some() {
+                        precision_action = out.precision_action;
+                    }
+                    precision_changed |= out.precision_changed;
+                } else {
+                    crate::widgets::hint::empty_hint(
+                        ui,
+                        rust_i18n::t!("common.no_document").as_ref(),
+                    );
+                }
+            });
+    }
+
     let per_track_supported = audio.is_some();
     let doc_ref = &mut doc;
-    layout_changed |= dock::show(
+    let hud_pinned: Vec<PanelKind> = settings
+        .as_deref()
+        .map(|s| {
+            s.layout
+                .edit_hud
+                .groups
+                .columns
+                .iter()
+                .flat_map(|c| c.tabs.iter().copied())
+                .collect()
+        })
+        .unwrap_or_default();
+    let protected_tab = hud
+        .as_deref()
+        .and_then(crate::edit_hud::active_task_panel_kind);
+    let dock_outcome = dock::show_with_hud(
         ui,
-        content_rect,
+        dock_rect,
         side,
         layout,
         other_layout,
         profile,
+        &hud_pinned,
+        protected_tab,
         |ui, kind, _content| {
             // 右栏所有面板统一紧凑高度（20）：输入框/下拉/按钮/列表行。
             crate::ui_kit::control::compact_scope(ui, |ui| match kind {
@@ -363,16 +650,92 @@ fn show_layout(
                             }
                         });
                 }
+                PanelKind::Smart
+                | PanelKind::Notes
+                | PanelKind::Mirinae
+                | PanelKind::Humanize
+                | PanelKind::RiffTask
+                | PanelKind::WarpTask
+                | PanelKind::QuantizeTask
+                | PanelKind::SplitTask => {
+                    if let (Some(doc), Some(host)) = (doc_ref.as_deref_mut(), hud.as_deref_mut()) {
+                        let out = crate::edit_hud::show_sidebar_panel(
+                            ui,
+                            kind,
+                            doc,
+                            active_tool,
+                            host,
+                            surface,
+                        );
+                        port_changed |= out.doc_changed;
+                        requests.extend(out.requests);
+                        if out.task_action.is_some() {
+                            task_action = out.task_action;
+                        }
+                        task_audition_toggled |= out.task_audition_toggled;
+                        if out.precision_action.is_some() {
+                            precision_action = out.precision_action;
+                        }
+                        precision_changed |= out.precision_changed;
+                    } else if doc_ref.is_none() {
+                        crate::widgets::hint::empty_hint(ui, t!("common.no_document").as_ref());
+                    } else {
+                        crate::widgets::hint::empty_hint(ui, t!("common.none").as_ref());
+                    }
+                }
+                PanelKind::Unknown => {}
             });
             let _ = audio;
         },
     );
+    layout_changed |= dock_outcome.changed;
+    let mut save_hud_prefs = false;
+    for request in dock_outcome.requests {
+        match request {
+            dock::DockRequest::PinHud(kind) => {
+                if let Some(s) = settings.as_deref_mut()
+                    && !s.layout.edit_hud.groups.contains(kind)
+                {
+                    s.layout.edit_hud.groups.add_tab(kind, 0);
+                    save_hud_prefs = true;
+                    layout_changed = true;
+                }
+            }
+            dock::DockRequest::UnpinHud(kind) => {
+                if protected_tab == Some(kind) {
+                    continue;
+                }
+                if let Some(s) = settings.as_deref_mut()
+                    && s.layout.edit_hud.groups.remove_tab(kind)
+                {
+                    save_hud_prefs = true;
+                    layout_changed = true;
+                }
+            }
+            dock::DockRequest::Customize(source) => {
+                if let Some(s) = settings.as_deref_mut() {
+                    let target = match source {
+                        Some(dock::DockSide::Left) => {
+                            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Left
+                        }
+                        Some(dock::DockSide::Right) | None => {
+                            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right
+                        }
+                    };
+                    crate::panel_customize::open(s, target);
+                }
+            }
+        }
+    }
+    if save_hud_prefs && let Some(s) = settings {
+        s.save();
+    }
 
-    (
-        port_changed || structural_changed,
+    PanelSystemOut {
+        changed: port_changed || structural_changed,
         jump_request,
         history_jump,
-        width_drag_ended || layout_changed,
+        layout_changed: width_drag_ended || layout_changed,
         mixer_changed,
         routing_changed,
         mixer_before,
@@ -380,5 +743,12 @@ fn show_layout(
         soundfont_changed,
         automation_picker_req,
         dock_req,
-    )
+        requests,
+        task_action,
+        task_audition_toggled,
+        precision_action,
+        precision_changed,
+        temp_pin,
+        temp_close,
+    }
 }

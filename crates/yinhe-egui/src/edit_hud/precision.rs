@@ -556,8 +556,21 @@ impl crate::app::App {
         self.start_precision_task_with_selection(ctx, kind, selection, sel_rect);
     }
 
-    /// 以预先解析的显式目标启动精确任务（选区/右键单对象入口共用）。
+    /// 以预先解析的显式目标启动精确任务（选区/右键单对象入口共用；默认 HUD 宿主）。
     pub(crate) fn start_precision_task_with_selection(
+        &mut self,
+        ctx: &egui::Context,
+        kind: PrecisionKind,
+        selection: yinhe_core::Selection,
+        sel_rect: SelRectState,
+    ) {
+        self.layout.edit_hud.task_host =
+            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud;
+        self.start_precision_task_with_selection_current_host(ctx, kind, selection, sel_rect);
+    }
+
+    /// 在调用方已设置的宿主容器上启动精确任务（侧栏启动页用）。
+    pub(crate) fn start_precision_task_with_selection_current_host(
         &mut self,
         ctx: &egui::Context,
         kind: PrecisionKind,
@@ -590,7 +603,14 @@ impl crate::app::App {
     }
 
     fn install_precision_task(&mut self, ctx: &egui::Context, task: PrecisionTask) {
-        self.reveal_edit_hud_for_task();
+        let on_hud = self.layout.edit_hud.task_host
+            == yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud;
+        if on_hud {
+            self.reveal_edit_hud_for_task();
+            self.layout.edit_hud.nav.temp_task_active = true;
+        } else {
+            self.layout.edit_hud.nav.temp_task_active = false;
+        }
         if self.layout.edit_hud.humanize_task.take().is_some() {
             self.send_note_previews(&[crate::piano_view::PreviewReq::Stop]);
         }

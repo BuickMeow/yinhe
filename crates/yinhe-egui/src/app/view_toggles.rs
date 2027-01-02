@@ -196,6 +196,7 @@ mod tests {
             left_panel_open: false,
             left_panel_layout: yinhe_editor_core::right_panel_layout::default_left_layout(),
             info_content: None,
+            sidebar_temp: None,
             show_arrange: true,
             show_pianoroll_in_arrange: false,
             show_bottom_dock: false,

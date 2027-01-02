@@ -4,7 +4,7 @@ use egui_material_icons::icons::*;
 use yinhe_editor_core::shortcuts;
 
 /// 编辑菜单动作
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EditAction {
     Undo,
     Redo,
@@ -206,5 +206,34 @@ impl EditAction {
 
     pub(crate) fn is_enabled(self, has_active: bool) -> bool {
         has_active
+    }
+
+    /// 需要存在选区（PR 框选 / AR 框选 / 自动化锚点）才可执行；
+    /// 菜单、顶部栏与首页目录共用这一条规则，避免多份手工勾兑。
+    pub(crate) fn needs_selection(self) -> bool {
+        matches!(
+            self,
+            EditAction::Cut
+                | EditAction::Copy
+                | EditAction::Duplicate
+                | EditAction::Delete
+                | EditAction::TransposeUp
+                | EditAction::TransposeDown
+                | EditAction::Humanize
+                | EditAction::FillGaps
+                | EditAction::MergeNotes
+                | EditAction::LengthDouble
+                | EditAction::LengthHalf
+                | EditAction::FlipHorizontal
+                | EditAction::FlipVertical
+                | EditAction::GridSplit
+                | EditAction::RiffTask
+                | EditAction::WarpTask
+                | EditAction::QuantizeNotes
+                | EditAction::SplitNotes
+                | EditAction::RasterizeRegions
+                | EditAction::MirrorCopyHorizontal
+                | EditAction::MirrorCopyVertical
+        )
     }
 }

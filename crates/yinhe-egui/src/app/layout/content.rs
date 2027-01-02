@@ -407,27 +407,19 @@ impl App {
                     .rect_filled(left_rect, 0.0, crate::theme::island_bg());
                 let profile = self.profile();
                 let is_mix = self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
+                let active_tool = self.active_tool;
+                let temp_left = self.layout.sidebar_temp.and_then(|(side, kind)| {
+                    (side == crate::right_panel::dock::DockSide::Left).then_some(kind)
+                });
                 let doc = self
                     .docs
                     .workspace_mut()
                     .active_doc
                     .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
-                let (
-                    changed,
-                    jump_request,
-                    history_jump,
-                    width_drag_ended,
-                    _mixer_changed,
-                    _routing_changed,
-                    _mixer_before,
-                    _synth_config,
-                    soundfont_changed,
-                    automation_picker_req,
-                    dock_req,
-                ) = ui
+                let out = ui
                     .push_id("left_panel_island", |ui| {
                         ui.set_clip_rect(visible.intersect(ui.clip_rect()));
-                        crate::right_panel::show_left(
+                        crate::right_panel::show_left_system(
                             ui,
                             left_rect,
                             &mut self.layout.left_panel_layout,
@@ -440,6 +432,10 @@ impl App {
                             &mut self.event_browser_state,
                             &mut self.layout.info_content,
                             self.automation_drag_ghost,
+                            Some(&mut self.layout.edit_hud),
+                            active_tool,
+                            yinhe_editor_core::audio_settings::ui_session::PanelContainer::Left,
+                            temp_left,
                         )
                     })
                     .inner;
@@ -452,29 +448,64 @@ impl App {
                     ),
                     egui::StrokeKind::Outside,
                 );
-                if changed {
+                if out.changed {
                     self.notify_audio_model_changed();
                 }
-                if soundfont_changed {
+                if out.soundfont_changed {
                     self.settings.audio_mut().save();
                     self.sync_soundfonts_online();
                 }
-                if width_drag_ended {
+                if out.layout_changed {
                     self.layout_needs_save = true;
                 }
-                if let Some(track_idx) = automation_picker_req {
+                if let Some(kind) = out.temp_pin {
+                    self.layout.sidebar_temp = None;
+                    self.layout.right_panel_layout.remove_tab(kind);
+                    self.layout.left_panel_layout.add_tab(kind, 0);
+                    self.layout_needs_save = true;
+                }
+                if out.temp_close {
+                    self.layout.sidebar_temp = None;
+                }
+                if !out.requests.is_empty() {
+                    self.handle_hud_requests(ui.ctx(), out.requests);
+                }
+                let sidebar_task_host = matches!(
+                    self.layout.edit_hud.task_host,
+                    yinhe_editor_core::audio_settings::ui_session::PanelContainer::Left
+                        | yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right
+                );
+                if sidebar_task_host {
+                    if self.layout.edit_hud.humanize_task.is_some() || out.task_action.is_some() {
+                        self.handle_humanize_task_result(
+                            ui.ctx(),
+                            out.task_action,
+                            out.task_audition_toggled,
+                        );
+                    }
+                    if self.layout.edit_hud.precision_task.is_some()
+                        || out.precision_action.is_some()
+                    {
+                        self.handle_precision_task_result(
+                            ui.ctx(),
+                            out.precision_action,
+                            out.precision_changed,
+                        );
+                    }
+                }
+                if let Some(track_idx) = out.automation_picker_req {
                     self.open_automation_picker(ui.ctx(), track_idx);
                 }
                 if self.cap(Cap::MixerView)
-                    && let Some(context) = dock_req
+                    && let Some(context) = out.dock_req
                     && let Some(idx) = self.docs.workspace_mut().active_doc
                 {
                     crate::mix::open_dock_context(self, idx, context);
                 }
-                if let Some(req) = jump_request {
+                if let Some(req) = out.jump_request {
                     self.handle_jump_request(req, layout);
                 }
-                if let Some(target) = history_jump {
+                if let Some(target) = out.history_jump {
                     self.jump_history_to(target);
                 }
             }
@@ -550,6 +581,10 @@ impl App {
                 ui.set_clip_rect(visible.intersect(old_clip));
                 let profile = self.profile();
                 let is_mix = self.cap(Cap::MixerView) && self.layout.show_mixer_panel;
+                let active_tool = self.active_tool;
+                let temp_right = self.layout.sidebar_temp.and_then(|(side, kind)| {
+                    (side == crate::right_panel::dock::DockSide::Right).then_some(kind)
+                });
                 let mut local_tab = self
                     .layout
                     .right_tab
@@ -559,19 +594,7 @@ impl App {
                     .workspace_mut()
                     .active_doc
                     .and_then(|idx| self.docs.workspace_mut().documents.get_mut(idx));
-                let (
-                    changed,
-                    jump_request,
-                    history_jump,
-                    width_drag_ended,
-                    mixer_changed,
-                    routing_changed,
-                    mixer_before,
-                    synth_config,
-                    soundfont_changed,
-                    automation_picker_req,
-                    dock_req,
-                ) = crate::right_panel::show(
+                let out = crate::right_panel::show_system(
                     ui,
                     right_rect,
                     &mut self.layout.right_panel_width,
@@ -586,6 +609,10 @@ impl App {
                     &mut self.event_browser_state,
                     &mut self.layout.info_content,
                     self.automation_drag_ghost,
+                    Some(&mut self.layout.edit_hud),
+                    active_tool,
+                    yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right,
+                    temp_right,
                 );
                 ui.set_clip_rect(old_clip);
                 ui.painter().with_clip_rect(full).rect_stroke(
@@ -597,69 +624,96 @@ impl App {
                     ),
                     egui::StrokeKind::Outside,
                 );
-                if let Some(ch) = synth_config {
+                if let Some(ch) = out.open_synth_config {
                     self.mix_host.ui.synth_config_for = Some(ch);
                     crate::dialog::raise_viewport(
                         ui.ctx(),
                         crate::dialogs::synth_config::viewport_id(ch),
                     );
                 }
-                if routing_changed {
-                    // 音频目标（LC / AP / ---）改变：ChannelLayout 可能新增/删除
-                    // LC 通道，必须强制重建引擎；随后全量推混音参数。
+                if out.routing_changed {
                     self.teardown_audio();
                     if let Some(idx) = self.docs.workspace_mut().active_doc {
                         self.sync_track_lc_racks(idx);
                         self.push_mixer_state_to_engine(idx);
                     }
                 }
-                if changed {
-                    // 右栏改动（改 port/channel、图层拖动排序）→ 统一走 notify：
-                    // 通道集合真的变了才 teardown 重建，重排等只 reload_notes。
+                if out.changed {
                     self.notify_audio_model_changed();
-                    // 通道归属/主输出变化在通道集合不变时只走 notify，
-                    // 这里补一次混音全量推送，保证引擎输出路由同步。
                     if let Some(idx) = self.docs.workspace_mut().active_doc {
                         self.sync_track_lc_racks(idx);
                         self.push_mixer_state_to_engine(idx);
                     }
                 }
-                if soundfont_changed {
+                if out.soundfont_changed {
                     self.settings.audio_mut().save();
                     self.sync_soundfonts_online();
                 }
-                if mixer_changed {
-                    // 通道属性面板：推子/声像/听感/主输出等只改混音参数，
-                    // 不需要重建音频模型（与混音台 apply_strip 同一 undo 合并路径）。
+                if out.mixer_changed {
                     let label = t!("undo.mix_param").to_string();
                     if let Some(idx) = self.docs.workspace_mut().active_doc {
-                        if let Some(before) = mixer_before {
+                        if let Some(before) = out.mixer_before {
                             self.note_mixer_edit_before(&label, before);
                         } else {
                             self.note_mixer_edit(&label);
                         }
                         self.docs.workspace_mut().documents[idx].mark_mixer_dirty();
-                        if !changed {
+                        if !out.changed {
                             self.push_mixer_state_to_engine(idx);
                         }
                     }
                 }
-                if width_drag_ended {
+                if out.layout_changed {
                     self.layout_needs_save = true;
                 }
-                if let Some(track_idx) = automation_picker_req {
+                if let Some(kind) = out.temp_pin {
+                    self.layout.sidebar_temp = None;
+                    self.layout.left_panel_layout.remove_tab(kind);
+                    self.layout.right_panel_layout.add_tab(kind, 0);
+                    self.layout_needs_save = true;
+                }
+                if out.temp_close {
+                    self.layout.sidebar_temp = None;
+                }
+                if !out.requests.is_empty() {
+                    self.handle_hud_requests(ui.ctx(), out.requests);
+                }
+                let sidebar_task_host = matches!(
+                    self.layout.edit_hud.task_host,
+                    yinhe_editor_core::audio_settings::ui_session::PanelContainer::Left
+                        | yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right
+                );
+                if sidebar_task_host {
+                    if self.layout.edit_hud.humanize_task.is_some() || out.task_action.is_some() {
+                        self.handle_humanize_task_result(
+                            ui.ctx(),
+                            out.task_action,
+                            out.task_audition_toggled,
+                        );
+                    }
+                    if self.layout.edit_hud.precision_task.is_some()
+                        || out.precision_action.is_some()
+                    {
+                        self.handle_precision_task_result(
+                            ui.ctx(),
+                            out.precision_action,
+                            out.precision_changed,
+                        );
+                    }
+                }
+                if let Some(track_idx) = out.automation_picker_req {
                     self.open_automation_picker(ui.ctx(), track_idx);
                 }
                 if self.cap(Cap::MixerView)
-                    && let Some(context) = dock_req
+                    && let Some(context) = out.dock_req
                     && let Some(idx) = self.docs.workspace_mut().active_doc
                 {
                     crate::mix::open_dock_context(self, idx, context);
                 }
-                if let Some(req) = jump_request {
+                if let Some(req) = out.jump_request {
                     self.handle_jump_request(req, layout);
                 }
-                if let Some(target) = history_jump {
+                if let Some(target) = out.history_jump {
                     self.jump_history_to(target);
                 }
             }
@@ -784,6 +838,7 @@ impl App {
     /// 帧末：把当前布局值同步进设置（内存），拖拽结束/切换帧写盘一次。
     /// 拖拽过程中值每帧变化但不置标志，避免拖拽时每帧刷盘。
     pub(in crate::app) fn sync_layout_settings(&mut self) {
+        let customizing = self.settings.audio().ui_session.show_panel_customize;
         let l = &mut self.settings.audio_mut().layout;
         l.right_panel_width = self.layout.right_panel_width;
         l.arr_split = self.layout.arr_split;
@@ -822,13 +877,15 @@ impl App {
             floating: self.layout.float_meter,
             rect: self.layout.float_rects.meter.map(floating::rect_to_arr),
         };
-        l.right_panel_layout = self.layout.right_panel_layout.clone();
-        l.left_panel_width = self.layout.left_panel_width;
-        l.left_panel_open = self.layout.left_panel_open;
-        l.left_panel_layout = self.layout.left_panel_layout.clone();
-        if self.layout_needs_save {
-            self.settings.audio_mut().save();
-            self.layout_needs_save = false;
+        if !customizing {
+            l.right_panel_layout = self.layout.right_panel_layout.clone();
+            l.left_panel_width = self.layout.left_panel_width;
+            l.left_panel_open = self.layout.left_panel_open;
+            l.left_panel_layout = self.layout.left_panel_layout.clone();
+            if self.layout_needs_save {
+                self.settings.audio_mut().save();
+                self.layout_needs_save = false;
+            }
         }
     }
 
