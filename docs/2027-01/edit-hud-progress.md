@@ -33,8 +33,8 @@
 | H2.3 | 通过 | `d7f90f323`、`380994569` | 无物化生成量/预计量/视口窗口预览 |
 | H2.4 | 通过（自动/离屏）/未测（前台目检/听感） | `9a39899c4`、`d7f90f323` | 画布绘制、复制/镜像、保存重开、可逆栅格化与离屏截图 |
 | H3.1 | 通过（状态/离屏）/未测（真实前台） | `f57ebf253`、`15b5423cb`、`cd09bcb3a` | 浮岛非模态类人化：锁定目标/固定种子/对比/试听/取消/一次应用 |
-| H3.2 | 部分通过（状态/事件规划）/未测（真实前台听感与人工操作） | `15b5423cb`、`263727197` | 试听规划去重、取消停止、旧目标/版本拒绝；真实播放试听未测 |
-| H3.3 | 核对通过/量化待决策 | 见下 | 时间渐变/Riff/切分原入口已非模态并跑等价回归；量化命令不存在登记待决策 |
+| H3.2 | 部分通过（状态/事件规划/引擎会话）/未测（真实前台听感与人工操作） | `15b5423cb`、`263727197`、`8146933b4` | 试听规划去重、取消停止、旧目标/版本拒绝、走带与试听互斥；真实播放听感未测 |
+| H3.3 | 部分完成（原手势保留；HUD 参数反馈与精确编辑待决策） | 见下 | 时间渐变/Riff/切分原入口已非模态且等价回归通过，但未接 HUD 参数反馈/双向联动；量化命令不存在登记待决策 |
 | H3.4 | 部分通过 | `15b5423cb`、`263727197` | 清理旧模态路径、单预览门控与回归 |
 
 ## 详细记录
@@ -200,6 +200,103 @@
 - 回归：H1/H2 套件（`edit_hud::` 28 passed + 1 ignored、`region_tool` 3、`pen_` 39、`i18n_tests` 6、core `hud_`/`mirinae_edit`/`region_draft`/`humanize` 非零通过）；`cargo xtask bench quick --no-history --rounds 3` 与 `bench edit --rounds 3` 通过（日志 `target/edit-hud/h3-bench-quick.log`、`target/edit-hud/h3-bench-edit.log`）。
 - 未测：真人逐对切换任务/手势预览的录像与听感；真实前台帧分位/Tracy 交互归因与关闭 Tracy release 五轮交替见下节。
 
+
+## 2027-01-02 续跑：P0 性能专项、P1 截图修正、音频复核与 H3.3 重记
+
+### P0 类人化大选区性能专项（先测量再优化）
+
+- 状态：通过（release 专项基准/自动回归）；未测：真实前台交互 Tracy 归因、关闭 Tracy 五轮帧分位、真人听感。
+- 提交：`e7dc25a4e`（`perf(PR): 类人化大选区预览与试听改为视口窗口`）。
+- 基准：新增 `crates/yinhe-egui/src/edit_hud/humanize_bench.rs`（ignored，release 运行）。数据集固定 16 轨 / 24 keys / 每 120 tick 一颗 / 120 tick 长度；视口 1200×600、ppt 0.2、scroll_y 560；覆盖任务启动、连续调参（纯 refresh 与含视口 ghost 的整帧）、重随机、原始对比、视口 ghost、试听请求构造（窗口 vs 全量 fallback）、应用一次性提交、取消释放；输出各阶段中位/p95/max、`target_frames` 工作量、探测音符数、候选数、试听事件数与 `ps`/`time -l` RSS。
+- 运行命令：
+  `cargo test --release -p yinhe-egui --bin yinhe-egui hud_humanize_bench --no-run`
+  `HUD_BENCH_NOTES={1000,10000,100000,1000000} HUD_BENCH_ROUNDS=5 /usr/bin/time -l <release test bin> hud_humanize_bench --ignored --nocapture`
+  日志：基线 `target/edit-hud/hud-humanize-baseline-{1000,10000,100000,1000000}.log`；优化后 `target/edit-hud/hud-humanize-baseline2-{1000,10000,100000,1000000}.log`。
+- 基线根因（未改代码前）：1M 选区每次 `refresh_preview` 全量调用 `humanize_preview_notes`、二次遍历统计 `changed_count`、全量重建并按桶排序 ghost、保留全量 `preview` Vec；`HumanizeTask::start`  Clone 全量 originals/HiddenNotes/selection；试听一次构造 1M 条 `PreviewReq`。1M 选区单帧约 44ms、启动 63ms、应用 119ms、峰值 RSS 242,401,280B。
+- 改动（不降精度、不设数量阈值、与提交共用同一纯函数 `humanize_preview_note_with_tempo`）：
+  - `HumanizeTask` 只冻结 originals（按 key/start/id 排序）+ key 偏移 + 轻量 `Arc<TempoMap>` 速度快照，不持有整模型 Arc（避免应用时整模型写时复制），不再物化全量预览；
+  - `refresh_preview` 只做精确 `has_changes` 早停探测（全零参数零扫描；遇到首个真实变化即停；无变化时仍全量校验以保持精度）；
+  - 视口 ghost 与试听共用最近一帧 PR 可见窗口 `(key_lo,key_hi,tick_lo,tick_hi)`，用最大 BPM 与最大原始长度（含零长度按 1 tick）做保守候选外扩，再对计算结果精确过滤窗口相交；滚动/缩放每帧更新窗口；无窗口 API fallback 保持全量语义；
+  - 新增 `WindowRange` 内部结构消除多参数；测点只在 `#[cfg(test)]` 记录，不进入生产。
+- 优化前后对比（Apple M5 / macOS / release；单位 ms/字节；`refresh` 与整帧 `drag` 区分）：
+
+| 选区规模 | start | refresh（纯） | drag 整帧 | reroll | apply | 峰值 RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| 1k | 0.315→0.292 | 0.110→0.000 | 0.112→0.083 | 0.106→0.000 | 0.624→0.697 | 14,204,928→14,417,920 |
+| 10k | 0.910→0.269 | 0.579→0.000 | 0.579→0.285 | 0.537→0.000 | 1.337→1.607 | 16,875,520→16,711,680 |
+| 100k | 6.390→1.479 | 4.037→0.000 | 4.068→0.705 | 4.074→0.000 | 11.994→11.357 | 40,271,872→37,076,992 |
+| 1M | 62.986→14.528 | 44.389→0.000 | 43.957→0.633 | 43.380→0.000 | 119.445→120.718 | 242,401,280→212,041,728 |
+
+- 1M 实际工作量：`frame_ghost_v=19,584`（视口窗口固定，不随 1M 全选物化）；`start_probes=(1,0)`（启动首音即检出变化）；`drag_probes=(12,97920)`（5 轮拖动+整帧共 10 次 refresh，仅探测到首个变化累计 12 颗）；`audition_preview_ms=0.635ms/19,584 事件`（基线 1.377ms/1,000,000 事件）；`audition_original_ms=0.026ms/19,584`（基线 1.424ms/1,000,000）；全量 fallback 对照仍为 31.965ms/1M 事件，仅保留未渲染窗口的兼容路径。
+- 诚实说明：`window_med_ms` 基线 0.050ms 是读取已物化缓存桶，优化后 0.635ms 是从候选现场计算 ghost 的整项成本，二者口径不同；对应的整帧延迟仍由 43.96ms 降到 0.63ms。apply 仍是一次全量写入（119.45→120.72ms，约同量级），启动仍要复制 originals + HiddenNotes + 显式成员位图（1M 约 14.5ms / 峰值约 202MiB），这是单任务快照成本，未通过阈值或偷懒绕过；1k 小选区因视口窗口重算多出约 0.04ms/行级开销，仍远低于帧预算。
+- 回归测试：`cargo test -p yinhe-editor-core --lib humanize`（24 passed）；`cargo test -p yinhe-egui --bin yinhe-egui edit_hud::humanize::tests`（14 passed，新增 `window_preview_matches_full_preview_across_units_tempo_and_boundaries`、`zero_length_target_gate_expansion_is_included_in_window_candidates`、`preview_window_and_audition_work_only_on_visible_slice`，覆盖多速度/毫秒/百分比/零长度/边界/原始对比/窗口外不残留与早停工作量）；`cargo clippy -p yinhe-editor-core -p yinhe-egui --bin yinhe-egui --lib --tests` 通过。
+
+### P1 离屏截图逐张复核与 HUD 可读性修正
+
+- 状态：通过（离屏截图/自动回归）；未测：真实前台/高 DPI/分离窗/长翻译实拍。
+- 提交：`08686ec49`（`fix(ui): 修正 HUD 单位统计与混合值可读性`）。
+- 已确认并修复的可见问题：
+  1. 类人化毫秒起始时间误显示 `8%`：根因 `slider_row` 布尔 `is_symmetric` 混用符号与单位。改为显式 `SliderValueFormat::{Signed,SignedPercent,SignedMilliseconds,SignedTicks,Percent}`，按各语言最大可能值统一测量数值列宽；当前显示 `± 8 毫秒`、`± 5%`、`± 12`、`80%`，tick 时显示 `± N tick`，单位紧贴数值且列对齐，避免截断。
+  2. 区域标题 `区域 · 2` 与正文统计 `区域 2 · 可改 1 · 生成 240` 重复：统计行现在只补 `可改 N`（仅与对象数不一致时）与 `生成 N`/`预计 N`；草稿只显示预计量；移除 15 语言中未用的 `edit_hud.region.objects`。
+  3. 混合值与禁用态：启用中的混合范围（`40–100`/`60–64`/`0–480`）原占位色误用 Disabled（alpha 150）显得像禁用，改为正文弱色 `text_3`；禁用只读值（如锁定力度 `90`）`ColorRole::Disabled` alpha 150→200，既保留禁用区分又可读；检查了区域步长/占空比单位后缀位置、禁用/混合/选中态与深浅主题。
+  4. 真实画布背景证据：截图夹具改用生产 PR 音符 GPU shader（`InstanceRenderer` + `ProgressiveState` + 真实 `NoteInstance`/track colors）离屏渲染密集彩色音符，经 egui 纹理合成到画布底色（透明底，不含键盘/网格 overlay），再叠加 HUD；截图输出固定到工作区 `target/edit-hud/`。
+- 逐张目检记录（800×420，wgpu 离屏；人工通过图像查看器检查）：
+  - `target/edit-hud/h1-hud-resting-dark.png`：静息行/标题/图标可读，无多余说明小字。
+  - `target/edit-hud/h1-hud-notes-light.png`：四字段混合范围 `40–100`/`60–64`/`0–480` 清晰可读，Gate 单值正常。
+  - `target/edit-hud/h1-hud-notes-dense-light.png`：密集彩色音符背景上浅色浮岛文字/输入框可读。
+  - `target/edit-hud/h2-hud-region-defaults-dark.png`：新建区域默认值、步长 tick/占空比 % 单位位置、混合禁用态正常。
+  - `target/edit-hud/h2-hud-regions-light.png`：标题 `区域 · 2` 与统计 `可改 1 · 生成 240` 不重复；禁用力度 `90` 清晰可读；浅色渐变预览条可见。
+  - `target/edit-hud/h2-hud-regions-dense-dark.png`：密集背景深色浮岛可读，锁定/多选统计正确。
+  - `target/edit-hud/h3-hud-humanize-dark.png`：起始时间 `± 8 毫秒`（不再为 `8%`）、音符长度 `± 5%`、力度 `± 12`、和弦同步度 `80%`，单位选择行与数值语义一致。
+  - `target/edit-hud/h3-hud-humanize-dense-dark.png`、`h3-hud-humanize-dense-light.png`：密集高饱和音符上深浅任务面板文字、滑条、按钮与底栏均可读，无遮挡。
+- 验证：`cargo test -p yinhe-egui --bin yinhe-egui edit_hud::`（37 passed，2 ignored；含 `slider_value_format_units_are_explicit_and_ms_never_shows_percent`、`region_stats_line_avoids_repeating_header_object_count`）；截图用例 `render_hud_screenshots_dark_light_and_notes -- --ignored --nocapture`（1 passed）；`i18n_tests`（6 passed）；`ui_kit::tokens`（2 passed）。
+- 边界：截图背景是真音符 shader 离屏图，不是完整 PR 前台窗口（无琴键/小节网格/工具栏）；长翻译仅按当前语言样例测量列宽并跑 key 对齐测试，未在 15 语言逐张截图。
+
+### 音频：持续播放重复发声、试听停止/切换/重随机残留复核
+
+- 状态：通过（自动规划/引擎会话事件）；未测：真实声卡听感、悬挂音人工核对、真实前台播放中调参/暂停再播放。
+- 提交：`8146933b4`（`fix(audio): 走带与类人化试听互斥并清理旧音`）。
+- 调查结论：
+  - 旧行为真实存在叠响路径：引擎走带播放把工程原音符送入混音通道，同时任务 `audio_live` 的 `PreviewNotes` 经 `inject_preview` 注入同一混音器；播放中开启试听或调参/重随机/对比会把任务预览与原播放同时送出。`AudioCommand::Play/Seek/Stop/StopTransport` 会调用 `stop_preview_all`，但 `Resume` 不会；任务 `audio_live` 状态此前也不随走带同步，导致按钮仍显示“停止试听”而引擎已清空预览，且之后调参又会重新叠加。
+  - 同会话替换路径：引擎 `apply_preview_notes` 先 `end_preview_session(session)` 再建新组；该路径本身会清旧组待触发、给已响内置音/插件音发 NoteOff。补了专项回归确认无旧音残留/晚到；任务侧在取消/应用/切文档/关窗/隐藏/失效/换任务时发 `PreviewReq::Stop`，新任务槽替换返回旧任务并由调用方结束会话。
+- 修复：
+  - `plan_task_audio` 增加 `transport_active`，需要发预览且走带活动时返回 `pause_transport`；任务试听点击/调参触发预览前先暂停走带，再按 Pause → PreviewNotes 的可靠命令顺序发送，避免原音符与预览叠响。
+  - `handle_playback` 开始/恢复/停止前调用 `suspend_humanize_audition_for_transport`：关闭任务 `audio_live/original_compare/audio_compare_state` 并向 PR 试听会话发 Stop（在 Play/Resume/StopTransport 之前），Resume 不再留下旧预览；仅视觉对比不打断走带。
+  - 引擎回归新增 `same_session_replacement_drops_old_pending_and_releases_old_voices`：同会话替换清旧待触发、插件旧音 NoteOff、旧待触发不晚到，`pause` 清空内置与插件预览。
+- 验证：`cargo test -p yinhe-audio --lib preview`（11 passed）；`cargo test -p yinhe-egui --bin yinhe-egui edit_hud::humanize::tests`（15 passed）；相关 clippy 通过（见最终验证）。
+- 未覆盖：真实音频听感、持续播放中真实调参/暂停再播放/重随机/切换任务的悬挂音人工核对未测；自动验证覆盖决策、命令顺序与引擎会话事件，不等同真实声卡输出。
+
+### H3.3 重新记为部分完成：手势参数与 HUD 双向联动可行性调查
+
+- 状态：**部分完成**（原入口/算法保留且等价回归通过；HUD 参数反馈、预计数量显示、精确编辑/双向联动未实现，等待产品语义决策）。撤销此前“核对通过”的表述，不把“已是直接手势/菜单命令”当作完成 HUD 迁移。
+- 现状核对（基于当前源码）：
+  - **量化选中音符**：仓库只有 `QuantizePreset` 网格解析/吸附（绘制、剪刀、网格切割等共用 `quantize.rs`），没有“把已选音符起点/长度按网格吸附并提交”的领域命令或历史动作；不得自行发明算法。待决策。
+  - **时间渐变**：`piano_view/drag/edge_gesture.rs` 选框时间边副轴拖动，`bend_from_dy` 将 dy∈[-120,120]px 经二次响应映射为 bend∈[-40,40]，`warp_fraction/warp_note` 保持 t0/t1 两端固定；拖动中已有 tooltip 显示 `front X% · back Y% (bend +k)` 与 ghost，松手提交 `selection_warp=(t0,t1,bend)` → `handle_selection_warp` → `Document::warp_selected_time`。参数只存在于瞬态 `EdgeGestureState`/`SelDragFrameState`，松手即提交，未接入 HUD，也无任务锁定/预览/取消阶段。
+  - **Riff**：选框右下角 press 进入 `sel_riff_state=(t0,t1,k0,k1)`；`riff_extents_at` 用当前量化吸附指针 tick/key 计算相对原选框的延伸量 `(extent_ticks, extent_y)`，拖动中只更新 `sel_rect.preview_rects` 扩展框；松手立即 `handle_riff_repeat` → `Document::repeat_selected_keys_extent(sel_start,sel_end,extent,key_start,key_end+1,extent_y)` 按瓦片复制。现参数语义是“延伸 tick / 延伸 key”，不是“次数 / 间隔”；周期数、首尾裁剪、重叠策略（`allow_overlapping_notes`）、key/track 越界跳过、区域副本独立 ID 与区域生成量都会影响实际新增数量。精确“预计音符数”需复用瓦片/裁剪/重叠规则做不物化计数（或从选中摘要 + 瓦片数推导，区域则累加生成统计），当前无此计数接口；HUD 也未读取手势状态。
+  - **音符切分**：网格切割 `split_selection_by_grid` 与剪刀锚点线 `split_scissors_line` → `split_notes_at` 均为立即命令/手势提交（一次 undo），切点严格位于音符内部、只作用选中/可见轨；参数是当前 `quantize_pianoroll`/选框与剪刀线，不是可编辑任务，未接 HUD。
+- 双向联动可行性与方案（不重复实现算法，均复用现有 core/手势）：
+  1. **只读手势反馈（低风险，建议先做）**：PR 交互输出增加轻量 `GestureSnapshot`（Riff: extent tick/key、可由 tiling 规则推导的周期数/预计新增量；时间渐变: bend/front/back%；切分: 当前量化网格与预览切点数），HUD 在手势进行中显示只读数值，不改提交语义与 undo。需要新增少量跨模块反馈通道及 HUD 只读上下文，仍需决定展示哪些指标（尤其 Riff 预计数量是否包含区域生成量）。
+  2. **手势后参数任务（精确编辑的完整路径，需决策）**：Riff 松手后不立即提交，改为锁定源选区/原参数的任务，HUD 可改“重复次数/间距/方向”，预览按同一 `repeat_*` 规则逐帧生成并支持取消/一次应用；时间渐变同理提供 bend 或 front/back 百分比任务；切分可提供网格/切点任务。需要产品先定：参数用“延伸量”还是“次数/间距”、间隔是否为原选区宽度、是否允许负向/两轴、部分尾段裁剪/重叠跳过如何计数、区域生成量是否计入预计、预览生成预算与保存/撤销边界。
+  3. **拖动中双向直编（高复杂，暂不建议）**：HUD 数值框与画布指针同时修改同一手势状态，需要解决输入焦点与画布捕获竞争、每帧反向映射与一次提交/取消语义；易引入双状态机。
+- 待用户决策问题：
+  1. 量化选中音符是否新增命令？起点/长度分别处理还是联动？目标网格、强度/是否保留原时值、作用轨与撤销语义？
+  2. Riff HUD 先做只读反馈还是直接做可编辑任务？可编辑参数用延伸 tick/key 还是次数/间距？预计数量要求“精确（按重叠/裁剪规则计数）”还是“仅源对象数×周期数”？
+  3. 时间渐变 HUD 展示/编辑 bend 还是前后比例？是否要任务式确认/取消，还是仅保留拖动？
+  4. 切分是否需要 HUD 参数（网格、切点位置/数量）及预览任务，还是维持直接命令只显示当前网格？
+- 提交：本轮未修改 H3.3 入口/算法（保持手势不重复实现）；仅文档改记与上面调查结论。
+
+### 2027-01-02 补充验证（质量与基准）
+
+- `cargo xtask bench quick --no-history --rounds 3`（日志 `target/edit-hud/p0-p1-bench-quick.log`）：16 用例全部 `ok=true`/`workload_ok=true`，所有 Undo/Redo `stats_rescan_notes=0`；1M 场景 `selection_materialize 1.803ms`、`midi_export_1m 8.341ms`、`midi_parse_1m 6.691ms`、`undo_100 1.070ms`，与 H3 基线同量级；提交标识 `8146933b4`。
+- `cargo xtask quality --base 38f3b35a3` 退出码 0（日志 `target/edit-hud/p0-audio-quality.log`）：`Document`/`App`/`InstanceRenderer`/`ProgressiveState` 直接字段保持 34/52/32/25 未增；新增 `SliderValueFormat` 1 实现；`humanize.rs` 1318 行、`humanize_tests.rs` 1318 行、`humanize_bench.rs` 302 行（测试拆分保持）；`edit_hud.rs` 2060 行（含新增截图夹具/密集背景离屏渲染测试辅助）；多参数豁免 353→357 未再增加。保留复杂性说明：`HumanizeTask` 仍为单一任务状态机（窗口查询/试听/生命周期集中），未引入通用任务框架或缓存；`bench`/`tests` 测试文件通过 `#[path]` 分离。
+- 说明：以上 quality/bench 针对代码提交；完整 guard 与最终 `.app` 结果见后续提交后的最终验证记录。
+
+### 剩余阻塞与未测（2027-01-02 更新）
+
+- 真实前台（需真人操作真实 MIDI）：HUD 手势/焦点链/分离窗重并/真实播放中调参、暂停再播放、试听听感与悬挂音、Tracy 交互阶段归因、关闭 Tracy release 五轮帧分位与最长帧/峰值内存；当前只完成状态、离屏 GPU 截图、release 专项基准与事件/引擎测试，不冒充通过。
+- 量化选中音符命令与算法：待决策，未自行实现。
+- H3.3 手势 HUD 双向联动/预计数量/精确编辑：待上述产品语义决策。
+
 ## 最终验证记录
 
 ### 自动回归、guard 与质量
@@ -217,7 +314,7 @@
 ### 交付与未测
 - `cargo xtask app` 已成功生成 `target/release/bundle/osx/Yinhe.app`（见 `target/edit-hud/h3-app-build.log`；最终交付以本记录提交后重建的 .app 为准）。
 - 可试用路径：PR 工具栏/编辑菜单/快捷键/右键音符打开类人化浮岛任务；PR 选中普通音符看属性；区域工具空白进入新建默认值、单击起草稿/拖拽画区域、选中/多选区域或混合选区调整网格/占空比/渐变；视图菜单恢复隐藏 HUD。
-- 真实前台人眼视觉/焦点链/分离窗重并/真实音频试听/移动端均未测；`target/edit-hud/*.png` 离屏截图未人工目检；量化选中音符待决策。
+- 真实前台人眼视觉/焦点链/分离窗重并/真实音频试听/移动端均未测；早期截图未目检，2027-01-02 续跑已补齐 9 张离屏截图目检与真实 GPU 音符背景证据（见下节）；量化选中音符待决策。
 - 外部并行改动保护：`TODOS.md` 与未跟踪 `docs/2026-12/spec-mirinae-vision*.md`、`查AM力度部分ghost的绘制引擎.miora` 未纳入提交、未修改。
 
 
