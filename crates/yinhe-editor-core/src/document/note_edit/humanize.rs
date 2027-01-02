@@ -40,7 +40,7 @@ impl Document {
             let model: &yinhe_core::YinModel = &self.data.model;
             crate::batch_ops::for_each_selected(model, &self.edit.selected, |note, key| {
                 selected_ids.push(note.id);
-                let updated = humanize_note(model, *note, key, params, sync, seed);
+                let updated = humanize_note(&model.tempo_map, *note, key, params, sync, seed);
                 if updated.start_tick != note.start_tick
                     || updated.end_tick != note.end_tick
                     || updated.velocity != note.velocity
@@ -111,11 +111,38 @@ pub fn humanize_preview_notes(
     params: HumanizeParams,
     seed: u64,
 ) -> Vec<(yinhe_types::Note, u8)> {
-    let sync = params.chord_sync.min(100);
     targets
         .iter()
-        .map(|(note, key)| (humanize_note(model, *note, *key, params, sync, seed), *key))
+        .map(|(note, key)| {
+            (
+                humanize_preview_note_with_tempo(&model.tempo_map, *note, *key, params, seed),
+                *key,
+            )
+        })
         .collect()
+}
+
+/// 单音符纯预览：与提交逐字段一致，供 HUD 只对视口窗口候选增量生成。
+pub fn humanize_preview_note(
+    model: &yinhe_core::YinModel,
+    note: yinhe_types::Note,
+    key: u8,
+    params: HumanizeParams,
+    seed: u64,
+) -> yinhe_types::Note {
+    humanize_preview_note_with_tempo(&model.tempo_map, note, key, params, seed)
+}
+
+/// 单音符纯预览（显式 tempo 快照）：任务侧只保存轻量速度表，避免持有整模型 Arc。
+pub fn humanize_preview_note_with_tempo(
+    tempo_map: &yinhe_core::TempoMap,
+    note: yinhe_types::Note,
+    key: u8,
+    params: HumanizeParams,
+    seed: u64,
+) -> yinhe_types::Note {
+    let sync = params.chord_sync.min(100);
+    humanize_note(tempo_map, note, key, params, sync, seed)
 }
 
 /// SplitMix64 finalizer：把输入混合成雪崩良好的伪随机值。
@@ -222,12 +249,12 @@ fn correlated_offset(
 }
 
 /// 毫秒长度按 `tick` 所在速度换算成 tick；无效速度回退 120 BPM。
-fn milliseconds_to_ticks(model: &yinhe_core::YinModel, tick: u32, ms: u32) -> u32 {
+fn milliseconds_to_ticks(tempo_map: &yinhe_core::TempoMap, tick: u32, ms: u32) -> u32 {
     if ms == 0 {
         return 0;
     }
-    let ppq = model.tempo_map.ticks_per_beat.max(1) as f64;
-    let bpm = model.tempo_map.bpm_at_tick(u64::from(tick));
+    let ppq = tempo_map.ticks_per_beat.max(1) as f64;
+    let bpm = tempo_map.bpm_at_tick(u64::from(tick));
     let bpm = if bpm.is_finite() && bpm > 0.0 {
         f64::from(bpm)
     } else {
@@ -238,7 +265,7 @@ fn milliseconds_to_ticks(model: &yinhe_core::YinModel, tick: u32, ms: u32) -> u3
 
 /// 对单个音符施加三路偏差（见 [`Document::humanize_selected`]）。
 fn humanize_note(
-    model: &yinhe_core::YinModel,
+    tempo_map: &yinhe_core::TempoMap,
     note: yinhe_types::Note,
     key: u8,
     params: HumanizeParams,
@@ -251,7 +278,7 @@ fn humanize_note(
     // 1) 起始时间：整体平移 start/end，长度不变；start 不越过 0。
     let timing_amp = match params.timing_unit {
         HumanizeTimingUnit::Milliseconds => {
-            milliseconds_to_ticks(model, note.start_tick, params.timing)
+            milliseconds_to_ticks(tempo_map, note.start_tick, params.timing)
         }
         HumanizeTimingUnit::Ticks => params.timing,
     };
@@ -382,9 +409,18 @@ mod tests {
             ..YinModel::default()
         };
         // 120 BPM、480 PPQ：1 ms = 0.96 tick，100 ms = 96 tick。
-        assert_eq!(milliseconds_to_ticks(&model_at(500_000), 0, 100), 96);
+        assert_eq!(
+            milliseconds_to_ticks(&model_at(500_000).tempo_map, 0, 100),
+            96
+        );
         // 60 BPM：同样 100 ms 为 48 tick。
-        assert_eq!(milliseconds_to_ticks(&model_at(1_000_000), 0, 100), 48);
-        assert_eq!(milliseconds_to_ticks(&model_at(1_000_000), 0, 0), 0);
+        assert_eq!(
+            milliseconds_to_ticks(&model_at(1_000_000).tempo_map, 0, 100),
+            48
+        );
+        assert_eq!(
+            milliseconds_to_ticks(&model_at(1_000_000).tempo_map, 0, 0),
+            0
+        );
     }
 }

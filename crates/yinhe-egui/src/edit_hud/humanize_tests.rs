@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::edit_hud::{EditHudHost, HudContext, HudRenderResult, show_panel};
 use crate::selection::note_fields::FieldTargetKey;
 use eframe::egui::{self, Modifiers, PointerButton, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use yinhe_core::NoteEvent;
+use yinhe_core::{NoteEvent, TempoSegment};
 use yinhe_editor_core::audio_settings::layout::EditHudPreferences;
 use yinhe_types::HiddenFilter;
 
@@ -227,7 +229,7 @@ fn defaults_seed_and_units_match_legacy_task_semantics() {
     // 任务启动与预览不写文档、不置脏、不改修订/历史。
     let dirty_before = doc.is_dirty();
     let revision_before = doc.data.revision;
-    task.refresh_preview(&doc.data.model);
+    task.refresh_preview();
     assert_eq!(doc.data.revision, revision_before);
     assert_eq!(doc.undo_past_len(), 0);
     assert_eq!(doc.is_dirty(), dirty_before);
@@ -256,9 +258,9 @@ fn locked_target_ignores_selection_changes_and_applies_once_with_undo() {
     task.timing_ms = 0;
     task.timing_unit = HumanizeTimingUnit::Ticks;
     task.timing_ticks = 12;
-    task.refresh_preview(&doc.data.model);
-    let preview = task.preview.clone();
-    assert_eq!(task.changed_count, 1);
+    task.refresh_preview();
+    let preview = task.preview_notes();
+    assert!(task.has_changes);
     assert_eq!(preview.len(), 1);
     assert_eq!(preview[0].0.id, a);
 
@@ -331,15 +333,15 @@ fn preview_ghosts_respect_visible_window_and_hidden_originals() {
     task.timing_ticks = 8;
     task.timing_ms = 0;
     task.timing_unit = HumanizeTimingUnit::Ticks;
-    task.refresh_preview(&doc.data.model);
+    task.refresh_preview();
     let hidden = task.hidden_originals();
     assert_eq!(hidden.len(), 2);
     assert!(hidden.is_hidden(&doc.data.model.notes[60][0], 60));
     assert!(hidden.is_hidden(&doc.data.model.notes[61][0], 61));
 
     let window = task.ghost_notes_in_window(60, 60, 0, 500);
-    let expected: Vec<_> = task
-        .preview
+    let preview = task.preview_notes();
+    let expected: Vec<_> = preview
         .iter()
         .filter(|(_, key)| *key == 60)
         .map(|(n, key)| (n.start_tick, n.end_tick, *key, n.track, n.velocity))
@@ -355,6 +357,7 @@ fn preview_ghosts_respect_visible_window_and_hidden_originals() {
     let _ = (id60, id61);
 
     // 试听请求按新值/原样分别生成。
+    let preview_notes = task.preview_notes();
     let preview_reqs = task.audition_requests(false);
     assert_eq!(preview_reqs.len(), 2);
     let PreviewReq::Note(first) = &preview_reqs[0] else {
@@ -362,8 +365,8 @@ fn preview_ghosts_respect_visible_window_and_hidden_originals() {
     };
     assert_eq!(first.track, 1);
     assert_eq!(first.key, 60);
-    assert_eq!(first.velocity, Some(task.preview[0].0.velocity));
-    assert_eq!(first.target_tick, task.preview[0].0.start_tick);
+    assert_eq!(first.velocity, Some(preview_notes[0].0.velocity));
+    assert_eq!(first.target_tick, preview_notes[0].0.start_tick);
     assert!(first.duration_ticks > 0);
     let original_reqs = task.audition_requests(true);
     let PreviewReq::Note(orig) = &original_reqs[0] else {
@@ -379,8 +382,8 @@ fn task_hud_buttons_compare_audition_and_apply_cancel() {
     task.velocity = 0;
     task.gate_percent = 0;
     task.timing_ms = 0;
-    task.refresh_preview(&doc.data.model);
-    assert_eq!(task.changed_count, 0);
+    task.refresh_preview();
+    assert!(!task.has_changes);
     let initial_seed = task.seed;
     let mut h = task_harness(doc, task);
     h.run();
@@ -502,10 +505,9 @@ fn task_hud_buttons_compare_audition_and_apply_cancel() {
 
     // 有变化后应用按钮可用并发出 Apply；取消发出 Cancel。
     {
-        let model = h.state().doc.data.model.clone();
         let task = h.state_mut().host.humanize_task.as_mut().unwrap();
         task.velocity = 12;
-        task.refresh_preview(&model);
+        task.refresh_preview();
     }
     h.step();
     h.step();
@@ -639,7 +641,8 @@ fn preview_in_window(
     let (tlo_f, thi_f) = view.visible_main_range(view.main_axis_len(rect.width(), rect.height()));
     let tlo = tlo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
     let thi = thi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
-    task.preview
+    let preview = task.preview_notes();
+    preview
         .iter()
         .filter(|(note, key)| {
             *key >= key_lo && *key <= key_hi && note.end_tick > tlo && note.start_tick < thi
@@ -676,9 +679,9 @@ fn preview_reclips_on_scroll_zoom_and_survives_selection_changes() {
     task.timing_ticks = 8;
     task.velocity = 16;
     task.gate_percent = 0;
-    task.refresh_preview(&doc.data.model);
-    assert_eq!(task.preview.len(), 3);
-    let preview_before = task.preview.clone();
+    task.refresh_preview();
+    let preview_before = task.preview_notes();
+    assert_eq!(preview_before.len(), 3);
     let hidden_count = task.hidden_originals().len();
     assert_eq!(hidden_count, 3);
     let revision_before = doc.data.revision;
@@ -706,7 +709,7 @@ fn preview_reclips_on_scroll_zoom_and_survives_selection_changes() {
     ));
     assert!(task.verify_targets(&doc));
     assert_eq!(task.target_count(), 3);
-    assert_eq!(task.preview, preview_before);
+    assert_eq!(task.preview_notes(), preview_before);
     assert_eq!(task.hidden_originals().len(), hidden_count);
     assert!(task.shows_preview());
 
@@ -750,7 +753,7 @@ fn preview_reclips_on_scroll_zoom_and_survives_selection_changes() {
     assert!(zoomed_out.len() >= zoomed_in.len());
     assert!(!zoomed_out.is_empty() && !zoomed_in.is_empty());
     // 预览刷新/窗口查询不改变任务预览、文档修订与选区；预览不进快照/保存。
-    assert_eq!(task.preview, preview_before);
+    assert_eq!(task.preview_notes(), preview_before);
     assert_eq!(task.hidden_originals().len(), hidden_count);
     assert_eq!(doc.data.revision, revision_before);
     assert_eq!(doc.undo_past_len(), 0);
@@ -758,7 +761,7 @@ fn preview_reclips_on_scroll_zoom_and_survives_selection_changes() {
     // 原始对比只隐藏 ghost，不改任务和预览。
     task.original_compare = true;
     assert!(!task.shows_preview());
-    assert_eq!(task.preview, preview_before);
+    assert_eq!(task.preview_notes(), preview_before);
     task.original_compare = false;
     assert!(task.shows_preview());
 
@@ -795,8 +798,8 @@ fn apply_undo_redo_and_followup_edit_never_resurrect_stale_task() {
     task.timing_ticks = 12;
     task.velocity = 16;
     task.gate_percent = 10;
-    task.refresh_preview(&doc.data.model);
-    let preview_after = task.preview[0].0;
+    task.refresh_preview();
+    let preview_after = task.preview_notes()[0].0;
     assert_eq!(preview_after.id, a);
 
     // 应用后旧任务随修订变化失效。
@@ -891,7 +894,7 @@ fn apply_undo_redo_and_followup_edit_never_resurrect_stale_task() {
         egui::ViewportId::ROOT
     ));
     assert_eq!(new_task.target_count(), 1);
-    assert_eq!(new_task.preview[0].0.id, a);
+    assert_eq!(new_task.preview_notes()[0].0.id, a);
     assert!(new_task.shows_preview());
 }
 
@@ -964,7 +967,7 @@ fn replacing_task_slot_returns_old_task_and_new_preview_has_no_old_target_residu
     assert!(replaced.audio_live && replaced.original_compare);
     let active = host.humanize_task.as_ref().expect("新任务已装入");
     assert_eq!(active.target_count(), 1);
-    assert_eq!(active.preview[0].1, 64);
+    assert_eq!(active.preview_notes()[0].1, 64);
     assert!(active.ghost_notes_in_window(64, 64, 0, 1000).len() == 1);
     assert!(active.ghost_notes_in_window(60, 60, 0, 1000).is_empty());
     assert_eq!(active.hidden_originals().len(), 1);
@@ -973,4 +976,306 @@ fn replacing_task_slot_returns_old_task_and_new_preview_has_no_old_target_residu
     assert!(!active.hidden_originals().is_hidden(&original60, 60));
     assert!(active.hidden_originals().is_hidden(&original64, 64));
     assert!(!active.audio_live && !active.original_compare);
+}
+
+const WINDOW_EQUIV_WINDOWS: &[(u8, u8, u32, u32)] = &[
+    (0, 127, 0, 1),
+    (0, 127, 0, 2),
+    (0, 127, 0, u32::MAX),
+    (48, 48, 0, 50),
+    (48, 52, 0, 1),
+    (48, 60, 99, 101),
+    (48, 64, 198, 206),
+    (0, 127, 199, 201),
+    (0, 127, 799, 801),
+    (36, 36, 0, 1000),
+    (60, 64, 104, 106),
+    (0, 127, 500, 502),
+    (48, 52, 0, 1),
+    (70, 72, 0, 1000),
+    (90, 100, 0, 1000),
+    (120, 130, 0, 1000),
+    (70, 60, 0, 1000),
+];
+
+fn assert_window_preview_matches_full(task: &HumanizeTask) {
+    let full = task.preview_notes();
+    for &(key_lo, key_hi, tick_lo, tick_hi) in WINDOW_EQUIV_WINDOWS {
+        if tick_lo >= tick_hi || key_lo > key_hi {
+            continue;
+        }
+        let want: Vec<_> = full
+            .iter()
+            .filter(|(note, key)| {
+                *key >= key_lo
+                    && *key <= key_hi
+                    && note.start_tick < tick_hi
+                    && note.end_tick > tick_lo
+            })
+            .map(|(note, key)| {
+                (
+                    note.start_tick,
+                    note.end_tick,
+                    *key,
+                    note.track,
+                    note.velocity,
+                )
+            })
+            .collect();
+        let got = task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi);
+        assert_eq!(
+            got, want,
+            "窗口 ({key_lo},{key_hi},{tick_lo},{tick_hi}) 必须只包含全量预览中相交音符"
+        );
+    }
+    // 零宽/反向键窗口不产生 ghost，也不 panic。
+    assert!(task.ghost_notes_in_window(60, 60, 100, 100).is_empty());
+    assert!(task.ghost_notes_in_window(70, 60, 0, 1000).is_empty());
+}
+
+#[test]
+fn window_preview_matches_full_preview_across_units_tempo_and_boundaries() {
+    let mut doc = make_doc();
+    doc.edit.allow_overlapping_notes = true;
+    add_note(&mut doc, 0, 40, 48, 30);
+    add_note(&mut doc, 0, 1, 50, 70);
+    add_note(&mut doc, 0, 0, 52, 90);
+    add_note(&mut doc, 97, 105, 60, 64);
+    add_note(&mut doc, 105, 140, 60, 64);
+    add_note(&mut doc, 198, 205, 64, 10);
+    add_note(&mut doc, 205, 260, 64, 127);
+    add_note(&mut doc, 500, 503, 72, 100);
+    add_note(&mut doc, 900, 950, 36, 0);
+    select_all_notes(&mut doc);
+
+    // 多段速度：120/300/60 BPM；毫秒偏移必须按最大 BPM 保守外扩。
+    let mut model = (*doc.data.model).clone();
+    let mut tempo = (*model.tempo_map).clone();
+    tempo.ticks_per_beat = 480;
+    tempo.tempo_segments = vec![
+        TempoSegment {
+            start_tick: 0,
+            start_time: 0.0,
+            micros_per_quarter: 500_000,
+        },
+        TempoSegment {
+            start_tick: 200,
+            start_time: 0.25,
+            micros_per_quarter: 200_000,
+        },
+        TempoSegment {
+            start_tick: 800,
+            start_time: 1.0,
+            micros_per_quarter: 1_000_000,
+        },
+    ];
+    model.tempo_map = Arc::new(tempo);
+    doc.data.model = Arc::new(model);
+
+    let mut task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("task start");
+    assert_eq!(task.target_count(), 9);
+
+    // 默认单位组合：毫秒 + 百分比长度 + 80% 和弦同步。
+    task.seed = 0x0123_4567_89AB_CDEF;
+    task.timing_ms = 12;
+    task.timing_unit = HumanizeTimingUnit::Milliseconds;
+    task.gate_percent = 25;
+    task.gate_unit = HumanizeGateUnit::Percent;
+    task.velocity = 20;
+    task.chord_sync = 80;
+    task.distribution = HumanizeDistribution::Natural;
+    task.refresh_preview();
+    assert_window_preview_matches_full(&task);
+
+    // tick 单位 + 独立随机 + 不同分布。
+    task.seed = 0xDEAD_BEEF_CAFE_BABE;
+    task.timing_ticks = 40;
+    task.timing_unit = HumanizeTimingUnit::Ticks;
+    task.gate_ticks = 7;
+    task.gate_unit = HumanizeGateUnit::Ticks;
+    task.velocity = 0;
+    task.chord_sync = 0;
+    task.distribution = HumanizeDistribution::Uniform;
+    task.refresh_preview();
+    assert_window_preview_matches_full(&task);
+
+    // 大毫秒偏移（跨 300 BPM 段）+ 50% 长度 + 100% 同步 + 力度极值。
+    task.seed = 0x1111_2222_3333_4444;
+    task.timing_ms = 30;
+    task.timing_unit = HumanizeTimingUnit::Milliseconds;
+    task.gate_percent = 50;
+    task.gate_unit = HumanizeGateUnit::Percent;
+    task.velocity = 127;
+    task.chord_sync = 100;
+    task.distribution = HumanizeDistribution::Natural;
+    task.refresh_preview();
+    assert!(task.has_changes);
+    assert_window_preview_matches_full(&task);
+
+    // 全零参数：无变化、无探测，窗口仍是原始音符。
+    task.timing_ms = 0;
+    task.timing_ticks = 0;
+    task.velocity = 0;
+    task.gate_percent = 0;
+    task.gate_ticks = 0;
+    task.refresh_preview();
+    assert!(!task.has_changes);
+    assert_window_preview_matches_full(&task);
+}
+
+#[test]
+fn zero_length_target_gate_expansion_is_included_in_window_candidates() {
+    let mut doc = make_doc();
+    doc.edit.allow_overlapping_notes = true;
+    add_note(&mut doc, 500, 500, 60, 80);
+    add_note(&mut doc, 800, 800, 60, 80);
+    select_all_notes(&mut doc);
+    let mut task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("task start");
+    task.timing_ms = 0;
+    task.timing_ticks = 0;
+    task.timing_unit = HumanizeTimingUnit::Ticks;
+    task.velocity = 0;
+    task.gate_percent = 50;
+    task.gate_unit = HumanizeGateUnit::Percent;
+    task.chord_sync = 0;
+    // 找一个让零长度音符被 gate 扩到 2 tick 的种子，构造窗口 [501,502)。
+    let mut found = None;
+    for seed in 0..256u64 {
+        task.seed = seed;
+        task.refresh_preview();
+        let full = task.preview_notes();
+        if let Some((note, _)) = full
+            .iter()
+            .find(|(note, _)| note.start_tick == 500 && note.end_tick > 501)
+        {
+            found = Some((seed, note.end_tick));
+            break;
+        }
+    }
+    let (seed, end_tick) = found.expect("应存在把零长度音符扩到 2 tick 的种子");
+    task.seed = seed;
+    task.refresh_preview();
+    assert_eq!(end_tick, 502);
+    let full = task.preview_notes();
+    let want: Vec<_> = full
+        .iter()
+        .filter(|(note, _)| note.start_tick < 502 && note.end_tick > 501)
+        .map(|(note, key)| {
+            (
+                note.start_tick,
+                note.end_tick,
+                *key,
+                note.track,
+                note.velocity,
+            )
+        })
+        .collect();
+    assert!(!want.is_empty(), "种子 {seed} 的预览必须落入窗口");
+    assert_eq!(task.ghost_notes_in_window(60, 60, 501, 502), want);
+}
+
+#[test]
+fn preview_window_and_audition_work_only_on_visible_slice() {
+    let mut doc = make_doc();
+    for round in 0..120u32 {
+        for key in 48..72u8 {
+            add_note(&mut doc, round * 120, round * 120 + 60, key, 64);
+        }
+    }
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(0, 20_000, 0, 127, 1, 1);
+    doc.edit.sel_rect.rects = vec![(0.0, 20_000.0, 0, 127)];
+    let total = 120 * 24;
+    let mut task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("task start");
+    assert_eq!(task.target_count(), total);
+    task.seed = 0x5555_AAAA_1234_9876;
+    task.timing_ms = 0;
+    task.timing_ticks = 5;
+    task.timing_unit = HumanizeTimingUnit::Ticks;
+    task.velocity = 10;
+    task.gate_percent = 10;
+    task.gate_unit = HumanizeGateUnit::Percent;
+    task.chord_sync = 0;
+    task.refresh_preview();
+
+    // 窄窗口：4 个键 × 约 5 轮，只应触碰视口候选，不触发全量刷新。
+    task.reset_probe_counts();
+    let ghosts = task.ghost_notes_in_window(60, 63, 4800, 5400);
+    let (probe, candidates) = task.probe_counts();
+    assert!(!ghosts.is_empty());
+    assert_eq!(probe, 0, "窗口查询不得调用 refresh 全量探测");
+    assert!(
+        candidates > 0 && candidates < total / 4,
+        "候选数 {candidates} / {total}"
+    );
+    let full = task.preview_notes();
+    let want: Vec<_> = full
+        .iter()
+        .filter(|(note, key)| {
+            (60..=63).contains(key) && note.start_tick < 5400 && note.end_tick > 4800
+        })
+        .map(|(note, key)| {
+            (
+                note.start_tick,
+                note.end_tick,
+                *key,
+                note.track,
+                note.velocity,
+            )
+        })
+        .collect();
+    assert_eq!(ghosts, want);
+
+    // 试听复用同一视口窗口：预览与原始对比都不再构造全选事件。
+    task.record_visible_window((60, 63, 4800, 5400));
+    task.reset_probe_counts();
+    let preview_reqs = task.audition_requests(false);
+    let preview_probe = task.probe_counts();
+    assert_eq!(preview_reqs.len(), ghosts.len());
+    assert!(preview_reqs.len() < total / 4);
+    assert_eq!(preview_probe.0, 0);
+    assert!(preview_probe.1 > 0 && preview_probe.1 < total / 4);
+    let original_reqs = task.audition_requests(true);
+    assert!(!original_reqs.is_empty() && original_reqs.len() < total / 4);
+
+    // 无窗口 fallback 仍保持完整语义（用于未渲染视口的 API/测试路径）。
+    task.clear_visible_window();
+    assert_eq!(task.audition_requests(true).len(), total);
+    assert_eq!(task.audition_requests(false).len(), total);
+
+    // 有变化的调参在第一处变化即停；无变化参数不做全量探测。
+    task.reset_probe_counts();
+    task.velocity = 20;
+    task.refresh_preview();
+    assert!(task.has_changes);
+    let (refresh_probe, _) = task.probe_counts();
+    assert!(
+        refresh_probe > 0 && refresh_probe < total,
+        "refresh 应早停而非全量探测：{refresh_probe}/{total}"
+    );
+    task.reset_probe_counts();
+    task.velocity = 0;
+    task.timing_ticks = 0;
+    task.gate_percent = 0;
+    task.refresh_preview();
+    assert!(!task.has_changes);
+    assert_eq!(task.probe_counts(), (0, 0));
 }

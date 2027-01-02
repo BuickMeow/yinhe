@@ -363,15 +363,20 @@ pub fn show(
     // 专项任务预览：仅在当前没有其他拖动手势预览时叠加，避免两份预览并存；
     // ghost 只按视口窗口生成，原件通过按身份隐藏表替换。
     let mut task_hidden: Option<&yinhe_types::HiddenNotes> = None;
-    if let Some(preview) = feedback.task_preview.as_ref()
-        && task_preview_allowed(
-            !interaction_out.ghost_notes.is_empty(),
-            !interaction_out.hidden_notes.is_empty(),
-        )
-    {
-        interaction_out.ghost_notes = preview.visible_ghosts(view, content_rect);
-        interaction_out.ghost_selected = true;
-        task_hidden = Some(preview.task.hidden_originals());
+    if let Some(preview) = feedback.task_preview.as_ref() {
+        let (key_lo, key_hi, tick_lo, tick_hi) = preview.record_visible_window(view, content_rect);
+        if preview.task.shows_preview()
+            && task_preview_allowed(
+                !interaction_out.ghost_notes.is_empty(),
+                !interaction_out.hidden_notes.is_empty(),
+            )
+        {
+            interaction_out.ghost_notes = preview
+                .task
+                .ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi);
+            interaction_out.ghost_selected = true;
+            task_hidden = Some(preview.task.hidden_originals());
+        }
     }
     let interaction::InteractionOutput {
         effective_tool,

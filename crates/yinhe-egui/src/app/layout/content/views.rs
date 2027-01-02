@@ -435,7 +435,6 @@ impl App {
                     task.doc_id == doc_ref.doc_id
                         && task.revision == doc_ref.data.revision
                         && task.owner == ui.ctx().viewport_id()
-                        && task.shows_preview()
                 })
             };
             let doc = &mut docs.workspace_mut().documents[idx];

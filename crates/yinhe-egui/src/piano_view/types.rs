@@ -160,12 +160,12 @@ pub(crate) struct TaskPreviewOverlay<'a> {
 }
 
 impl TaskPreviewOverlay<'_> {
-    /// 按当前视口可见时间/音高窗口生成任务 ghost；滚动/缩放后重新裁剪，不保留旧窗口结果。
-    pub(crate) fn visible_ghosts(
+    /// 记录当前视口窗口（试听按同一可见窗口生成）并返回 `(key_lo, key_hi, tick_lo, tick_hi)`。
+    pub(crate) fn record_visible_window(
         &self,
         view: &yinhe_types::PianoRollView,
         content_rect: eframe::egui::Rect,
-    ) -> Vec<(u32, u32, u8, u16, u8)> {
+    ) -> (u8, u8, u32, u32) {
         let (key_lo, key_hi) = view
             .visible_cross_range(view.cross_axis_len(content_rect.width(), content_rect.height()));
         let (tick_lo_f, tick_hi_f) = view
@@ -173,6 +173,19 @@ impl TaskPreviewOverlay<'_> {
         let tick_lo = tick_lo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
         let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
+        let window = (key_lo, key_hi, tick_lo, tick_hi);
+        self.task.record_visible_window(window);
+        window
+    }
+
+    /// 按当前视口可见时间/音高窗口生成任务 ghost；滚动/缩放后重新裁剪，不保留旧窗口结果。
+    #[cfg(test)]
+    pub(crate) fn visible_ghosts(
+        &self,
+        view: &yinhe_types::PianoRollView,
+        content_rect: eframe::egui::Rect,
+    ) -> Vec<(u32, u32, u8, u16, u8)> {
+        let (key_lo, key_hi, tick_lo, tick_hi) = self.record_visible_window(view, content_rect);
         self.task
             .ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi)
     }

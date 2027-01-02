@@ -4,15 +4,17 @@
 //! 不写工程历史/不置脏。应用前再次校验文档身份、版本与逐音符身份，
 //! 通过后以同一 `(params, seed)` 走既有 `humanize_selected_with_seed` 一次提交。
 
+use std::cell::Cell;
+use std::sync::Arc;
+
 use eframe::egui::{self, Sense};
 use rust_i18n::t;
-use yinhe_core::YinModel;
 use yinhe_editor_core::batch_ops::for_each_selected;
 use yinhe_editor_core::document::Document;
 use yinhe_editor_core::edit_state::SelRectState;
 use yinhe_editor_core::{
     HumanizeDistribution, HumanizeGateUnit, HumanizeParams, HumanizeTimingUnit,
-    humanize_preview_notes,
+    humanize_preview_note_with_tempo,
 };
 use yinhe_types::{HiddenNoteEntry, HiddenNotes, Note, NoteSource};
 
@@ -33,28 +35,32 @@ pub(crate) enum HumanizeTaskAction {
     Cancel,
 }
 
-#[derive(Default)]
-struct GhostBucket {
-    /// `(start_tick, end_tick, track, velocity)`，按起点升序。
-    notes: Vec<(u32, u32, u16, u8)>,
-    max_len: u32,
-}
-
 /// 一次锁定的类人化任务。
+///
+/// 预览不再物化全量结果：保留冻结的原始音符快照与按 key/start 排序索引，
+/// 视口窗口 ghost/试听按当前参数与种子对候选音符现场计算（与提交逐字段一致）。
 pub(crate) struct HumanizeTask {
     pub doc_id: u64,
     /// 启动时的数据修订号；任何模型编辑/撤销推进修订后任务自动失效。
     pub revision: u64,
     /// 任务归属窗口（HUD 所在视口）。
     pub owner: egui::ViewportId,
+    /// 启动时冻结的轻量速度表快照（与 originals 同修订，用于毫秒换算/预览计算）；
+    /// 不持有整模型 Arc，避免应用时触发全模型写时复制克隆。
+    tempo_map: Arc<yinhe_core::TempoMap>,
     /// 显式锁定启动目标的选区（应用时临时覆盖当前选区，完成即恢复）。
     selection: yinhe_core::Selection,
     sel_rect: SelRectState,
     /// 启动时冻结的目标原始音符（按 key/start/id 排序）。
     originals: Vec<(Note, u8)>,
+    /// originals 中每个音高键的切片起点（长度 KEY_COUNT + 1）。
+    key_offsets: Vec<usize>,
+    /// 选中目标的最大原始长度（用于窗口候选的精确保守外扩）。
+    max_len: u32,
+    /// 模型速度最大值（毫秒→tick 候选外扩的保守上界）。
+    max_bpm: f32,
     /// 原始音符身份隐藏表；预览时隐藏原件，显示预览 ghost。
     hidden: HiddenNotes,
-    ghost_buckets: Vec<GhostBucket>,
     pub timing_ms: u32,
     pub timing_ticks: u32,
     pub timing_unit: HumanizeTimingUnit,
@@ -65,17 +71,22 @@ pub(crate) struct HumanizeTask {
     pub chord_sync: u8,
     pub distribution: HumanizeDistribution,
     pub seed: u64,
-    /// 当前参数/种子下的预览后音符（与 originals 同序）。
-    pub preview: Vec<(Note, u8)>,
     pub preview_dirty: bool,
     pub preview_version: u64,
-    pub changed_count: usize,
+    /// 当前参数/种子是否会产生至少一处有效修改（无变化时禁用应用）。
+    pub has_changes: bool,
     /// 原始对比按住状态：显示/试听原始音符，松开恢复预览。
     pub original_compare: bool,
     /// 试听开关（开启后调参/重随机自动替换试听组）。
     pub audio_live: bool,
     /// 最近一次发给试听会话的原始对比状态。
     pub audio_compare_state: bool,
+    /// 最近一帧 PR 视口可见窗口，用于视口试听；滚动/缩放后随渲染更新。
+    visible_window: Cell<Option<(u8, u8, u32, u32)>>,
+    #[cfg(test)]
+    preview_probe_notes: Cell<usize>,
+    #[cfg(test)]
+    window_candidate_notes: Cell<usize>,
 }
 
 fn new_seed() -> u64 {
@@ -168,6 +179,27 @@ fn locked_selection(originals: &[(Note, u8)]) -> Option<yinhe_core::Selection> {
     Some(selection)
 }
 
+fn compute_max_bpm(tempo_map: &yinhe_core::TempoMap) -> f32 {
+    let mut max_bpm = yinhe_core::DEFAULT_BPM as f32;
+    for seg in &tempo_map.tempo_segments {
+        if seg.micros_per_quarter > 0 {
+            let bpm = 60_000_000.0 / seg.micros_per_quarter as f64;
+            if bpm.is_finite() && bpm > f64::from(max_bpm) {
+                max_bpm = bpm as f32;
+            }
+        }
+    }
+    max_bpm
+}
+
+#[derive(Clone, Copy)]
+struct WindowRange {
+    key_lo: u8,
+    key_hi: u8,
+    tick_lo: u32,
+    tick_hi: u32,
+}
+
 impl HumanizeTask {
     /// 启动任务：目标为空返回 None；冻结目标身份/原始值与数据修订。
     pub(crate) fn start(
@@ -176,6 +208,7 @@ impl HumanizeTask {
         selection: yinhe_core::Selection,
         sel_rect: SelRectState,
     ) -> Option<Self> {
+        let tempo_map = doc.data.model.tempo_map.clone();
         let mut originals = Vec::new();
         for_each_selected(&doc.data.model, &selection, |note, key| {
             originals.push((*note, key));
@@ -185,6 +218,24 @@ impl HumanizeTask {
         }
         originals.sort_by_key(|(note, key)| (*key, note.start_tick, note.id));
         let locked = locked_selection(&originals)?;
+        let mut key_offsets = vec![0usize; yinhe_types::KEY_COUNT + 1];
+        let mut cursor = 0usize;
+        for key in 0..yinhe_types::KEY_COUNT {
+            while cursor < originals.len() && originals[cursor].1 as usize == key {
+                cursor += 1;
+            }
+            key_offsets[key + 1] = cursor;
+        }
+        // 若存在超出 KEY_COUNT 的键（理论上不应发生），尾部仍归入最后一键范围。
+        key_offsets[yinhe_types::KEY_COUNT] = originals.len();
+        // 与 humanize_note 的 original_len = (end - start).max(1) 一致，
+        // 零长度音符也按 1 tick 计算窗口保守上界。
+        let max_len = originals
+            .iter()
+            .map(|(note, _)| note.end_tick.saturating_sub(note.start_tick).max(1))
+            .max()
+            .unwrap_or(1);
+        let max_bpm = compute_max_bpm(&tempo_map);
         let mut hidden = HiddenNotes::default();
         for (note, key) in &originals {
             hidden.insert_entry(HiddenNoteEntry::from_note(
@@ -200,13 +251,14 @@ impl HumanizeTask {
             doc_id: doc.doc_id,
             revision: doc.data.revision,
             owner,
+            tempo_map,
             selection: locked,
             sel_rect,
             originals,
+            key_offsets,
+            max_len,
+            max_bpm,
             hidden,
-            ghost_buckets: (0..yinhe_types::KEY_COUNT)
-                .map(|_| GhostBucket::default())
-                .collect(),
             timing_ms: 8,
             timing_ticks: 8,
             timing_unit: HumanizeTimingUnit::Milliseconds,
@@ -217,15 +269,19 @@ impl HumanizeTask {
             chord_sync: 80,
             distribution: HumanizeDistribution::Natural,
             seed: new_seed(),
-            preview: Vec::new(),
             preview_dirty: true,
             preview_version: 0,
-            changed_count: 0,
+            has_changes: false,
             original_compare: false,
             audio_live: false,
             audio_compare_state: false,
+            visible_window: Cell::new(None),
+            #[cfg(test)]
+            preview_probe_notes: Cell::new(0),
+            #[cfg(test)]
+            window_candidate_notes: Cell::new(0),
         };
-        task.refresh_preview(&doc.data.model);
+        task.refresh_preview();
         Some(task)
     }
 
@@ -272,36 +328,58 @@ impl HumanizeTask {
         self.preview_dirty = true;
     }
 
-    /// 重新计算预览、生成量统计与可见 ghost 桶；不触碰文档。
-    pub(crate) fn refresh_preview(&mut self, model: &YinModel) {
-        self.preview = humanize_preview_notes(model, &self.originals, self.params(), self.seed);
-        self.changed_count = self
-            .preview
-            .iter()
-            .zip(&self.originals)
-            .filter(|((after, _), (before, _))| {
-                after.start_tick != before.start_tick
-                    || after.end_tick != before.end_tick
-                    || after.velocity != before.velocity
-            })
-            .count();
-        for bucket in &mut self.ghost_buckets {
-            bucket.notes.clear();
-            bucket.max_len = 0;
-        }
-        for (note, key) in &self.preview {
-            let bucket = &mut self.ghost_buckets[*key as usize];
-            let len = note.end_tick.saturating_sub(note.start_tick);
-            bucket
-                .notes
-                .push((note.start_tick, note.end_tick, note.track, note.velocity));
-            bucket.max_len = bucket.max_len.max(len);
-        }
-        for bucket in &mut self.ghost_buckets {
-            bucket.notes.sort_by_key(|n| n.0);
-        }
+    /// 刷新预览派生状态：只做精确的无变化探测（遇到首个变化即停），
+    /// 不物化全量预览、不重建/排序 ghost 桶。
+    pub(crate) fn refresh_preview(&mut self) {
+        let params = self.params();
+        self.has_changes = if params.is_noop() {
+            false
+        } else {
+            let mut changed = false;
+            for (note, key) in &self.originals {
+                #[cfg(test)]
+                self.preview_probe_notes
+                    .set(self.preview_probe_notes.get().saturating_add(1));
+                let after = humanize_preview_note_with_tempo(
+                    &self.tempo_map,
+                    *note,
+                    *key,
+                    params,
+                    self.seed,
+                );
+                if after.start_tick != note.start_tick
+                    || after.end_tick != note.end_tick
+                    || after.velocity != note.velocity
+                {
+                    changed = true;
+                    break;
+                }
+            }
+            changed
+        };
         self.preview_dirty = false;
         self.preview_version = self.preview_version.wrapping_add(1);
+    }
+
+    /// 测试/基准用全量预览结果（生产渲染只取视口窗口）。
+    #[cfg(test)]
+    pub(crate) fn preview_notes(&self) -> Vec<(Note, u8)> {
+        let params = self.params();
+        self.originals
+            .iter()
+            .map(|(note, key)| {
+                (
+                    humanize_preview_note_with_tempo(
+                        &self.tempo_map,
+                        *note,
+                        *key,
+                        params,
+                        self.seed,
+                    ),
+                    *key,
+                )
+            })
+            .collect()
     }
 
     /// O(1) 版本校验：文档身份/修订号仍与启动时一致。
@@ -334,6 +412,140 @@ impl HumanizeTask {
         &self.sel_rect
     }
 
+    /// 记录当前 PR 视口可见窗口（滚动/缩放每帧更新，用于窗口 ghost 与视口试听）。
+    pub(crate) fn record_visible_window(&self, window: (u8, u8, u32, u32)) {
+        if self.visible_window.get() != Some(window) {
+            self.visible_window.set(Some(window));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_visible_window(&self) {
+        self.visible_window.set(None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_probe_counts(&self) {
+        self.preview_probe_notes.set(0);
+        self.window_candidate_notes.set(0);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_counts(&self) -> (usize, usize) {
+        (
+            self.preview_probe_notes.get(),
+            self.window_candidate_notes.get(),
+        )
+    }
+
+    /// 当前参数下的最大正向时间偏移（tick）与最大推进长度（tick）上界。
+    fn amp_bounds(&self, params: &HumanizeParams) -> (u32, u32) {
+        let timing = match params.timing_unit {
+            HumanizeTimingUnit::Ticks => params.timing,
+            HumanizeTimingUnit::Milliseconds => {
+                if params.timing == 0 {
+                    0
+                } else {
+                    let ppq = self.tempo_map.ticks_per_beat.max(1) as f64;
+                    let raw = f64::from(params.timing) * ppq * f64::from(self.max_bpm) / 60_000.0;
+                    raw.ceil().clamp(0.0, f64::from(u32::MAX)) as u32
+                }
+            }
+        };
+        let gate = match params.gate_unit {
+            HumanizeGateUnit::Ticks => params.gate,
+            HumanizeGateUnit::Percent => {
+                if params.gate == 0 {
+                    0
+                } else {
+                    let raw = f64::from(self.max_len) * f64::from(params.gate) / 100.0;
+                    raw.ceil().clamp(0.0, f64::from(u32::MAX)) as u32
+                }
+            }
+        };
+        (timing, gate)
+    }
+
+    /// 遍历可能在窗口内产生幽灵（或原始音符落在窗口内）的候选切片。
+    /// `timing_amp`/`gate_amp` 为参数允许的最大正向位移；外扩是精确保守上界，
+    /// 不按数量阈值裁剪，最终由调用方对计算后的音符做精确窗口过滤。
+    fn for_each_candidate(
+        &self,
+        window: WindowRange,
+        timing_amp: u32,
+        gate_amp: u32,
+        mut visit: impl FnMut(Note, u8),
+    ) {
+        let WindowRange {
+            key_lo,
+            key_hi,
+            tick_lo,
+            tick_hi,
+        } = window;
+        if tick_lo >= tick_hi || key_lo > key_hi {
+            return;
+        }
+        let last_key = (yinhe_types::KEY_COUNT - 1) as u8;
+        let key_lo = key_lo.min(last_key);
+        let key_hi = key_hi.min(last_key);
+        let lower_threshold = i128::from(tick_lo)
+            - i128::from(timing_amp)
+            - i128::from(gate_amp)
+            - i128::from(self.max_len);
+        let upper_exclusive = u128::from(tick_hi) + u128::from(timing_amp);
+        for key in key_lo..=key_hi {
+            let start = self.key_offsets[key as usize];
+            let end = self.key_offsets[key as usize + 1];
+            if start >= end {
+                continue;
+            }
+            let slice = &self.originals[start..end];
+            let lo =
+                slice.partition_point(|(note, _)| i128::from(note.start_tick) <= lower_threshold);
+            let hi =
+                slice.partition_point(|(note, _)| u128::from(note.start_tick) < upper_exclusive);
+            if lo >= hi {
+                continue;
+            }
+            for (note, _) in &slice[lo..hi] {
+                #[cfg(test)]
+                self.window_candidate_notes
+                    .set(self.window_candidate_notes.get().saturating_add(1));
+                visit(*note, key);
+            }
+        }
+    }
+
+    /// 对窗口候选按当前参数现场计算预览结果（与提交同一纯函数），精确过滤重叠。
+    fn for_each_preview_in_window(
+        &self,
+        key_lo: u8,
+        key_hi: u8,
+        tick_lo: u32,
+        tick_hi: u32,
+        mut visit: impl FnMut(Note, u8),
+    ) {
+        let params = self.params();
+        let (timing_amp, gate_amp) = self.amp_bounds(&params);
+        self.for_each_candidate(
+            WindowRange {
+                key_lo,
+                key_hi,
+                tick_lo,
+                tick_hi,
+            },
+            timing_amp,
+            gate_amp,
+            |note, key| {
+                let after =
+                    humanize_preview_note_with_tempo(&self.tempo_map, note, key, params, self.seed);
+                if after.start_tick < tick_hi && after.end_tick > tick_lo {
+                    visit(after, key);
+                }
+            },
+        );
+    }
+
     /// 当前视口窗口内需要叠加的预览 ghost（只遍历可见键与窗口相交段）。
     pub(crate) fn ghost_notes_in_window(
         &self,
@@ -343,25 +555,15 @@ impl HumanizeTask {
         tick_hi: u32,
     ) -> Vec<(u32, u32, u8, u16, u8)> {
         let mut out = Vec::new();
-        if tick_lo >= tick_hi || key_lo > key_hi {
-            return out;
-        }
-        for key in key_lo..=key_hi {
-            let bucket = &self.ghost_buckets[key as usize];
-            if bucket.notes.is_empty() {
-                continue;
-            }
-            let max_len = u64::from(bucket.max_len);
-            let lo = bucket
-                .notes
-                .partition_point(|n| u64::from(n.0).saturating_add(max_len) <= u64::from(tick_lo));
-            let hi = bucket.notes.partition_point(|n| n.0 < tick_hi);
-            for &(start, end, track, velocity) in &bucket.notes[lo..hi] {
-                if end > tick_lo {
-                    out.push((start, end, key, track, velocity));
-                }
-            }
-        }
+        self.for_each_preview_in_window(key_lo, key_hi, tick_lo, tick_hi, |note, key| {
+            out.push((
+                note.start_tick,
+                note.end_tick,
+                key,
+                note.track,
+                note.velocity,
+            ));
+        });
         out
     }
 
@@ -370,25 +572,62 @@ impl HumanizeTask {
         &self.hidden
     }
 
-    /// 生成试听请求：默认播放预览结果，原始对比时播放启动时原样。
+    fn note_preview(note: &Note, key: u8) -> PreviewReq {
+        PreviewReq::Note(NotePreview {
+            track: note.track,
+            key,
+            velocity: Some(note.velocity),
+            target_tick: note.start_tick,
+            duration_ticks: note.end_tick.saturating_sub(note.start_tick).max(1),
+        })
+    }
+
+    /// 生成试听请求：默认播放视口内预览结果，原始对比时播放启动时原样。
+    /// 视口窗口尚未记录（例如直接 API/单元测试）时退回全量，保证语义完整。
     pub(crate) fn audition_requests(&self, original: bool) -> Vec<PreviewReq> {
-        let notes = if original {
-            &self.originals
+        let mut out = Vec::new();
+        if let Some((key_lo, key_hi, tick_lo, tick_hi)) = self.visible_window.get() {
+            if original {
+                self.for_each_candidate(
+                    WindowRange {
+                        key_lo,
+                        key_hi,
+                        tick_lo,
+                        tick_hi,
+                    },
+                    0,
+                    0,
+                    |note, key| {
+                        if note.start_tick < tick_hi && note.end_tick > tick_lo {
+                            out.push(Self::note_preview(&note, key));
+                        }
+                    },
+                );
+            } else {
+                self.for_each_preview_in_window(key_lo, key_hi, tick_lo, tick_hi, |note, key| {
+                    out.push(Self::note_preview(&note, key));
+                });
+            }
+        } else if original {
+            out.extend(
+                self.originals
+                    .iter()
+                    .map(|(note, key)| Self::note_preview(note, *key)),
+            );
         } else {
-            &self.preview
-        };
-        notes
-            .iter()
-            .map(|(note, key)| {
-                PreviewReq::Note(NotePreview {
-                    track: note.track,
-                    key: *key,
-                    velocity: Some(note.velocity),
-                    target_tick: note.start_tick,
-                    duration_ticks: note.end_tick.saturating_sub(note.start_tick).max(1),
-                })
-            })
-            .collect()
+            let params = self.params();
+            out.extend(self.originals.iter().map(|(note, key)| {
+                let after = humanize_preview_note_with_tempo(
+                    &self.tempo_map,
+                    *note,
+                    *key,
+                    params,
+                    self.seed,
+                );
+                Self::note_preview(&after, *key)
+            }));
+        }
+        out
     }
 }
 
@@ -651,7 +890,7 @@ pub(crate) fn show_task_footer(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = tokens.px(6.0);
         let apply_label = t!("edit_hud.task.apply");
-        let apply_enabled = task.changed_count > 0 && !task.preview_dirty;
+        let apply_enabled = task.has_changes && !task.preview_dirty;
         if controls::button_ex(
             ui,
             tokens,
@@ -847,9 +1086,9 @@ impl crate::app::App {
             .humanize_task
             .as_ref()
             .is_some_and(|t| t.preview_dirty);
-        if dirty && let Some(doc) = doc {
+        if dirty {
             if let Some(task) = self.layout.edit_hud.humanize_task.as_mut() {
-                task.refresh_preview(&doc.data.model);
+                task.refresh_preview();
             }
             ctx.request_repaint();
         }
@@ -898,13 +1137,10 @@ impl crate::app::App {
 
         // 参数/种子变化时刷新纯预览；只刷新一次，不写工程。
         let refreshed = {
-            let Some(doc) = self.docs.workspace().documents.get(idx) else {
-                return;
-            };
             if let Some(task) = self.layout.edit_hud.humanize_task.as_mut()
                 && task.preview_dirty
             {
-                task.refresh_preview(&doc.data.model);
+                task.refresh_preview();
                 true
             } else {
                 false
@@ -975,6 +1211,9 @@ impl crate::app::App {
     }
 }
 
+#[cfg(test)]
+#[path = "humanize_bench.rs"]
+mod bench;
 #[cfg(test)]
 #[path = "humanize_tests.rs"]
 mod tests;

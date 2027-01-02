@@ -1669,7 +1669,7 @@ mod tests {
         )
         .expect("humanize task");
         task.velocity = 12;
-        task.refresh_preview(&task_doc.data.model);
+        task.refresh_preview();
         for (name, base, context, target, task) in [
             (
                 "h1-hud-resting-dark",
