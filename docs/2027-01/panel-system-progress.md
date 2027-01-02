@@ -19,10 +19,10 @@
 | P1 | 通过（自动回归） | `1c969fb5f` | PanelKind 扩展、三容器布局、幂等迁移、未知/退役/删空不复活 |
 | P2 | 通过（自动回归/动画测试） | `de9993f85` | 侧栏分组收起动画/反向/权重恢复、右键菜单、分组重排、空态、跨栏拖动 |
 | P3 | 通过（自动回归） | `de9993f85` | HUD 默认单组导航、多组、整体/分组收起、智能跟随与手动页保持、小按钮 |
-| P4 | 通过（自动回归）；未测（真实分离窗/前台） | `de9993f85` | 首页搜索/分类/最近/快捷键/禁用原因/右键固定/显式执行/临时页/侧栏定位 |
+| P4 | 通过（自动回归/字段级定位）；未测（真实前台） | `de9993f85`、`8f6acf37a` | 首页搜索/分类/最近/快捷键/禁用原因/右键固定/显式执行/临时页/侧栏定位；字段目录项展开分组并滚动到真实控件 |
 | P5 | 通过（自动回归）；未测（真实听感/分离窗） | `de9993f85` | 三处共享属性/统计/任务页、侧栏承载五任务、独占正文、任务宿主返回、保护唯一承载页 |
-| P6 | 通过（自动回归/菜单同步） | `de9993f85` | 统一自定义窗口、三容器实时预览、搜索勾选/排序/分组/跨组、重置确认、取消/提交/写失败 |
-| P7 | 通过（自动/离屏/性能/Tracy/guard/quality）；未测（真实前台） | `bcaeed501` 等 | 自动回归、性能、Raw、Tracy、截图、guard、quality 均完成；app 由最终收尾产出 |
+| P6 | 通过（自动回归/菜单同步/15 语言） | `de9993f85`、`025318353`、`a2723028b` | 统一自定义窗口、三容器实时预览、搜索勾选/排序/分组/跨组、重置确认、取消/提交/写失败；15 语言无英文回退、极窄窗换行与可达修复 |
+| P7 | 通过（自动/离屏/新页面截图/Raw 交互基准/guard/quality）；未测（真实前台人工验收） | `bcaeed501` 等 | 自动回归、Raw 面板轻量交互、新页面深浅/窄窗/长翻译截图、Tracy、guard、quality；真实前台听感/DPI/人工点击仍未测 |
 
 ## 未测/缺口
 
@@ -61,6 +61,10 @@
 - 立刻改谱项点击/Enter 只选中，不执行；附带明确动作名的二次执行按钮（`panel.action.execute`），不误栅格化/删除；任务结果打开后保持首页查询/布局，完成后返回原页面（`nav.temp_task_active`）。临时查看共享页面不写布局；侧栏专属结果先定位左右已有标签并展开收起组，未放置时在对应侧栏渲染临时页（固定/关闭入口，不写布局）。
 - 右键首页结果：固定当前组、固定新组、定位已有标签、打开适用侧栏、取消固定；支持结果拖到 HUD 页签（固定到目标组/已有标签定位）。
 - 回归：`panel_catalog::tests` 6 passed；`edit_hud::nav_tests` 6；`right_panel::panel_system_tests` 1（临时页不写布局与关闭）；全量 egui 测试 1328 passed/36 ignored。
+- 字段级定位补全（`8f6acf37a`）：新增 27 个稳定 `FieldId`（稳定身份 `field.<panel>.<field>`，名称/关键词/所属面板均复用目录），覆盖 Notes 四项、MIRINAE 八项、Riff/Warp/Quantize/Split 任务字段；缺省别名用中文组合词（量化强度、网格步长、时间渐变起点等），字段关键词精确匹配避免父级词刷屏，非字段条目保留原包含匹配。
+- 可用性与定位：任务字段仅在对应任务面板活动时可用，其它任务/未启动给出 `catalog.reason.task_inactive`；控件绘制时登记当前帧矩形，HUD 单组/任务/临时页与多组内层、侧栏固定/临时页调用 `scroll_to_rect`；`nav::focus_field_in_hud` 退出覆盖页、展开目标组与整体并登记滚动目标，多组再滚外层使整组可见。
+- 分离窗：`raise_sidebar_window_from` 仅在非 ROOT 视口拉起主窗；首页侧栏跳转、字段侧栏定位、任务宿主定位、自定义窗口打开均调用，主窗自身不额外抢焦点。
+- 回归：`panel_catalog::tests` 7 passed（字段身份/别名/任务专属可用性）；`edit_hud::nav_tests` 9 passed（首页字段结果请求、组展开、HUD/侧栏真实滚动、极窄窗导航）；`edit_hud::tests::detached_pianoroll_viewport_renders_hud_and_locates_field_independently`、`detached_viewport_sidebar_jump_raises_main_window_only_outside_root`；`right_panel::panel_system_tests` 2 passed。
 
 ## P5 共享内容与任务承载
 
@@ -76,8 +80,11 @@
 - 恢复默认分当前容器/全部；单侧重置先展示将移动的冲突项并确认；全局重置只重置三容器面板布局，不动最近使用/音频/顶部栏/工程/快捷键；活动任务时禁用冲突移除/移动/重置。
 - 菜单：视图菜单与 macOS 原生菜单新增“自定义面板…”并走同一 `MenuAction::CustomizePanels`；15 份桌面语言同步新增 key（含占位符一致）。
 - 回归：`panel_customize::tests` 6 passed（三容器取消快照、单侧冲突、全局重置不动最近、活动任务保护、失败保留、UI 复选框预览/取消）；`i18n_tests` 6 passed。
+- 语言补齐（`025318353`）：15 份桌面语言全部同步 P1～P6 新增 82 个 key（含任务未启动禁用原因），把 it/pt/ru/pl/cs/tr 等残留英文替换为本地化文案；新增 `i18n_tests::panel_system_new_keys_are_translated` 禁止英文回退（仅允许 MIRINAE/PPQ 专名及中文 HUD 同值）。
+- 极窄窗修复（`a2723028b`）：按屏幕可用宽高计算边距/面板尺寸/位置，避免夹紧上下界反转；正文剩余高度按实际消耗与底栏行数倒推；三容器分段放不下时改为可换行小按钮；底栏所有操作统一右对齐并自动换行；极窄高度正文改单列滚动，固定标题区与底栏始终可达。
+- 回归：`panel_customize::tests` 8 passed（新增极窄双主题可达、长翻译底栏换行布局）；`i18n_tests` 7 passed。
 
-## 性能与配置证据（进行中回填）
+## 性能与配置证据（首轮）
 
 - 列表面板系统 release 专项基准（关闭 Tracy，Apple M5/macOS，50,000 notes/16 tracks，`target/panel-system/panel-system-bench-notracy-5x.log`，5 轮）：共享选区摘要同一版本只扫描 1 次（`summary_misses=1`），摘要缓存命中 0.000ms；HUD 首页“量化”搜索渲染 60 帧中位 1.445~1.879ms、p95 1.495~1.960ms、最差 1.948~4.185ms；多组收起/反向动画 60 帧中位 1.420~1.748ms、p95 1.476~1.796ms、最差 1.574~1.943ms，RSS 36.3~36.8MB，权重 2:1 保持不变。
 - `cargo xtask bench quick --no-history --rounds 3`（`target/panel-system/bench-quick.log`）：16 用例全部 `ok=true`/`workload_ok=true`，`stats_rescan_notes=0`；中位/最差 `undo_single 0.019/0.028ms`、`redo_single 0.019/0.021ms`、`undo_100 1.381/2.570ms`、`redo_100 1.281/1.481ms`、`undo_3000 0.116/0.120ms`、`redo_3000 0.391/0.404ms`、`move_single_commit 0.013/0.043ms`、`selection_materialize 2.526/2.596ms`、`midi_export_1m 11.488/11.497ms`、`midi_parse_1m 8.300/8.630ms`。
@@ -94,7 +101,7 @@
 
 | 故事 | 自动回放入口与证据 | 未测/边界 |
 |---|---|---|
-| 1. 新用户首页搜索量化 | `edit_hud::nav_tests::home_search_keeps_disabled_quantize_entry_and_opens_task_when_selection_appears`（未选音符结果保留/禁用原因，选区变化刷新，点击发出 StartTask，返回首页保留查询）；`edit_hud::task_host_tests::sidebar_task_launch_page_does_not_start_until_explicit_button_and_keeps_host`、`fixed_hud_task_tab_does_not_auto_start_task`、`active_task_has_single_interactive_body_and_other_surface_offers_return`；`panel_catalog::tests` 检索/最近/去重；原 `precision` 任务应用/取消/撤销测试；`edit_hud::tests::followup_input_tests` 输入穿透 | 真实前台鼠标点击、预览听感、焦点/输入法真实候选窗、前台帧分位未测；首页搜索结果的字段级滚动定位未实现（仅面板/属性页级） |
+| 1. 新用户首页搜索量化 | `edit_hud::nav_tests::home_search_keeps_disabled_quantize_entry_and_opens_task_when_selection_appears`（未选音符结果保留/禁用原因，选区变化刷新，点击发出 StartTask，返回首页保留查询）；`edit_hud::task_host_tests::sidebar_task_launch_page_does_not_start_until_explicit_button_and_keeps_host`、`fixed_hud_task_tab_does_not_auto_start_task`、`active_task_has_single_interactive_body_and_other_surface_offers_return`；`panel_catalog::tests` 检索/最近/去重；原 `precision` 任务应用/取消/撤销测试；`edit_hud::tests::followup_input_tests` 输入穿透 | 真实前台鼠标点击、预览听感、焦点/输入法真实候选窗、前台帧分位未测；字段级定位已由自动测试覆盖展开/滚到控件，但未做真实前台同状态视觉对照 |
 | 2. 作者固定统计 + 第二组智能/MIRINAE | `edit_hud::tests::manual_notes_page_stays_after_selection_changes_and_smart_tab_restores_follow`；`edit_hud::nav_tests::multi_group_collapse_keeps_weight_and_other_group_remains_operable`；`edit_hud::task_host_tests::sidebar_notes_page...`；`panel_system_bench` 共享摘要 `summary_misses=1`、多组折叠权重不变 | 真实捏线手势下多组同显的前台视觉/重绘帧分位未测；截图仅旧任务/静态 HUD 夹具可生成 |
 | 3. 首页打开事件表→左栏展开→移右栏→取消自定义→重启 | `right_panel::dock::tests::tab_context_menu_pins_to_hud_and_moves_to_other_side`、`collapsing_group_animates_releases_height_and_restores_weight`、`group_context_menu_reorders_groups`、`all_groups_collapsed_keep_operable_headers_without_zero_division`；`right_panel::panel_system_tests::sidebar_temp_page_renders_without_writing_layout_and_offers_pin_close`；`panel_customize::tests::*`（取消恢复三容器快照、单侧冲突移动、全局重置不动最近/其它设置、活动任务保护、写失败保留、UI 复选框取消） | 真实跨窗口激活/重启进程与磁盘写失败注入未在前台执行；配置往返与核心 `try_save_to` 失败路径已单测，真实用户配置未用于测试 |
 
@@ -104,7 +111,22 @@
 - 全量先前运行：egui 1328 passed/36 ignored（之后新增约 20 个回归与小幅修复后聚焦重跑通过）；core 702 passed/2 ignored。
 - 已知未覆盖：真实前台鼠标/触控板、真实分离 PR 窗口、高 DPI、听感、真实 Tracy 前台帧分位；`interaction_ab_bench` 未在 120s 单项预算内完成，未计入通过。
 
-## P7 自动验收与待补证据
+## P7 后续补强证据（字段级定位/全语言/窄窗/Raw 轻量交互）
 
-- 自动：全量 `cargo test -p yinhe-egui --bin yinhe-egui` 1328 passed / 36 ignored；`cargo test -p yinhe-editor-core --lib` 702 passed / 2 ignored；clippy core+egui 无 warning；fmt 通过；既有输入穿透/滚动条松手/HUD 小按钮/分离输入归属测试均通过。
-- 待补：release 性能复测、Tracy 自动样本、Raw 44M 复测、guard 完整区间、quality 终版、最终 app 版本与本文件证据回填。
+- 极窄窗与长翻译：`edit_hud::nav_tests::extreme_narrow_hud_keeps_nav_controls_reachable`（200x120 首页/添加/收起全部可点且不越界）；`panel_customize::tests::custom_window_extreme_narrow_and_dual_theme_keep_actions_reachable`（320x230 深浅双主题取消/完成可达并取消关闭）；`custom_footer_wraps_long_translations_and_keeps_rows_within_width`（德语长底栏自动换行、每行不超宽、四操作不丢）。
+- 分离窗：`edit_hud::tests::detached_pianoroll_viewport_renders_hud_and_locates_field_independently` 在独立 `ViewportId` 的 RawInput 下实际渲染 HUD、登记字段矩形并记录 owner；`detached_viewport_sidebar_jump_raises_main_window_only_outside_root` 验证分离视口跳侧栏发送主窗 Visible/Focus、主窗自身不抢焦点。真实 OS 多窗口前台激活仍需人工目检。
+- 新页面离屏截图（`cargo test -p yinhe-egui --bin yinhe-egui edit_hud::tests::render_panel_system_screenshots -- --ignored --nocapture`，`target/panel-system/panel-screenshots.log`）：`target/panel-system/screenshots/` 生成 7 张真实 wgpu 离屏图：`panel-home-query-dark-zh.png`、`panel-home-narrow-light-de.png`、`panel-multi-groups-dark-zh.png`、`panel-customize-dark-zh.png`、`panel-customize-narrow-light-de.png`、`panel-sidebar-groups-dark-zh.png`、`panel-sidebar-groups-light-de-narrow.png`。已目检首页查询/窄窗德语/多组折叠/自定义深浅与德语窄窗/侧栏两组折叠；窄窗自定义窗口三容器按钮换行、正文可滚动、恢复当前/全部/取消/完成完整可见。
+- Raw 关闭 LOD 轻量交互（`9f2925b81` 的 `panel_raw_bench`，44,444,444 notes/193 tracks/689,865 可见候选，Apple M5/macOS，release，默认 `lod_enabled=false`，单轮 2.03s，5 轮日志 `target/panel-system/panel-raw-bench-5x.log`，单轮日志 `target/panel-system/panel-raw-bench.log`）：同帧驱动真实 Raw `BenchDriver` 与 egui HUD/侧栏 `Selection`（UI 1280x720 根上下文，Raw 1280x720）。
+  - 多处同显：HUD + 右侧栏 Selection 同显 30 帧，5 轮摘要扫描均 `summary_misses=1`、Raw `raw_exact=true`；组合帧 P50 中位 9.403ms / 最差 10.966ms，P95 中位 10.296ms / 最差 12.292ms，最长帧中位 12.637ms / 最差 15.363ms；纯面板 UI P50 中位 9.400ms / 最差 10.963ms。
+  - 多组动画：两组合计权重 2:1，60 帧连续折叠/反向同时 Raw 每帧滚动 1px，所有轮次 `weights=2:1 settle_ok=true`；组合帧 P50 中位 9.743ms / 最差 10.556ms，P95 中位 10.832ms / 最差 10.979ms，最长帧中位 11.426ms / 最差 14.053ms。
+  - 任务调参：Selection 3000 音符启动 QuantizeTask，20 轮切换强度/长度并计算窗口 ghost（峰值 `peak_ghost_v=3000`）；调参+ghost P50 中位 0.298ms / 最差 0.316ms（最长 0.335ms），任务面板组合帧 P50 中位 8.000ms / 最差 8.352ms、P95 中位 8.127ms / 最差 8.586ms、最长帧中位 8.901ms / 最差 9.209ms。
+  - 编辑/Undo/Redo 后滚动：3000 音符改力度 command 中位 0.180ms（最差 0.234ms）；编辑后滚动组合帧 P50 中位 8.702ms / 最差 8.928ms、P95 中位 8.996ms / 最差 10.216ms、首帧精确、1 帧收敛；Undo command 中位 0.396ms（最差 0.461ms），立即滚动组合帧 P50 中位 8.748ms / 最差 8.868ms、P95 中位 9.704ms / 最差 9.766ms、上传 1 次、1~2 帧收敛；Redo command 中位 0.354ms（最差 0.393ms），立即滚动组合帧 P50 中位 8.762ms / 最差 8.855ms、P95 中位 9.602ms / 最差 9.676ms、上传 1 次、1~2 帧收敛；所有轮次 `settle_ok=true`。峰值 RSS 785.8~831.3MB。
+  - 口径：headless 真实 GPU 调度 + egui 面板同帧，不等同真实前台操作/触控板/呈现帧分位；Raw 帧为 CPU 提交与调度耗时（单次 GPU wait 在首帧/收敛处）。
+- 既有未补强：`interaction_ab_bench` 仍不作为通过项；真实前台人工验收、高 DPI、听感、真实前台 Tracy 帧分位未测。
+
+## P7 自动验收记录
+
+- 全量自动：`cargo test -p yinhe-egui --bin yinhe-egui` 1339 passed / 0 failed / 38 ignored（`target/panel-system/egui-tests-final.log`，34.40s）；既有无 warning 编译保持。`cargo test -p yinhe-editor-core --lib` 702 passed / 2 ignored（首轮记录，本轮未改 core）。
+- 本轮新增聚焦：`edit_hud::` 75 passed / 6 ignored；`right_panel::` 71 passed / 1 ignored；`panel_c*` 21 passed；`i18n_tests` 7 passed；`edit_hud::tests::render_panel_system_screenshots` ignored 单跑通过；`panel_raw_bench` release ignored 单轮 2.03s、5 轮通过。
+- 组合证据：全部新增页面截图（首页搜索/多组/侧栏分组/自定义窗口，深浅主题、极窄窗、德语长翻译）、分离视口渲染与主窗拉起测试、极窄窗与底栏换行测试、Raw 关闭 LOD 多处同显/动画/调参/编辑撤销重做后滚动基准，均已记录在上文与 `target/panel-system/`。
+- 仍需人工/外部：真实前台鼠标/触控板、真实 OS 分离窗前台激活与重并、高 DPI、真实听感、真实前台 Tracy 帧 P50/P95/P99；`interaction_ab_bench` 仍不作为通过项；`synth-sfz-samples` 缺样本未测。
