@@ -5405,6 +5405,13 @@ fn run_region_sel_frame(
 }
 
 /// 同上，但额外返回该帧的 ghost 与隐藏条目（断言区域拖动预览用）。
+type RegionSelFrameOut = (
+    Option<crate::piano_view::NoteDragDelta>,
+    Option<(f64, f64)>,
+    Vec<(u32, u32, u8, u16, u8)>,
+    Vec<yinhe_types::HiddenNoteEntry>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn run_region_sel_frame_out(
     ctx: &egui::Context,
@@ -5414,12 +5421,7 @@ fn run_region_sel_frame_out(
     selected: &mut yinhe_core::Selection,
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     cursor_tick: &mut Option<f64>,
-) -> (
-    Option<crate::piano_view::NoteDragDelta>,
-    Option<(f64, f64)>,
-    Vec<(u32, u32, u8, u16, u8)>,
-    Vec<yinhe_types::HiddenNoteEntry>,
-) {
+) -> RegionSelFrameOut {
     let mut note_drag_delta = None;
     let mut note_resize_delta = None;
     let mut selection_scale_delta = None;

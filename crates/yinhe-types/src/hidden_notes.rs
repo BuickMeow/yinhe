@@ -453,8 +453,8 @@ mod tests {
         assert_eq!(hidden.hidden_count(), 1);
         assert_ne!(hidden.hidden_hash(), 0, "区域隐藏必须改变内容指纹");
         assert_eq!(
-            hidden.key_mask()[60 / 64] & (1u64 << (60 % 64)),
-            1u64 << (60 % 64),
+            hidden.key_mask()[0] & (1u64 << 60),
+            1u64 << 60,
             "key 掩码必须包含区域音符行"
         );
         assert_eq!(hidden.entries().len(), 1);

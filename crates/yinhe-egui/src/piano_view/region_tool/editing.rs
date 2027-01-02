@@ -9,7 +9,7 @@ use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::region::{Anchor, Contour, Region};
 use yinhe_editor_core::region_draft::RegionDraft;
 use yinhe_editor_core::region_edit::{EdgeLink, insert_anchor_linked};
-use yinhe_types::{HiddenNoteEntry, PianoRollView, RegionId, TimeSigEvent};
+use yinhe_types::{PianoRollView, RegionId, TimeSigEvent};
 
 use crate::piano_view::drag;
 use crate::piano_view::types::PianoViewEvent;
@@ -22,7 +22,7 @@ use super::link::{
     emit_region_create, emit_region_update, find_permanent_region, fixed_target_valid,
     reconcile_anchor_edit, reconcile_segment_edit, valid_write_track,
 };
-use super::preview::preview_ghosts;
+use super::preview::{PreviewGhosts, preview_ghosts};
 use super::state::{
     ActiveDrag, HoverKind, RegionDrag, RegionHit, RegionMemory, load_mem, save_mem,
 };
@@ -177,7 +177,7 @@ pub(crate) fn frame(
     total_ticks: f64,
     write_track: Option<u16>,
     out_event: &mut Option<PianoViewEvent>,
-) -> (Vec<(u32, u32, u8, u16, u8)>, Vec<HiddenNoteEntry>) {
+) -> PreviewGhosts {
     frame_with_defaults(
         ui,
         content_rect,
@@ -225,7 +225,7 @@ pub(crate) fn frame_with_defaults(
     write_track: Option<u16>,
     region_create_defaults: &RegionCreateDefaults,
     out_event: &mut Option<PianoViewEvent>,
-) -> (Vec<(u32, u32, u8, u16, u8)>, Vec<HiddenNoteEntry>) {
+) -> PreviewGhosts {
     let mut mem = load_mem(ui);
     if mem.doc_id != doc_id {
         // 切换文档：丢弃瞬态拖动，但每文档草稿保存在 draft 中继续可用。

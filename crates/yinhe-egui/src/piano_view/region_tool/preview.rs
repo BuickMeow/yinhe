@@ -11,6 +11,9 @@ use yinhe_editor_core::region_draft::RegionDraft;
 use yinhe_editor_core::region_edit::EdgeLink;
 use yinhe_types::{HiddenNoteEntry, MirinaeRegion, PianoRollView, RegionId};
 
+/// 一帧区域预览：可见窗口 ghost 音符 + 需在底图隐藏的原件生成条目。
+pub(crate) type PreviewGhosts = (Vec<(u32, u32, u8, u16, u8)>, Vec<HiddenNoteEntry>);
+
 /// 当前视口可见窗口 `(key_lo, key_hi, tick_lo, tick_hi)`；空视口返回 None。
 pub(super) fn visible_window(
     view: &PianoRollView,
@@ -45,7 +48,7 @@ pub(super) fn preview_ghosts(
     content_rect: egui::Rect,
     ppq: u32,
     drawing: bool,
-) -> (Vec<(u32, u32, u8, u16, u8)>, Vec<HiddenNoteEntry>) {
+) -> PreviewGhosts {
     let Some(geometry) = region.as_ref() else {
         return (Vec::new(), Vec::new());
     };
