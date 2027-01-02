@@ -25,9 +25,9 @@
 | H0.1 | 通过 | 见 `c8cf209ef` 前盘点记录 | 盘点现状、调用链、既有测试与并行改动 |
 | H0.2 | 通过 | `c8cf209ef` | release 基线与身份/无变化/历史回归已建立 |
 | H0.3 | 通过 | 见下 | 生成量/试听/单位/网格持久化四类清单 |
-| H1.1 | 未开始 | - | PR 常驻浮岛宿主与持久化 |
-| H1.2 | 未开始 | - | 普通音符字段与表达式/相对拖动 |
-| H1.3 | 未开始 | - | 侧栏共享、快捷键/菜单/主题/可访问性复核 |
+| H1.1 | 通过（离屏）/未测（真实前台） | `6d864146d`、`46cff542c` | PR 常驻浮岛宿主与持久化 |
+| H1.2 | 通过 | `d73d10bb9` | 普通音符字段与表达式/相对拖动 |
+| H1.3 | 通过（离屏/状态）/未测（真实前台） | `f3a0c1999` | 侧栏共享、快捷键/菜单/主题/可访问性复核 |
 | H2.1 | 未开始 | - | MIRINAE 五种上下文 |
 | H2.2 | 未开始 | - | 网格/占空比/力度渐变参数 |
 | H2.3 | 未开始 | - | 生成量统计与窗口复用 |
@@ -80,4 +80,45 @@
 - 试听承载：现有 `PreviewNotes` 可按会话替换一组试听音符，适合任务预览短音/当前选区样本，不等于整段工程播放覆盖；H3 预览需复用会话并确保取消/切页/关闭结束会话，完整工程播放保持已提交模型。
 - 待决策：仓库不存在“把选中音符按量化吸附”的命令/算法（只有吸附档位与网格切割）；H3.3 将登记为待决策，不自行发明。
 - 下一步：进入 H1.1（PR 常驻浮岛宿主）。
+
+### H1.1 PR 常驻浮岛宿主
+- 状态：通过（离屏/状态）；真实前台视觉与分离窗手测未测。
+- 提交：`6d864146d`（`feat(ui): 持久化编辑浮岛的角落、固定与显隐偏好`）、`46cff542c`（`feat(PR): 新增可折叠拖拽吸附的常驻编辑浮岛`）。
+- 实际行为：
+  - 偏好：`LayoutSettings.edit_hud` 存角落/固定/折叠/隐藏/静息行；旧配置缺字段走默认右上角/可见/静息行开；不存绝对屏幕坐标。测试 `edit_hud_preferences_default_for_old_saves_and_roundtrip`。
+  - 宿主：主窗与分离 PR 共用 `show_pianoroll_split` → `show_edit_hud`；`piano_view::show` 回传本帧 `music_rect`（避开键盘/标尺/事件行/AM 面板/滚动条）。
+  - 浮岛：静息一行工程音符（`model.view_note_count()` = 普通音符 + 已提交区域生成量）；折叠保留目标名/数量；标题拖动四角吸附、固定位置锁角落不锁选区；隐藏后由视图菜单与 macOS 原生菜单独立勾选项恢复；静息行另有勾选项。
+  - 输入：Middle 层主题半透明岛；`view_interaction` 登记 HUD 矩形，悬停/从 HUD 起手拖动/点击被 HUD 占用，画布起手拖动穿越 HUD 继续由画布收移动与松手；隐藏/PR 未渲染时清占用。
+- 验证：
+  - `cargo test -p yinhe-egui --bin yinhe-egui edit_hud::`（当步 7 passed）：角落锚点/吸附、窄区夹紧宽度、折叠/固定/隐藏恢复、标题拖动吸附、指针占用与画布穿越。
+  - `cargo test -p yinhe-egui --bin yinhe-egui i18n_tests`（6 passed）、`menu`（42 passed）、`view_interaction`（12 passed）。
+  - `cargo clippy -p yinhe-egui --all-targets -- -D warnings` 通过。
+- 未测：真实前台窗口手感、macOS 原生菜单真机点击、分离 PR 窗口真机拖动/重并（只见共用路径）；移动端未改。
+
+### H1.2 普通音符字段与表达式/相对拖动
+- 状态：通过。
+- 提交：`d73d10bb9`（`feat(PR): 编辑浮岛支持普通音符字段表达式与相对拖动`）。
+- 实际行为：
+  - `SelectedNoteSummary` 增 `velocity/gate/key/tick_range`，一次扫描同时维护 uniform 单值与 min/max；`selection::panel` 共享摘要缓存按 `(doc_id, revision, selection.state_hash)` 复用，HUD/侧栏/批处理不再各自每帧重算（编辑/撤销/选区变化自动失效）。
+  - `selection::note_fields` 共用字段行：力度/Gate/音高/起点；统一值显示数值、混合显示 `min–max` 范围；表达式复用 `parse_num_expr` 与 `apply_note_field_edit`/`adjust_selected_velocity`；标签横向相对拖动从原起始值预览、松手一次请求；`FieldTargetKey` 绑定版本，切目标/版本变化拒绝旧请求。
+  - 无变化表达式（`+0/x1/-0/=v`）与无位移拖动不写历史、不置脏、不通知音频；有效输入/拖动一次撤销重做；Esc 取消最内层编辑并清缓冲；Enter/失焦提交；保留完整批处理入口与语法。
+- 验证：
+  - `cargo test -p yinhe-editor-core --lib hud_`（8 passed）：旧批处理 samples（+10/x0.8/100）、身份重音/交叠框去重、无变化、类人化固定样本、Gate/Key/Tick 间距与旁观者、摘要范围。
+  - `cargo test -p yinhe-egui --bin yinhe-egui edit_hud::`（H1.2 阶段 4 passed，最终累计 14 passed）：HUD 力度三种表达式一次撤销重做、相对拖动 +10（40/80→50/90）、无变化、旧请求拒绝、HUD/侧栏共享摘要计数（同版本 1 次 miss，编辑后 2 次）。
+  - Clippy 通过。
+- 未测：真实音频引擎通知听感（自动化只验证返回值/历史；音频句柄存在时走 `with_undo_result` 的 notes 轻量通知路径）。
+
+### H1.3 侧栏共享与复核
+- 状态：通过（状态/离屏）；真实前台视觉/听感未测。
+- 提交：`f3a0c1999`（`feat(ui): 选框统计侧栏共享编辑浮岛的字段与摘要`）。
+- 实际行为：选框统计面板在 PR/AR 音符选区显示与 HUD 相同的四字段行和共享摘要；侧栏提交走同一请求校验、快照、`finish_history_change`；批处理弹窗入口与内容保留；新增无效表达式/Esc 取消、混合范围/深浅主题、视图菜单宽度回归。
+- 验证：
+  - `cargo test -p yinhe-egui --bin yinhe-egui edit_hud::`（13 passed，含 invalid/Esc/mixed/theme 测试；截图测试 ignored 单独运行通过）。
+  - `cargo test -p yinhe-egui --bin yinhe-egui right_panel::info_panel::selection::tests`（1 passed）。
+  - `cargo test -p yinhe-egui --bin yinhe-egui chrome::action_bar::tests`（18 passed）。
+  - 离屏截图：`target/edit-hud/h1-hud-resting-dark.png`、`target/edit-hud/h1-hud-notes-light.png`（800×420，wgpu 离屏渲染；手动目检尚未执行）。
+  - 批处理/旧侧栏未删除；i18n 15 语言 key 一致。
+- 未测：真实前台截图/焦点链/滚动与批量入口人工点击；分离窗重并；移动端。
+
+## H2 MIRINAE 创作闭环（进行中）
 
