@@ -15,6 +15,7 @@ mod hud_baseline;
 mod humanize_cleanup;
 mod move_resize;
 mod overlap_remover;
+mod quantize_selection;
 mod random_diff;
 mod scale_mode;
 mod tools;

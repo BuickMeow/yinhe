@@ -41,7 +41,8 @@ pub use config::{ProjectSfConfig, SfEntry};
 pub use document::automation_edit::AnchorField;
 pub use document::note_edit::{
     FlipAxis, HumanizeDistribution, HumanizeGateUnit, HumanizeParams, HumanizeTimingUnit,
-    NoteField, humanize_preview_note, humanize_preview_note_with_tempo, humanize_preview_notes,
+    NoteField, QuantizeNotesParams, humanize_preview_note, humanize_preview_note_with_tempo,
+    humanize_preview_notes, quantize_note,
 };
 pub use document::note_edit::{
     analyze_overlap_removal_on_model, analyze_overlap_removal_on_model_cancellable,
