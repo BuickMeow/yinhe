@@ -318,6 +318,14 @@
 - 外部并行改动保护：`TODOS.md` 与未跟踪 `docs/2026-12/spec-mirinae-vision*.md`、`查AM力度部分ghost的绘制引擎.miora` 未纳入提交、未修改。
 
 
+
+### 2027-01-02 最终 guard（覆盖 38f3b35a3..dff9026a5 完整区间）
+
+- 在干净临时 worktree（HEAD `dff9026a5815265bde82e580966f79deec5b0e05`，不含并行会话 `TODOS.md` 与未跟踪文件）先跑计划再执行，日志 `target/edit-hud/p0-audio-guard-plan.log`：
+  - `cargo xtask guard --base 38f3b35a3 --profile editor`：退出码 0，总体**通过**；51 项通过，`synth-sfz-samples` 因缺 `YINHE_TEST_SFZ` 样本**未测**，`bench-quick`/`bench-edit` 按 profile 分工由 perf 另跑；包含 fmt/clippy/architecture/架构审计/核心/编辑/音频（含新增同会话替换回归）/保存重开/Flutter 桥/移动核心/GPU 设备条件项等；`real-midi-save` 条件项本机 1 通过；报告 `target/guard/run-1798876360-45977/report.md`，日志 `target/edit-hud/p0-audio-guard-editor.log`（构建 76.8s，检查/测试 64.3s）。
+  - `cargo xtask guard --base 38f3b35a3 --profile perf`：退出码 0，总体**通过**；`bench-quick`（16 用例）与 `bench-edit`（14 用例）correctness/workload 全通过，所有 Undo/Redo `stats_rescan_notes=0`；报告 `target/guard/run-1798876511-49048/report.md`，日志 `target/edit-hud/p0-audio-guard-perf.log`（构建 16.2s，检查 1.1s）。
+- 最终代码范围含 P0 `e7dc25a4e`、P1 `08686ec49`、音频 `8146933b4` 与进度记录 `dff9026a5`；本节为纯文档补充，不改变生产代码。交付 `.app` 在本记录提交后以 `cargo xtask app` 重建，日志 `target/edit-hud/p0-audio-app.log`，版本以构建输出与最终回复为准。
+
 ### 剩余阻塞（需用户/人工前台）
 - H3 规格的 Tracy 交互阶段归因、关闭 Tracy 的 release 五轮交替、首个正确反馈/收敛/最长帧/峰值内存、真实播放中试听与悬挂音听感、真实前台 HUD 手势与分离窗目检：均需要真人打开真实 MIDI、在前台执行 HUD 手势/滚动缩放/Undo-Redo/试听/对比后采集，自动环境只能采到启动空闲样本，不能伪装为通过。
 - 量化选中音符：仓库无明确命令定义或算法，等待用户确认是否新增及语义；未自行实现。
