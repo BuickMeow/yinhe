@@ -163,7 +163,7 @@
 
 ### H3.1 非模态类人化
 - 状态：通过（状态/离屏）；未测：真实前台视觉/焦点链、真实音频听感。
-- 提交：`f57ebf253`（纯预览内核）、`15b5423cb`（浮岛非模态任务与生命周期）、`263727197`（测试拆分）、`cd09bcb3a`（离屏截图用例）。
+- 提交：`f57ebf253`（纯预览内核）、`15b5423cb`（浮岛非模态任务与生命周期）、`263727197`（测试拆分）、`cd09bcb3a`（离屏截图用例）、`4aa752aea`（滚动缩放/选区变化/任务切换/撤销重做连续交互回归）。
 - 实际行为：
   - 菜单/快捷键/右键单音符共用同一任务入口；启动时冻结目标音符快照、选择范围与数据修订（`HumanizeTask::start`），忽略任务期间选区变化；目标为空/失效不写。
   - 面板保留时间 ms/tick、长度 %/tick、力度、和弦同步度、自然/均匀分布与双单位独立值；参数/种子变更只刷新纯预览，不推进文档修订、不置脏、不写历史；仅显式重新随机换种子。
@@ -171,15 +171,16 @@
   - PR 叠加按视口窗口生成的预览 ghost 并按身份隐藏原音符；原始对比恢复原样；任务归属窗口/活动文档/版本变化（O(1)）立即取消并清理 ghost/试听；旧模态 `dialogs/humanize.rs` 与弹窗状态/渲染/模态判定路径已删除。
 - 验证：
   - `cargo test -p yinhe-editor-core --lib humanize`（24 passed，含 `humanize_preview_matches_apply_and_is_independent_of_target_order`）。
-  - `cargo test -p yinhe-egui --bin yinhe-egui edit_hud::humanize::tests`（7 passed：种子/双单位、锁定目标/选区变化/一次撤销/重做/过期、窗口 ghost/隐藏原件、面板按钮/对比/试听/取消/应用禁用、版本/归属失效）。
-  - `edit_hud::` 总计 28 passed + 1 ignored；`i18n_tests` 6 passed；`cargo clippy -p yinhe-egui --all-targets -- -D warnings` 通过。
+  - `cargo test -p yinhe-egui --bin yinhe-egui edit_hud::humanize::tests`（11 passed：种子/双单位、锁定目标/选区变化/一次撤销/重做/过期、窗口 ghost/隐藏原件、面板按钮/对比/试听/取消/应用禁用、版本/归属失效；新增滚动/缩放重裁与选区变化无残留、应用→撤销→重做→后续编辑→新任务连续交互、任务槽替换不残留旧目标、小窗口夹紧与底栏可达）。
+  - `cargo test -p yinhe-egui --bin yinhe-egui task_preview_gate_tests`（1 passed：手势 ghost/hidden 存在时任务预览让位）。
+  - `edit_hud::` 总计 32 passed + 1 ignored；`i18n_tests` 6 passed；`cargo clippy -p yinhe-egui --all-targets -- -D warnings` 通过。
   - 离屏截图 `target/edit-hud/h3-hud-humanize-dark.png`（人工目检未执行）。
 - 未测：真实前台拖动参数/滚动缩放/暂停播放中调整/听感、右键在分离窗的入口；移动端未改。
 
 ### H3.2 播放/试听/对比生命周期
 - 状态：部分通过（纯状态/事件规划已测）；未测：真实前台听感、悬挂音与连续播放人工核对。
 - 提交：`15b5423cb`、`263727197`。
-- 已测：试听请求由预览/原样音符逐项生成（track/key/velocity/start/duration）；纯决策 `plan_task_audio` 验证首次开启播放、无变化不重复通知、参数/重随机/对比变化替换试听组、对比松开恢复预览、关闭试听停止会话、未开试听时对比不发音频；`PreviewSessions` 既有会话隔离测试；取消/应用/切文档/关窗/隐藏视图/任务失效均发送 `PreviewReq::Stop`；其他 PR 手势接管试听会话时关闭任务试听；旧任务因 `doc_id/owner/revision` 校验拒绝渲染与应用。
+- 已测：试听请求由预览/原样音符逐项生成（track/key/velocity/start/duration）；纯决策 `plan_task_audio` 验证首次开启播放、无变化不重复通知、参数/重随机/对比变化替换试听组、对比松开恢复预览、关闭试听停止会话、未开试听时对比不发音频；`PreviewSessions` 既有会话隔离测试；取消/应用/切文档/关窗/隐藏视图/任务失效均发送 `PreviewReq::Stop`；其他 PR 手势接管试听会话时通过 `yield_audio_to_other_preview` 关闭任务试听/对比并避免后续重复通知；预览在滚动/缩放窗口间逐帧重裁、选区变化保持锁定目标；旧任务因 `doc_id/owner/revision` 校验拒绝渲染与应用，撤销/重做不会使旧任务复活。
 - 未测：实际音频引擎试听音与悬挂音听感、真实播放中调参/暂停再播放人工验证（自动只核对事件与会话状态）。
 
 ### H3.3 量化/时间渐变/Riff/切分核实
@@ -193,19 +194,19 @@
 
 ### H3.4 清理重复路径、单预览门控与回归
 - 状态：部分通过（旧模态路径已删除、状态回归通过）；未测：真实前台逐对切换预览与录像目检。
-- 提交：`15b5423cb`。
+- 提交：`15b5423cb`、`4aa752aea`。
 - 清理：删除 `crates/yinhe-egui/src/dialogs/humanize.rs`（421 行）及 `DialogState`/`dialog_dispatch`/`input_target` 中的旧模态执行/取消/模态判定路径；菜单、快捷键、右键统一走同一浮岛任务执行规则；无重复类人化执行入口。
-- 单预览门控：PR 交互产生手势 ghost/hidden 时不叠加任务预览；其他手势触发 PR 试听时关闭任务试听开关；任务修订/归属变化触发取消并结束试听；同一时刻只保留一个 `humanize_task`，新任务启动前取消旧任务并停止试听。
+- 单预览门控：PR 交互产生手势 ghost/hidden 时不叠加任务预览；其他手势触发 PR 试听时关闭任务试听开关；任务修订/归属变化触发取消并结束试听；同一时刻只保留一个 `humanize_task`，新任务启动前取消旧任务并停止试听；`replace_humanize_task` 返回旧任务供调用方发 Stop，新任务预览/隐藏表只含新锁定目标，无旧目标残留。
 - 回归：H1/H2 套件（`edit_hud::` 28 passed + 1 ignored、`region_tool` 3、`pen_` 39、`i18n_tests` 6、core `hud_`/`mirinae_edit`/`region_draft`/`humanize` 非零通过）；`cargo xtask bench quick --no-history --rounds 3` 与 `bench edit --rounds 3` 通过（日志 `target/edit-hud/h3-bench-quick.log`、`target/edit-hud/h3-bench-edit.log`）。
 - 未测：真人逐对切换任务/手势预览的录像与听感；真实前台帧分位/Tracy 交互归因与关闭 Tracy release 五轮交替见下节。
 
 ## 最终验证记录
 
 ### 自动回归、guard 与质量
-- 干净临时 worktree（`2d1bffaf6`，无并行会话未提交文件污染）执行：
-  - `cargo xtask guard --plan --base 38f3b35a3 --profile editor`，日志 `target/edit-hud/h3-guard-plan.log`，比较端点 `38f3b35a3 → 2d1bffaf6`，实际运行快照 commit。
-  - `cargo xtask guard --base 38f3b35a3 --profile editor`：总体状态通过；51 项通过（含 fmt/clippy/architecture/文档/核心/编辑/音频/保存/Flutter 桥/移动核心/GPU 条件项等），`synth-sfz-samples` 因缺 `YINHE_TEST_SFZ` 样本未测，`bench-quick`/`bench-edit` 由 perf profile 另行覆盖；报告 `target/guard/run-1798871843-15415/report.md`，日志 `target/edit-hud/h3-guard-run.log`（构建 94.1s，检查 69.6s）。
-  - `cargo xtask guard --base 38f3b35a3 --profile perf`：`bench-quick`（16 用例）与 `bench-edit`（14 用例）通过，correctness/workload 全通过且所有 Undo/Redo `stats_rescan_notes=0`；报告 `target/guard/run-1798872017-18437/report.md`，日志 `target/edit-hud/h3-guard-perf.log`。
+- 干净临时 worktree（代码最终提交 `4aa752aea`，无并行会话未提交文件污染）执行：
+  - `cargo xtask guard --plan --base 38f3b35a3 --profile editor`，日志 `target/edit-hud/h3-guard-4aa7-plan.log`，比较端点 `38f3b35a3 → 4aa752aea`，实际运行快照 commit。
+  - `cargo xtask guard --base 38f3b35a3 --profile editor`：总体状态通过；51 项通过（含 fmt/clippy/architecture/文档/核心/编辑/音频/保存/Flutter 桥/移动核心/GPU 条件项等），`synth-sfz-samples` 因缺 `YINHE_TEST_SFZ` 样本未测，`bench-quick`/`bench-edit` 由 perf profile 另行覆盖；报告 `target/guard/run-1798872896-25719/report.md`，日志 `target/edit-hud/h3-guard-4aa7-editor.log`（构建 98.9s，检查 82.1s）。
+  - `cargo xtask guard --base 38f3b35a3 --profile perf`：`bench-quick`（16 用例）与 `bench-edit`（14 用例）通过，correctness/workload 全通过且所有 Undo/Redo `stats_rescan_notes=0`；报告 `target/guard/run-1798873085-28782/report.md`，日志 `target/edit-hud/h3-guard-4aa7-perf.log`。
 - `cargo xtask quality --base 38f3b35a3` 退出码 0，日志 `target/edit-hud/h3-quality.log`：`HumanizeDialogState` 实现 1→0（旧模态删除），新增 `HumanizeTask`/`RegionParamSummary`/`FieldTargetKey`/`GradientMode`/`NumberKind` 各 1 处；`mirinae_edit.rs` 508→1071 行（区域参数/定向编辑 API 与测试），`region_tool/editing.rs` 881→1052 行；`Document`/`App` 直接字段 34/52→34/52 未增加；多参数豁免 353→357。保留复杂性说明：`edit_hud/humanize.rs` 承载任务状态+UI+生命周期（约 958 行，测试拆至 `humanize_tests.rs` 约 590 行），未再抽万能任务框架；区域与任务面板各自独立内容模块，共用浮岛容器。
 - `cargo fmt --all` 已执行；相关 crate `cargo clippy`（`-D warnings`）通过；测试均非零用例，未削弱断言。
 
@@ -214,7 +215,12 @@
 - Tracy 采集尝试：`cargo xtask tracy --seconds 8 --out target/edit-hud/tracy`（日志 `target/edit-hud/h3-tracy.log`）成功采集启动空闲阶段：66 帧、342 zones，`capture.frames.csv` 统计 median 114.5ms / p99 1.19s（首帧/启动离群值）；`capture.csv` 见 `UI::Frame` 等阶段。由于未加载真实 MIDI、未执行 HUD 手势/撤销重做/缩放滚动且无人操作试听，**交互阶段 Tracy 归因、前台帧 P50/P95/P99/最长帧、关闭 Tracy release 五轮交替复测与听感均未测**，不得把启动空闲样本当作交互验收；需要真人在前台操作 MIDI 后复采。
 
 ### 交付与未测
-- `cargo xtask app` 已成功生成 `target/release/bundle/osx/Yinhe.app`（见 `target/edit-hud/h3-app-build.log`；最终以本记录提交后的重建版本为准）。
+- `cargo xtask app` 已成功生成 `target/release/bundle/osx/Yinhe.app`（见 `target/edit-hud/h3-app-build.log`；最终交付以本记录提交后重建的 .app 为准）。
 - 可试用路径：PR 工具栏/编辑菜单/快捷键/右键音符打开类人化浮岛任务；PR 选中普通音符看属性；区域工具空白进入新建默认值、单击起草稿/拖拽画区域、选中/多选区域或混合选区调整网格/占空比/渐变；视图菜单恢复隐藏 HUD。
 - 真实前台人眼视觉/焦点链/分离窗重并/真实音频试听/移动端均未测；`target/edit-hud/*.png` 离屏截图未人工目检；量化选中音符待决策。
 - 外部并行改动保护：`TODOS.md` 与未跟踪 `docs/2026-12/spec-mirinae-vision*.md`、`查AM力度部分ghost的绘制引擎.miora` 未纳入提交、未修改。
+
+
+### 剩余阻塞（需用户/人工前台）
+- H3 规格的 Tracy 交互阶段归因、关闭 Tracy 的 release 五轮交替、首个正确反馈/收敛/最长帧/峰值内存、真实播放中试听与悬挂音听感、真实前台 HUD 手势与分离窗目检：均需要真人打开真实 MIDI、在前台执行 HUD 手势/滚动缩放/Undo-Redo/试听/对比后采集，自动环境只能采到启动空闲样本，不能伪装为通过。
+- 量化选中音符：仓库无明确命令定义或算法，等待用户确认是否新增及语义；未自行实现。
