@@ -16,7 +16,7 @@ use super::gpu_upload;
 use super::gpu_upload::CpuDisplayedFrame;
 use super::progressive::{DirtyKeyRange, FrameRequest, ProgressiveState};
 use crate::gpu_view::{
-    ContentSignature, CoverageInput, CoverageState, PaintPlan, PresentedContent, SourcePresence,
+    ContentSignature, CoverageInput, PaintPlan, PresentedContent, SourcePresence,
     classify_coverage, displayed_matches_data, fixed_placement, source_presence,
 };
 
@@ -118,6 +118,76 @@ fn selected_tracks_have_notes(
                 && model.track_note_count.get(t as usize).copied().unwrap_or(0) > 0
         })
     })
+}
+
+/// 一帧 PR 底图样式事实：GPU 用于渐进局部样式刷新，CPU/GPU 都用完整
+/// `style_sig` 写入实际发布内容，避免展示/覆盖判定漏掉样式变化。
+struct PrStyleFacts {
+    selection_sig: u64,
+    selection_keys: [u64; KEY_COUNT / 64],
+    nonlocal_style_sig: u64,
+    style_sig: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pr_style_facts(
+    uniforms: &yinhe_wgpu::Uniforms,
+    selection_rects: &[[u32; 4]],
+    track_colors: &[[f32; 4]],
+    selected: &yinhe_core::Selection,
+    z_selected: &HashSet<u16>,
+    exclude_mask: u32,
+    exclude_table: &[[u32; 2]],
+    exclude_hash: u64,
+    note_label_atlas: Option<&Arc<yinhe_wgpu::NoteLabelAtlas>>,
+) -> PrStyleFacts {
+    let mut sel_style = ContentSignature::new();
+    sel_style.u64(selected.state_hash());
+    sel_style.u32(exclude_mask);
+    sel_style.u64(exclude_table.len() as u64);
+    sel_style.u64(exclude_hash);
+    for rect in selection_rects {
+        for &v in rect {
+            sel_style.u32(v);
+        }
+    }
+    let selection_sig = sel_style.finish();
+    let selection_keys = selection_highlight_key_mask(selected, exclude_table);
+
+    let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
+    z_sorted.sort_unstable();
+    let mut nonlocal = ContentSignature::new();
+    nonlocal.u64(z_sorted.len() as u64);
+    for &t in &z_sorted {
+        nonlocal.u32(u32::from(t));
+    }
+    nonlocal.uniforms_style_nonlocal(uniforms);
+    nonlocal.u64(
+        note_label_atlas
+            .map(|a| Arc::as_ptr(a) as usize as u64)
+            .unwrap_or(0),
+    );
+    let nonlocal_style_sig = nonlocal.finish();
+
+    let mut color_style = ContentSignature::new();
+    color_style.u64(track_colors.len() as u64);
+    for color in track_colors {
+        for &c in color {
+            color_style.f32(c);
+        }
+    }
+    let color_style_sig = color_style.finish();
+
+    let mut style = ContentSignature::new();
+    style.u64(selection_sig);
+    style.u64(nonlocal_style_sig);
+    style.u64(color_style_sig);
+    PrStyleFacts {
+        selection_sig,
+        selection_keys,
+        nonlocal_style_sig,
+        style_sig: style.finish(),
+    }
 }
 
 /// 处理一次真实裁剪模式切换（稳定帧与首次绑定不清理）：
@@ -471,6 +541,18 @@ pub(crate) fn upload_and_prepare(
     pianoroll.upload_track_colors(&job.track_colors);
     pianoroll.upload_selection(&job.selection);
     pianoroll.upload_selection_exclude_hashed(exclude_table, exclude_hash);
+    let style_facts = pr_style_facts(
+        &job.uniforms,
+        &job.selection.rects,
+        track_colors,
+        selected,
+        &z_selected,
+        exclude_mask,
+        exclude_table,
+        exclude_hash,
+        note_label_atlas.as_ref(),
+    );
+    let style_sig = style_facts.style_sig;
 
     if cull_ready {
         pianoroll.upload_uniforms(job.uniforms);
@@ -478,60 +560,13 @@ pub(crate) fn upload_and_prepare(
         #[cfg(feature = "tracy")]
         let _style_hash_span = tracy_client::span!("PR::StyleHash");
         // 数据层指纹：只包含会改变音符几何/显隐的数据；幽灵预览、选区高亮、
-        // 轨道配色等样式变化只进完整指纹，不使旧几何立即失效。文档全局
-        // revision 还随轨道名/混音等变化，不应让音符几何失效；音符与区域
-        // 内容变化已经由 note_revisions/region_revisions 完整覆盖。
-        // 选区样式子指纹：只含影响高亮判定的输入（矩形/键限制/属性筛选/
-        // 成员位图/排除表），与轨道配色一起判断能否做 key 行局部刷新。
-        let mut sel_style = ContentSignature::new();
-        sel_style.u64(selected.state_hash());
-        sel_style.u32(exclude_mask);
-        sel_style.u64(exclude_table.len() as u64);
-        sel_style.u64(exclude_hash);
-        for rect in &job.selection.rects {
-            for &v in rect {
-                sel_style.u32(v);
-            }
-        }
-        let selection_sig = sel_style.finish();
-        let selection_keys = selection_highlight_key_mask(selected, exclude_table);
-        // 非局部样式子指纹：除选区高亮与轨道配色以外的全部底图样式输入
-        // （主题/描边/轨道置顶等），变化时回退整帧渐进。
-        let mut z_sorted: Vec<u16> = z_selected.iter().copied().collect();
-        z_sorted.sort_unstable();
-        let mut nonlocal = ContentSignature::new();
-        nonlocal.u64(z_sorted.len() as u64);
-        for &t in &z_sorted {
-            nonlocal.u32(u32::from(t));
-        }
-        nonlocal.uniforms_style_nonlocal(&job.uniforms);
-        nonlocal.u64(
-            note_label_atlas
-                .as_ref()
-                .map(|a| Arc::as_ptr(a) as usize as u64)
-                .unwrap_or(0),
-        );
-        let nonlocal_style_sig = nonlocal.finish();
-        // 完整样式指纹只组合三个已构建事实，避免再次遍历选区矩形/置顶轨/颜色。
-        let mut color_style = ContentSignature::new();
-        color_style.u64(track_colors.len() as u64);
-        for color in track_colors {
-            for &c in color {
-                color_style.f32(c);
-            }
-        }
-        let color_style_sig = color_style.finish();
-        let mut style = ContentSignature::new();
-        style.u64(selection_sig);
-        style.u64(nonlocal_style_sig);
-        style.u64(color_style_sig);
-        let style_sig = style.finish();
+        // 轨道配色等样式变化只进完整样式指纹，不使旧几何立即失效。
         let style_dirty = progressive.plan_style_dirty(
             midi_arc,
-            selection_sig,
-            selection_keys,
+            style_facts.selection_sig,
+            style_facts.selection_keys,
             track_colors,
-            nonlocal_style_sig,
+            style_facts.nonlocal_style_sig,
         );
         #[cfg(feature = "tracy")]
         drop(_style_hash_span);
@@ -576,8 +611,10 @@ pub(crate) fn upload_and_prepare(
         // 交给 present_paint_plan(LegacyDraw) 本帧绘制，不能假装切换了模式。
         job.exclude_table = exclude_table.to_vec();
         let current_content =
-            PresentedContent::new(doc_id, data_sig, 0, hidden_hash, hidden_empty, true);
+            PresentedContent::new(doc_id, data_sig, style_sig, hidden_hash, hidden_empty, true);
         let current_scene = crate::gpu_view::ViewParams::from_uniforms(&job.uniforms);
+        let cpu_lod_block =
+            yinhe_wgpu::lod_summary_block(lod_enabled, view.base.pixels_per_tick as f32);
         let target_generation = render_ctx.target_generation();
         let frame_info = render_ctx.frame_info((pw, ph));
         let cpu_viewport = frame_info.actual;
@@ -630,8 +667,6 @@ pub(crate) fn upload_and_prepare(
             force: false,
             payload_attached,
         }];
-        let has_render_thread = render_thread.is_some();
-        let mut cpu_render_key: Option<u64> = None;
         if let Some(rt) = render_thread {
             // 1) 准备当前可写目标；token/代次/文档变化才换代 epoch，避免每帧清空提交事实。
             let mut staging_token = None;
@@ -693,11 +728,11 @@ pub(crate) fn upload_and_prepare(
                         uv_max: meta.uv_max,
                         target_generation: meta.generation,
                         hidden_keys: meta.hidden_keys,
+                        lod_block: meta.lod_block,
                         content_key: meta.content_key,
                         target_token: meta.target_token,
                         target_epoch: meta.target_epoch,
                     });
-                    render_ctx.apply_presentation(crate::render_context::Presentation::Ready);
                     #[cfg(test)]
                     rt.run_test_after_seal_hook();
                 }
@@ -717,42 +752,94 @@ pub(crate) fn upload_and_prepare(
                     upload_sync.cpu_staging_target = Some(key);
                 }
             }
-            // 3) 隐藏源变化当帧同步补画受影响的 key 行到当前显示纹理，保证随后
+            // 3) 先按真实候选/预览事实决定一次目标接管；随后行补画只作用于
+            //    该决定后真正显示的纹理。
+            {
+                let displayed_frame = upload_sync
+                    .cpu_display
+                    .as_ref()
+                    .map(|d| d.presented(target_generation));
+                let candidate =
+                    displayed_frame.filter(|d| d.current_target && d.content.doc_id == doc_id);
+                let preview = displayed_frame.filter(|d| !d.current_target);
+                render_ctx.apply_presentation(crate::gpu_view::decide_adoption(
+                    &crate::gpu_view::AdoptionFacts {
+                        requested_doc_id: doc_id,
+                        current_scene,
+                        candidate,
+                        preview,
+                    },
+                ));
+            }
+            // 4) 隐藏源变化当帧同步补画受影响的 key 行到当前显示纹理，保证随后
             //    Ghost 与底图来自同一份隐藏事实，不靠抑制 Ghost 等待整窗追平。
+            //    仅当显示纹理就是当前目标且旧场景与当前窗口一致时，note_cache
+            //    的分键桶才覆盖该纹理的可见范围；跨窗口/尺寸交接不冒险局部写。
             if let Some(mut displayed) = upload_sync.cpu_display {
                 let hidden_changed = displayed.content.hidden_hash != hidden_hash
                     || displayed.content.hidden_empty != hidden_empty;
                 // 松手提交时旧底图已在前一帧隐藏源，保留目标 Ghost 补位即可；
                 // 不再把新模型目标同时补画进旧底图，避免底图与 Ghost 同位置双画。
                 let commit_pending = hidden_empty && ghost_handoff.retained_still_in_model(midi);
-                if hidden_changed && displayed.content.doc_id == doc_id && !commit_pending {
+                let displayed_orientation_ok = displayed.scene.orientation == 0;
+                if hidden_changed
+                    && displayed.content.doc_id == doc_id
+                    && displayed.target_generation == target_generation
+                    && displayed_orientation_ok
+                    && displayed.lod_block == cpu_lod_block
+                    && !commit_pending
+                {
                     let mut affected = [0u64; yinhe_types::KEY_COUNT / 64];
                     for (i, slot) in affected.iter_mut().enumerate() {
                         *slot = displayed.hidden_keys[i] | hidden_keys[i];
                     }
-                    let mut patched = false;
                     let all_dirty = note_cache.dirty_keys();
-                    let dirty_keys: Vec<u8> = all_dirty
-                        .iter()
-                        .copied()
-                        .filter(|&key| {
-                            let idx = key as usize;
-                            idx < yinhe_types::KEY_COUNT
-                                && (affected[idx / 64] & (1u64 << (idx % 64))) != 0
-                        })
-                        .collect();
                     let covered_all_dirty = all_dirty.iter().all(|&key| {
                         let idx = key as usize;
                         idx < yinhe_types::KEY_COUNT
                             && (affected[idx / 64] & (1u64 << (idx % 64))) != 0
                     });
-                    if !dirty_keys.is_empty() {
-                        let patch_instances = note_cache.instances_for_keys(&dirty_keys);
-                        let mut patch_u = overlay_uniforms;
-                        displayed.scene.apply_to_uniforms(&mut patch_u);
+                    let mut patch_u = overlay_uniforms;
+                    displayed.scene.apply_to_uniforms(&mut patch_u);
+                    let source_tag = midi_arc
+                        .map(|a| std::sync::Arc::as_ptr(a) as usize as u64)
+                        .unwrap_or(0);
+                    let patch_instances = midi.and_then(|midi| {
+                        let params = yinhe_wgpu::NoteCacheParams {
+                            midi,
+                            view,
+                            width: w as f32,
+                            height: h as f32,
+                            track_visible,
+                            track_selected: &z_selected,
+                            hidden_notes,
+                            hidden_hash,
+                            selection: Some(selected),
+                            note_revisions,
+                            lod_enabled,
+                            source_tag,
+                        };
+                        let (lo_f, hi_f) = super::progressive::visible_tick_span(&patch_u)?;
+                        if !lo_f.is_finite() || !hi_f.is_finite() || hi_f <= lo_f {
+                            return None;
+                        }
+                        let tick_lo = lo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+                        let tick_hi = hi_f
+                            .max(0.0)
+                            .ceil()
+                            .min(f64::from(u32::MAX))
+                            .max(f64::from(tick_lo.saturating_add(1)))
+                            as u32;
+                        note_cache.patch_instances_for_scene(&params, &affected, tick_lo, tick_hi)
+                    });
+                    let mut patched = false;
+                    if let Some(patch_instances) = patch_instances {
                         let display_capacity = render_ctx.display_size();
                         let rects = legacy_patch_rects(&patch_u, displayed.viewport, &affected);
-                        if !rects.is_empty() {
+                        if rects.is_empty() {
+                            // 受影响键不在当前显示纹理的可见行内。
+                            patched = true;
+                        } else {
                             let display_view = render_ctx.display_view().clone();
                             pianoroll.ensure_layers(1);
                             pianoroll.upload_owned_notes(0, 0, patch_instances);
@@ -765,9 +852,6 @@ pub(crate) fn upload_and_prepare(
                                 &rects,
                             );
                         }
-                    } else {
-                        // 变化都在当前窗口之外：可见像素无需重画。
-                        patched = true;
                     }
                     if patched {
                         if covered_all_dirty {
@@ -781,7 +865,8 @@ pub(crate) fn upload_and_prepare(
                     }
                 }
             }
-            // 4) 提交完整窗口任务到暂存目标；呈现与接管由共享规则决定。
+            // 5) 用实际发布事实 + 真实覆盖/差额判定决定呈现与是否仍需任务；
+            //    去重只用于判断“同一任务已在途/已处理”，不再代替覆盖结论。
             let render_job = yinhe_wgpu::RenderJob {
                 width: job.width,
                 height: job.height,
@@ -798,25 +883,61 @@ pub(crate) fn upload_and_prepare(
                 target_generation,
                 doc_id,
                 data_sig,
-                style_sig: 0,
+                style_sig,
                 hidden_hash,
                 hidden_empty,
                 hidden_keys,
                 viewport: cpu_viewport,
                 uv_max,
+                lod_block: cpu_lod_block,
                 target_epoch: 0,
             };
             let content_key = render_job.fingerprint();
-            cpu_render_key = Some(content_key);
-            let already_displayed = upload_sync.cpu_display.as_ref().is_some_and(|d| {
-                d.content_key == content_key
-                    && d.target_generation == target_generation
-                    && d.content.doc_id == doc_id
-                    && !render_ctx.has_retired()
+            let displayed = upload_sync
+                .cpu_display
+                .as_ref()
+                .map(|d| d.presented(target_generation));
+            let placement = displayed
+                .as_ref()
+                .and_then(|d| fixed_placement(d, &current_scene));
+            let coverage = classify_coverage(&CoverageInput {
+                has_frame: displayed.is_some(),
+                complete: displayed.as_ref().is_some_and(|d| d.content.complete),
+                doc_matches: displayed
+                    .as_ref()
+                    .is_some_and(|d| d.content.doc_id == doc_id),
+                target_matches: displayed.as_ref().is_some_and(|d| d.current_target),
+                data_matches: displayed
+                    .as_ref()
+                    .is_some_and(|d| d.content.data == data_sig),
+                style_matches: displayed
+                    .as_ref()
+                    .is_some_and(|d| d.content.style == style_sig),
+                hidden_matches: displayed.as_ref().is_some_and(|d| {
+                    d.content.hidden_hash == hidden_hash && d.content.hidden_empty == hidden_empty
+                }),
+                layer_matches: true,
+                scene_matches: displayed
+                    .as_ref()
+                    .is_some_and(|d| d.scene.bits_eq(&current_scene)),
+                valid_overlap: placement.as_ref().is_some_and(|p| p.has_valid_overlap()),
+                fully_covered: placement.as_ref().is_some_and(|p| p.covers_valid_area()),
             });
-            if !already_displayed {
+            let display_legal =
+                coverage.displayable() && placement.is_some() && render_ctx.has_displayable_frame();
+            paint = if display_legal {
+                placement
+                    .map(PaintPlan::Preview)
+                    .unwrap_or(PaintPlan::Blank)
+            } else {
+                PaintPlan::Blank
+            };
+            if coverage.needs_work() && !rt.is_job_tracked(target_generation, content_key) {
                 rt.send_job(render_job);
             }
+            let front_shows = displayed_matches_data(displayed.as_ref(), &current_content);
+            let presence = source_presence(displayed.as_ref(), &current_content);
+            presented_facts = (display_legal, front_shows, presence);
         } else {
             // 同步兜底沿用主 renderer 的 legacy 绘制：上传本帧 uniforms/实例层，
             // 呈现仍走公共 PaintPlan（LegacyDraw 在本帧同步绘制并完成 Ready）。
@@ -829,74 +950,6 @@ pub(crate) fn upload_and_prepare(
             if let Some(atlas) = note_label_atlas.as_ref() {
                 pianoroll.upload_note_label_atlas(atlas);
             }
-        }
-        if has_render_thread {
-            let displayed = upload_sync
-                .cpu_display
-                .as_ref()
-                .map(|d| d.presented(target_generation));
-            let placement = displayed
-                .as_ref()
-                .and_then(|d| fixed_placement(d, &current_scene));
-            let has_front = displayed
-                .as_ref()
-                .is_some_and(|d| d.current_target && d.content.doc_id == doc_id)
-                && !render_ctx.has_retired();
-            let retired_legal = render_ctx.has_retired()
-                && displayed.as_ref().is_some_and(|d| {
-                    d.content.doc_id == doc_id && fixed_placement(d, &current_scene).is_some()
-                });
-            let doc_matches = upload_sync
-                .cpu_display
-                .as_ref()
-                .is_some_and(|d| d.content.doc_id == doc_id);
-            render_ctx.apply_presentation(crate::gpu_view::adopt_presentation(
-                has_front,
-                retired_legal,
-                doc_matches,
-            ));
-            let coverage = classify_coverage(&CoverageInput {
-                has_frame: displayed.is_some(),
-                complete: displayed.as_ref().is_some_and(|d| d.content.complete),
-                doc_matches: displayed
-                    .as_ref()
-                    .is_some_and(|d| d.content.doc_id == doc_id),
-                data_matches: displayed
-                    .as_ref()
-                    .is_some_and(|d| d.content.data == data_sig),
-                hidden_matches: displayed.as_ref().is_some_and(|d| {
-                    d.content.hidden_hash == hidden_hash && d.content.hidden_empty == hidden_empty
-                }),
-                scene_matches: displayed
-                    .as_ref()
-                    .is_some_and(|d| d.scene.bits_eq(&current_scene)),
-                layer_matches: true,
-                has_pending_fill: cpu_render_key.is_some_and(|key| {
-                    upload_sync.cpu_display.as_ref().is_none_or(|d| {
-                        d.content_key != key
-                            || d.target_generation != target_generation
-                            || render_ctx.has_retired()
-                    })
-                }),
-                valid_overlap: placement.as_ref().is_some_and(|p| p.has_valid_overlap()),
-            });
-            let display_legal = matches!(
-                coverage,
-                CoverageState::Preview | CoverageState::NeedsFill | CoverageState::CaughtUp
-            );
-            let display_active =
-                display_legal && placement.is_some() && render_ctx.has_displayable_frame();
-            paint = if display_legal {
-                placement
-                    .map(PaintPlan::Preview)
-                    .unwrap_or(PaintPlan::Blank)
-            } else {
-                PaintPlan::Blank
-            };
-            let front_shows = displayed_matches_data(displayed.as_ref(), &current_content);
-            let presence = source_presence(displayed.as_ref(), &current_content);
-            presented_facts = (display_active, front_shows, presence);
-        } else {
             paint = PaintPlan::LegacyDraw;
             presented_facts = (true, true, SourcePresence::Current);
         }
@@ -918,94 +971,38 @@ pub(crate) fn upload_and_prepare(
         ghost_handoff.remember_hidden_sources(hidden_notes);
     }
     let non_ghost_overlay = !erase_preview.is_empty() || velocity_hover.is_some();
-    let mut ghost_overlay = if !ghost_notes.is_empty() || non_ghost_overlay {
+    let choice = ghost_handoff.update(ghost_facts, &ghost_notes, ghost_selected, midi);
+    let empty_ghosts: [(u32, u32, u8, u16, u8); 0] = [];
+    let (overlay_notes, overlay_selected, clear_retained_on_empty) = match choice {
+        GhostHandoffChoice::Current => (&ghost_notes[..], ghost_selected, false),
+        GhostHandoffChoice::CoveredByBase => (&empty_ghosts[..], ghost_selected, false),
+        GhostHandoffChoice::Retained => match ghost_handoff.retained() {
+            Some((notes, selected)) => (notes, selected, true),
+            None => (&empty_ghosts[..], ghost_selected, true),
+        },
+        GhostHandoffChoice::SourcePreview => match ghost_handoff.source_preview(midi) {
+            Some(sources) => (sources, false, false),
+            None => (&empty_ghosts[..], false, false),
+        },
+        GhostHandoffChoice::None => (&empty_ghosts[..], ghost_selected, false),
+    };
+    let ghost_overlay = if !overlay_notes.is_empty() || non_ghost_overlay {
         prepare_pr_overlay(
             pianoroll,
             &overlay_uniforms,
             overlay_viewport_px,
             overlay_viewport_origin_px,
             view,
-            &ghost_notes,
-            ghost_selected,
+            overlay_notes,
+            overlay_selected,
             erase_preview,
             velocity_hover,
         )
     } else {
         None
     };
-    let choice = ghost_handoff.update(ghost_facts, ghost_notes, ghost_selected, midi);
-    match choice {
-        GhostHandoffChoice::Current => {}
-        GhostHandoffChoice::CoveredByBase => {
-            ghost_overlay = if non_ghost_overlay {
-                prepare_pr_overlay(
-                    pianoroll,
-                    &overlay_uniforms,
-                    overlay_viewport_px,
-                    overlay_viewport_origin_px,
-                    view,
-                    &[],
-                    ghost_selected,
-                    erase_preview,
-                    velocity_hover,
-                )
-            } else {
-                None
-            };
-        }
-        GhostHandoffChoice::Retained => {
-            ghost_overlay =
-                if let Some((retained_notes, retained_selected)) = ghost_handoff.retained() {
-                    prepare_pr_overlay(
-                        pianoroll,
-                        &overlay_uniforms,
-                        overlay_viewport_px,
-                        overlay_viewport_origin_px,
-                        view,
-                        retained_notes,
-                        retained_selected,
-                        erase_preview,
-                        velocity_hover,
-                    )
-                } else {
-                    None
-                };
-            if ghost_overlay.is_none() {
-                ghost_handoff.clear();
-            }
-        }
-        GhostHandoffChoice::SourcePreview => {
-            ghost_overlay = ghost_handoff.source_preview(midi).and_then(|sources| {
-                prepare_pr_overlay(
-                    pianoroll,
-                    &overlay_uniforms,
-                    overlay_viewport_px,
-                    overlay_viewport_origin_px,
-                    view,
-                    sources,
-                    false,
-                    erase_preview,
-                    velocity_hover,
-                )
-            });
-        }
-        GhostHandoffChoice::None => {
-            ghost_overlay = if non_ghost_overlay {
-                prepare_pr_overlay(
-                    pianoroll,
-                    &overlay_uniforms,
-                    overlay_viewport_px,
-                    overlay_viewport_origin_px,
-                    view,
-                    &[],
-                    ghost_selected,
-                    erase_preview,
-                    velocity_hover,
-                )
-            } else {
-                None
-            };
-        }
+    if clear_retained_on_empty && ghost_overlay.is_none() {
+        ghost_handoff.clear();
     }
 
     // GPU 渐进路径的显示事实在分支内已经写入 version；CPU 分支无需额外填充。

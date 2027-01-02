@@ -207,6 +207,60 @@ impl NoteLayerCache {
         out
     }
 
+    /// 为当前缓存中**仍属当前更新身份且覆盖指定场景 tick 范围**的受影响 key
+    /// 生成补画实例；任一受影响 key 缺少新鲜桶或窗口不覆盖则返回 None，调用方
+    /// 不得用局部行补画把整张旧纹理标成最新。
+    pub fn patch_instances_for_scene(
+        &self,
+        p: &NoteCacheParams<'_>,
+        key_mask: &[u64; KEY_COUNT / 64],
+        scene_tick_start: u32,
+        scene_tick_end: u32,
+    ) -> Option<Vec<NoteInstance>> {
+        let summary_block = lod_summary_block(p.lod_enabled, p.view.base.pixels_per_tick as f32);
+        let tv_hash = crate::hash_bools(p.track_visible);
+        let selection_hash = if summary_block.is_none() {
+            p.selection.map(Selection::state_hash).unwrap_or(0)
+        } else {
+            0
+        };
+        let track_selected_hash = hash_track_set(p.track_selected);
+        let bucket_track_selected_hash = if summary_block.is_none() {
+            track_selected_hash
+        } else {
+            0
+        };
+        let mut need_lo = scene_tick_start;
+        let mut need_hi = scene_tick_end;
+        if let Some(limit) = summary_project_end_limit(p.midi) {
+            need_hi = need_hi.min(limit);
+            need_lo = need_lo.min(need_hi);
+        }
+        let mut out = Vec::new();
+        let mut any = false;
+        for key in 0..KEY_COUNT {
+            if key_mask[key / 64] & (1u64 << (key % 64)) == 0 {
+                continue;
+            }
+            any = true;
+            let bucket = self.buckets[key].as_ref()?;
+            let revision = p.note_revisions[key];
+            if bucket.summary_block != summary_block
+                || bucket.tick_start > need_lo
+                || bucket.tick_end < need_hi
+                || bucket.note_revision != revision
+                || bucket.track_visible_hash != tv_hash
+                || bucket.hidden_hash != p.hidden_hash
+                || bucket.selection_hash != selection_hash
+                || bucket.track_selected_hash != bucket_track_selected_hash
+            {
+                return None;
+            }
+            out.extend_from_slice(&bucket.instances);
+        }
+        any.then_some(out)
+    }
+
     /// 按 key 取已缓存桶的实例快照（用于局部补画只重传受影响行，
     /// 不扫描模型或重建其他 key）。
     pub fn instances_for_keys(&self, keys: &[u8]) -> Vec<NoteInstance> {

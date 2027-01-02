@@ -506,6 +506,14 @@ impl RenderContext {
         self.target_generation = self.target_generation.wrapping_add(1);
     }
 
+    /// 同步直写前检查：目标代次/文档仍属于当前请求且设备可用，否则不得写入
+    /// 可见目标（写后无法撤销）。
+    pub(crate) fn can_write_current_target(&self, generation: u64, doc_id: u64) -> bool {
+        !self.device_lost.load(Ordering::Relaxed)
+            && self.target_generation == generation
+            && self.document_id == Some(doc_id)
+    }
+
     /// 当前绑定的文档身份（尚未渲染过任何文档时为 None）。
     pub(crate) fn document_id(&self) -> Option<u64> {
         self.document_id

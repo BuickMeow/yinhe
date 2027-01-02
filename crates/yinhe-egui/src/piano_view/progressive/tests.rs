@@ -110,6 +110,17 @@ impl ProgressiveState {
         self.gpu_ms_per_chunk = 0.0;
     }
 
+    pub(crate) fn test_set_in_flight_stub(
+        &mut self,
+        done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        self.in_flight = Some(InFlight::test_pending(done));
+    }
+
+    pub(crate) fn test_clear_in_flight(&mut self) {
+        self.in_flight = None;
+    }
+
     pub(super) fn horizontal_test_status(&self) -> Option<(i64, bool)> {
         self.horizontal()
             .map(|c| (c.covered_floor, c.has_pending()))

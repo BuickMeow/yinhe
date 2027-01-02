@@ -16,6 +16,16 @@ impl ProgressiveState {
         #[cfg(feature = "tracy")]
         let _draw_full_span = tracy_client::span!("PR::DrawFull");
         let (width, height) = ctx.frame.actual;
+        if let Some(rc) = render_ctx.as_deref()
+            && !rc.can_write_current_target(ctx.frame.generation, ctx.doc_id)
+        {
+            return false;
+        }
+        let preview = self
+            .front
+            .as_ref()
+            .map(|front| front.presented(ctx.frame.generation))
+            .filter(|preview| !preview.current_target);
         self.clear_horizontal();
         self.task = None;
         if let Some(rc) = render_ctx.as_deref_mut() {
@@ -36,16 +46,23 @@ impl ProgressiveState {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("progressive_full_frame"),
                 });
-            // 间接路径在 draw 内部提交命令；legacy 路径把命令写入 enc。
-            renderer
-                .draw(&mut enc, &ctx.target, width, height)
-                .unwrap_or(yinhe_wgpu::ProgressiveLayer::Raw)
+            // 间接路径在 draw 内部提交命令；legacy 路径把命令写入 enc，
+            // 由这里真实提交后再按实际结果发布。
+            match renderer.draw(&mut enc, &ctx.target, width, height) {
+                Some(layer) => layer,
+                None => {
+                    ctx.queue.submit(std::iter::once(enc.finish()));
+                    yinhe_wgpu::ProgressiveLayer::Raw
+                }
+            }
         };
         self.frame_full_draw = true;
         self.metrics.full_redraws = self.metrics.full_redraws.saturating_add(1);
         self.note_texture_update();
         let job = RenderJob::from_ctx(ctx, layer);
-        self.front = Some(job.into_frame());
+        let frame = job.into_frame();
+        let candidate = frame.presented(ctx.frame.generation);
+        self.front = Some(frame);
         self.front_changed_at = Some(Instant::now());
         self.task = None;
         let chunks = renderer
@@ -57,12 +74,13 @@ impl ProgressiveState {
         self.watch_submit(ctx, chunks, false, gpu_timed, true);
         self.seed_horizontal(&job.uniforms, ctx.frame.actual, job.requested, job.uv_max);
         if let Some(rc) = render_ctx {
-            // 整帧同步提交完成：按共享接管规则结束/保留尺寸交接。
-            let decision = crate::gpu_view::adopt_presentation(
-                true,
-                false,
-                rc.document_id() == Some(ctx.doc_id),
-            );
+            let requested_doc_id = rc.document_id().unwrap_or(ctx.doc_id);
+            let decision = crate::gpu_view::decide_adoption(&crate::gpu_view::AdoptionFacts {
+                requested_doc_id,
+                current_scene: ViewParams::from_uniforms(&job.uniforms),
+                candidate: Some(candidate),
+                preview,
+            });
             rc.apply_presentation(decision);
         }
         true
@@ -134,22 +152,22 @@ impl ProgressiveState {
             self.note_progressive_start();
             return self.render_detail_batch(renderer, ctx, true, budget);
         }
-        if let Some(rc) = render_ctx.as_deref_mut() {
-            rc.release_back();
+        let Some(rc) = render_ctx else {
+            return false;
+        };
+        if !rc.can_write_current_target(ctx.frame.generation, ctx.doc_id) {
+            return false;
         }
+        let preview = self
+            .front
+            .as_ref()
+            .map(|front| front.presented(ctx.frame.generation))
+            .filter(|preview| !preview.current_target);
+        rc.release_back();
         self.clear_horizontal();
         let mut partial_front = job.into_frame();
         partial_front.quality = RenderedQuality::Partial;
         self.front = Some(partial_front);
-        if let Some(rc) = render_ctx {
-            // 直接往可见目标写下首批画面：按同一接管规则退休旧尺寸预览。
-            let decision = crate::gpu_view::adopt_presentation(
-                true,
-                false,
-                rc.document_id() == Some(ctx.doc_id),
-            );
-            rc.apply_presentation(decision);
-        }
         self.task = Some(RenderTask::Detail(DetailFill {
             job,
             target: ctx.target.clone(),
@@ -161,7 +179,22 @@ impl ProgressiveState {
         }));
         self.front_changed_at = Some(Instant::now());
         self.note_progressive_start();
-        self.render_detail_batch(renderer, ctx, true, budget)
+        let rendered = self.render_detail_batch(renderer, ctx, true, budget);
+        if rendered {
+            let candidate = self
+                .front
+                .as_ref()
+                .map(|front| front.presented(ctx.frame.generation));
+            let requested_doc_id = rc.document_id().unwrap_or(ctx.doc_id);
+            let decision = crate::gpu_view::decide_adoption(&crate::gpu_view::AdoptionFacts {
+                requested_doc_id,
+                current_scene: ViewParams::from_uniforms(&ctx.uniforms),
+                candidate,
+                preview,
+            });
+            rc.apply_presentation(decision);
+        }
+        rendered
     }
 
     pub(super) fn pump_detail(

@@ -34,8 +34,8 @@ use metrics::{DiagState, PrMetrics};
 mod tests;
 
 use crate::gpu_view::{
-    CoverageInput, CoverageState, FrameOutput, HorizontalDisplay, PaintPlan, PresentedContent,
-    PresentedTexture, TexturePlacement, ViewParams, classify_coverage, fixed_placement,
+    CoverageInput, CoverageState, FrameOutput, PaintPlan, PresentedContent, PresentedTexture,
+    ViewParams, classify_coverage, fixed_placement,
 };
 use budget::{TARGET_BATCH_MS, budget_chunks, chunks_for_ms};
 pub(crate) use pump::{PrPumpHandle, PrRender};
@@ -240,15 +240,6 @@ impl DisplayedFrame {
         self.active_canvas().is_some_and(|canvas| {
             canvas.has_pending() || canvas.pending_for(&self.scene, uniforms, actual)
         })
-    }
-
-    fn preview_horizontal_display(
-        &self,
-        uniforms: &Uniforms,
-        actual: (u32, u32),
-    ) -> Option<HorizontalDisplay> {
-        self.preview_canvas()?
-            .display(&self.scene, uniforms, actual)
     }
 }
 
@@ -540,7 +531,7 @@ pub(crate) struct ProgressiveState {
 }
 
 /// 视口在时间轴的可见 tick 区间（与着色器映射一致）。
-fn visible_tick_span(u: &Uniforms) -> Option<(f64, f64)> {
+pub(super) fn visible_tick_span(u: &Uniforms) -> Option<(f64, f64)> {
     if !u.pixels_per_tick.is_finite() || u.pixels_per_tick <= 0.0 {
         return None;
     }

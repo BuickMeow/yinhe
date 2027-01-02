@@ -162,11 +162,12 @@ impl GhostHandoff {
         src.values().all(|&count| count == 0)
     }
 
-    /// 消费本帧当前手势预览并推进交接状态。
+    /// 消费本帧当前手势预览并推进交接状态。所有事实一次判定：底图法律性、
+    /// 完整性、隐藏版本与当前手势；返回本次唯一应合成的 Ghost 来源。
     pub(crate) fn update(
         &mut self,
         facts: GhostHandoffFacts,
-        ghost_notes: Vec<GhostNoteTuple>,
+        ghost_notes: &[GhostNoteTuple],
         ghost_selected: bool,
         midi: Option<&dyn NoteSource>,
     ) -> GhostHandoffChoice {
@@ -174,21 +175,31 @@ impl GhostHandoff {
             self.doc_id = Some(facts.doc_id);
             self.clear();
         }
-        if !facts.display_active {
-            self.retained = None;
-            return GhostHandoffChoice::None;
-        }
-
+        let ghost_active = !ghost_notes.is_empty();
         let base_hides_sources = match facts.source_presence {
             SourcePresence::Current => !facts.hidden_empty,
             SourcePresence::StaleHidesSources => true,
-            SourcePresence::StaleShowsSources | SourcePresence::Unavailable => false,
+            SourcePresence::StaleShowsSources
+            | SourcePresence::Incomplete
+            | SourcePresence::Unavailable => false,
         };
         let base_shows_sources = match facts.source_presence {
             SourcePresence::Current => facts.hidden_empty,
             SourcePresence::StaleShowsSources => true,
-            SourcePresence::StaleHidesSources | SourcePresence::Unavailable => false,
+            SourcePresence::StaleHidesSources
+            | SourcePresence::Incomplete
+            | SourcePresence::Unavailable => false,
         };
+        // 没有合法底图时仍保留当前手势的直接交互 Ghost；但不得把未完成/缺失
+        // 底图当成已隐藏源或可靠采样，因此不保留提交后的交接 Ghost。
+        if !facts.display_active {
+            self.retained = None;
+            return if ghost_active {
+                GhostHandoffChoice::Current
+            } else {
+                GhostHandoffChoice::None
+            };
+        }
         if facts.hidden_empty && facts.source_presence == SourcePresence::Current {
             self.hidden_displayed = false;
             self.release_hidden_sources();
@@ -196,15 +207,15 @@ impl GhostHandoff {
             self.hidden_displayed = true;
         }
 
-        if !ghost_notes.is_empty() {
+        if ghost_active {
             let source_safe = facts.hidden_empty || base_hides_sources;
             self.retained = Some(RetainedGhost {
-                notes: ghost_notes.clone(),
+                notes: ghost_notes.to_vec(),
                 selected: ghost_selected,
                 source_safe,
             });
             // 底图仍显示同一组音符时，底图本身就是唯一一份；不能叠加深色 Ghost。
-            let same = self.ghost_matches_sources(&ghost_notes);
+            let same = self.ghost_matches_sources(ghost_notes);
             if base_shows_sources && same {
                 return GhostHandoffChoice::CoveredByBase;
             }

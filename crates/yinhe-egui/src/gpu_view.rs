@@ -14,8 +14,8 @@ pub(crate) use placement::texture_placement;
 pub(crate) use placement::{ContentSignature, TexturePlacement, ViewParams, content_insets_parts};
 pub(crate) use plan::{FrameOutput, PaintPlan, present_paint_plan};
 pub(crate) use presentation::{
-    CoverageInput, CoverageState, PresentedContent, PresentedTexture, SourcePresence,
-    adopt_presentation, classify_coverage, displayed_matches_data, fixed_placement,
+    AdoptionFacts, CoverageInput, CoverageState, PresentedContent, PresentedTexture,
+    SourcePresence, classify_coverage, decide_adoption, displayed_matches_data, fixed_placement,
     source_presence,
 };
 

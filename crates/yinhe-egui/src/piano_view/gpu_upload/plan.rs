@@ -27,6 +27,8 @@ pub(crate) struct CpuDisplayedFrame {
     pub uv_max: (f32, f32),
     pub target_generation: u64,
     pub hidden_keys: HiddenKeyMask,
+    /// 生成该纹理时实际使用的 LOD 摘要块（None = Raw）。
+    pub lod_block: Option<u32>,
     /// 生成该像素的 RenderJob 指纹（仅用于判断新提交是否带来新画面）。
     pub content_key: u64,
     /// 实际采样纹理所属的暂存目标 token 与发布 epoch。

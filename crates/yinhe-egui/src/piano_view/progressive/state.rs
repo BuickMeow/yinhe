@@ -59,7 +59,14 @@ impl ProgressiveState {
         if !req.renderer.supports_progressive_batches() {
             req.render_ctx.release_back();
             req.render_ctx
-                .apply_presentation(crate::gpu_view::adopt_presentation(false, false, false));
+                .apply_presentation(crate::gpu_view::decide_adoption(
+                    &crate::gpu_view::AdoptionFacts {
+                        requested_doc_id: req.doc_id,
+                        current_scene: ViewParams::from_uniforms(req.uniforms),
+                        candidate: None,
+                        preview: None,
+                    },
+                ));
             self.invalidate_texture();
             return FrameOutput {
                 paint: PaintPlan::LegacyDraw,
@@ -240,15 +247,31 @@ impl ProgressiveState {
         let generation_ok = pending.target_generation == render_ctx.target_generation();
         let status = job.status(version, uniforms);
         if generation_ok && status.can_continue() {
+            let current_scene = ViewParams::from_uniforms(uniforms);
+            let requested_doc_id = render_ctx.document_id().unwrap_or(job.doc_id);
+            let candidate_frame = job.into_frame();
+            let candidate = candidate_frame.presented(render_ctx.target_generation());
+            let preview = self
+                .front
+                .as_ref()
+                .map(|front| front.presented(render_ctx.target_generation()))
+                .filter(|preview| !preview.current_target);
+            // 先按真实候选/预览判定接管资格，再交换发布；候选不合格时不
+            // 交换，保持旧前缓冲并丢弃过时后缓冲。
+            let decision = crate::gpu_view::decide_adoption(&crate::gpu_view::AdoptionFacts {
+                requested_doc_id,
+                current_scene,
+                candidate: Some(candidate),
+                preview,
+            });
+            if decision != crate::render_context::Presentation::Ready {
+                render_ctx.release_back();
+                self.discard_horizontal_keeping_frame_valid();
+                return;
+            }
             if render_ctx.swap_and_release_back() {
-                // 新尺寸新画面已就位：按共享接管规则释放旧尺寸预览并显示新目标。
-                let decision = crate::gpu_view::adopt_presentation(
-                    true,
-                    false,
-                    render_ctx.document_id() == Some(job.doc_id),
-                );
                 render_ctx.apply_presentation(decision);
-                self.front = Some(job.into_frame());
+                self.front = Some(candidate_frame);
                 self.front_changed_at = Some(Instant::now());
                 self.seed_horizontal(
                     &job.uniforms,
@@ -256,9 +279,12 @@ impl ProgressiveState {
                     job.requested,
                     job.uv_max,
                 );
-                if !job.scene.bits_eq(&ViewParams::from_uniforms(uniforms)) {
+                if !job.scene.bits_eq(&current_scene) {
                     self.placed_after_detail = true;
                 }
+            } else {
+                // 交换未发生：保留必需任务等待下一帧重试，不中途消耗。
+                self.task = Some(RenderTask::WaitingSwap(pending));
             }
             return;
         }
@@ -374,11 +400,8 @@ impl ProgressiveState {
             yinhe_wgpu::ProgressiveLayer::Summary(level) => Some(level),
             yinhe_wgpu::ProgressiveLayer::Raw => None,
         };
-        if self
-            .front
-            .as_ref()
-            .is_some_and(|front| front.is_current(ctx.version, &scene, layer))
-        {
+        let coverage = classify_coverage(&self.coverage_input(renderer, ctx, &scene));
+        if !coverage.needs_work() {
             return false;
         }
         let work = {
@@ -455,90 +478,94 @@ impl ProgressiveState {
         }
         let scene = ViewParams::from_uniforms(&ctx.uniforms);
         let placed_after_detail = std::mem::take(&mut self.placed_after_detail);
-        if placed_after_detail && self.horizontal().is_some() {
-            // 任务完成时视口已移动：若环画布仍是固定坐标布局，旧前缓冲应保持
-            // 锚定场景并由 TexturePlacement 重投影；已发生环偏移的纹理不能
-            // 当固定纹理采样，必须继续走 HorizontalDisplay 环合成。
-            let fixed_sample = self
-                .front
-                .as_ref()
-                .is_some_and(|front| front.can_sample_as_fixed());
-            if fixed_sample {
-                let paint = self.paint_for_current(ctx);
-                return self.output(paint, true);
+        // 横向环画布在平移兼容时把当前内容版本/场景记到已绘制的覆盖区上；
+        // 像素没有变化，只是当前视口已由环覆盖区承担，供共同覆盖判定读取。
+        let pan_refresh = self.front.as_ref().is_some_and(|front| {
+            !(placed_after_detail && front.can_sample_as_fixed())
+                && front.active_canvas().is_some_and(|canvas| {
+                    canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.frame.actual)
+                })
+        });
+        if pan_refresh && let Some(front) = self.front.as_mut() {
+            // 缩放期间横向画布只用于拉伸旧画面预览：纹理内容仍是旧锚定比例，
+            // 不能把 front.scene 记成当前视口，否则停稳后整帧重绘会误判已最新。
+            let pan_compatible = front.active_canvas().is_some_and(|canvas| {
+                canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.frame.actual)
+            });
+            if pan_compatible {
+                front.version = ctx.version;
+                front.scene = scene;
+                front.uv_max = (1.0, 1.0);
             }
-            if let Some(out) = self.compose_horizontal(ctx, &scene) {
-                return out;
-            }
-            let paint = self.preview_paint(ctx);
-            return self.output(paint, true);
         }
-        match &self.task {
-            Some(RenderTask::Detail(detail)) => {
-                let paint = if detail.visible {
-                    self.paint_for_current(ctx)
-                } else {
-                    self.preview_paint(ctx)
-                };
-                return self.output(paint, true);
-            }
-            Some(RenderTask::WaitingSwap(_)) => {
-                let paint = self.preview_paint(ctx);
-                return self.output(paint, true);
-            }
-            None => {}
-        }
-        if self.horizontal().is_some()
-            && let Some(out) = self.compose_horizontal(ctx, &scene)
-        {
-            return out;
-        }
-        let has_preview_canvas = self
-            .front
-            .as_ref()
-            .is_some_and(|front| front.preview_canvas().is_some());
-        let paint = if has_preview_canvas {
-            self.preview_paint(ctx)
-        } else {
-            self.paint_for_current(ctx)
-        };
-        let repaint = self.more_work_pending(renderer, ctx, &scene);
+        let coverage = classify_coverage(&self.coverage_input(renderer, ctx, &scene));
+        let paint = self.plan_paint(ctx, &scene, coverage, placed_after_detail);
+        let repaint = coverage.needs_work() || self.task.is_some();
         self.output(paint, repaint)
     }
 
-    /// 隐藏渐进/等待交换期间显示的旧完整画面：旧横向环画布优先，
-    /// 否则按旧前缓冲的 placement 重投影到最新视口。
-    fn preview_paint(&self, ctx: &FrameCtx) -> PaintPlan {
-        if let Some(front) = self.front.as_ref()
-            && front.preview_canvas().is_some()
-        {
-            return match front.preview_horizontal_display(&ctx.uniforms, ctx.frame.actual) {
-                Some(display) => PaintPlan::Horizontal(display),
-                None => PaintPlan::Blank,
+    /// 由共同覆盖结论 + 真实纹理/环形映射决定本帧呈现计划；不满足合法放置
+    ///（投影不兼容/无图/失效）时返回 Blank，交互叠加层仍由调用方独立处理。
+    fn plan_paint(
+        &self,
+        ctx: &FrameCtx,
+        scene: &ViewParams,
+        coverage: CoverageState,
+        placed_after_detail: bool,
+    ) -> PaintPlan {
+        if !coverage.displayable() {
+            return PaintPlan::Blank;
+        }
+        let Some(front) = self.front.as_ref() else {
+            return PaintPlan::Blank;
+        };
+        let presented = front.presented(self.target_generation);
+        let fixed = front
+            .can_sample_as_fixed()
+            .then(|| fixed_placement(&presented, scene))
+            .flatten();
+        let prefer_fixed = (self.frame_full_draw
+            && front
+                .quality
+                .layer()
+                .is_some_and(|layer| front.is_current(ctx.version, scene, layer)))
+            || (placed_after_detail && fixed.is_some());
+        if prefer_fixed {
+            return fixed.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
+        }
+        if let Some(canvas) = front.active_canvas() {
+            if let Some(display) = canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual) {
+                return PaintPlan::Horizontal(display);
+            }
+            return fixed.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank);
+        }
+        if let Some(canvas) = front.preview_canvas() {
+            if let Some(display) = canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual) {
+                return PaintPlan::Horizontal(display);
+            }
+            return if front.can_sample_as_fixed() {
+                fixed.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank)
+            } else {
+                PaintPlan::Blank
             };
         }
-        self.paint_for_current(ctx)
+        fixed.map(PaintPlan::Preview).unwrap_or(PaintPlan::Blank)
     }
 
-    /// 横向显示合成：画布有效性已由 `prepare` 统一校验，这里只负责取显示与
-    /// 后续补画计划。
-    fn compose_horizontal(&mut self, ctx: &FrameCtx, scene: &ViewParams) -> Option<FrameOutput> {
-        let (display, frame_matches, more, uv_max) = {
-            let front = self.front.as_ref()?;
-            let canvas = front.active_canvas()?;
-            (
-                canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual)?,
-                front.matches(ctx.version, scene),
-                front.active_horizontal_pending(&ctx.uniforms, ctx.frame.actual),
-                front.uv_max,
-            )
+    /// 仅按固定纹理当前场景判断旧前缓冲是否可作为重投影预览（渐进启动前的
+    /// 可复用性检查；最终呈现仍走共同覆盖结论）。
+    pub(super) fn paint_for_current(&self, ctx: &FrameCtx) -> PaintPlan {
+        let Some(front) = self.front.as_ref() else {
+            return PaintPlan::Blank;
         };
-        if self.frame_full_draw && frame_matches {
-            let placement =
-                TexturePlacement::identity(&ViewParams::from_uniforms(&ctx.uniforms), uv_max);
-            return Some(self.output(PaintPlan::Preview(placement), false));
+        if !front.can_sample_as_fixed() {
+            return PaintPlan::Blank;
         }
-        Some(self.horizontal_output(ctx, display, more))
+        let current = ViewParams::from_uniforms(&ctx.uniforms);
+        let presented = front.presented(self.target_generation);
+        fixed_placement(&presented, &current)
+            .map(PaintPlan::Preview)
+            .unwrap_or(PaintPlan::Blank)
     }
 
     fn coverage_input(
@@ -552,31 +579,29 @@ impl ProgressiveState {
                 has_frame: false,
                 complete: false,
                 doc_matches: false,
+                target_matches: false,
                 data_matches: false,
+                style_matches: false,
                 hidden_matches: false,
-                scene_matches: false,
                 layer_matches: false,
-                has_pending_fill: self.task.is_some(),
+                scene_matches: false,
                 valid_overlap: false,
+                fully_covered: false,
             };
         };
         let layer = desired_layer(renderer, &ctx.uniforms, ctx.lod_enabled);
         let displayed = front.presented(self.target_generation);
         let doc_matches = displayed.content.doc_id == ctx.doc_id;
         let data_matches = displayed.content.data == ctx.version.data;
+        let style_matches = displayed.content.style == ctx.version.style;
         let hidden_matches = displayed.content.hidden_hash == ctx.version.hidden_hash
             && displayed.content.hidden_empty == ctx.version.hidden_empty;
+        let target_matches = displayed.current_target;
         let scene_matches = front.scene.bits_eq(scene);
         let layer_matches = front.matches_quality(layer);
         let has_horizontal = front.horizontal.is_some();
-        let has_pending_fill = self.task.is_some()
-            || front.active_horizontal_pending(&ctx.uniforms, ctx.frame.actual)
-            || front.horizontal.as_ref().is_some_and(|slot| {
-                slot.canvas
-                    .pending_for(&front.scene, &ctx.uniforms, ctx.frame.actual)
-            });
-        let valid_overlap = if has_horizontal {
-            front
+        let (valid_overlap, fully_covered) = if has_horizontal {
+            let display_exists = front
                 .active_canvas()
                 .and_then(|canvas| canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual))
                 .is_some()
@@ -585,34 +610,32 @@ impl ProgressiveState {
                     .and_then(|canvas| {
                         canvas.display(&front.scene, &ctx.uniforms, ctx.frame.actual)
                     })
-                    .is_some()
+                    .is_some();
+            let covered = front.active_canvas().is_some_and(|canvas| {
+                display_exists
+                    && !canvas.has_pending()
+                    && !canvas.pending_for(&front.scene, &ctx.uniforms, ctx.frame.actual)
+            });
+            (display_exists, covered)
         } else {
-            fixed_placement(&displayed, scene).is_some_and(|p| p.has_valid_overlap())
+            match fixed_placement(&displayed, scene) {
+                Some(placement) => (placement.has_valid_overlap(), placement.covers_valid_area()),
+                None => (false, false),
+            }
         };
         CoverageInput {
             has_frame: true,
             complete: displayed.content.complete,
             doc_matches,
+            target_matches,
             data_matches,
+            style_matches,
             hidden_matches,
-            scene_matches,
             layer_matches,
-            has_pending_fill,
+            scene_matches,
             valid_overlap,
+            fully_covered,
         }
-    }
-
-    fn more_work_pending(
-        &self,
-        renderer: &yinhe_wgpu::InstanceRenderer,
-        ctx: &FrameCtx,
-        scene: &ViewParams,
-    ) -> bool {
-        if self.task.is_some() {
-            return true;
-        }
-        let input = self.coverage_input(renderer, ctx, scene);
-        classify_coverage(&input) != CoverageState::CaughtUp
     }
 
     pub(super) fn budget_chunks(&self) -> u64 {
@@ -640,21 +663,6 @@ impl ProgressiveState {
     /// 拖垮呈现节奏）。
     pub(super) fn zoom_full_render_fits(&self, chunks: u64) -> bool {
         chunks <= budget_chunks(self.gpu_ms_per_chunk)
-    }
-
-    pub(super) fn paint_for_current(&self, ctx: &FrameCtx) -> PaintPlan {
-        let Some(front) = self.front.as_ref() else {
-            return PaintPlan::Blank;
-        };
-        if !front.can_sample_as_fixed() {
-            return PaintPlan::Blank;
-        }
-        let current = ViewParams::from_uniforms(&ctx.uniforms);
-        let presented = front.presented(self.target_generation);
-        match fixed_placement(&presented, &current) {
-            Some(p) => PaintPlan::Preview(p),
-            None => PaintPlan::Blank,
-        }
     }
 
     pub(super) fn output(&mut self, paint: PaintPlan, repaint: bool) -> FrameOutput {

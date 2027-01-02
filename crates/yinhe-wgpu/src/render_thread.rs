@@ -44,6 +44,8 @@ pub struct RenderJob {
     pub viewport: (u32, u32),
     /// 目标纹理有效 UV 上限（设备裁剪/%容量子区时 <1）。
     pub uv_max: (f32, f32),
+    /// 生成该层时实际使用的 LOD 摘要块（None = Raw），用于局部补画核验层型。
+    pub lod_block: Option<u32>,
     /// 发送时绑定的目标视图 epoch，由 `send_job` 填写。
     pub target_epoch: u64,
 }
@@ -103,6 +105,7 @@ impl RenderJob {
         h = hash_bytes(h, &self.viewport.1.to_le_bytes());
         h = hash_bytes(h, &self.uv_max.0.to_bits().to_le_bytes());
         h = hash_bytes(h, &self.uv_max.1.to_bits().to_le_bytes());
+        h = hash_bytes(h, &self.lod_block.unwrap_or(u32::MAX).to_le_bytes());
         hash_bytes(h, &self.doc_id.to_le_bytes())
     }
 }
@@ -152,6 +155,7 @@ pub struct SubmittedFrameMeta {
     pub uniforms: Uniforms,
     /// 发布该提交时绑定的暂存目标纹理 token（与 epoch 共同唯一标识写入目标）。
     pub target_token: u64,
+    pub lod_block: Option<u32>,
 }
 
 type ThreadWake = Arc<dyn Fn() + Send + Sync>;
@@ -194,6 +198,8 @@ pub struct RenderThreadHandle {
     last_sent: Arc<Mutex<Option<(u64, u64)>>>,
     #[cfg(feature = "test-support")]
     test_pause: Arc<TestPause>,
+    #[cfg(feature = "test-support")]
+    test_sent_jobs: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "test-support")]
     test_before_seal_hook: Arc<Mutex<TestHandleHookSlot>>,
     #[cfg(feature = "test-support")]
@@ -586,6 +592,7 @@ impl RenderThreadHandle {
                             uv_max: job.uv_max,
                             uniforms: job.uniforms,
                             target_token: state.target_token,
+                            lod_block: job.lod_block,
                         });
                         #[cfg(feature = "test-support")]
                         {
@@ -622,6 +629,8 @@ impl RenderThreadHandle {
             #[cfg(feature = "test-support")]
             test_pause,
             #[cfg(feature = "test-support")]
+            test_sent_jobs: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(feature = "test-support")]
             test_before_seal_hook: Arc::new(Mutex::new(None)),
             #[cfg(feature = "test-support")]
             test_after_seal_hook: Arc::new(Mutex::new(None)),
@@ -646,7 +655,10 @@ impl RenderThreadHandle {
         }
         *last = Some(key);
         drop(last);
-        let _ = self.job_tx.send(job);
+        if self.job_tx.send(job).is_ok() {
+            #[cfg(feature = "test-support")]
+            self.test_sent_jobs.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Update the target texture view / document identity (called by `RenderContext`
@@ -734,6 +746,16 @@ impl RenderThreadHandle {
         if let Ok(mut last) = self.last_sent.lock() {
             *last = None;
         }
+    }
+
+    /// UI 侧是否已有同一目标代次/内容指纹的任务处于排队、在途或已提交状态。
+    /// 仅用于任务去重，不参与覆盖/呈现判定。
+    pub fn is_job_tracked(&self, generation: u64, content_key: u64) -> bool {
+        let last = match self.last_sent.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *last == Some((generation, content_key))
     }
 
     /// 指定音符层的上传键是否已由渲染线程真实持有；键不匹配时调用方必须携带载荷恢复。
@@ -835,6 +857,11 @@ impl RenderThreadHandle {
             && state.target_doc_id == doc_id
             && state.submitted_generation == generation
             && state.submitted_doc_id == doc_id
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn test_sent_jobs(&self) -> u64 {
+        self.test_sent_jobs.load(Ordering::Relaxed)
     }
 
     #[cfg(feature = "test-support")]

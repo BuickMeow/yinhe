@@ -540,27 +540,6 @@ impl ProgressiveState {
         }
     }
 
-    pub(super) fn horizontal_output(
-        &mut self,
-        ctx: &FrameCtx,
-        display: HorizontalDisplay,
-        repaint: bool,
-    ) -> FrameOutput {
-        // 缩放期间横向画布只用于拉伸旧画面预览：纹理内容仍是旧锚定比例，
-        // 不能把 front.scene 记成当前视口，否则停稳后整帧重绘判断会误判已是最新。
-        let pan_compatible = self.front.as_ref().is_some_and(|front| {
-            front.active_canvas().is_some_and(|canvas| {
-                canvas.pan_compatible(&front.scene, &ctx.uniforms, ctx.frame.actual)
-            })
-        });
-        if pan_compatible && let Some(front) = self.front.as_mut() {
-            front.version = ctx.version;
-            front.scene = ViewParams::from_uniforms(&ctx.uniforms);
-            front.uv_max = (1.0, 1.0);
-        }
-        self.output(PaintPlan::Horizontal(display), repaint)
-    }
-
     /// 局部矩形批次唯一提交入口：局部编辑刷新、环形画布平移/二维补齐共用。
     pub(super) fn submit_rect_batches(
         &mut self,

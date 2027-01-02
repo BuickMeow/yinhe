@@ -149,6 +149,7 @@ struct CpuPrApp {
     use_gpu_cull: bool,
     lod_enabled: bool,
     last_overlay: bool,
+    last_repaint: bool,
     woke: Arc<AtomicBool>,
     wake_count: Arc<AtomicUsize>,
 }
@@ -221,6 +222,7 @@ impl eframe::App for CpuPrApp {
             &mut t_prepare_end,
         );
         self.last_overlay = prepared.ghost_overlay.is_some();
+        self.last_repaint = prepared.repaint;
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(20, 20, 20));
         crate::gpu_view::present_paint_plan(
@@ -349,6 +351,7 @@ fn build_harness_custom(
                 use_gpu_cull,
                 lod_enabled,
                 last_overlay: false,
+                last_repaint: false,
                 woke,
                 wake_count,
             }
@@ -847,6 +850,7 @@ fn build_cpu_job(
     cache_key: u64,
     force: bool,
     data_sig: u64,
+    style_sig: u64,
     hidden_hash: u64,
     hidden_empty: bool,
     hidden_keys: [u64; 4],
@@ -871,12 +875,13 @@ fn build_cpu_job(
         target_generation: app.render_ctx.target_generation(),
         doc_id: app.doc_id,
         data_sig,
-        style_sig: 0,
+        style_sig,
         hidden_hash,
         hidden_empty,
         hidden_keys,
         viewport: frame.actual,
         uv_max: frame.uv_max,
+        lod_block: None,
         target_epoch: 0,
     }
 }
@@ -2023,9 +2028,9 @@ fn cpu_gpu_shared_ghost_cancel_restores_single_source() {
 #[test]
 fn shared_presentation_rules_match_real_cpu_gpu_facts_and_counterexamples() {
     use crate::gpu_view::{
-        CoverageInput, CoverageState, PresentedContent, PresentedTexture, SourcePresence,
-        adopt_presentation, classify_coverage, displayed_matches_data, fixed_placement,
-        source_presence,
+        AdoptionFacts, CoverageInput, CoverageState, PresentedContent, PresentedTexture,
+        SourcePresence, classify_coverage, decide_adoption, displayed_matches_data,
+        fixed_placement, source_presence,
     };
     use crate::render_context::Presentation;
 
@@ -2081,15 +2086,25 @@ fn shared_presentation_rules_match_real_cpu_gpu_facts_and_counterexamples() {
             has_frame: true,
             complete: displayed.content.complete,
             doc_matches: true,
+            target_matches: true,
             data_matches: true,
+            style_matches: true,
             hidden_matches: true,
             scene_matches: true,
             layer_matches: true,
-            has_pending_fill: false,
             valid_overlap: true,
+            fully_covered: true,
         };
         assert_eq!(classify_coverage(&base_input), CoverageState::CaughtUp);
-        assert_eq!(adopt_presentation(true, false, true), Presentation::Ready);
+        assert_eq!(
+            decide_adoption(&AdoptionFacts {
+                requested_doc_id: current.doc_id,
+                current_scene: displayed.scene,
+                candidate: Some(displayed),
+                preview: None,
+            }),
+            Presentation::Ready
+        );
         facts.push((current, displayed));
     }
     assert_eq!(facts.len(), 2, "CPU 与 GPU 两套真实适配事实");
@@ -2146,33 +2161,82 @@ fn shared_presentation_rules_match_real_cpu_gpu_facts_and_counterexamples() {
             has_frame: true,
             complete: true,
             doc_matches: true,
+            target_matches: true,
             data_matches: true,
+            style_matches: true,
             hidden_matches: true,
             scene_matches: false,
             layer_matches: true,
-            has_pending_fill: false,
             valid_overlap: true,
+            fully_covered: false,
         };
         assert_eq!(classify_coverage(&panned_input), CoverageState::NeedsFill);
 
-        // 反例 4：无有效重叠（只剩边缘复制）与待补画都不能算追平。
+        // 同文档但未完成底图是显式 Incomplete，不能被当成合法完成采样或追平。
+        let mut incomplete = displayed;
+        incomplete.content.complete = false;
+        assert_eq!(
+            source_presence(Some(&incomplete), &current),
+            SourcePresence::Incomplete
+        );
+        assert!(!displayed_matches_data(Some(&incomplete), &current));
+
+        // 反例 4：无有效重叠（只剩边缘复制）、未完成/部分覆盖都不能算追平；
+        // 样式变化单独成为内容版本差异，不能被忽略。
         panned_input.scene_matches = true;
         panned_input.valid_overlap = false;
-        assert_eq!(classify_coverage(&panned_input), CoverageState::Preview);
+        assert_eq!(classify_coverage(&panned_input), CoverageState::NeedsFill);
         let mut partial = panned_input;
         partial.valid_overlap = true;
-        partial.has_pending_fill = true;
+        partial.fully_covered = true;
+        partial.complete = false;
         assert_eq!(classify_coverage(&partial), CoverageState::NeedsFill);
+        let mut style_changed = partial;
+        style_changed.complete = true;
+        style_changed.style_matches = false;
+        assert_eq!(classify_coverage(&style_changed), CoverageState::Preview);
 
-        // 反例 5：提交顺序/目标代次决定 Ready/Pending/Cleared，不把旧目标当当前。
-        assert_eq!(adopt_presentation(false, true, true), Presentation::Pending);
+        // 反例 5：候选/旧预览真实事实决定 Ready/Pending/Cleared，不把旧目标当当前。
+        let mut retired_preview = displayed;
+        retired_preview.current_target = false;
+        let mut wrong_doc_preview = retired_preview;
+        wrong_doc_preview.content.doc_id += 1;
+        let current_scene = displayed.scene;
         assert_eq!(
-            adopt_presentation(true, false, false),
+            decide_adoption(&AdoptionFacts {
+                requested_doc_id: displayed.content.doc_id,
+                current_scene,
+                candidate: None,
+                preview: Some(retired_preview),
+            }),
+            Presentation::Pending
+        );
+        assert_eq!(
+            decide_adoption(&AdoptionFacts {
+                requested_doc_id: displayed.content.doc_id,
+                current_scene,
+                candidate: Some(displayed),
+                preview: Some(retired_preview),
+            }),
+            Presentation::Ready
+        );
+        assert_eq!(
+            decide_adoption(&AdoptionFacts {
+                requested_doc_id: displayed.content.doc_id + 1,
+                current_scene,
+                candidate: Some(displayed),
+                preview: Some(retired_preview),
+            }),
             Presentation::Cleared
         );
         assert_eq!(
-            adopt_presentation(false, true, false),
-            Presentation::Cleared
+            decide_adoption(&AdoptionFacts {
+                requested_doc_id: displayed.content.doc_id,
+                current_scene,
+                candidate: Some(displayed),
+                preview: Some(wrong_doc_preview),
+            }),
+            Presentation::Ready
         );
         let texture: PresentedTexture = displayed;
         assert!(texture.current_target || !texture.current_target);
@@ -3260,6 +3324,13 @@ fn cpu_handoff_b_submitted_before_seal_uses_actual_scene_and_pixels() {
         app.render_ctx.has_displayable_frame() && has_red_near(image, base_center, 5)
     });
 
+    let style_sig = harness
+        .state()
+        .upload_sync
+        .cpu_display
+        .expect("初始 CPU 显示事实")
+        .content
+        .style;
     // A：仅投影与 B 不同（同数据/隐藏集合）。
     let submitted_a = harness.state().render_thread.test_submitted_jobs() + 1;
     harness
@@ -3289,6 +3360,7 @@ fn cpu_handoff_b_submitted_before_seal_uses_actual_scene_and_pixels() {
         cache_key,
         false,
         data_sig,
+        style_sig,
         hidden_hash,
         true,
         hidden_keys,
@@ -3345,6 +3417,13 @@ fn cpu_handoff_b_mismatched_version_keeps_legal_front_and_converges() {
         app.render_ctx.has_displayable_frame() && has_red_near(image, base_center, 5)
     });
 
+    let style_sig = harness
+        .state()
+        .upload_sync
+        .cpu_display
+        .expect("初始 CPU 显示事实")
+        .content
+        .style;
     // 当前请求 A：红音符移动到 tick60。
     let submitted_a = harness.state().render_thread.test_submitted_jobs() + 1;
     harness
@@ -3393,6 +3472,7 @@ fn cpu_handoff_b_mismatched_version_keeps_legal_front_and_converges() {
         0x00b0_0000_0000_0001,
         false,
         data_sig_b,
+        style_sig,
         0x1234,
         false,
         hidden_keys_with_key(60),
@@ -3458,6 +3538,13 @@ fn cpu_handoff_ui_seals_before_old_writer_cannot_overwrite_selected_texture() {
         app.render_ctx.has_displayable_frame() && has_red_near(image, base_center, 5)
     });
 
+    let style_sig = harness
+        .state()
+        .upload_sync
+        .cpu_display
+        .expect("初始 CPU 显示事实")
+        .content
+        .style;
     // A：红音符移动到 tick60；提交后暂停在 submit 后，让 UI 下一帧封存 A。
     let submitted_a = harness.state().render_thread.test_submitted_jobs() + 1;
     harness
@@ -3506,6 +3593,7 @@ fn cpu_handoff_ui_seals_before_old_writer_cannot_overwrite_selected_texture() {
         0x00b0_0000_0000_0002,
         false,
         data_sig_b,
+        style_sig,
         0x5678,
         false,
         hidden_keys_with_key(60),
@@ -3585,6 +3673,13 @@ fn cpu_handoff_rejected_upload_does_not_erase_recoverable_layer() {
     let _ = wait_until(&mut harness, "初始帧", |app, image| {
         app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
     });
+    let style_sig = harness
+        .state()
+        .upload_sync
+        .cpu_display
+        .expect("初始 CPU 显示事实")
+        .content
+        .style;
     let key_a = harness.state().note_cache.cache_key();
     assert_ne!(key_a, 0);
     let instances_a = harness.state().note_cache.instances_for_keys(&[60]);
@@ -3602,6 +3697,7 @@ fn cpu_handoff_rejected_upload_does_not_erase_recoverable_layer() {
         0x00b0_0000_0000_0003,
         false,
         cpu_data_sig_for(harness.state(), 0x9999),
+        style_sig,
         0x9999,
         false,
         hidden_keys_with_key(60),
@@ -3656,5 +3752,423 @@ fn cpu_handoff_rejected_upload_does_not_erase_recoverable_layer() {
     assert!(
         has_red_near(&shown, initial_center, 5),
         "被拒 B 改写层后，再请求 A 必须恢复有效载荷而非空层"
+    );
+}
+
+fn raw_is_red(p: [u8; 4]) -> bool {
+    p[0] > 70 && p[0] > p[1].saturating_add(20) && p[0] > p[2].saturating_add(20)
+}
+
+fn raw_is_green(p: [u8; 4]) -> bool {
+    p[1] > 70 && p[1] > p[0].saturating_add(20) && p[1] > p[2].saturating_add(20)
+}
+
+/// C2 反例：CPU 同步行补画跨越 note_cache 窗口时，不能拿当前窗口实例去清空
+/// 旧场景纹理中的同 key 旁观音符，也不能把整张旧纹理标成新隐藏事实。
+#[test]
+fn cpu_hidden_patch_rejects_stale_cross_window_scene_and_converges() {
+    let mut harness = build_harness();
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![
+            (60, 10, 40, 0, 100),
+            (60, 15, 45, 1, 90),
+            (60, 500, 530, 1, 80),
+        ]);
+        app.revision += 1;
+        app.revs[60] = 3;
+    }
+    let old_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "跨窗口初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && has_red_near(image, old_center, 5)
+            && green_pixel_count(image) > 0
+    });
+    let old_pixels = crate::test_support::read_rgba(
+        &harness.state().device,
+        &harness.state().queue,
+        harness.state().render_ctx.front_texture(),
+        VIEW_W,
+        VIEW_H,
+    );
+    assert!(old_pixels.iter().copied().any(raw_is_red));
+    assert!(old_pixels.iter().copied().any(raw_is_green));
+
+    harness.state().render_thread.set_test_paused(true);
+    // 跨过预热窗口滚到远处；worker 暂停，旧纹理仍显示初始场景。
+    harness.state_mut().view.base.scroll_x = 820.0;
+    let _ = step_render(&mut harness);
+    // 只隐藏旧场景中的红音符（当前窗口远在 tick500 附近）。
+    let old_note = harness.state().midi.notes[60]
+        .iter()
+        .find(|n| n.start_tick == 10)
+        .copied()
+        .expect("旧场景红音符");
+    {
+        let app = harness.state_mut();
+        app.hidden.insert_entry(HiddenNoteEntry::from_note(
+            old_note.id,
+            60,
+            old_note.start_tick,
+            old_note.end_tick,
+            old_note.track,
+            old_note.velocity,
+        ));
+    }
+    let _ = step_render(&mut harness);
+    let current_hidden_hash = yinhe_wgpu::hash_hidden(&harness.state().hidden);
+    let displayed = harness
+        .state()
+        .upload_sync
+        .cpu_display
+        .expect("旧场景显示事实");
+    assert_ne!(
+        displayed.content.hidden_hash, current_hidden_hash,
+        "跨窗口无法安全补画旧纹理时不得把旧纹理标成已应用新隐藏集合"
+    );
+    let _ = harness
+        .state()
+        .device
+        .poll(wgpu::PollType::wait_indefinitely());
+    let kept_pixels = crate::test_support::read_rgba(
+        &harness.state().device,
+        &harness.state().queue,
+        harness.state().render_ctx.front_texture(),
+        VIEW_W,
+        VIEW_H,
+    );
+    assert!(
+        kept_pixels.iter().copied().any(raw_is_green),
+        "旧纹理中同 key 绿轨旁观音符不得被陈旧窗口实例清空"
+    );
+    assert!(
+        kept_pixels.iter().copied().any(raw_is_red),
+        "未安全补画前旧红源仍属于合法旧预览，不能无依据擦掉"
+    );
+
+    // 放行真实任务：当前远处窗口收敛，隐藏事实与像素按新窗口更新。
+    harness.state().render_thread.set_test_paused(false);
+    let far_center = note_center_at((VIEW_W, VIEW_H), 820.0, 500, 60);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut converged = false;
+    while Instant::now() < deadline {
+        let image = step_render(&mut harness);
+        let ok_hash = harness
+            .state()
+            .upload_sync
+            .cpu_display
+            .is_some_and(|d| d.content.hidden_hash == current_hidden_hash);
+        if ok_hash && has_green_near(&image, far_center, 12) {
+            converged = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        converged,
+        "跨窗口任务放行后必须收敛到当前隐藏事实与远处画面"
+    );
+}
+
+fn has_green_near(image: &image::RgbaImage, center: (u32, u32), radius: i32) -> bool {
+    let w = image.width() as i32;
+    let h = image.height() as i32;
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            let x = (center.0 as i32 + dx).clamp(0, w - 1) as u32;
+            let y = (center.1 as i32 + dy).clamp(0, h - 1) as u32;
+            if is_note_green(image.get_pixel(x, y).0) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// C2：隐藏集合 A 直接换 B 再取消，同场景行补画只改受影响 key 行，旁观轨保留。
+#[test]
+fn cpu_hidden_set_switch_and_cancel_patch_affected_rows_only() {
+    let mut harness = build_harness();
+    {
+        let app = harness.state_mut();
+        app.midi = yinhe_test_helpers::make_midi(vec![(60, 10, 40, 0, 100), (60, 15, 45, 1, 90)]);
+        app.revision += 1;
+        app.revs[60] = 2;
+    }
+    let center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "隐藏 A/B 初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center, 5)
+    });
+    let initial = step_render(&mut harness);
+    assert!(red_pixel_count(&initial) > 0 && green_pixel_count(&initial) > 0);
+    harness.state().render_thread.set_test_paused(true);
+    let notes: Vec<_> = harness.state().midi.notes[60].iter().copied().collect();
+    let (red, green) = (notes[0], notes[1]);
+    let hide = |harness: &mut egui_kittest::Harness<'_, CpuPrApp>, note: yinhe_types::Note| {
+        harness
+            .state_mut()
+            .hidden
+            .insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+    };
+    // A：隐藏红轨。
+    hide(&mut harness, red);
+    let only_green = step_render(&mut harness);
+    assert_eq!(red_pixel_count(&only_green), 0, "A 隐藏后红源必须消失");
+    assert!(green_pixel_count(&only_green) > 0, "A 隐藏后绿旁观必须保留");
+    // A 直接换 B：清 A 同时隐藏绿轨。
+    harness.state_mut().hidden.clear();
+    hide(&mut harness, green);
+    let only_red = step_render(&mut harness);
+    assert!(red_pixel_count(&only_red) > 0, "换 B 后红源必须恢复");
+    assert_eq!(green_pixel_count(&only_red), 0, "换 B 后绿源必须隐藏");
+    // 取消：全部恢复。
+    harness.state_mut().hidden.clear();
+    let restored = step_render(&mut harness);
+    assert!(red_pixel_count(&restored) > 0 && green_pixel_count(&restored) > 0);
+    assert!(!harness.state().last_overlay);
+    harness.state().render_thread.set_test_paused(false);
+}
+
+/// C2：无合法底图/投影不兼容时直接交互 Ghost 仍按当前手势显示；底图恢复后
+/// 由真实底图接管或撤销，不把无图/未完成底图当成已完成。
+#[test]
+fn ghost_preview_stays_interactive_without_legal_base_and_clears_after_converge() {
+    // CPU：首帧尚无任何底图提交（worker 暂停）。
+    let mut cpu = build_harness();
+    cpu.state().render_thread.set_test_paused(true);
+    cpu.state_mut().ghost_notes = vec![(90, 120, 60, 0, 100)];
+    let cpu_ghost_center = note_center((VIEW_W, VIEW_H), 90, 60);
+    let no_base = step_render(&mut cpu);
+    assert!(cpu.state().last_overlay, "无合法底图仍应显示当前手势 Ghost");
+    assert!(
+        has_red_near(&no_base, cpu_ghost_center, 6),
+        "无合法底图时 Ghost 必须按当前视口即时可见"
+    );
+    cpu.state_mut().ghost_notes.clear();
+    cpu.state().render_thread.set_test_paused(false);
+    let source_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut cpu, "无底图后真实底图收敛", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && !app.last_overlay
+            && has_red_near(image, source_center, 5)
+    });
+
+    // GPU：投影不兼容导致底图不可展示时仍显示当前手势 Ghost。
+    let mut gpu = build_harness_for_mode(true);
+    {
+        let app = gpu.state_mut();
+        app.view.base.scroll_y = 480.0;
+        let mut notes = vec![(60, 10, 40, 0, 100)];
+        for key in 61..=66u8 {
+            notes.push((key, 10, 40, 1, 80));
+        }
+        app.midi = yinhe_test_helpers::make_midi(notes);
+        app.revision += 1;
+        for rev in app.revs.iter_mut() {
+            *rev += 1;
+        }
+        app.progressive.force_chunk_budget(1);
+    }
+    let gpu_source_center = {
+        let app = gpu.state();
+        note_center_for_view(&app.view, app.viewport, 10, 60)
+    };
+    let _ = wait_until(&mut gpu, "不兼容投影前初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, gpu_source_center, 8)
+    });
+    {
+        let app = gpu.state_mut();
+        app.view.layout = yinhe_types::PitchLayout::new(
+            88,
+            yinhe_types::WorkingScale::C_MAJOR,
+            yinhe_types::ScaleViewMode::Chromatic,
+        );
+        app.ghost_notes = vec![(90, 120, 60, 0, 100)];
+    }
+    let gpu_ghost_center = {
+        let app = gpu.state();
+        note_center_for_view(&app.view, app.viewport, 90, 60)
+    };
+    let incompatible = step_render(&mut gpu);
+    assert!(
+        gpu.state().last_overlay,
+        "投影不兼容时仍应显示当前手势 Ghost"
+    );
+    assert!(
+        has_red_near(&incompatible, gpu_ghost_center, 8),
+        "投影不兼容时交互 Ghost 不得随底图一起消失"
+    );
+    {
+        let app = gpu.state_mut();
+        app.ghost_notes.clear();
+        app.view.layout = yinhe_types::PitchLayout::default();
+        app.progressive.force_chunk_budget(4096);
+    }
+    let _ = wait_until(&mut gpu, "兼容投影恢复", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && !app.last_overlay
+            && has_red_near(image, gpu_source_center, 8)
+    });
+}
+
+/// C2：样式变化必须被共同覆盖判定识别为仍需工作，即使 GPU 仍在途也要请求
+/// 下一帧，恢复后按新样式收敛；不能被旧指纹/数据相等误判为 CaughtUp。
+#[test]
+fn gpu_style_change_while_busy_requests_next_frame_and_converges() {
+    let mut harness = build_harness_for_mode(true);
+    let center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "样式初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center, 5)
+    });
+    let done = Arc::new(AtomicBool::new(false));
+    // 走固定纹理覆盖路径（横向环画布不参与），单独改变样式事实验证共同判定。
+    harness.state_mut().progressive.clear_horizontal();
+    harness
+        .state_mut()
+        .progressive
+        .test_set_in_flight_stub(done);
+    {
+        let app = harness.state_mut();
+        app.track_colors[0] = [0.2, 0.85, 0.3, 1.0];
+        // 同时改置顶轨集合，使样式变化无法用 key 行局部刷新吸收，必须走
+        // 共同覆盖结论驱动的整帧重建路径。
+        app.track_selected.insert(0);
+    }
+    let pending = step_render(&mut harness);
+    assert!(
+        harness.state().last_repaint,
+        "样式变化但 GPU 在途时共同覆盖判定必须要求下一帧继续工作"
+    );
+    assert!(
+        red_pixel_count(&pending) > 0,
+        "新样式未完成前保留旧合法画面"
+    );
+    assert_eq!(green_pixel_count(&pending), 0);
+    harness.state_mut().progressive.test_clear_in_flight();
+    let converged = wait_until(&mut harness, "样式变化收敛", |app, image| {
+        app.render_ctx.has_displayable_frame()
+            && green_pixel_count(image) > 0
+            && red_pixel_count(image) == 0
+    });
+    assert!(has_green_near(&converged, center, 8));
+}
+
+/// C2：样式变化与拖动同帧交错时，当前手势 Ghost 不得被无故撤掉；提交后按
+/// 新样式真实底图收敛并撤销 Ghost。
+#[test]
+fn shared_style_change_while_dragging_keeps_ghost_and_converges() {
+    for gpu_mode in [false, true] {
+        let mut harness = build_harness_for_mode(gpu_mode);
+        let source_center = note_center((VIEW_W, VIEW_H), 10, 60);
+        let target_ghost = (60, 90, 60, 0, 100);
+        let target_center = note_center((VIEW_W, VIEW_H), 60, 60);
+        let _ = wait_until(&mut harness, "样式 Ghost 初始帧", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 5)
+        });
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(true);
+        }
+        {
+            let app = harness.state_mut();
+            let note = app.midi.notes[60].first().copied().expect("source");
+            app.hidden.insert_entry(HiddenNoteEntry::from_note(
+                note.id,
+                60,
+                note.start_tick,
+                note.end_tick,
+                note.track,
+                note.velocity,
+            ));
+            app.ghost_notes = vec![target_ghost];
+        }
+        let dragging = step_render(&mut harness);
+        assert!(harness.state().last_overlay);
+        assert!(has_red_near(&dragging, target_center, 5));
+        assert!(!has_red_near(&dragging, source_center, 4));
+
+        // 仅换轨道样式（红→绿），手势与隐藏集合不变。
+        harness.state_mut().track_colors[0] = [0.2, 0.85, 0.3, 1.0];
+        let styled = step_render(&mut harness);
+        assert!(
+            harness.state().last_overlay,
+            "gpu={gpu_mode}: 样式更新不得撤掉当前手势 Ghost"
+        );
+        assert!(
+            has_green_near(&styled, target_center, 6),
+            "gpu={gpu_mode}: 新样式下 Ghost 仍应跟手显示"
+        );
+        assert!(
+            !has_red_near(&styled, source_center, 4),
+            "gpu={gpu_mode}: 样式变化不得让源重新出现"
+        );
+
+        // 提交：底图按新样式和新几何收敛，Ghost 撤掉。
+        {
+            let app = harness.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+            app.midi = yinhe_test_helpers::make_midi(vec![(60, 60, 90, 0, 100)]);
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        if !gpu_mode {
+            harness.state().render_thread.set_test_paused(false);
+        }
+        let converged = wait_until(&mut harness, "样式 Ghost 提交收敛", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && !app.last_overlay
+                && has_green_near(image, target_center, 6)
+                && !has_red_near(image, source_center, 4)
+        });
+        assert!(has_green_near(&converged, target_center, 6));
+    }
+}
+
+/// C2：已有同请求任务在途时不重复入队；完成后无需额外输入推进，静止不再发送。
+#[test]
+fn cpu_pending_task_dedupes_same_request_and_wakes_after_completion() {
+    let mut harness = build_harness();
+    let initial_center = note_center((VIEW_W, VIEW_H), 10, 60);
+    let _ = wait_until(&mut harness, "去重初始帧", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, initial_center, 5)
+    });
+    let sent_before = harness.state().render_thread.test_sent_jobs();
+    let submitted_before = harness.state().render_thread.test_submitted_jobs();
+    harness.state().render_thread.set_test_paused(true);
+    harness.state_mut().view.base.scroll_x = 12.0;
+    let _ = step_render(&mut harness);
+    let _ = step_render(&mut harness);
+    let _ = step_render(&mut harness);
+    assert_eq!(
+        harness.state().render_thread.test_sent_jobs(),
+        sent_before + 1,
+        "同一请求已有任务负责时不重复入队"
+    );
+    assert_eq!(
+        harness.state().render_thread.test_submitted_jobs(),
+        submitted_before,
+        "暂停中的任务不得提前提交"
+    );
+    harness.state().render_thread.set_test_paused(false);
+    let center = note_center_at((VIEW_W, VIEW_H), 12.0, 10, 60);
+    let converged = wait_until(&mut harness, "去重放行收敛", |app, image| {
+        app.render_ctx.has_displayable_frame() && has_red_near(image, center, 5)
+    });
+    assert!(has_red_near(&converged, center, 5));
+    let sent_after = harness.state().render_thread.test_sent_jobs();
+    for _ in 0..3 {
+        let _ = step_render(&mut harness);
+    }
+    assert_eq!(
+        harness.state().render_thread.test_sent_jobs(),
+        sent_after,
+        "静止后不得重复发送任务"
     );
 }
