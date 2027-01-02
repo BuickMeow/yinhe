@@ -474,3 +474,79 @@ fn merge_adjacent_multiple_chains_one_undo() {
     assert!(doc.redo());
     assert_eq!(spans(&doc, 60), vec![(100, 300, 0), (500, 530, 0)]);
 }
+
+#[test]
+fn humanize_preview_matches_apply_and_is_independent_of_target_order() {
+    use yinhe_types::NoteSource;
+    let mut doc = make_doc_with_note();
+    // 再补一个同轨双音和弦与不同起点音符，覆盖同步度和多个目标。
+    doc.add_note(
+        0,
+        yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 100,
+            end_tick: 200,
+            key: 64,
+            velocity: 90,
+        },
+    );
+    doc.add_note(
+        0,
+        yinhe_core::NoteEvent {
+            id: 0,
+            start_tick: 300,
+            end_tick: 380,
+            key: 67,
+            velocity: 70,
+        },
+    );
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(0, 1000, 0, 127, 0, 1);
+    doc.edit
+        .selected
+        .materialize_pending(doc.data.model.as_ref());
+    let mut targets: Vec<(yinhe_types::Note, u8)> = Vec::new();
+    crate::batch_ops::for_each_selected(&doc.data.model, &doc.edit.selected, |note, key| {
+        targets.push((*note, key))
+    });
+    targets.sort_by_key(|(n, k)| (*k, n.start_tick, n.id));
+    assert_eq!(targets.len(), 3);
+    let params = HumanizeParams {
+        timing: 12,
+        timing_unit: HumanizeTimingUnit::Ticks,
+        velocity: 16,
+        gate: 10,
+        gate_unit: HumanizeGateUnit::Percent,
+        chord_sync: 80,
+        distribution: HumanizeDistribution::Uniform,
+    };
+    let seed = 0x5EED_1234_5678_9ABC;
+    let preview = humanize_preview_notes(&doc.data.model, &targets, params, seed);
+
+    // 目标顺序反转不改变逐音符结果。
+    let mut reversed = targets.clone();
+    reversed.reverse();
+    let mut preview_reversed = humanize_preview_notes(&doc.data.model, &reversed, params, seed);
+    preview_reversed.reverse();
+    assert_eq!(preview, preview_reversed);
+
+    // 相同种子提交结果与预览逐项一致（ID/音高/起止/力度）。
+    let action = doc
+        .humanize_selected_with_seed(params, seed)
+        .expect("应产生动作");
+    let _ = action;
+    let applied: Vec<(yinhe_types::Note, u8)> = preview
+        .iter()
+        .map(|(after, key)| {
+            let note = doc
+                .data
+                .model
+                .key_notes_in_range(*key, after.start_tick, after.start_tick.saturating_add(1))
+                .find(|n| n.id == after.id)
+                .copied()
+                .expect("提交后的音符存在");
+            (note, *key)
+        })
+        .collect();
+    assert_eq!(applied, preview, "预览与提交逐项一致");
+}

@@ -22,6 +22,7 @@ mod overlap_remover;
 mod tools;
 mod transform;
 
+pub use humanize::humanize_preview_notes;
 pub use move_resize::{note_min_gate, resize_note_bounds, translate_note_tick};
 pub use overlap_remover::{
     analyze_overlap_removal_on_model, analyze_overlap_removal_on_model_cancellable,

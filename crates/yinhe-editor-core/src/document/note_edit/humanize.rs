@@ -101,6 +101,23 @@ impl Document {
     }
 }
 
+/// 纯预览：对锁定目标的原始音符快照应用与提交完全相同的随机规则。
+///
+/// 不读写文档选区与模型，可用于非模态任务在目标锁定后生成 ghost 与试听；
+/// 目标顺序不影响每个音符的结果，返回顺序与输入一致。
+pub fn humanize_preview_notes(
+    model: &yinhe_core::YinModel,
+    targets: &[(yinhe_types::Note, u8)],
+    params: HumanizeParams,
+    seed: u64,
+) -> Vec<(yinhe_types::Note, u8)> {
+    let sync = params.chord_sync.min(100);
+    targets
+        .iter()
+        .map(|(note, key)| (humanize_note(model, *note, *key, params, sync, seed), *key))
+        .collect()
+}
+
 /// SplitMix64 finalizer：把输入混合成雪崩良好的伪随机值。
 #[inline]
 fn mix64(mut x: u64) -> u64 {
