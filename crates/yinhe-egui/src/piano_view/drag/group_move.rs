@@ -60,6 +60,10 @@ fn pitch_for_drag(
 /// 可见音符收集参数（组拖每帧只扫描视口内可见的选中音符）。
 struct DragCollect<'a> {
     midi: Option<&'a dyn NoteSource>,
+    /// 区域成员的生成音符只存在于模型区域流中（普通桶没有），收集时按
+    /// 成员身份从模型生成，不经普通音符收集路径。
+    model: Option<&'a yinhe_core::YinModel>,
+    ppq: u32,
     selected: &'a yinhe_core::Selection,
     track_visible: &'a [bool],
     track_selected: &'a std::collections::HashSet<u16>,
@@ -72,6 +76,30 @@ type VisibleDragBatch = (
     Vec<yinhe_types::HiddenNoteEntry>,
     Vec<(u8, u16, u32, u32, u8)>,
 );
+
+/// 当前范围内可参与拖动预览的区域成员（无模型/无成员时为空）。
+fn member_regions<'m>(ctx: &DragCollect<'m>) -> Vec<&'m yinhe_types::MirinaeRegion> {
+    let Some(model) = ctx.model else {
+        return Vec::new();
+    };
+    if !ctx.selected.has_region_members() {
+        return Vec::new();
+    }
+    ctx.selected
+        .region_members()
+        .iter()
+        .filter_map(|id| model.region(*id))
+        .filter(|region| {
+            super::super::region_objects::region_in_scope(
+                model,
+                region,
+                ctx.track_visible,
+                ctx.track_locked,
+                ctx.track_selected,
+            )
+        })
+        .collect()
+}
 
 /// 按当前视口与音高变换收集可见 ghost / hidden / 试听候选。
 fn collect_visible_drag(
@@ -121,6 +149,22 @@ fn collect_visible_drag(
                     info.end_tick,
                     info.track,
                     info.velocity,
+                ));
+            }
+        }
+        // 区域成员原件同样隐藏：生成音符没有普通 id，按几何条目进入隐藏集合，
+        // 只命中区域流（id=0），不影响同几何的普通音符。
+        for region in member_regions(ctx) {
+            for note in
+                region.generated_notes_in_window(ctx.ppq, key_lo, key_hi, tick_lo, tick_hi)
+            {
+                hidden.push(yinhe_types::HiddenNoteEntry::from_note(
+                    0,
+                    note.key,
+                    note.start_tick,
+                    note.end_tick,
+                    region.track,
+                    note.velocity,
                 ));
             }
         }
@@ -201,6 +245,33 @@ fn collect_visible_drag(
         ghosts.push((new_tick, new_end, new_key, info.track, info.velocity));
         previews.push((new_key, info.track, new_tick, length, info.velocity));
     }
+
+    // 区域成员生成音符与普通音符同规则平移出 ghost（Alt 复制时原件不隐藏，
+    // 上面 hidden 已按 !alt 分流，这里 ghost 两种模式都需要）。
+    for region in member_regions(ctx) {
+        let generated = region.generated_notes_in_window(
+            ctx.ppq,
+            src_key_lo,
+            src_key_hi,
+            src_lo.min(i64::from(u32::MAX)) as u32,
+            src_hi.min(i64::from(u32::MAX)) as u32,
+        );
+        for note in generated {
+            let new_tick = translate_note_tick(note.start_tick, dt);
+            let new_key = pitch.map_key(note.key);
+            let length = note.end_tick - note.start_tick;
+            let new_end = new_tick.saturating_add(length);
+            if new_key < key_lo
+                || new_key > key_hi
+                || (new_tick as f64) >= tick_hi_f
+                || (new_end as f64) <= tick_lo_f
+            {
+                continue;
+            }
+            ghosts.push((new_tick, new_end, new_key, region.track, note.velocity));
+            previews.push((new_key, region.track, new_tick, length, note.velocity));
+        }
+    }
     (ghosts, hidden, previews)
 }
 
@@ -259,6 +330,7 @@ pub(crate) fn note_drag_frame(
     region_drag_preview: &mut Option<(f64, f64)>,
     pointer: &egui::PointerState,
     midi: Option<&dyn NoteSource>,
+    model: Option<&yinhe_core::YinModel>,
     selected: &mut yinhe_core::Selection,
     track_visible: &[bool],
     track_selected: &std::collections::HashSet<u16>,
@@ -305,6 +377,8 @@ pub(crate) fn note_drag_frame(
 
             let collect_ctx = DragCollect {
                 midi,
+                model,
+                ppq,
                 selected: &*selected,
                 track_visible,
                 track_selected,
@@ -408,6 +482,8 @@ pub(crate) fn note_drag_frame(
                 sel_rect.update_drag_pitch(dt, &pitch);
                 let collect_ctx = DragCollect {
                     midi,
+                    model,
+                    ppq,
                     selected: &*selected,
                     track_visible,
                     track_selected,

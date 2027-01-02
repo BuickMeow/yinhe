@@ -5399,6 +5399,34 @@ fn run_region_sel_frame(
     sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
     cursor_tick: &mut Option<f64>,
 ) -> (Option<crate::piano_view::NoteDragDelta>, Option<(f64, f64)>) {
+    let (delta, preview, _, _) = run_region_sel_frame_out(
+        ctx,
+        raw,
+        view,
+        model,
+        selected,
+        sel_rect,
+        cursor_tick,
+    );
+    (delta, preview)
+}
+
+/// 同上，但额外返回该帧的 ghost 与隐藏条目（断言区域拖动预览用）。
+#[allow(clippy::too_many_arguments)]
+fn run_region_sel_frame_out(
+    ctx: &egui::Context,
+    raw: egui::RawInput,
+    view: &mut yinhe_types::PianoRollView,
+    model: &yinhe_core::YinModel,
+    selected: &mut yinhe_core::Selection,
+    sel_rect: &mut yinhe_editor_core::edit_state::SelRectState,
+    cursor_tick: &mut Option<f64>,
+) -> (
+    Option<crate::piano_view::NoteDragDelta>,
+    Option<(f64, f64)>,
+    Vec<(u32, u32, u8, u16, u8)>,
+    Vec<yinhe_types::HiddenNoteEntry>,
+) {
     let mut note_drag_delta = None;
     let mut note_resize_delta = None;
     let mut selection_scale_delta = None;
@@ -5408,8 +5436,10 @@ fn run_region_sel_frame(
     let mut selection_velocity_delta = None;
     let mut velocity_ghost_notes = Vec::new();
     let mut region_drag_preview = None;
+    let mut ghosts_out = Vec::new();
+    let mut hidden_out = Vec::new();
     ctx.run_ui(raw, |ui| {
-        let _ = sel_drag_frame(
+        let frame_out = sel_drag_frame(
             ui,
             content(),
             content(),
@@ -5444,10 +5474,12 @@ fn run_region_sel_frame(
             yinhe_editor_core::audio_settings::QuickDeleteMode::Off,
             None,
         );
+        ghosts_out = frame_out.0;
+        hidden_out = frame_out.1;
     })
     .textures_delta
     .clear();
-    (note_drag_delta, region_drag_preview)
+    (note_drag_delta, region_drag_preview, ghosts_out, hidden_out)
 }
 
 #[test]
@@ -5525,6 +5557,107 @@ fn pr_region_click_selects_region_and_drag_moves_group() {
     assert_eq!(delta.delta_ticks, 50);
     assert_eq!(delta.pitch, yinhe_types::PitchShift::Semitones(1));
     assert_eq!(preview, Some((50.0, 1.0)));
+}
+
+/// 选择工具拖动区域成员：生成音符 ghost 跟随平移，原件同期进入隐藏集合，
+/// 只显示一份；未拖动帧两者皆空。
+#[test]
+fn pr_region_member_drag_ghosts_generated_notes_and_hides_originals() {
+    use yinhe_types::RegionId;
+    let ctx = egui::Context::default();
+    let mut view = test_view();
+    view.viewport_h = 600.0;
+    view.base.scroll_y = 375.0;
+    let model = region_test_model();
+    let mut selected = yinhe_core::Selection::default();
+    let mut sel_rect = yinhe_editor_core::edit_state::SelRectState::default();
+    let mut cursor_tick = None;
+
+    // 单击区域派生音符选中整个区域。
+    let note_pos = egui::pos2(150.0, 300.0);
+    run_region_sel_frame(
+        &ctx,
+        press_event(note_pos),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    run_region_sel_frame(
+        &ctx,
+        release_event(note_pos),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    assert!(selected.region_members_contains(RegionId(1)));
+
+    let region = model.region(RegionId(1)).expect("测试区域");
+    let generated = region.generated_notes(480);
+    assert!(!generated.is_empty(), "测试区域应生成音符");
+
+    // 按下未移动：无 ghost、无隐藏（底图原件唯一）。
+    let start = egui::pos2(150.0, 300.0);
+    let (_d, _p, ghosts, hidden) = run_region_sel_frame_out(
+        &ctx,
+        press_event(start),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    assert!(ghosts.is_empty() && hidden.is_empty(), "按下静止帧不应有预览");
+
+    // 拖动 +50 tick、+1 音高：ghost 为平移后的生成音符，hidden 为原生成音符。
+    let end = egui::pos2(200.0, 290.0);
+    let (_d, preview, ghosts, hidden) = run_region_sel_frame_out(
+        &ctx,
+        drag_event(end),
+        &mut view,
+        &model,
+        &mut selected,
+        &mut sel_rect,
+        &mut cursor_tick,
+    );
+    assert_eq!(preview, Some((50.0, 1.0)));
+    let expected_hidden: Vec<yinhe_types::HiddenNoteEntry> = generated
+        .iter()
+        .map(|n| {
+            yinhe_types::HiddenNoteEntry::from_note(0, n.key, n.start_tick, n.end_tick, 0, n.velocity)
+        })
+        .collect();
+    assert_eq!(hidden, expected_hidden, "隐藏集合必须是区域原生成音符");
+    let expected_ghosts: Vec<(u32, u32, u8, u16, u8)> = generated
+        .iter()
+        .map(|n| (n.start_tick + 50, n.end_tick + 50, n.key + 1, 0, n.velocity))
+        .collect();
+    assert_eq!(ghosts, expected_ghosts, "ghost 必须是平移后的生成音符");
+
+    // 隐藏条目只命中生成音符（id=0），同几何普通音符是旁观者。
+    use yinhe_types::HiddenFilter;
+    let mut builder = yinhe_types::HiddenNotesBuilder::new();
+    for entry in &hidden {
+        builder.insert_entry(*entry);
+    }
+    let hidden_filter = builder.build();
+    let first = &generated[0];
+    let generated_note = yinhe_types::Note {
+        id: 0,
+        track: 0,
+        start_tick: first.start_tick,
+        end_tick: first.end_tick,
+        velocity: first.velocity,
+    };
+    assert!(hidden_filter.is_hidden(&generated_note, first.key));
+    let bystander = yinhe_types::Note {
+        id: 99,
+        ..generated_note
+    };
+    assert!(!hidden_filter.is_hidden(&bystander, first.key));
 }
 
 #[test]

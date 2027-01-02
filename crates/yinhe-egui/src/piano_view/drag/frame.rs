@@ -169,6 +169,7 @@ pub(crate) fn sel_drag_frame(
         region_drag_preview,
         &pointer,
         midi,
+        model,
         selected,
         track_visible,
         track_selected,

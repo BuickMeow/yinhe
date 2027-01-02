@@ -15,7 +15,7 @@ use super::region_tool::geometry::{free_point, point_px};
 /// 区域起点/选中外环命中半径（px）。
 pub(crate) const REGION_START_HIT_PX: f32 = 8.0;
 
-fn region_in_scope(
+pub(crate) fn region_in_scope(
     model: &YinModel,
     region: &MirinaeRegion,
     track_visible: &[bool],
