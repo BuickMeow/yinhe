@@ -201,18 +201,27 @@ fn measure_task(
     } else {
         max_end
     };
-    let (mut task, start_ms) = time_ms(|| make(&doc, &selection, &sel_rect).expect("task start"));
+    let (mut task, start_ms) = time_ms(|| {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("HUD::TaskStart");
+        make(&doc, &selection, &sel_rect).expect("task start")
+    });
     let mut tune_samples = Vec::with_capacity(rounds);
     let mut window_samples = Vec::with_capacity(rounds);
     let mut peak_ghost_v = 0usize;
     for i in 0..rounds {
         let (_, ms) = time_ms(|| {
+            #[cfg(feature = "tracy")]
+            let _span = tracy_client::span!("HUD::TaskTune");
             tune(&mut task, i, &doc);
         });
         tune_samples.push(ms);
         let (klo, khi, tlo, thi) = bench_window(i, rounds, max_window_end);
-        let (ghosts, ms) =
-            time_ms(|| task.ghost_notes_in_window(klo, khi, tlo, thi, Some(&doc.data.model)));
+        let (ghosts, ms) = time_ms(|| {
+            #[cfg(feature = "tracy")]
+            let _span = tracy_client::span!("HUD::TaskWindowGhost");
+            task.ghost_notes_in_window(klo, khi, tlo, thi, Some(&doc.data.model))
+        });
         peak_ghost_v = peak_ghost_v.max(ghosts.len());
         std::hint::black_box(ghosts);
         window_samples.push(ms);
@@ -222,6 +231,8 @@ fn measure_task(
     let rss_mb = current_rss_mb();
 
     let (applied, apply_ms) = time_ms(|| {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("HUD::TaskApply");
         let before = doc.capture_snapshot();
         let action = doc.with_selection_override(
             task.base().selection.clone(),
@@ -237,12 +248,16 @@ fn measure_task(
         }
     });
     let (_, undo_ms) = time_ms(|| {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("HUD::TaskUndo");
         if applied {
             std::hint::black_box(doc.undo());
             doc.finish_history_change();
         }
     });
     let (_, redo_ms) = time_ms(|| {
+        #[cfg(feature = "tracy")]
+        let _span = tracy_client::span!("HUD::TaskRedo");
         if applied {
             std::hint::black_box(doc.redo());
             doc.finish_history_change();
@@ -272,6 +287,8 @@ fn measure_task(
 #[test]
 #[ignore = "第二轮 HUD 精确任务与动画专项 release 基准，按 HUD_BENCH_NOTES 运行"]
 fn hud_followup_bench() {
+    #[cfg(feature = "tracy")]
+    let _tracy = tracy_client::Client::start();
     let notes = env_u64("HUD_BENCH_NOTES", 100_000);
     let rounds = env_u64("HUD_BENCH_ROUNDS", 7).max(1) as usize;
     let rss_setup = current_rss_mb();
@@ -363,6 +380,8 @@ fn hud_followup_bench() {
     let mut anim_samples = Vec::new();
     let mut mid_values = Vec::new();
     let start = Instant::now();
+    #[cfg(feature = "tracy")]
+    let _anim_span = tracy_client::span!("HUD::CollapseAnimation");
     for frame in 0..60 {
         let target = match frame {
             0..=5 => 1.0,
