@@ -75,9 +75,22 @@ fn select_all_notes(doc: &mut Document) {
     doc.edit.sel_rect.rects = vec![(0.0, 10_000.0, 0, 127)];
 }
 
-fn task_harness(mut doc: Document, task: HumanizeTask) -> Harness<'static, TaskState> {
+fn task_harness(doc: Document, task: HumanizeTask) -> Harness<'static, TaskState> {
+    task_harness_sized(
+        doc,
+        task,
+        egui::vec2(800.0, 600.0),
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0)),
+    )
+}
+
+fn task_harness_sized(
+    mut doc: Document,
+    task: HumanizeTask,
+    size: egui::Vec2,
+    view: egui::Rect,
+) -> Harness<'static, TaskState> {
     doc.edit.region_draft = None;
-    let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
     let host = EditHudHost {
         humanize_task: Some(task),
         ..Default::default()
@@ -87,7 +100,7 @@ fn task_harness(mut doc: Document, task: HumanizeTask) -> Harness<'static, TaskS
             crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
         })
         .allow_missing_glyphs()
-        .with_size(egui::vec2(800.0, 600.0))
+        .with_size(size)
         .build_ui_state(
             move |ui, st: &mut TaskState| {
                 let context = if let Some(task) = st.host.humanize_task.as_ref() {
@@ -589,4 +602,375 @@ fn task_validity_rejects_stale_doc_owner_and_old_revision() {
     doc.data.bump_revision();
     assert!(!task.matches_revision(&doc), "旧修订任务必须有 O(1) 失效");
     assert!(!task_valid_for(&task, Some(&doc), true, vp));
+}
+
+fn roll_view(pixels_per_tick: f64, scroll_x: f64) -> yinhe_types::PianoRollView {
+    yinhe_types::PianoRollView {
+        base: yinhe_types::TimelineViewBase {
+            pixels_per_tick,
+            scroll_x,
+            scroll_y: 0.0,
+            left_panel_width: 0.0,
+            dirty: false,
+            track_panel_row_height: 40.0,
+            track_panel_scroll_y: 0.0,
+            follow_target: None,
+            follow_anim_start: 0.0,
+            follow_anim_elapsed: 0.0,
+        },
+        key_height: 10.0,
+        viewport_h: 600.0,
+        main_size: 800.0,
+        orientation: yinhe_types::Orientation::Horizontal,
+        layout: yinhe_types::PitchLayout::default(),
+        scope_ticks: None,
+        scope_viewport_w: 0.0,
+        square_lock_ticks: None,
+    }
+}
+
+fn preview_in_window(
+    task: &HumanizeTask,
+    view: &yinhe_types::PianoRollView,
+    rect: egui::Rect,
+) -> Vec<(u32, u32, u8, u16, u8)> {
+    let (key_lo, key_hi) =
+        view.visible_cross_range(view.cross_axis_len(rect.width(), rect.height()));
+    let (tlo_f, thi_f) = view.visible_main_range(view.main_axis_len(rect.width(), rect.height()));
+    let tlo = tlo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+    let thi = thi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+    task.preview
+        .iter()
+        .filter(|(note, key)| {
+            *key >= key_lo && *key <= key_hi && note.end_tick > tlo && note.start_tick < thi
+        })
+        .map(|(note, key)| {
+            (
+                note.start_tick,
+                note.end_tick,
+                *key,
+                note.track,
+                note.velocity,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn preview_reclips_on_scroll_zoom_and_survives_selection_changes() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 100, 200, 80, 100);
+    add_note(&mut doc, 1200, 1300, 90, 90);
+    add_note(&mut doc, 2100, 2200, 100, 80);
+    select_all_notes(&mut doc);
+    let mut task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("task");
+    task.seed = 0xDEAD_BEEF_1234_5678;
+    task.timing_ms = 0;
+    task.timing_unit = HumanizeTimingUnit::Ticks;
+    task.timing_ticks = 8;
+    task.velocity = 16;
+    task.gate_percent = 0;
+    task.refresh_preview(&doc.data.model);
+    assert_eq!(task.preview.len(), 3);
+    let preview_before = task.preview.clone();
+    let hidden_count = task.hidden_originals().len();
+    assert_eq!(hidden_count, 3);
+    let revision_before = doc.data.revision;
+    let snapshot_before = doc.capture_snapshot().selected.state_hash();
+
+    // 选区变化不迁移目标任务，预览与隐藏原件保持不变。
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(1200, 1301, 90, 90, 1, 1);
+    doc.edit.sel_rect.rects = vec![(1200.0, 1301.0, 90, 90)];
+    assert_eq!(doc.data.revision, revision_before, "选区变化不推进数据修订");
+    assert_eq!(doc.capture_snapshot().selected.state_hash(), {
+        let mut s = yinhe_core::Selection::default();
+        s.add_rect_track(1200, 1301, 90, 90, 1, 1);
+        s.state_hash()
+    });
+    assert_ne!(
+        snapshot_before,
+        doc.capture_snapshot().selected.state_hash()
+    );
+    assert!(task_valid_for(
+        &task,
+        Some(&doc),
+        true,
+        egui::ViewportId::ROOT
+    ));
+    assert!(task.verify_targets(&doc));
+    assert_eq!(task.target_count(), 3);
+    assert_eq!(task.preview, preview_before);
+    assert_eq!(task.hidden_originals().len(), hidden_count);
+    assert!(task.shows_preview());
+
+    // 滚动/缩放逐帧按新窗口重算 ghost，不残留旧窗口音符。
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    let overlay = crate::piano_view::TaskPreviewOverlay { task: &task };
+    for (ppt, scroll) in [
+        (1.0, 0.0),
+        (1.0, 1000.0),
+        (0.5, 0.0),
+        (4.0, 0.0),
+        (1.0, 2000.0),
+        (1.0, 5000.0),
+    ] {
+        let view = roll_view(ppt, scroll);
+        let got = overlay.visible_ghosts(&view, rect);
+        let want = preview_in_window(&task, &view, rect);
+        assert_eq!(got, want, "ppt={ppt} scroll={scroll} 应逐窗口一致");
+        let (key_lo, key_hi) =
+            view.visible_cross_range(view.cross_axis_len(rect.width(), rect.height()));
+        let (tlo_f, thi_f) =
+            view.visible_main_range(view.main_axis_len(rect.width(), rect.height()));
+        let tlo = tlo_f.max(0.0).floor() as u32;
+        let thi = thi_f.max(0.0).ceil().max(f64::from(tlo.saturating_add(1))) as u32;
+        assert!(
+            got.iter()
+                .all(|g| g.2 >= key_lo && g.2 <= key_hi && g.1 > tlo && g.0 < thi),
+            "窗口外 ghost 不得残留"
+        );
+    }
+    let at_start = overlay.visible_ghosts(&roll_view(1.0, 0.0), rect);
+    let scrolled = overlay.visible_ghosts(&roll_view(1.0, 1000.0), rect);
+    assert!(!at_start.is_empty() && !scrolled.is_empty());
+    assert_ne!(at_start, scrolled);
+    assert!(
+        scrolled.iter().all(|g| g.2 == 90),
+        "滚动到 1000..1800 后只显示第二颗音符"
+    );
+    let zoomed_out = overlay.visible_ghosts(&roll_view(0.5, 0.0), rect);
+    let zoomed_in = overlay.visible_ghosts(&roll_view(4.0, 0.0), rect);
+    assert!(zoomed_out.len() >= zoomed_in.len());
+    assert!(!zoomed_out.is_empty() && !zoomed_in.is_empty());
+    // 预览刷新/窗口查询不改变任务预览、文档修订与选区；预览不进快照/保存。
+    assert_eq!(task.preview, preview_before);
+    assert_eq!(task.hidden_originals().len(), hidden_count);
+    assert_eq!(doc.data.revision, revision_before);
+    assert_eq!(doc.undo_past_len(), 0);
+
+    // 原始对比只隐藏 ghost，不改任务和预览。
+    task.original_compare = true;
+    assert!(!task.shows_preview());
+    assert_eq!(task.preview, preview_before);
+    task.original_compare = false;
+    assert!(task.shows_preview());
+
+    // 其他手势接管试听时任务让出音频与对比状态，后续不产生重复通知。
+    task.audio_live = true;
+    task.original_compare = true;
+    task.audio_compare_state = true;
+    task.yield_audio_to_other_preview();
+    assert!(!task.audio_live && !task.original_compare && !task.audio_compare_state);
+    assert_eq!(
+        plan_task_audio(task.audio_live, true, false, false, false),
+        TaskAudioEffect::default()
+    );
+}
+
+#[test]
+fn apply_undo_redo_and_followup_edit_never_resurrect_stale_task() {
+    let mut doc = make_doc();
+    let a = add_note(&mut doc, 100, 200, 60, 100);
+    let _b = add_note(&mut doc, 300, 400, 64, 80);
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(100, 101, 60, 60, 1, 1);
+    doc.edit.sel_rect.rects = vec![(100.0, 101.0, 60, 60)];
+    let mut task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("task");
+    task.seed = 0x1234_5678_9ABC_DEF0;
+    task.timing_ms = 0;
+    task.timing_unit = HumanizeTimingUnit::Ticks;
+    task.timing_ticks = 12;
+    task.velocity = 16;
+    task.gate_percent = 10;
+    task.refresh_preview(&doc.data.model);
+    let preview_after = task.preview[0].0;
+    assert_eq!(preview_after.id, a);
+
+    // 应用后旧任务随修订变化失效。
+    let before = doc.capture_snapshot();
+    let action = doc
+        .with_selection_override(task.selection().clone(), task.sel_rect().clone(), |doc| {
+            assert!(task.verify_targets(doc));
+            doc.humanize_selected_with_seed(task.params(), task.seed)
+        })
+        .expect("apply action");
+    doc.push_undo(action, "humanize", before);
+    doc.finish_history_change();
+    assert_eq!(doc.data.model.notes[60][0], preview_after);
+    assert_eq!(doc.undo_past_len(), 1);
+    assert!(!task_valid_for(
+        &task,
+        Some(&doc),
+        true,
+        egui::ViewportId::ROOT
+    ));
+    assert!(!task.verify_targets(&doc));
+
+    // 撤销恢复原音符，但撤销推进修订，旧任务不得复活。
+    assert!(doc.undo());
+    assert_eq!(doc.data.model.notes[60][0].id, a);
+    assert_eq!(doc.data.model.notes[60][0].velocity, 100);
+    assert_eq!(doc.data.model.notes[60][0].start_tick, 100);
+    assert!(!task_valid_for(
+        &task,
+        Some(&doc),
+        true,
+        egui::ViewportId::ROOT
+    ));
+    assert!(!task.verify_targets(&doc));
+
+    // 重做恢复编辑结果，旧任务仍失效。
+    assert!(doc.redo());
+    assert_eq!(doc.data.model.notes[60][0], preview_after);
+    assert!(!task_valid_for(
+        &task,
+        Some(&doc),
+        true,
+        egui::ViewportId::ROOT
+    ));
+    assert!(!task.matches_revision(&doc));
+
+    // 重做后的连续普通编辑正常累计历史，不受旧任务影响。
+    let current = doc.data.model.notes[60][0];
+    doc.edit.selected.clear();
+    doc.edit
+        .selected
+        .add_rect_track(current.start_tick, current.start_tick + 1, 60, 60, 1, 1);
+    doc.edit.sel_rect.rects = vec![(
+        current.start_tick as f64,
+        current.start_tick as f64 + 1.0,
+        60,
+        60,
+    )];
+    let before_follow = doc.capture_snapshot();
+    let follow = doc
+        .apply_note_field_edit(
+            yinhe_editor_core::document::note_edit::NoteField::Velocity,
+            &yinhe_editor_core::num_expr::parse_num_expr("+5").unwrap(),
+        )
+        .expect("follow-up edit");
+    doc.push_undo(follow, "follow", before_follow);
+    doc.finish_history_change();
+    assert_eq!(
+        doc.data.model.notes[60][0].velocity,
+        preview_after.velocity.saturating_add(5).min(127)
+    );
+    assert_eq!(doc.undo_past_len(), 2);
+    assert!(!task_valid_for(
+        &task,
+        Some(&doc),
+        true,
+        egui::ViewportId::ROOT
+    ));
+
+    // 之后仍可启动新任务并正常预览，不残留旧目标。
+    let new_task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("new task");
+    assert!(task_valid_for(
+        &new_task,
+        Some(&doc),
+        true,
+        egui::ViewportId::ROOT
+    ));
+    assert_eq!(new_task.target_count(), 1);
+    assert_eq!(new_task.preview[0].0.id, a);
+    assert!(new_task.shows_preview());
+}
+
+#[test]
+fn small_view_clamps_task_panel_and_keeps_footer_reachable() {
+    let (doc, task) = fresh_task();
+    let size = egui::vec2(300.0, 260.0);
+    let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size);
+    let mut h = task_harness_sized(doc, task, size, view);
+    h.run();
+    h.run();
+    h.step();
+    h.step();
+    let panel = h.state().host.last_rect;
+    assert!(panel.is_positive());
+    assert!(
+        panel.min.x >= -0.5 && panel.max.x <= size.x + 0.5,
+        "面板宽度夹到窄视口内: {panel:?}"
+    );
+    assert!(
+        panel.min.y >= -0.5 && panel.max.y <= size.y + 0.5,
+        "面板高度夹到矮视口内: {panel:?}"
+    );
+    let cancel_rect = h.get_by_role_and_label(Role::Button, &lbl_cancel()).rect();
+    assert!(
+        cancel_rect.min.y >= panel.min.y && cancel_rect.max.y <= panel.max.y,
+        "取消按钮应留在可见面板内: {cancel_rect:?} panel={panel:?}"
+    );
+    click_button(&mut h, &lbl_cancel());
+    assert_eq!(h.state().actions.last(), Some(&HumanizeTaskAction::Cancel));
+}
+
+#[test]
+fn replacing_task_slot_returns_old_task_and_new_preview_has_no_old_target_residue() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 100, 200, 60, 100);
+    add_note(&mut doc, 300, 400, 64, 80);
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(100, 101, 60, 60, 1, 1);
+    doc.edit.sel_rect.rects = vec![(100.0, 101.0, 60, 60)];
+    let mut old_task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("old task");
+    old_task.audio_live = true;
+    old_task.original_compare = true;
+    old_task.audio_compare_state = true;
+    assert!(old_task.ghost_notes_in_window(60, 60, 0, 1000).len() == 1);
+
+    // 切换任务：槽位替换返回旧任务；新任务只锁定新目标，旧目标不在新预览/隐藏表中残留。
+    doc.edit.selected.clear();
+    doc.edit.selected.add_rect_track(300, 301, 64, 64, 1, 1);
+    doc.edit.sel_rect.rects = vec![(300.0, 301.0, 64, 64)];
+    let new_task = HumanizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        doc.edit.selected.clone(),
+        doc.edit.sel_rect.clone(),
+    )
+    .expect("new task");
+    let mut host = EditHudHost {
+        humanize_task: Some(old_task),
+        ..Default::default()
+    };
+    let replaced = replace_humanize_task(&mut host, new_task).expect("应返回旧任务");
+    assert_eq!(replaced.target_count(), 1);
+    assert!(replaced.audio_live && replaced.original_compare);
+    let active = host.humanize_task.as_ref().expect("新任务已装入");
+    assert_eq!(active.target_count(), 1);
+    assert_eq!(active.preview[0].1, 64);
+    assert!(active.ghost_notes_in_window(64, 64, 0, 1000).len() == 1);
+    assert!(active.ghost_notes_in_window(60, 60, 0, 1000).is_empty());
+    assert_eq!(active.hidden_originals().len(), 1);
+    let original60 = doc.data.model.notes[60][0];
+    let original64 = doc.data.model.notes[64][0];
+    assert!(!active.hidden_originals().is_hidden(&original60, 60));
+    assert!(active.hidden_originals().is_hidden(&original64, 64));
+    assert!(!active.audio_live && !active.original_compare);
 }

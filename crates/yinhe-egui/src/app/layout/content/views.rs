@@ -435,7 +435,7 @@ impl App {
                     task.doc_id == doc_ref.doc_id
                         && task.revision == doc_ref.data.revision
                         && task.owner == ui.ctx().viewport_id()
-                        && !task.original_compare
+                        && task.shows_preview()
                 })
             };
             let doc = &mut docs.workspace_mut().documents[idx];
@@ -824,8 +824,7 @@ impl App {
             && task.audio_live
         {
             // 其他手势接管了 PR 试听会话：任务试听开关关闭，避免两个预览叠加。
-            task.audio_live = false;
-            task.original_compare = false;
+            task.yield_audio_to_other_preview();
         }
         self.send_note_previews(&preview_reqs);
 

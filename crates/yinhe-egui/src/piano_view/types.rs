@@ -159,6 +159,25 @@ pub(crate) struct TaskPreviewOverlay<'a> {
     pub(crate) task: &'a crate::edit_hud::HumanizeTask,
 }
 
+impl TaskPreviewOverlay<'_> {
+    /// 按当前视口可见时间/音高窗口生成任务 ghost；滚动/缩放后重新裁剪，不保留旧窗口结果。
+    pub(crate) fn visible_ghosts(
+        &self,
+        view: &yinhe_types::PianoRollView,
+        content_rect: eframe::egui::Rect,
+    ) -> Vec<(u32, u32, u8, u16, u8)> {
+        let (key_lo, key_hi) = view
+            .visible_cross_range(view.cross_axis_len(content_rect.width(), content_rect.height()));
+        let (tick_lo_f, tick_hi_f) = view
+            .visible_main_range(view.main_axis_len(content_rect.width(), content_rect.height()));
+        let tick_lo = tick_lo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
+        let tick_hi = tick_hi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
+        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
+        self.task
+            .ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi)
+    }
+}
+
 /// piano_view 给外部的反馈通道（合并多个 &mut 出参）。
 /// PR 编辑被阻止的原因（用于非阻塞提示）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

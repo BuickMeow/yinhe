@@ -53,6 +53,11 @@ pub struct ScaleTarget<'a> {
     pub expand_restore: &'a mut Option<yinhe_editor_core::edit_state::ScaleExpandRestore>,
 }
 
+/// 同一时刻只显示一份预览：PR 交互已产生手势 ghost/hidden 时让位给交互预览。
+fn task_preview_allowed(has_interaction_ghost: bool, has_interaction_hidden: bool) -> bool {
+    !has_interaction_ghost && !has_interaction_hidden
+}
+
 /// Display the pianoroll texture with zoom/pan interaction.
 ///
 /// When `auto_*` parameters are `Some`, automation panels are rendered between
@@ -359,19 +364,12 @@ pub fn show(
     // ghost 只按视口窗口生成，原件通过按身份隐藏表替换。
     let mut task_hidden: Option<&yinhe_types::HiddenNotes> = None;
     if let Some(preview) = feedback.task_preview.as_ref()
-        && interaction_out.ghost_notes.is_empty()
-        && interaction_out.hidden_notes.is_empty()
+        && task_preview_allowed(
+            !interaction_out.ghost_notes.is_empty(),
+            !interaction_out.hidden_notes.is_empty(),
+        )
     {
-        let (key_lo, key_hi) = view
-            .visible_cross_range(view.cross_axis_len(content_rect.width(), content_rect.height()));
-        let (tick_lo_f, tick_hi_f) = view
-            .visible_main_range(view.main_axis_len(content_rect.width(), content_rect.height()));
-        let tick_lo = tick_lo_f.max(0.0).floor().min(f64::from(u32::MAX)) as u32;
-        let tick_hi = tick_hi_f.max(0.0).ceil().min(f64::from(u32::MAX)) as u32;
-        let tick_hi = tick_hi.max(tick_lo.saturating_add(1));
-        interaction_out.ghost_notes = preview
-            .task
-            .ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi);
+        interaction_out.ghost_notes = preview.visible_ghosts(view, content_rect);
         interaction_out.ghost_selected = true;
         task_hidden = Some(preview.task.hidden_originals());
     }
@@ -1028,5 +1026,18 @@ pub(crate) mod production_ar_test {
             heights: frame.heights,
             gaps: frame.gaps,
         }
+    }
+}
+
+#[cfg(test)]
+mod task_preview_gate_tests {
+    use super::task_preview_allowed;
+
+    #[test]
+    fn task_preview_yields_to_any_interaction_preview() {
+        assert!(task_preview_allowed(false, false));
+        assert!(!task_preview_allowed(true, false), "手势 ghost 优先");
+        assert!(!task_preview_allowed(false, true), "手势隐藏原件时优先");
+        assert!(!task_preview_allowed(true, true));
     }
 }

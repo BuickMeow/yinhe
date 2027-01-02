@@ -82,6 +82,14 @@ fn new_seed() -> u64 {
     uuid::Uuid::new_v4().as_u128() as u64
 }
 
+/// 用新任务替换槽位并返回旧任务；调用方负责结束旧任务的试听会话。
+pub(crate) fn replace_humanize_task(
+    host: &mut crate::edit_hud::EditHudHost,
+    task: HumanizeTask,
+) -> Option<HumanizeTask> {
+    host.humanize_task.replace(task)
+}
+
 /// 任务归属校验：归属窗口、当前活动文档与数据修订必须同时一致。
 pub(crate) fn task_valid_for(
     task: &HumanizeTask,
@@ -223,6 +231,18 @@ impl HumanizeTask {
 
     pub(crate) fn target_count(&self) -> usize {
         self.originals.len()
+    }
+
+    /// 当前是否应显示预览 ghost（按住原始对比时只显示原件）。
+    pub(crate) fn shows_preview(&self) -> bool {
+        !self.original_compare
+    }
+
+    /// 其他 PR 手势接管试听会话时让出音频/对比状态，避免两份预览叠加。
+    pub(crate) fn yield_audio_to_other_preview(&mut self) {
+        self.audio_live = false;
+        self.original_compare = false;
+        self.audio_compare_state = false;
     }
 
     pub(crate) fn params(&self) -> HumanizeParams {
@@ -764,8 +784,10 @@ impl crate::app::App {
     }
 
     fn install_humanize_task(&mut self, ctx: &egui::Context, task: HumanizeTask) {
-        self.cancel_humanize_task(ctx);
-        self.layout.edit_hud.humanize_task = Some(task);
+        let previous = replace_humanize_task(&mut self.layout.edit_hud, task);
+        if previous.is_some() {
+            self.send_note_previews(&[PreviewReq::Stop]);
+        }
         ctx.request_repaint();
     }
 
