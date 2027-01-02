@@ -289,6 +289,8 @@ fn measure_task(
 fn hud_followup_bench() {
     #[cfg(feature = "tracy")]
     let _tracy = tracy_client::Client::start();
+    #[cfg(feature = "tracy")]
+    std::thread::sleep(std::time::Duration::from_millis(500));
     let notes = env_u64("HUD_BENCH_NOTES", 100_000);
     let rounds = env_u64("HUD_BENCH_ROUNDS", 7).max(1) as usize;
     let rss_setup = current_rss_mb();
@@ -478,6 +480,8 @@ anim_frames=60 anim_med_ms={anim_med:.3} anim_p95_ms={anim_p95:.3} anim_max_ms={
         split.rss_mb,
         current_rss_mb(),
     );
+    #[cfg(feature = "tracy")]
+    std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(riff.applied && warp.applied && quantize.applied && split.applied);
     assert!(reversed_mid > 0, "快速反向应出现中间帧");
     assert!(anim_max < 100.0, "单帧动画计算不应出现秒级停顿");
