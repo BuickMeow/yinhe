@@ -28,14 +28,14 @@
 | H1.1 | 通过（离屏）/未测（真实前台） | `6d864146d`、`46cff542c` | PR 常驻浮岛宿主与持久化 |
 | H1.2 | 通过 | `d73d10bb9` | 普通音符字段与表达式/相对拖动 |
 | H1.3 | 通过（离屏/状态）/未测（真实前台） | `f3a0c1999` | 侧栏共享、快捷键/菜单/主题/可访问性复核 |
-| H2.1 | 未开始 | - | MIRINAE 五种上下文 |
-| H2.2 | 未开始 | - | 网格/占空比/力度渐变参数 |
-| H2.3 | 未开始 | - | 生成量统计与窗口复用 |
-| H2.4 | 未开始 | - | 实画漏斗、复制/Riff/保存重开/栅格化 |
-| H3.1 | 未开始 | - | 非模态类人化 |
-| H3.2 | 未开始 | - | 播放/试听/对比/异步验证 |
-| H3.3 | 未开始 | - | 量化/时间渐变/Riff/切分迁移 |
-| H3.4 | 未开始 | - | 清理旧路径与回归、验收交付 |
+| H2.1 | 通过（状态）/未测（真实前台） | `d7f90f323`、`380994569` | 新建默认值/草稿/激活/多选/混合子集 |
+| H2.2 | 通过（状态） | `d7f90f323`、`380994569` | 网格/对齐/占空比%/力度/渐变定向编辑 |
+| H2.3 | 通过 | `d7f90f323`、`380994569` | 无物化生成量/预计量/视口窗口预览 |
+| H2.4 | 通过（自动/离屏）/未测（前台目检/听感） | `9a39899c4`、`d7f90f323` | 画布绘制、复制/镜像、保存重开、可逆栅格化与离屏截图 |
+| H3.1 | 通过（状态/离屏）/未测（真实前台） | `f57ebf253`、`15b5423cb`、`cd09bcb3a` | 浮岛非模态类人化：锁定目标/固定种子/对比/试听/取消/一次应用 |
+| H3.2 | 部分通过（状态/事件规划）/未测（真实前台听感与人工操作） | `15b5423cb`、`263727197` | 试听规划去重、取消停止、旧目标/版本拒绝；真实播放试听未测 |
+| H3.3 | 核对通过/量化待决策 | 见下 | 时间渐变/Riff/切分原入口已非模态并跑等价回归；量化命令不存在登记待决策 |
+| H3.4 | 部分通过 | `15b5423cb`、`263727197` | 清理旧模态路径、单预览门控与回归 |
 
 ## 详细记录
 
@@ -120,5 +120,83 @@
   - 批处理/旧侧栏未删除；i18n 15 语言 key 一致。
 - 未测：真实前台截图/焦点链/滚动与批量入口人工点击；分离窗重并；移动端。
 
-## H2 MIRINAE 创作闭环（进行中）
 
+
+
+## H2 MIRINAE 创作闭环
+
+### H2.1 五种上下文与目标隔离
+- 状态：通过（状态自动测试）；真实前台手测未测。
+- 提交：`d7f90f323`（核心默认值/草稿参数/定向编辑）、`380994569`（浮岛区域上下文与工具接线）。
+- 实际行为：
+  - 新建默认值存 `EditState.region_create_defaults`（不落盘），只影响后续新建；草稿参数与几何共用局部撤销，不进入工程历史；永久区域/多选走工程历史；激活对象只在无冲突选区时写入；名称/数量冲突显示不可编辑且隐藏参数控件。
+  - 混合选择（普通音符 + 区域）分列计数，不默认落到任一类；显式选择子集后单类属性只写该子集，另一类旁观对象不变，选区指纹变化重置子集。
+  - 编辑区域 A 不修改新建默认值；新建区域 B 继承当前默认值，不继承 A 的单次修改。
+- 验证：`cargo test -p yinhe-editor-core --lib mirinae_edit`（7 passed）、`region_draft`（5 passed）；`cargo test -p yinhe-egui --bin yinhe-egui edit_hud::region::tests`（8 passed，覆盖五种上下文/过期/锁定/混合子集/无变化不写历史）。
+
+### H2.2 生成参数、单位与定向写入
+- 状态：通过（状态自动测试）。
+- 提交：`d7f90f323`、`380994569`。
+- 实际行为：浮岛区域面板呈现连续填充/网格开关、步长 tick、全局网格/每行起点、占空比 %（与普通音符 Gate tick 区分）、固定力度、固定/水平线性/行内渐变、起止力度与渐变预览条；不适用或锁定参数禁用；线性渐变统一按几何外接范围拟合；多选只写被改字段（含起始/结束力度分别定向），异构区域各自网格对齐/占空比/渐变端点保留；分段控件支持混合态。
+- 验证：`edit_hud::region::tests` 8 passed（含单位百分比、禁用控件、线性拟合、异构多选、锁定/冲突/过期拒绝）；`i18n_tests` 6 passed（15 语言新增区域/任务文案一致）；`cargo clippy -p yinhe-egui --all-targets -- -D warnings` 通过。
+
+### H2.3 无物化统计与窗口预览
+- 状态：通过。
+- 提交：`d7f90f323`、`380994569`、`263727197`。
+- 实际行为：区域摘要按对象累计 `generated_stats`（不物化音符）；草稿显示“预计”生成量，永久区域显示生成量，未就绪显示未知态（—）；预览与永久对象共用 `MirinaeRegion` 生成器（网格/渐变），只按当前视口窗口生成可见 ghost，避免整区域物化；高密度百万格统计不生成音符。
+- 验证：core/yin 已有边界/行起点/窗口/重叠/密集网格测试 + `edit_hud::region::tests::dense_region_summary_uses_stats_without_materializing_notes`、`...multi_region_edits...`、`piano_view::region_tool::preview::tests`（2 passed）与 `...editing::tests`（1 passed）；`pen_` 39 passed（捏线/插点/主线联动/局部撤销/闭合提交保持）。
+
+### H2.4 创作闭环、保存重开与可逆栅格化
+- 状态：通过（自动/离屏）；未测：真实前台目检、真实音频试听、人工 AR/播放/导出核对。
+- 提交：`d7f90f323`、`380994569`、`9a39899c4`。
+- 实际步骤与证据：
+  1. 画布绘制/区域工具默认参数：`piano_view::region_tool::editing::tests::blank_click_starts_draft_with_create_defaults`、`pen_quick_drag_creates_closed_region` 等 `pen_` 39 passed。
+  2. 调整密度/力度与叠加预览：`edit_hud::region::tests`（对称/多选/单位/锁定）；`preview::tests` 验证草稿/新建默认网格渐变与视口窗口只生成可见音符。
+  3. 混合旁观普通音符：`mixed_selection_requires_explicit_subset_and_preserves_the_other_kind`；core `region_copy_isolates_edits_and_rasterize_only_converts_selected_region` 验证未选区域/旁观音符不变。
+  4. 镜像/Riff/副本隔离：core 镜像复制参数与原件保留断言、`repeat_riff_tiles_selected_regions_with_independent_ids`、`repeat_riff_tiles_regions_across_tracks_and_skips_invalid_tracks`（Riff 独立 RegionId、越界跳过）；`region_copy_isolates...` 验证修改副本不影响原件。
+  5. 保存副本重开：`cargo test -p yinhe-yin --lib mirinae_section`（6 passed），`section_roundtrip_preserves_grid_and_velocity_gradient` 核对身份/轨道/轮廓/力度/网格/渐变及生成音符逐项一致。
+  6. 仅栅格化选中区域、可逆：`region_copy_isolates_edits_and_rasterize_only_converts_selected_region`、既有 `region_rasterize` 混合选区测试；撤销恢复原区域身份/参数/轮廓并移除生成音符，重做再次转换。
+  7. 离屏截图（800×420，wgpu 离屏；人工目检未执行）：`target/edit-hud/h2-hud-region-defaults-dark.png`、`target/edit-hud/h2-hud-regions-light.png`；测试 `render_hud_screenshots_dark_light_and_notes`（ignored 单独运行 1 passed）。
+- 验证：`cargo test -p yinhe-editor-core --lib hud_`（8 passed）、`mirinae_edit`（7）、`region_draft`（5）、`yinhe-yin::mirinae_section`（6）、egui `edit_hud::`（28 passed，1 ignored 截图另跑）、`region_tool`（3）、`pen_`（39）、`i18n_tests`（6）、`view_interaction`（12）；`cargo xtask bench quick --no-history --rounds 3`（`target/edit-hud/h3-bench-quick.log`，`ok=true/workload_ok=true/scan 0`）、`cargo xtask bench edit --rounds 3`（`target/edit-hud/h3-bench-edit.log`，`ok=true`）。AR/播放/导出未改动公共模型路径，自动回归通过；真实工程前台核对未测。
+
+## H3 非模态任务
+
+### H3.1 非模态类人化
+- 状态：通过（状态/离屏）；未测：真实前台视觉/焦点链、真实音频听感。
+- 提交：`f57ebf253`（纯预览内核）、`15b5423cb`（浮岛非模态任务与生命周期）、`263727197`（测试拆分）、`cd09bcb3a`（离屏截图用例）。
+- 实际行为：
+  - 菜单/快捷键/右键单音符共用同一任务入口；启动时冻结目标音符快照、选择范围与数据修订（`HumanizeTask::start`），忽略任务期间选区变化；目标为空/失效不写。
+  - 面板保留时间 ms/tick、长度 %/tick、力度、和弦同步度、自然/均匀分布与双单位独立值；参数/种子变更只刷新纯预览，不推进文档修订、不置脏、不写历史；仅显式重新随机换种子。
+  - 支持按住原始对比（松开/失焦/指针丢失安全复位）、试听开关（原始对比时播放原样）、取消、无变化禁用应用、一次应用一条撤销；应用前逐音符身份与版本校验，过期不写。
+  - PR 叠加按视口窗口生成的预览 ghost 并按身份隐藏原音符；原始对比恢复原样；任务归属窗口/活动文档/版本变化（O(1)）立即取消并清理 ghost/试听；旧模态 `dialogs/humanize.rs` 与弹窗状态/渲染/模态判定路径已删除。
+- 验证：
+  - `cargo test -p yinhe-editor-core --lib humanize`（24 passed，含 `humanize_preview_matches_apply_and_is_independent_of_target_order`）。
+  - `cargo test -p yinhe-egui --bin yinhe-egui edit_hud::humanize::tests`（7 passed：种子/双单位、锁定目标/选区变化/一次撤销/重做/过期、窗口 ghost/隐藏原件、面板按钮/对比/试听/取消/应用禁用、版本/归属失效）。
+  - `edit_hud::` 总计 28 passed + 1 ignored；`i18n_tests` 6 passed；`cargo clippy -p yinhe-egui --all-targets -- -D warnings` 通过。
+  - 离屏截图 `target/edit-hud/h3-hud-humanize-dark.png`（人工目检未执行）。
+- 未测：真实前台拖动参数/滚动缩放/暂停播放中调整/听感、右键在分离窗的入口；移动端未改。
+
+### H3.2 播放/试听/对比生命周期
+- 状态：部分通过（纯状态/事件规划已测）；未测：真实前台听感、悬挂音与连续播放人工核对。
+- 提交：`15b5423cb`、`263727197`。
+- 已测：试听请求由预览/原样音符逐项生成（track/key/velocity/start/duration）；纯决策 `plan_task_audio` 验证首次开启播放、无变化不重复通知、参数/重随机/对比变化替换试听组、对比松开恢复预览、关闭试听停止会话、未开试听时对比不发音频；`PreviewSessions` 既有会话隔离测试；取消/应用/切文档/关窗/隐藏视图/任务失效均发送 `PreviewReq::Stop`；其他 PR 手势接管试听会话时关闭任务试听；旧任务因 `doc_id/owner/revision` 校验拒绝渲染与应用。
+- 未测：实际音频引擎试听音与悬挂音听感、真实播放中调参/暂停再播放人工验证（自动只核对事件与会话状态）。
+
+### H3.3 量化/时间渐变/Riff/切分核实
+- 状态：核对通过；量化待决策；时间渐变/Riff/切分保留原非模态入口。
+- 核实结果与提交：本轮未改这些命令的入口与算法（无旧模态重复路径可删），仅固定等价回归证据：
+  - 量化选中音符：仓库只有网格吸附档位（`QuantizePreset`）与网格切割，不存在“把选中音符起点/长度吸附到量化网格”的命令/算法；不自行发明，登记待决策。
+  - 时间渐变：PR 选框时间边副轴拖动（`piano_view/drag/edge_gesture.rs`）→ `handle_selection_warp` → `Document::warp_selected_time`，已是非模态直接手势，保留原取消/方向锁定/两端固定语义。等价回归：`cargo test -p yinhe-editor-core --lib time_warp`（5 passed）、`warp_selection`（1 passed，两端/内部移动/选区不变/撤销增量）、`cargo test -p yinhe-egui --bin yinhe-egui left_edge_vertical_drag_commits_time_warp`（1 passed）。
+  - Riff：选框右下角拖拽（`sel_riff_frame`）→ `handle_riff_repeat` → `repeat_selected_keys_extent`/`repeat_selected_tracks_extent`，已是非模态直接手势；保留次数/间距/首尾裁剪/区域独立 ID/越界跳过语义。等价回归：`cargo test -p yinhe-editor-core --lib riff`（3 passed）、`cargo test -p yinhe-egui --bin yinhe-egui riff`（2 passed 预览与纵向平铺）。
+  - 音符切分：网格切割菜单/快捷键/右键与剪刀锚点线均已是直接命令/画布手势；保留量化解析、成员/轨道作用域、余数、零长度/边界不切与撤销。等价回归：`cargo test -p yinhe-editor-core --lib split_`（18 passed，含网格/剪刀/ARR/音频片段分割与零切点）；菜单/快捷键映射未改。
+- 未测：真实前台 Riff 拖拽目检与预计数量 UI 展示（当前仅选框扩展预览，未新增 HUD 预计数量控件）；量化算法待决策。
+
+### H3.4 清理重复路径、单预览门控与回归
+- 状态：部分通过（旧模态路径已删除、状态回归通过）；未测：真实前台逐对切换预览与录像目检。
+- 提交：`15b5423cb`。
+- 清理：删除 `crates/yinhe-egui/src/dialogs/humanize.rs`（421 行）及 `DialogState`/`dialog_dispatch`/`input_target` 中的旧模态执行/取消/模态判定路径；菜单、快捷键、右键统一走同一浮岛任务执行规则；无重复类人化执行入口。
+- 单预览门控：PR 交互产生手势 ghost/hidden 时不叠加任务预览；其他手势触发 PR 试听时关闭任务试听开关；任务修订/归属变化触发取消并结束试听；同一时刻只保留一个 `humanize_task`，新任务启动前取消旧任务并停止试听。
+- 回归：H1/H2 套件（`edit_hud::` 28 passed + 1 ignored、`region_tool` 3、`pen_` 39、`i18n_tests` 6、core `hud_`/`mirinae_edit`/`region_draft`/`humanize` 非零通过）；`cargo xtask bench quick --no-history --rounds 3` 与 `bench edit --rounds 3` 通过（日志 `target/edit-hud/h3-bench-quick.log`、`target/edit-hud/h3-bench-edit.log`）。
+- 未测：真人逐对切换任务/手势预览的录像与听感；真实前台帧分位/Tracy 交互归因与关闭 Tracy release 五轮交替见下节。
+
+## 最终验证记录（待补全）
