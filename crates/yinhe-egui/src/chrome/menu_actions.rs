@@ -230,6 +230,7 @@ impl PopupRow for EditAction {
                 | EditAction::GridSplit
                 | EditAction::RiffTask
                 | EditAction::WarpTask
+                | EditAction::QuantizeNotes
                 | EditAction::RasterizeRegions
                 | EditAction::MirrorCopyHorizontal
                 | EditAction::MirrorCopyVertical
@@ -661,6 +662,7 @@ pub const OPERATION_GROUPS: [MenuGroup<'static, EditAction>; 4] = [
             EditAction::FillGaps,
             EditAction::MergeNotes,
             EditAction::GridSplit,
+            EditAction::QuantizeNotes,
             EditAction::RasterizeRegions,
         ],
     ),

@@ -57,6 +57,8 @@ pub enum MenuAction {
     RiffTask,
     /// 编辑菜单「时间渐变参数」任务。
     WarpTask,
+    /// 编辑菜单「量化选中音符」任务。
+    QuantizeNotes,
     /// 操作菜单「栅格化为音符」。
     RasterizeRegions,
     /// 操作菜单「水平镜像复制」。

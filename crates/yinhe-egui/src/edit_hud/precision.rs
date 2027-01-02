@@ -14,9 +14,11 @@ use crate::ui_kit::controls::{self, ButtonKind, ButtonSize};
 use crate::ui_kit::tokens::Tokens;
 use crate::ui_kit::typography::{self, TypeStyle};
 
+pub(crate) mod task_quantize;
 pub(crate) mod task_riff;
 pub(crate) mod task_warp;
 
+pub(crate) use task_quantize::QuantizeTask;
 pub(crate) use task_riff::RiffTask;
 pub(crate) use task_warp::WarpTask;
 
@@ -24,6 +26,7 @@ pub(crate) use task_warp::WarpTask;
 pub(crate) enum PrecisionKind {
     Riff,
     Warp,
+    Quantize,
 }
 
 impl PrecisionKind {
@@ -31,6 +34,7 @@ impl PrecisionKind {
         match self {
             Self::Riff => "edit_hud.task.riff",
             Self::Warp => "edit_hud.task.warp",
+            Self::Quantize => "edit_hud.task.quantize",
         }
     }
 
@@ -38,6 +42,7 @@ impl PrecisionKind {
         match self {
             Self::Riff => 330.0,
             Self::Warp => 314.0,
+            Self::Quantize => 300.0,
         }
     }
 }
@@ -217,6 +222,7 @@ impl PrecisionBase {
 pub(crate) enum PrecisionTask {
     Riff(RiffTask),
     Warp(WarpTask),
+    Quantize(QuantizeTask),
 }
 
 impl PrecisionTask {
@@ -224,6 +230,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(_) => PrecisionKind::Riff,
             Self::Warp(_) => PrecisionKind::Warp,
+            Self::Quantize(_) => PrecisionKind::Quantize,
         }
     }
 
@@ -231,6 +238,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => &task.base,
             Self::Warp(task) => &task.base,
+            Self::Quantize(task) => &task.base,
         }
     }
 
@@ -238,6 +246,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => &mut task.base,
             Self::Warp(task) => &mut task.base,
+            Self::Quantize(task) => &mut task.base,
         }
     }
 
@@ -245,6 +254,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => task.target_count(),
             Self::Warp(task) => task.base.originals.len(),
+            Self::Quantize(task) => task.base.originals.len(),
         }
     }
 
@@ -264,6 +274,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => task.verify_targets(doc),
             Self::Warp(task) => task.base.verify_note_targets(doc),
+            Self::Quantize(task) => task.base.verify_note_targets(doc),
         }
     }
 
@@ -271,6 +282,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => task.preview_dirty,
             Self::Warp(task) => task.preview_dirty,
+            Self::Quantize(task) => task.preview_dirty,
         }
     }
 
@@ -278,6 +290,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => task.has_changes,
             Self::Warp(task) => task.has_changes,
+            Self::Quantize(task) => task.has_changes,
         }
     }
 
@@ -290,6 +303,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => task.refresh(doc),
             Self::Warp(task) => task.refresh(),
+            Self::Quantize(task) => task.refresh(),
         }
     }
 
@@ -305,6 +319,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi, model),
             Self::Warp(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi),
+            Self::Quantize(task) => task.ghost_notes_in_window(key_lo, key_hi, tick_lo, tick_hi),
         }
     }
 
@@ -321,6 +336,9 @@ impl PrecisionTask {
                 doc.repeat_selected_keys_extent_with_overlap(task.params(), task.allow_overlap)
             }
             Self::Warp(task) => doc.warp_selected_time(task.t0, task.t1, task.bend),
+            Self::Quantize(task) => {
+                doc.quantize_notes_in_selection(&task.base.selection, &task.params())
+            }
         }
     }
 
@@ -328,6 +346,7 @@ impl PrecisionTask {
         match self {
             Self::Riff(task) => task.show_body(ui, tokens),
             Self::Warp(task) => task.show_body(ui, tokens),
+            Self::Quantize(task) => task.show_body(ui, tokens),
         }
     }
 }
@@ -530,6 +549,8 @@ impl crate::app::App {
                 PrecisionKind::Warp => {
                     WarpTask::start(doc, owner, &selection, sel_rect).map(PrecisionTask::Warp)
                 }
+                PrecisionKind::Quantize => QuantizeTask::start(doc, owner, &selection, sel_rect)
+                    .map(PrecisionTask::Quantize),
             }
         };
         if let Some(task) = task {
@@ -679,6 +700,7 @@ impl crate::app::App {
         let label = match task.kind() {
             PrecisionKind::Riff => t!("undo.riff_task"),
             PrecisionKind::Warp => t!("undo.time_warp"),
+            PrecisionKind::Quantize => t!("undo.quantize_notes"),
         };
         let _ = self.with_note_target_undo(label.as_ref(), selection, sel_rect, |doc| {
             task.apply_with_current_selection(doc)

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::edit_hud::{EditHudHost, HudContext, HudRenderResult, show_panel};
 use crate::selection::note_fields::FieldTargetKey;
@@ -9,6 +11,7 @@ use yinhe_editor_core::audio_settings::layout::EditHudPreferences;
 use yinhe_editor_core::history::UndoAction;
 use yinhe_editor_core::quantize::QuantizePreset;
 use yinhe_editor_core::time_warp::{FULL_BEND, warp_note};
+use yinhe_editor_core::{QuantizeGridContext, QuantizeNotesParams, quantize_note_with_context};
 
 fn make_doc() -> Document {
     let mut doc = Document::empty();
@@ -636,4 +639,305 @@ fn warp_live_drag_feedback_becomes_transient_hud_context_for_current_frame_only(
         assert!(super::super::live_drag_context(&ctx).is_none());
     })
     .drop_without_applying_deltas();
+}
+
+#[test]
+fn quantize_task_defaults_grid_preview_commit_and_disabled_rules() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 110, 170, 60, 100);
+    add_note(&mut doc, 1, 245, 305, 64, 90);
+    add_note(&mut doc, 1, 370, 430, 60, 70);
+    select_rect(&mut doc, 0, 1000, 0, 127, 1, 1);
+    assert_eq!(doc.edit.quantize_pianoroll, QuantizePreset::Absolute(120));
+    let task = QuantizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        &doc.edit.selected,
+        doc.edit.sel_rect.clone(),
+    )
+    .unwrap();
+    assert_eq!(task.interval, 120, "网格默认当前量化档");
+    assert!(task.quantize_start && !task.quantize_length && task.strength == 100);
+    let mut task = PrecisionTask::Quantize(task);
+    assert!(task.has_changes());
+    let grid = match &task {
+        PrecisionTask::Quantize(q) => q.grid.clone(),
+        _ => unreachable!(),
+    };
+    let params = QuantizeNotesParams {
+        interval: 120,
+        quantize_start: true,
+        quantize_length: false,
+        strength: 100,
+    };
+    let expected: Vec<(u32, u32, u8, u16, u8)> = task
+        .base()
+        .originals
+        .iter()
+        .map(|(n, k)| {
+            let after = quantize_note_with_context(*n, &params, &grid);
+            (
+                after.start_tick,
+                after.end_tick,
+                *k,
+                after.track,
+                after.velocity,
+            )
+        })
+        .collect();
+    let mut ghosts = task.ghost_notes_in_window(0, 127, 0, 1000, None);
+    ghosts.sort();
+    let mut expected_sorted = expected.clone();
+    expected_sorted.sort();
+    assert_eq!(ghosts, expected_sorted);
+    // 显式检查 100% 表：110→120、245→240、370→360。
+    let starts: Vec<u32> = expected_sorted.iter().map(|g| g.0).collect();
+    assert_eq!(starts, vec![120, 240, 360]);
+    let before = doc.capture_snapshot();
+    let action = doc
+        .with_selection_override(
+            task.base().selection.clone(),
+            task.base().sel_rect.clone(),
+            |doc| task.apply_with_current_selection(doc),
+        )
+        .expect("quantize commit");
+    doc.push_undo(action, "quantize", before);
+    let after = notes_on(&doc, 60);
+    assert_eq!(
+        after.iter().map(|n| n.0).collect::<Vec<_>>(),
+        vec![120, 360]
+    );
+    assert_eq!(after[0].1 - after[0].0, 60, "起点单改保持原 gate");
+    assert_eq!(after[0].2, 100);
+    assert_eq!(after[1].2, 70);
+    assert!(doc.undo());
+    assert_eq!(
+        notes_on(&doc, 60).iter().map(|n| n.0).collect::<Vec<_>>(),
+        vec![110, 370]
+    );
+    assert!(doc.redo());
+    // 两项都关/强度 0/网格不可用：不置脏、不写历史、禁用应用。
+    if let PrecisionTask::Quantize(q) = &mut task {
+        q.quantize_start = false;
+        q.quantize_length = false;
+        q.refresh();
+        assert!(!q.has_changes);
+        q.quantize_start = true;
+        q.strength = 0;
+        q.refresh();
+        assert!(!q.has_changes);
+        q.strength = 100;
+        q.interval = 0;
+        q.refresh();
+        assert!(!q.has_changes);
+    }
+    assert!(!task.apply_allowed());
+    let rev = doc.data.revision;
+    let notes_before = notes_on(&doc, 60);
+    assert!(
+        doc.with_selection_override(
+            task.base().selection.clone(),
+            task.base().sel_rect.clone(),
+            |doc| { task.apply_with_current_selection(doc) }
+        )
+        .is_none()
+    );
+    assert_eq!(doc.data.revision, rev);
+    assert_eq!(notes_on(&doc, 60), notes_before);
+}
+
+#[test]
+fn quantize_task_resolves_bar_origin_and_mixed_filter() {
+    // 3/4 拍号 + 512 tick 网格：小节起点 1440 是新小节网格原点（不是全局 512 倍数）。
+    let mut doc = make_doc();
+    let model = Arc::make_mut(&mut doc.data.model);
+    Arc::make_mut(&mut model.conductor).time_sig = vec![yinhe_types::TimeSigEvent {
+        tick: 0,
+        numerator: 3,
+        denominator: 2,
+    }];
+    add_note(&mut doc, 1, 1450, 1510, 60, 100); // 小节 2 起点 1440，最近网格 1440
+    add_note(&mut doc, 1, 1990, 2050, 62, 90); // 下一小节 2880 前最近网格 1952?
+    select_rect(&mut doc, 0, 3000, 0, 127, 1, 1);
+    let task = QuantizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        &doc.edit.selected,
+        doc.edit.sel_rect.clone(),
+    )
+    .unwrap();
+    let grid = verification_grid(&doc);
+    let params = QuantizeNotesParams {
+        interval: 512,
+        quantize_start: true,
+        quantize_length: false,
+        strength: 100,
+    };
+    assert_eq!(
+        quantize_note_with_context(task.base.originals[0].0, &params, &grid).start_tick,
+        1440,
+        "小节 2 的网格原点为 1440，1450 吸附回 1440"
+    );
+    // 1450 距 1440 为 10，距 1952 为 502 → 1440；绝对网格取整会落到 1536。
+    // 1990 在小节 1440..2880 内：网格点 1440,1952,2464 + 小节终点 2880；距 1952 为 38。
+    assert_eq!(
+        quantize_note_with_context(task.base.originals[1].0, &params, &grid).start_tick,
+        1952
+    );
+
+    // 混合选择：锁定轨音符与区域不参与，明确计数忽略子集。
+    let mut doc2 = make_doc();
+    add_note(&mut doc2, 1, 110, 170, 60, 100);
+    doc2.edit.track_locked[2] = true;
+    let locked_id = add_note(&mut doc2, 2, 110, 170, 62, 90);
+    let (rid, _) = doc2
+        .create_region(
+            1,
+            yinhe_types::Region::swept_line((110.0, 60.0), (170.0, 60.0), 60.0),
+            Vec::new(),
+            90,
+        )
+        .unwrap();
+    select_rect(&mut doc2, 0, 300, 0, 127, 1, 2);
+    doc2.edit.selected.set_region_members([rid]);
+    let qtask = QuantizeTask::start(
+        &doc2,
+        egui::ViewportId::ROOT,
+        &doc2.edit.selected,
+        doc2.edit.sel_rect.clone(),
+    )
+    .unwrap();
+    assert_eq!(qtask.base.originals.len(), 1);
+    assert_eq!(qtask.ignored_notes, 1);
+    assert_eq!(qtask.ignored_regions, 1);
+    let task = PrecisionTask::Quantize(qtask);
+    let before_locked = notes_on(&doc2, 62);
+    let action = doc2
+        .with_selection_override(
+            task.base().selection.clone(),
+            task.base().sel_rect.clone(),
+            |doc| task.apply_with_current_selection(doc),
+        )
+        .expect("量化只处理可编辑普通音符");
+    assert!(matches!(action, UndoAction::Notes(_)));
+    assert_eq!(notes_on(&doc2, 62), before_locked, "锁定轨音符不动");
+    assert_eq!(doc2.data.model.regions.len(), 1, "区域不栅格化");
+    assert_eq!(notes_on(&doc2, 60)[0].0, 120);
+    assert!(
+        notes_on(&doc2, 62)
+            .iter()
+            .any(|n| n.4 == locked_id && n.0 == 110)
+    );
+}
+
+fn verification_grid(doc: &Document) -> QuantizeGridContext {
+    QuantizeGridContext::from_model(&doc.data.model)
+}
+
+#[test]
+fn quantize_ghost_window_is_viewport_local_but_commit_uses_full_targets() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 110, 170, 60, 100);
+    add_note(&mut doc, 1, 1010, 1070, 64, 90);
+    select_rect(&mut doc, 0, 2000, 0, 127, 1, 1);
+    let task = PrecisionTask::Quantize(
+        QuantizeTask::start(
+            &doc,
+            egui::ViewportId::ROOT,
+            &doc.edit.selected,
+            doc.edit.sel_rect.clone(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(task.base().originals.len(), 2, "完整目标不随视口改变");
+    let left = task.ghost_notes_in_window(0, 127, 0, 500, None);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].0, 120);
+    let right = task.ghost_notes_in_window(0, 127, 900, 1300, None);
+    assert_eq!(right.len(), 1);
+    assert_eq!(right[0].0, 960);
+    let action = doc
+        .with_selection_override(
+            task.base().selection.clone(),
+            task.base().sel_rect.clone(),
+            |doc| task.apply_with_current_selection(doc),
+        )
+        .unwrap();
+    match action {
+        UndoAction::Notes(delta) => assert_eq!(delta.after.len(), 2, "提交覆盖全选区"),
+        other => panic!("期望 Notes，实际 {other:?}"),
+    }
+}
+
+#[test]
+fn quantize_task_panel_disables_apply_when_both_fields_off() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 110, 170, 60, 100);
+    select_rect(&mut doc, 0, 300, 0, 127, 1, 1);
+    let qtask = PrecisionTask::Quantize(
+        QuantizeTask::start(
+            &doc,
+            egui::ViewportId::ROOT,
+            &doc.edit.selected,
+            doc.edit.sel_rect.clone(),
+        )
+        .unwrap(),
+    );
+    let mut h = task_harness(doc, qtask);
+    h.run();
+    h.run();
+    assert!(!apply_disabled(&h));
+    let start_label = t!("edit_hud.task.quantize.start").to_string();
+    let length_label = t!("edit_hud.task.quantize.length").to_string();
+    h.get_by_role_and_label(Role::CheckBox, &start_label)
+        .click();
+    h.step();
+    h.step();
+    assert!(apply_disabled(&h), "都关禁止应用");
+    h.get_by_role_and_label(Role::CheckBox, &length_label)
+        .click();
+    h.step();
+    h.step();
+    assert!(!apply_disabled(&h), "仅长度可应用");
+    let task = h.state().host.precision_task.as_ref().unwrap();
+    match task {
+        PrecisionTask::Quantize(q) => {
+            assert!(!q.quantize_start && q.quantize_length);
+        }
+        _ => panic!("quantize task"),
+    }
+}
+
+#[test]
+fn quantize_task_targets_passed_selection_not_current_doc_selection() {
+    let mut doc = make_doc();
+    add_note(&mut doc, 1, 110, 170, 60, 100);
+    let target_id = add_note(&mut doc, 1, 290, 350, 64, 90);
+    select_rect(&mut doc, 100, 200, 60, 60, 1, 1);
+    let mut target_selection = yinhe_core::Selection::default();
+    target_selection.add_rect_track(290, 350, 64, 64, 1, 1);
+    target_selection.set_members([target_id]);
+    let mut target_sel_rect = SelRectState::default();
+    target_sel_rect.push_rect((290.0, 350.0, 64, 64), false);
+    let qtask = QuantizeTask::start(
+        &doc,
+        egui::ViewportId::ROOT,
+        &target_selection,
+        target_sel_rect,
+    )
+    .unwrap();
+    assert_eq!(qtask.base.originals.len(), 1);
+    assert_eq!(qtask.base.originals[0].0.id, target_id);
+    let qtask = PrecisionTask::Quantize(qtask);
+    let before60 = notes_on(&doc, 60);
+    let action = doc
+        .with_selection_override(
+            qtask.base().selection.clone(),
+            qtask.base().sel_rect.clone(),
+            |doc| qtask.apply_with_current_selection(doc),
+        )
+        .unwrap();
+    assert!(matches!(action, UndoAction::Notes(_)));
+    assert_eq!(notes_on(&doc, 60), before60, "未在目标子集的音符不动");
+    assert_eq!(notes_on(&doc, 64)[0].0, 240, "目标音符被量化到最近网格");
 }

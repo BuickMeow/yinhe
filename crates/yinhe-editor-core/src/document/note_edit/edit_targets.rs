@@ -33,14 +33,19 @@ impl Document {
         selected.is_empty() || selected.contains(&note.track)
     }
 
-    /// 收集当前选区中的可编辑普通音符（按身份去重，保持遍历顺序）。
-    pub fn editable_selected_notes(&self) -> Vec<(Note, u8)> {
+    /// 收集给定选区中的可编辑普通音符（按身份去重，保持遍历顺序）。
+    pub fn editable_selected_notes_in(&self, selection: &yinhe_core::Selection) -> Vec<(Note, u8)> {
         let mut out = Vec::new();
-        batch_ops::for_each_selected(&self.data.model, &self.edit.selected, |note, key| {
+        batch_ops::for_each_selected(&self.data.model, selection, |note, key| {
             if self.is_editable_note(note) {
                 out.push((*note, key));
             }
         });
         out
+    }
+
+    /// 收集当前选区中的可编辑普通音符（按身份去重，保持遍历顺序）。
+    pub fn editable_selected_notes(&self) -> Vec<(Note, u8)> {
+        self.editable_selected_notes_in(&self.edit.selected)
     }
 }

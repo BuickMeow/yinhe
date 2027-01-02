@@ -319,6 +319,13 @@ pub(crate) fn build(ctx: &TimelineMenuCtx) -> crate::menu_model::Menu<TimelineMe
         push_edit(
             &mut menu,
             ctx.doc,
+            t!("menu.quantize_notes"),
+            EditAction::QuantizeNotes,
+            tick,
+        );
+        push_edit(
+            &mut menu,
+            ctx.doc,
             t!("menu.rasterize_regions"),
             EditAction::RasterizeRegions,
             tick,

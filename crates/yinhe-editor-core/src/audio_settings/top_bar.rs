@@ -74,7 +74,7 @@ pub const FILE_PIN_IDS: [&str; 17] = [
 ];
 
 /// 编辑/操作菜单按 `EditAction::pinned_index()` 排列的稳定 ID。
-pub const EDIT_PIN_IDS: [&str; 29] = [
+pub const EDIT_PIN_IDS: [&str; 30] = [
     "edit.undo",
     "edit.redo",
     "edit.cut",
@@ -104,6 +104,7 @@ pub const EDIT_PIN_IDS: [&str; 29] = [
     "op.mirror_copy_vertical",
     "op.riff_task",
     "op.warp_task",
+    "op.quantize_notes",
 ];
 
 /// 插入菜单按 `InsertAction::pinned_index()` 排列的稳定 ID。
@@ -198,6 +199,7 @@ pub const TOP_BAR_ITEM_ORDER: &[&str] = &[
     "op.overlap_remover",
     "op.riff_task",
     "op.warp_task",
+    "op.quantize_notes",
     // 插入
     "insert.track",
     "insert.marker",
