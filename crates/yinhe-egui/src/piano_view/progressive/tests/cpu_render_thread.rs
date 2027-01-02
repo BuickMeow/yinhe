@@ -4937,3 +4937,305 @@ fn ghost_large_selection_avoids_unused_maps_and_reuses_model_query() {
         "C4_GHOST K={K} map_builds_before={maps_before} after_drag={maps_after_drag} after_move={maps_after_move} after_commit={maps_after_commit} model_query_delta_commit=1 total_queries={final_queries}"
     );
 }
+
+fn note_tuples(midi: &yinhe_test_helpers::MockMidi) -> Vec<(u8, u32, u32, u16, u8)> {
+    let mut out = Vec::new();
+    for (key, bucket) in midi.notes.iter().enumerate().take(yinhe_types::KEY_COUNT) {
+        for n in bucket.iter() {
+            out.push((key as u8, n.start_tick, n.end_tick, n.track, n.velocity));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn current_scene_for_app(app: &CpuPrApp) -> crate::gpu_view::ViewParams {
+    crate::gpu_view::ViewParams::from_uniforms(
+        &yinhe_wgpu::build_render_job(
+            app.viewport.0,
+            app.viewport.1,
+            &app.view,
+            &yinhe_core::Selection::default(),
+            &app.track_colors,
+            0.0,
+            false,
+            0,
+        )
+        .uniforms,
+    )
+}
+
+fn app_scene_and_data_match(app: &CpuPrApp) -> bool {
+    if !app.render_ctx.has_displayable_frame() || app.render_ctx.has_retired() {
+        return false;
+    }
+    let scene = current_scene_for_app(app);
+    let hidden_hash = yinhe_wgpu::hash_hidden(&app.hidden);
+    let data = cpu_data_sig_for(app, hidden_hash);
+    let hidden_empty = yinhe_types::HiddenFilter::is_empty_hidden(&app.hidden);
+    if app.use_gpu_cull {
+        !app.progressive.has_task_for_test()
+            && !app.last_repaint
+            && app.progressive.presented_texture().is_some_and(|p| {
+                p.content.complete
+                    && p.content.data == data
+                    && p.content.hidden_hash == hidden_hash
+                    && p.content.hidden_empty == hidden_empty
+                    && p.scene.bits_eq(&scene)
+            })
+    } else {
+        app.upload_sync.cpu_display.is_some_and(|d| {
+            d.content.complete
+                && d.content.data == data
+                && d.content.hidden_hash == hidden_hash
+                && d.content.hidden_empty == hidden_empty
+                && d.scene.bits_eq(&scene)
+                && d.target_generation == app.render_ctx.target_generation()
+        })
+    }
+}
+
+fn wait_settled_image(
+    harness: &mut egui_kittest::Harness<'_, CpuPrApp>,
+    center: (u32, u32),
+    what: &str,
+) -> image::RgbaImage {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let image = step_render(harness);
+        if app_scene_and_data_match(harness.state()) && has_red_near(&image, center, 6) {
+            return image;
+        }
+        assert!(Instant::now() < deadline, "等待收敛超时: {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// C5：真实选框小组移动（重音 + 跨轨旁观对象不误改），提交后立即 Undo/Redo
+/// 再连续滚动；与直接处于最终状态、未走历史的同状态对照逐像素一致。
+#[test]
+fn shared_accent_cross_track_and_move_undo_redo_scroll_matches_control() {
+    for gpu_mode in [false, true] {
+        let state0 = vec![
+            (60, 10, 40, 0, 100),
+            (60, 45, 70, 0, 90),
+            (60, 75, 100, 0, 80),
+            // 重音：同 key 同起止、不同轨道颜色；顶层应显示 track1 绿色。
+            (48, 60, 90, 0, 100),
+            (48, 60, 90, 1, 100),
+            // 跨轨旁观对象：不在 track0 选框内，移动/撤销/重做不得误改。
+            (62, 20, 50, 1, 90),
+        ];
+        let mut history = build_harness_for_mode(gpu_mode);
+        {
+            let app = history.state_mut();
+            app.midi = yinhe_test_helpers::make_midi(state0.clone());
+            app.revision += 1;
+            app.revs[60] = 3;
+            app.revs[48] = 2;
+            app.revs[62] = 1;
+        }
+        let source_center =
+            note_center_for_view(&history.state().view, history.state().viewport, 10, 60);
+        let _ = wait_until(&mut history, "C5 历史初始", |app, image| {
+            app.render_ctx.has_displayable_frame() && has_red_near(image, source_center, 5)
+        });
+        let accent_center = {
+            let app = history.state();
+            note_geometry_center(app, 60, 90, 48)
+        };
+        let bystander_center = {
+            let app = history.state();
+            note_geometry_center(app, 20, 50, 62)
+        };
+        let initial = step_render(&mut history);
+        assert!(
+            has_green_near(&initial, accent_center, 5),
+            "gpu={gpu_mode}: 重音重复几何顶层应为绿色轨"
+        );
+        assert!(
+            has_green_near(&initial, bystander_center, 5),
+            "gpu={gpu_mode}: 初始跨轨旁观对象应可见"
+        );
+
+        // 真实选框按下/移动/松手：三个 track0 组内音符产生 Ghost 和隐藏源。
+        let mut gesture = RealMarqueeGesture::new(
+            history.state().view.clone(),
+            yinhe_test_helpers::make_midi(state0.clone()),
+        );
+        let press_pos = egui::pos2(100.0, 55.0);
+        let press = gesture.frame(gesture_press(press_pos));
+        assert!(press.delta.is_none());
+        let hold = gesture.frame(gesture_move(press_pos));
+        assert_eq!(hold.ghosts.len(), 3, "真实选框按住应涵盖三枚小组音符");
+        assert_eq!(hold.hidden.len(), 3);
+        apply_gesture_to_app(history.state_mut(), &hold);
+        let hold_img = step_render(&mut history);
+        assert!(history.state().last_overlay);
+        assert!(has_red_near(&hold_img, source_center, 5));
+        assert!(has_green_near(&hold_img, bystander_center, 5));
+        assert!(has_green_near(&hold_img, accent_center, 5));
+
+        let moved_pos = egui::pos2(180.0, 55.0);
+        let moved = gesture.frame(gesture_move(moved_pos));
+        assert_eq!(moved.ghosts.len(), 3);
+        apply_gesture_to_app(history.state_mut(), &moved);
+        let moved_img = step_render(&mut history);
+        assert!(history.state().last_overlay);
+        assert!(
+            !has_red_near(&moved_img, source_center, 4),
+            "gpu={gpu_mode}: 移动后源位置不得残留"
+        );
+        let ghost_center = {
+            let app = history.state();
+            let g = moved.ghosts[0];
+            note_geometry_center(app, g.0, g.1, g.2)
+        };
+        assert!(
+            has_red_near(&moved_img, ghost_center, 6),
+            "gpu={gpu_mode}: 目标 Ghost 应即时跟手"
+        );
+        assert!(has_green_near(&moved_img, bystander_center, 5));
+        assert!(has_green_near(&moved_img, accent_center, 5));
+
+        let released = gesture.frame(gesture_release(moved_pos));
+        let delta = released.delta.expect("松手应产生编辑增量");
+        let target_key = delta.pitch.map_key(60);
+        let state1: Vec<_> = state0
+            .iter()
+            .map(|&(key, start, end, track, vel)| {
+                if key == 60 && track == 0 && start < 100 {
+                    (
+                        target_key,
+                        (start as i64 + delta.delta_ticks).max(0) as u32,
+                        (end as i64 + delta.delta_ticks).max(0) as u32,
+                        track,
+                        vel,
+                    )
+                } else {
+                    (key, start, end, track, vel)
+                }
+            })
+            .collect();
+        {
+            let app = history.state_mut();
+            app.hidden.clear();
+            app.ghost_notes.clear();
+            app.midi = yinhe_test_helpers::make_midi(state1.clone());
+            app.revision += 1;
+            app.revs[60] += 1;
+            app.revs[target_key as usize] += 1;
+        }
+        let _ = step_render(&mut history);
+        // 立即 Undo → Redo（不等底图收敛），随后连续滚动。
+        {
+            let app = history.state_mut();
+            app.midi = yinhe_test_helpers::make_midi(state0.clone());
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        let _ = step_render(&mut history);
+        {
+            let app = history.state_mut();
+            app.midi = yinhe_test_helpers::make_midi(state1.clone());
+            app.revision += 1;
+            app.revs[60] += 1;
+        }
+        let _ = step_render(&mut history);
+        for i in 1..=6u32 {
+            history.state_mut().view.base.scroll_x = f64::from(i) * 2.0;
+            let _ = step_render(&mut history);
+        }
+        assert_eq!(
+            note_tuples(&history.state().midi),
+            {
+                let mut v = state1.clone();
+                v.sort_unstable();
+                v
+            },
+            "立即 Undo/Redo 后最终模型数据必须回到移动后的目标状态"
+        );
+        assert!(!history.state().last_overlay, "Redo 后不得残留 Ghost");
+        let final_center = {
+            let app = history.state();
+            let first_target = state1
+                .iter()
+                .find(|n| n.0 == target_key && n.3 == 0 && n.1 >= 10 + delta.delta_ticks as u32)
+                .copied()
+                .unwrap_or(state1[0]);
+            note_geometry_center(app, first_target.1, first_target.2, first_target.0)
+        };
+        let history_final = wait_settled_image(&mut history, final_center, "历史序列最终追平");
+        let final_accent = {
+            let app = history.state();
+            note_geometry_center(app, 60, 90, 48)
+        };
+        let final_bystander = {
+            let app = history.state();
+            note_geometry_center(app, 20, 50, 62)
+        };
+        assert!(has_green_near(&history_final, final_accent, 5));
+        assert!(has_green_near(&history_final, final_bystander, 5));
+
+        // 未走历史的同状态对照：直接以 state1 起始，重放同一滚动轨迹。
+        let mut control = build_harness_for_mode(gpu_mode);
+        {
+            let app = control.state_mut();
+            app.midi = yinhe_test_helpers::make_midi(state1.clone());
+            app.revision += 1;
+            app.revs[60] = 3;
+            app.revs[48] = 2;
+            app.revs[62] = 1;
+        }
+        let control_initial = {
+            let app = control.state();
+            note_geometry_center(
+                app,
+                state1
+                    .iter()
+                    .find(|n| n.0 == target_key && n.3 == 0)
+                    .unwrap()
+                    .1,
+                state1
+                    .iter()
+                    .find(|n| n.0 == target_key && n.3 == 0)
+                    .unwrap()
+                    .2,
+                target_key,
+            )
+        };
+        let _ = wait_until(&mut control, "C5 同状态对照初始", |app, image| {
+            app.render_ctx.has_displayable_frame()
+                && app_scene_and_data_match(app)
+                && has_red_near(image, control_initial, 8)
+        });
+        for i in 1..=6u32 {
+            control.state_mut().view.base.scroll_x = f64::from(i) * 2.0;
+            let _ = step_render(&mut control);
+        }
+        let control_final = wait_settled_image(&mut control, final_center, "同状态对照最终追平");
+        assert_eq!(
+            note_tuples(&control.state().midi),
+            note_tuples(&history.state().midi),
+            "历史与未走历史对照最终数据一致"
+        );
+        assert_eq!(
+            history_final.as_raw(),
+            control_final.as_raw(),
+            "gpu={gpu_mode}: 立即 Undo/Redo+滚动与同状态直接路径最终画面逐像素一致"
+        );
+        // 交互数据：小组移动保持旁观/重音身份不变，仅三枚小组音符改变。
+        let mut changed = 0;
+        let mut a = state0.clone();
+        let mut b = state1.clone();
+        a.sort_unstable();
+        b.sort_unstable();
+        for (old, new) in a.iter().zip(b.iter()) {
+            if old != new {
+                assert_eq!(old.3, 0, "只有选中 track0 小组音符发生变化");
+                changed += 1;
+            }
+        }
+        assert_eq!(changed, 3, "恰好三枚小组音符移动");
+    }
+}
