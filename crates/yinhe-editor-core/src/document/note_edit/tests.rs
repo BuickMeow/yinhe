@@ -11,6 +11,7 @@ use super::*;
 mod add_delete;
 mod duplicate;
 mod field_edit;
+mod hud_baseline;
 mod humanize_cleanup;
 mod move_resize;
 mod overlap_remover;
