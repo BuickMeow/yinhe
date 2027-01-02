@@ -210,7 +210,7 @@ fn show_field_row(
         }
     }
 
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = tokens.px(6.0);
         // 输入框在 horizontal 子 Ui 内创建，焦点/缓冲 Id 必须用同一 Ui 作用域。
         let te_id = ui.scope_id().with(id_salt);
@@ -338,6 +338,13 @@ fn show_field_row(
             }
         }
     });
+    let field_id = match field {
+        NoteField::Velocity => crate::panel_catalog::FieldId::NoteVelocity,
+        NoteField::Gate => crate::panel_catalog::FieldId::NoteGate,
+        NoteField::Key => crate::panel_catalog::FieldId::NoteKey,
+        NoteField::Tick => crate::panel_catalog::FieldId::NoteTick,
+    };
+    crate::panel_catalog::publish_field_rect(ui.ctx(), field_id, row.response.rect);
     request
 }
 

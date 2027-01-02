@@ -304,7 +304,7 @@ fn active_task_has_single_interactive_body_and_other_surface_offers_return() {
                 st.host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
                     has_doc: true,
                     selection_available: true,
-                    task_active: true,
+                    active_task: Some(PanelKind::QuantizeTask),
                     commands_blocked: false,
                 };
                 let context = HudContext::Notes {

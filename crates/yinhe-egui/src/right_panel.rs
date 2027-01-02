@@ -45,6 +45,7 @@ pub(crate) struct PanelSystemOut {
     pub precision_changed: bool,
     pub temp_pin: Option<PanelKind>,
     pub temp_close: bool,
+    pub field_focus_consumed: bool,
 }
 
 type PanelShowOut = (
@@ -116,6 +117,7 @@ pub fn show(
         Tool::Select,
         PanelContainer::Right,
         None,
+        None,
     )
     .into()
 }
@@ -141,6 +143,7 @@ pub(crate) fn show_system(
     active_tool: Tool,
     surface: PanelContainer,
     temp_kind: Option<PanelKind>,
+    field_focus: Option<crate::panel_catalog::FieldId>,
 ) -> PanelSystemOut {
     let _ = right_panel_width;
     let Some(tab) = *right_tab else {
@@ -200,6 +203,7 @@ pub(crate) fn show_system(
         active_tool,
         surface,
         temp_kind,
+        field_focus,
     )
 }
 
@@ -236,6 +240,7 @@ pub fn show_left(
         Tool::Select,
         PanelContainer::Left,
         None,
+        None,
     )
     .into()
 }
@@ -259,6 +264,7 @@ pub(crate) fn show_left_system(
     active_tool: Tool,
     surface: PanelContainer,
     temp_kind: Option<PanelKind>,
+    field_focus: Option<crate::panel_catalog::FieldId>,
 ) -> PanelSystemOut {
     show_layout_inner(
         ui,
@@ -279,7 +285,14 @@ pub(crate) fn show_left_system(
         active_tool,
         surface,
         temp_kind,
+        field_focus,
     )
+}
+
+fn scroll_sidebar_field(ui: &egui::Ui, field: crate::panel_catalog::FieldId) {
+    if let Some(rect) = crate::panel_catalog::field_rect(ui.ctx(), field) {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
 }
 
 /// 侧栏（左/右共用）实际内容渲染。
@@ -327,6 +340,7 @@ fn show_layout_inner(
     active_tool: Tool,
     surface: PanelContainer,
     temp_kind: Option<PanelKind>,
+    field_focus: Option<crate::panel_catalog::FieldId>,
 ) -> PanelSystemOut {
     // 状态栏讲解行：悬停侧栏面板本身（控件提示由各控件以高优先级覆盖）
     if let Some(text) = region_hint
@@ -361,6 +375,7 @@ fn show_layout_inner(
     let mut precision_changed = false;
     let mut temp_pin = None;
     let mut temp_close = false;
+    let mut field_focus_consumed = false;
 
     // 边距由 dock 按「标签卡 / 内容」分别施加：分割线因此能铺满整宽。
     let mut layout_changed = false;
@@ -485,6 +500,12 @@ fn show_layout_inner(
                         host,
                         surface,
                     );
+                    if let Some(field) = field_focus
+                        && field.panel() == kind
+                    {
+                        scroll_sidebar_field(ui, field);
+                        field_focus_consumed = true;
+                    }
                     port_changed |= out.doc_changed;
                     requests.extend(out.requests);
                     if out.task_action.is_some() {
@@ -663,14 +684,21 @@ fn show_layout_inner(
                             .id_salt(("sidebar_shared_scroll", kind))
                             .auto_shrink([false; 2])
                             .show(ui, |ui| {
-                                crate::edit_hud::show_sidebar_panel(
+                                let out = crate::edit_hud::show_sidebar_panel(
                                     ui,
                                     kind,
                                     doc,
                                     active_tool,
                                     host,
                                     surface,
-                                )
+                                );
+                                if let Some(field) = field_focus
+                                    && field.panel() == kind
+                                {
+                                    scroll_sidebar_field(ui, field);
+                                    field_focus_consumed = true;
+                                }
+                                out
                             })
                             .inner;
                         port_changed |= out.doc_changed;
@@ -756,5 +784,6 @@ fn show_layout_inner(
         precision_changed,
         temp_pin,
         temp_close,
+        field_focus_consumed,
     }
 }

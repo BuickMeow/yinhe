@@ -44,10 +44,269 @@ impl CatalogCategory {
     }
 }
 
+/// 面板内可定位字段（首页搜索结果展开对应面板并滚到真实控件）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FieldId {
+    NoteVelocity,
+    NoteGate,
+    NoteKey,
+    NoteTick,
+    RegionVelocity,
+    RegionGrid,
+    RegionGridStep,
+    RegionGridAlign,
+    RegionGridDuty,
+    RegionGradient,
+    RegionGradientStart,
+    RegionGradientEnd,
+    RiffExtentX,
+    RiffRepeatX,
+    RiffExtentY,
+    RiffRepeatY,
+    WarpStart,
+    WarpEnd,
+    WarpBend,
+    QuantizeGrid,
+    QuantizeStart,
+    QuantizeLength,
+    QuantizeStrength,
+    SplitMode,
+    SplitGrid,
+    SplitParts,
+    SplitDuty,
+}
+
+impl FieldId {
+    pub(crate) const ALL: [Self; 27] = [
+        Self::NoteVelocity,
+        Self::NoteGate,
+        Self::NoteKey,
+        Self::NoteTick,
+        Self::RegionVelocity,
+        Self::RegionGrid,
+        Self::RegionGridStep,
+        Self::RegionGridAlign,
+        Self::RegionGridDuty,
+        Self::RegionGradient,
+        Self::RegionGradientStart,
+        Self::RegionGradientEnd,
+        Self::RiffExtentX,
+        Self::RiffRepeatX,
+        Self::RiffExtentY,
+        Self::RiffRepeatY,
+        Self::WarpStart,
+        Self::WarpEnd,
+        Self::WarpBend,
+        Self::QuantizeGrid,
+        Self::QuantizeStart,
+        Self::QuantizeLength,
+        Self::QuantizeStrength,
+        Self::SplitMode,
+        Self::SplitGrid,
+        Self::SplitParts,
+        Self::SplitDuty,
+    ];
+
+    pub(crate) const fn panel(self) -> PanelKind {
+        match self {
+            Self::NoteVelocity | Self::NoteGate | Self::NoteKey | Self::NoteTick => {
+                PanelKind::Notes
+            }
+            Self::RegionVelocity
+            | Self::RegionGrid
+            | Self::RegionGridStep
+            | Self::RegionGridAlign
+            | Self::RegionGridDuty
+            | Self::RegionGradient
+            | Self::RegionGradientStart
+            | Self::RegionGradientEnd => PanelKind::Mirinae,
+            Self::RiffExtentX | Self::RiffRepeatX | Self::RiffExtentY | Self::RiffRepeatY => {
+                PanelKind::RiffTask
+            }
+            Self::WarpStart | Self::WarpEnd | Self::WarpBend => PanelKind::WarpTask,
+            Self::QuantizeGrid
+            | Self::QuantizeStart
+            | Self::QuantizeLength
+            | Self::QuantizeStrength => PanelKind::QuantizeTask,
+            Self::SplitMode | Self::SplitGrid | Self::SplitParts | Self::SplitDuty => {
+                PanelKind::SplitTask
+            }
+        }
+    }
+
+    pub(crate) const fn suffix(self) -> &'static str {
+        match self {
+            Self::NoteVelocity => "velocity",
+            Self::NoteGate => "gate",
+            Self::NoteKey => "key",
+            Self::NoteTick => "tick",
+            Self::RegionVelocity => "region_velocity",
+            Self::RegionGrid => "region_grid",
+            Self::RegionGridStep => "region_grid_step",
+            Self::RegionGridAlign => "region_grid_align",
+            Self::RegionGridDuty => "region_grid_duty",
+            Self::RegionGradient => "region_gradient",
+            Self::RegionGradientStart => "region_gradient_start",
+            Self::RegionGradientEnd => "region_gradient_end",
+            Self::RiffExtentX => "riff_extent_x",
+            Self::RiffRepeatX => "riff_repeat_x",
+            Self::RiffExtentY => "riff_extent_y",
+            Self::RiffRepeatY => "riff_repeat_y",
+            Self::WarpStart => "warp_start",
+            Self::WarpEnd => "warp_end",
+            Self::WarpBend => "warp_bend",
+            Self::QuantizeGrid => "quantize_grid",
+            Self::QuantizeStart => "quantize_start",
+            Self::QuantizeLength => "quantize_length",
+            Self::QuantizeStrength => "quantize_strength",
+            Self::SplitMode => "split_mode",
+            Self::SplitGrid => "split_grid",
+            Self::SplitParts => "split_parts",
+            Self::SplitDuty => "split_duty",
+        }
+    }
+
+    pub(crate) const fn label_key(self) -> &'static str {
+        match self {
+            Self::NoteVelocity => "sel.velocity",
+            Self::NoteGate => "sel.gate",
+            Self::NoteKey => "sel.key",
+            Self::NoteTick => "sel.tick",
+            Self::RegionVelocity => "edit_hud.region.velocity",
+            Self::RegionGrid => "edit_hud.region.grid",
+            Self::RegionGridStep => "edit_hud.region.grid_step",
+            Self::RegionGridAlign => "edit_hud.region.grid_align",
+            Self::RegionGridDuty => "edit_hud.region.duty",
+            Self::RegionGradient => "edit_hud.region.gradient",
+            Self::RegionGradientStart => "edit_hud.region.gradient_start",
+            Self::RegionGradientEnd => "edit_hud.region.gradient_end",
+            Self::RiffExtentX => "edit_hud.task.riff.extend_x",
+            Self::RiffRepeatX => "edit_hud.task.riff.repeat_x",
+            Self::RiffExtentY => "edit_hud.task.riff.extend_y",
+            Self::RiffRepeatY => "edit_hud.task.riff.repeat_y",
+            Self::WarpStart => "edit_hud.task.warp.start_tick",
+            Self::WarpEnd => "edit_hud.task.warp.end_tick",
+            Self::WarpBend => "edit_hud.task.warp.bend",
+            Self::QuantizeGrid => "edit_hud.task.split.grid",
+            Self::QuantizeStart => "edit_hud.task.quantize.start",
+            Self::QuantizeLength => "edit_hud.task.quantize.length",
+            Self::QuantizeStrength => "edit_hud.task.quantize.strength",
+            Self::SplitMode => "edit_hud.task.split.mode_grid",
+            Self::SplitGrid => "edit_hud.task.split.grid",
+            Self::SplitParts => "edit_hud.task.split.parts",
+            Self::SplitDuty => "edit_hud.task.split.duty",
+        }
+    }
+
+    pub(crate) const fn keywords(self) -> &'static [&'static str] {
+        match self {
+            Self::NoteVelocity => &["力度", "velocity", "音强", "强弱"],
+            Self::NoteGate => &["gate", "时值", "长度", "时长", "duration"],
+            Self::NoteKey => &["key", "音高", "音名", "pitch"],
+            Self::NoteTick => &["tick", "时间", "起点", "位置", "start"],
+            Self::RegionVelocity => &["区域力度", "力度", "velocity"],
+            Self::RegionGrid => &["区域网格", "网格", "grid", "吸附"],
+            Self::RegionGridStep => &["网格步长", "步长", "网格", "step", "tick"],
+            Self::RegionGridAlign => &["网格对齐", "对齐", "align"],
+            Self::RegionGridDuty => &["占空比", "duty", "gate", "网格"],
+            Self::RegionGradient => &["渐变", "力度渐变", "gradient"],
+            Self::RegionGradientStart => &["渐变起始", "起始力度", "渐变", "gradient"],
+            Self::RegionGradientEnd => {
+                &["渐变结束", "结束力度", "力度渐变结束", "渐变", "gradient"]
+            }
+            Self::RiffExtentX => &["riff", "横向延伸", "延伸", "重复", "extent"],
+            Self::RiffRepeatX => &["riff", "横向新增次数", "次数", "重复"],
+            Self::RiffExtentY => &["riff", "纵向延伸", "延伸", "重复"],
+            Self::RiffRepeatY => &["riff", "纵向新增次数", "次数", "重复"],
+            Self::WarpStart => &[
+                "时间渐变",
+                "时间渐变起点",
+                "渐变起点",
+                "起点",
+                "start",
+                "tick",
+                "warp",
+            ],
+            Self::WarpEnd => &[
+                "时间渐变",
+                "时间渐变终点",
+                "渐变终点",
+                "终点",
+                "end",
+                "tick",
+                "warp",
+            ],
+            Self::WarpBend => &["时间渐变", "时间渐变弯曲", "弯曲", "bend", "curve", "warp"],
+            Self::QuantizeGrid => &["网格", "量化网格", "quantize grid", "grid"],
+            Self::QuantizeStart => &["起点", "量化起点", "量化开始", "quantize start", "start"],
+            Self::QuantizeLength => &[
+                "长度",
+                "时值",
+                "量化长度",
+                "quantize length",
+                "length",
+                "gate",
+            ],
+            Self::QuantizeStrength => &["强度", "量化强度", "quantize strength", "strength"],
+            Self::SplitMode => &["切分", "模式", "切分模式", "网格", "等分", "mode"],
+            Self::SplitGrid => &["切分", "网格", "切分网格", "grid", "interval"],
+            Self::SplitParts => &["切分", "等分", "切分等分", "等分份数", "parts"],
+            Self::SplitDuty => &["切分", "占空比", "切分占空比", "duty"],
+        }
+    }
+
+    pub(crate) fn from_panel_suffix(panel: PanelKind, suffix: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|f| f.panel() == panel && f.suffix() == suffix)
+    }
+}
+
+/// 面板字段定位目标（运行期，不持久化到工程）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FieldFocus {
+    pub panel: PanelKind,
+    pub field: FieldId,
+}
+
+fn field_rects_id() -> eframe::egui::Id {
+    eframe::egui::Id::unique("yinhe_panel_field_rects")
+}
+
+/// 控件绘制时登记本帧字段矩形，供首页字段结果滚动到真实控件。
+pub(crate) fn publish_field_rect(
+    ctx: &eframe::egui::Context,
+    field: FieldId,
+    rect: eframe::egui::Rect,
+) {
+    let pass = ctx.cumulative_pass_nr_for(ctx.viewport_id());
+    let vp = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::HashMap<(eframe::egui::ViewportId, FieldId), (u64, eframe::egui::Rect)>>(field_rects_id())
+            .insert((vp, field), (pass, rect));
+    });
+}
+
+/// 读取当前帧登记的字段矩形；过期帧/不可见字段返回 None。
+pub(crate) fn field_rect(
+    ctx: &eframe::egui::Context,
+    field: FieldId,
+) -> Option<eframe::egui::Rect> {
+    let pass = ctx.cumulative_pass_nr_for(ctx.viewport_id());
+    let vp = ctx.viewport_id();
+    ctx.data(|d| {
+        d.get_temp::<std::collections::HashMap<(eframe::egui::ViewportId, FieldId), (u64, eframe::egui::Rect)>>(field_rects_id())
+            .and_then(|m| m.get(&(vp, field)).copied())
+            .filter(|(p, _)| *p == pass)
+            .map(|(_, r)| r)
+    })
+}
+
 /// 稳定目录身份（持久化到最近使用，不保存本地化文本或运行时对象）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CatalogId {
     Panel(PanelKind),
+    Field(FieldId),
     Action(EditAction),
     Tool(Tool),
     BatchDialog,
@@ -57,6 +316,9 @@ impl CatalogId {
     pub(crate) fn stable_id(self) -> String {
         match self {
             Self::Panel(kind) => format!("panel.{}", panel_id(kind)),
+            Self::Field(field) => {
+                format!("field.{}.{}", panel_id(field.panel()), field.suffix())
+            }
             Self::Action(action) => format!("action.{}", action.action_id()),
             Self::Tool(tool) => format!("tool.{}", tool.action_id()),
             Self::BatchDialog => "dialog.batch".to_string(),
@@ -66,6 +328,11 @@ impl CatalogId {
     pub(crate) fn from_stable_id(id: &str) -> Option<Self> {
         if let Some(rest) = id.strip_prefix("panel.") {
             return panel_from_id(rest).map(Self::Panel);
+        }
+        if let Some(rest) = id.strip_prefix("field.") {
+            let (panel, suffix) = rest.split_once('.')?;
+            let panel = panel_from_id(panel)?;
+            return FieldId::from_panel_suffix(panel, suffix).map(Self::Field);
         }
         if let Some(rest) = id.strip_prefix("action.") {
             return EditAction::ALL
@@ -118,6 +385,8 @@ fn panel_from_id(id: &str) -> Option<PanelKind> {
 pub(crate) enum CatalogSafety {
     /// 打开页面/导航。
     Page,
+    /// 打开对应面板并滚到字段控件。
+    Field,
     /// 任务页面；从目录打开可用目标时显式进入任务，固定标签本身不启动。
     Task,
     /// 激活工具。
@@ -157,6 +426,7 @@ impl CatalogEntry {
     pub(crate) fn panel_kind(&self) -> Option<PanelKind> {
         match self.id {
             CatalogId::Panel(kind) => Some(kind),
+            CatalogId::Field(field) => Some(field.panel()),
             _ => None,
         }
     }
@@ -170,9 +440,14 @@ impl CatalogEntry {
         if label.contains(&q) || self.stable_id().contains(&q) {
             return true;
         }
-        self.keywords
-            .iter()
-            .any(|kw| kw.to_lowercase().contains(&q))
+        if matches!(self.id, CatalogId::Field(_)) {
+            // 字段别名用精确匹配，避免“量化”等父级词把所有字段都扫出来。
+            self.keywords.iter().any(|kw| kw.eq_ignore_ascii_case(&q))
+        } else {
+            self.keywords
+                .iter()
+                .any(|kw| kw.to_lowercase().contains(&q))
+        }
     }
 }
 
@@ -432,6 +707,22 @@ fn tool_entry(tool: Tool) -> CatalogEntry {
     }
 }
 
+fn field_entry(field: FieldId) -> CatalogEntry {
+    let panel = field.panel();
+    CatalogEntry {
+        id: CatalogId::Field(field),
+        label_key: field.label_key(),
+        icon: panel_icon(panel),
+        category: panel_category(panel),
+        hud: false,
+        pinnable: false,
+        safety: CatalogSafety::Field,
+        action_id: "",
+        needs_selection: false,
+        keywords: field.keywords(),
+    }
+}
+
 /// 全部目录项（唯一来源）。面板、动作、工具逐一穷举生成，顺序稳定。
 pub(crate) fn all_entries() -> Vec<CatalogEntry> {
     let mut out = Vec::new();
@@ -439,6 +730,9 @@ pub(crate) fn all_entries() -> Vec<CatalogEntry> {
         if let Some(entry) = panel_entry(kind) {
             out.push(entry);
         }
+    }
+    for field_id in FieldId::ALL {
+        out.push(field_entry(field_id));
     }
     for action in EditAction::ALL {
         if let Some(entry) = action_entry(action) {
@@ -477,8 +771,8 @@ pub(crate) struct CatalogAvailabilityInput {
     pub has_doc: bool,
     /// 当前是否有可用于编辑动作的选区（PR/AR 原判定）。
     pub selection_available: bool,
-    /// 已有未完成任务（需先应用/取消）。
-    pub task_active: bool,
+    /// 当前未完成任务对应的面板；用于禁用其他任务并定位任务内字段。
+    pub active_task: Option<PanelKind>,
     /// 录制/模态/文本输入阻塞编辑命令。
     pub commands_blocked: bool,
 }
@@ -512,6 +806,18 @@ pub(crate) fn availability(
 ) -> CatalogAvailability {
     match entry.safety {
         CatalogSafety::Page => CatalogAvailability::enabled(),
+        CatalogSafety::Field => {
+            if !input.has_doc {
+                CatalogAvailability::disabled(t!("catalog.reason.no_document").to_string())
+            } else if entry
+                .panel_kind()
+                .is_some_and(|p| p.is_task() && input.active_task != Some(p))
+            {
+                CatalogAvailability::disabled(t!("catalog.reason.task_inactive").to_string())
+            } else {
+                CatalogAvailability::enabled()
+            }
+        }
         CatalogSafety::Tool => {
             if input.has_doc {
                 CatalogAvailability::enabled()
@@ -529,7 +835,7 @@ pub(crate) fn availability(
         CatalogSafety::Task => {
             if !input.has_doc {
                 CatalogAvailability::disabled(t!("catalog.reason.no_document").to_string())
-            } else if input.task_active {
+            } else if input.active_task.is_some() {
                 CatalogAvailability::disabled(t!("catalog.reason.task_active").to_string())
             } else if entry.needs_selection && !input.selection_available {
                 CatalogAvailability::disabled(t!("catalog.reason.no_selection").to_string())
@@ -542,7 +848,7 @@ pub(crate) fn availability(
                 CatalogAvailability::disabled(t!("catalog.reason.no_document").to_string())
             } else if input.commands_blocked {
                 CatalogAvailability::disabled(t!("catalog.reason.command_blocked").to_string())
-            } else if input.task_active {
+            } else if input.active_task.is_some() {
                 CatalogAvailability::disabled(t!("catalog.reason.task_active").to_string())
             } else if entry.needs_selection && !input.selection_available {
                 CatalogAvailability::disabled(t!("catalog.reason.no_selection").to_string())
@@ -682,7 +988,7 @@ mod tests {
             CatalogAvailabilityInput {
                 has_doc: true,
                 selection_available: true,
-                task_active: true,
+                active_task: Some(PanelKind::QuantizeTask),
                 ..Default::default()
             },
         );
@@ -702,5 +1008,52 @@ mod tests {
                 assert_ne!(e.safety, CatalogSafety::Page);
             }
         }
+    }
+
+    #[test]
+    fn field_entries_are_stable_searchable_and_require_matching_task() {
+        for field in FieldId::ALL {
+            let id = CatalogId::Field(field);
+            let stable = id.stable_id();
+            assert_eq!(CatalogId::from_stable_id(&stable), Some(id));
+            let entry = entry_for_id(id).expect("field entry");
+            assert_eq!(entry.safety, CatalogSafety::Field);
+            assert!(!entry.label().contains("%{"), "字段名不得含未解析占位符");
+            assert_eq!(entry.panel_kind(), Some(field.panel()));
+        }
+        let step: Vec<_> = search_entries("网格步长", None)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert!(step.contains(&CatalogId::Field(FieldId::RegionGridStep)));
+        let quant_strength: Vec<_> = search_entries("量化强度", None)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert!(
+            quant_strength.contains(&CatalogId::Field(FieldId::QuantizeStrength)),
+            "中文组合别名应能搜到字段: {quant_strength:?}"
+        );
+
+        let field = entry_for_id(CatalogId::Field(FieldId::QuantizeStrength)).unwrap();
+        let base = CatalogAvailabilityInput {
+            has_doc: true,
+            selection_available: true,
+            ..Default::default()
+        };
+        assert!(!availability(&field, base).enabled, "任务未启动时字段禁用");
+        let wrong = CatalogAvailabilityInput {
+            active_task: Some(PanelKind::RiffTask),
+            ..base
+        };
+        assert!(
+            !availability(&field, wrong).enabled,
+            "其它任务运行时不启用该字段"
+        );
+        let right = CatalogAvailabilityInput {
+            active_task: Some(PanelKind::QuantizeTask),
+            ..base
+        };
+        assert!(availability(&field, right).enabled);
     }
 }

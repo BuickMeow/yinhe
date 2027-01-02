@@ -82,6 +82,7 @@ fn sidebar_temp_page_renders_without_writing_layout_and_offers_pin_close() {
                     Tool::Select,
                     PanelContainer::Right,
                     Some(PanelKind::Notes),
+                    None,
                 );
                 st.out.temp_close |= out.temp_close;
                 if out.temp_pin.is_some() {
@@ -124,4 +125,97 @@ fn sidebar_temp_page_renders_without_writing_layout_and_offers_pin_close() {
         .center();
     crate::test_support::click_at(&mut h, close_pos);
     assert!(h.state().out.temp_close, "关闭临时页应由 App 清理临时状态");
+}
+
+#[test]
+fn sidebar_shared_panel_scrolls_field_focus_to_target_control() {
+    struct ScrollState {
+        doc: yinhe_editor_core::document::Document,
+        settings: AudioSettings,
+        host: EditHudHost,
+        layout: RightPanelLayout,
+        other: RightPanelLayout,
+        browser: event_browser::EventBrowserState,
+        info: Option<InfoContent>,
+        focus_field: Option<crate::panel_catalog::FieldId>,
+        consumed: bool,
+        field_rect: Option<egui::Rect>,
+    }
+    let field = crate::panel_catalog::FieldId::RegionGradientEnd;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            crate::theme::apply_to_ctx(ctx);
+        })
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .with_size(egui::vec2(440.0, 230.0))
+        .build_ui_state(
+            |ui, st: &mut ScrollState| {
+                let mut width = 360.0;
+                let mut tab = Some(RightTab::Info);
+                let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(360.0, 220.0));
+                let out = show_system(
+                    ui,
+                    rect,
+                    &mut width,
+                    &mut tab,
+                    &mut st.layout,
+                    &mut st.other,
+                    false,
+                    Profile::Daw,
+                    Some(&mut st.doc),
+                    Some(&mut st.settings),
+                    None,
+                    &mut st.browser,
+                    &mut st.info,
+                    None,
+                    Some(&mut st.host),
+                    Tool::Line,
+                    PanelContainer::Right,
+                    None,
+                    st.focus_field,
+                );
+                if out.field_focus_consumed {
+                    st.focus_field = None;
+                    st.consumed = true;
+                }
+                st.field_rect = crate::panel_catalog::field_rect(ui.ctx(), field);
+            },
+            ScrollState {
+                doc: yinhe_editor_core::document::Document::empty(),
+                settings: AudioSettings::default(),
+                host: EditHudHost::default(),
+                layout: RightPanelLayout {
+                    columns: vec![PanelColumn::single(PanelKind::Mirinae)],
+                },
+                other: RightPanelLayout::default(),
+                browser: event_browser::EventBrowserState::default(),
+                info: None,
+                focus_field: None,
+                consumed: false,
+                field_rect: None,
+            },
+        );
+    h.run();
+    for _ in 0..5 {
+        h.step();
+    }
+    let first = h.state().field_rect.expect("共享区域面板应绘制目标字段");
+    assert!(first.max.y > 220.0, "目标字段应在侧栏可视区外: {first:?}");
+    h.state_mut().focus_field = Some(field);
+    h.step();
+    assert!(h.state().consumed, "侧栏字段定位只消费一次");
+    for _ in 0..45 {
+        h.step();
+    }
+    let final_rect = h.state().field_rect.expect("滚动后字段仍绘制");
+    assert!(
+        final_rect.is_positive() && final_rect.min.y >= 0.0 && final_rect.max.y <= 220.0,
+        "字段应滚入侧栏可视区: first={first:?} final={final_rect:?}"
+    );
+    assert!(
+        final_rect.min.y < first.min.y - 1.0,
+        "字段应产生实际滚动偏移: first={first:?} final={final_rect:?}"
+    );
 }

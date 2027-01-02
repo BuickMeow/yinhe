@@ -90,6 +90,8 @@ pub(crate) struct HudNav {
     pub temp_task_active: bool,
     /// 目录可用性输入（由 App 每帧按原目标规则更新）。
     pub catalog_input: CatalogAvailabilityInput,
+    /// 首页字段结果定位：待滚动的 HUD 字段（仅内存，消费一次）。
+    pub field_focus: Option<crate::panel_catalog::FieldFocus>,
     /// 各组内容自然高度（仅内存，供外框高度估算）。
     pub group_heights: Vec<f32>,
     /// 最近一次首页/目录渲染矩形，供拖放落点判断与测试。
@@ -114,6 +116,7 @@ impl Default for HudNav {
             group_drag: None,
             temp_task_active: false,
             catalog_input: CatalogAvailabilityInput::default(),
+            field_focus: None,
             group_heights: Vec::new(),
             catalog_rect: egui::Rect::NOTHING,
             tab_bar_rects: Vec::new(),
@@ -224,6 +227,21 @@ pub(crate) fn activate_existing_tab(
     changed
 }
 
+/// 首页字段结果定位到 HUD 已有标签：展开对应组/整体，退出覆盖页并登记待滚动字段。
+pub(crate) fn focus_field_in_hud(
+    prefs: &mut EditHudPreferences,
+    nav: &mut HudNav,
+    field: crate::panel_catalog::FieldId,
+) -> bool {
+    let panel = field.panel();
+    let mut changed = prefs.collapsed || prefs.hidden;
+    prefs.collapsed = false;
+    prefs.hidden = false;
+    changed |= activate_existing_tab(prefs, nav, panel);
+    nav.field_focus = Some(crate::panel_catalog::FieldFocus { panel, field });
+    changed
+}
+
 fn push_recent_pref(prefs: &mut EditHudPreferences, id: CatalogId) -> bool {
     let stable = id.stable_id();
     panel_catalog::push_recent(&mut prefs.recent_items, &stable)
@@ -278,6 +296,13 @@ pub(crate) fn activate_entry_local(
                 (Some(HudRequest::OpenSidebar(kind)), changed)
             }
         }
+        CatalogId::Field(_) => (
+            Some(HudRequest::ActivateCatalog {
+                id: entry.id,
+                from_recent,
+            }),
+            changed,
+        ),
         CatalogId::Tool(_) | CatalogId::Action(_) | CatalogId::BatchDialog => {
             if entry.safety == CatalogSafety::Immediate {
                 (None, changed)

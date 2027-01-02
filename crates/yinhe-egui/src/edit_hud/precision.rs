@@ -404,6 +404,20 @@ pub(crate) fn row_labeled(
     });
 }
 
+/// 任务字段行：绘制后登记本帧矩形供首页字段结果滚动定位。
+pub(crate) fn row_labeled_field(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    field: crate::panel_catalog::FieldId,
+    label: &str,
+    add_control: impl FnOnce(&mut egui::Ui, &Tokens),
+) {
+    let start = ui.cursor().min;
+    row_labeled(ui, tokens, label, add_control);
+    let end = egui::pos2(ui.max_rect().right(), ui.cursor().min.y.max(start.y + 1.0));
+    crate::panel_catalog::publish_field_rect(ui.ctx(), field, egui::Rect::from_min_max(start, end));
+}
+
 /// 只读数据/统计行，自动换行。
 pub(crate) fn body_text(ui: &mut egui::Ui, tokens: &Tokens, text: &str) {
     let width = ui.available_width();

@@ -8,7 +8,7 @@ use yinhe_editor_core::time_warp::{FULL_BEND, warp_front_back_percent, warp_note
 use yinhe_types::Note;
 
 use super::{
-    PrecisionBase, body_text, compare_hold, ghost_action_button, row_labeled, warning_text,
+    PrecisionBase, body_text, compare_hold, ghost_action_button, row_labeled_field, warning_text,
 };
 use crate::ui_kit::controls;
 use crate::ui_kit::tokens::Tokens;
@@ -228,44 +228,56 @@ impl WarpTask {
 
         let start_label = t!("edit_hud.task.warp.start_tick");
         let mut start_val = self.t0.round().clamp(0.0, f64::from(u32::MAX)) as i64;
-        row_labeled(ui, tokens, start_label.as_ref(), |ui, tokens| {
-            if controls::number_field_i64(
-                ui,
-                tokens,
-                &mut start_val,
-                0..=i64::from(u32::MAX),
-                1,
-                tokens.px(96.0),
-                start_label.as_ref(),
-                true,
-            )
-            .changed()
-            {
-                changed = true;
-            }
-        });
+        row_labeled_field(
+            ui,
+            tokens,
+            crate::panel_catalog::FieldId::WarpStart,
+            start_label.as_ref(),
+            |ui, tokens| {
+                if controls::number_field_i64(
+                    ui,
+                    tokens,
+                    &mut start_val,
+                    0..=i64::from(u32::MAX),
+                    1,
+                    tokens.px(96.0),
+                    start_label.as_ref(),
+                    true,
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            },
+        );
         if (start_val as f64 - self.t0).abs() > f64::EPSILON {
             self.t0 = start_val as f64;
             self.preview_dirty = true;
         }
         let end_label = t!("edit_hud.task.warp.end_tick");
         let mut end_val = self.t1.round().clamp(0.0, f64::from(u32::MAX)) as i64;
-        row_labeled(ui, tokens, end_label.as_ref(), |ui, tokens| {
-            if controls::number_field_i64(
-                ui,
-                tokens,
-                &mut end_val,
-                0..=i64::from(u32::MAX),
-                1,
-                tokens.px(96.0),
-                end_label.as_ref(),
-                true,
-            )
-            .changed()
-            {
-                changed = true;
-            }
-        });
+        row_labeled_field(
+            ui,
+            tokens,
+            crate::panel_catalog::FieldId::WarpEnd,
+            end_label.as_ref(),
+            |ui, tokens| {
+                if controls::number_field_i64(
+                    ui,
+                    tokens,
+                    &mut end_val,
+                    0..=i64::from(u32::MAX),
+                    1,
+                    tokens.px(96.0),
+                    end_label.as_ref(),
+                    true,
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            },
+        );
         if (end_val as f64 - self.t1).abs() > f64::EPSILON {
             self.t1 = end_val as f64;
             self.preview_dirty = true;
@@ -273,39 +285,45 @@ impl WarpTask {
 
         let mut bend = self.bend;
         let bend_label = t!("edit_hud.task.warp.bend");
-        row_labeled(ui, tokens, bend_label.as_ref(), |ui, tokens| {
-            let slider_w =
-                ((ui.available_width() - tokens.px(78.0)) / tokens.factor).clamp(40.0, 110.0);
-            if controls::slider(
-                ui,
-                tokens,
-                &mut bend,
-                -FULL_BEND..=FULL_BEND,
-                slider_w,
-                bend_label.as_ref(),
-                true,
-                Some(0.0),
-            )
-            .changed()
-            {
-                changed = true;
-            }
-            if controls::number_field_f32(
-                ui,
-                tokens,
-                &mut bend,
-                -FULL_BEND..=FULL_BEND,
-                0.5,
-                2,
-                tokens.px(96.0),
-                bend_label.as_ref(),
-                true,
-            )
-            .changed()
-            {
-                changed = true;
-            }
-        });
+        row_labeled_field(
+            ui,
+            tokens,
+            crate::panel_catalog::FieldId::WarpBend,
+            bend_label.as_ref(),
+            |ui, tokens| {
+                let slider_w =
+                    ((ui.available_width() - tokens.px(78.0)) / tokens.factor).clamp(40.0, 110.0);
+                if controls::slider(
+                    ui,
+                    tokens,
+                    &mut bend,
+                    -FULL_BEND..=FULL_BEND,
+                    slider_w,
+                    bend_label.as_ref(),
+                    true,
+                    Some(0.0),
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+                if controls::number_field_f32(
+                    ui,
+                    tokens,
+                    &mut bend,
+                    -FULL_BEND..=FULL_BEND,
+                    0.5,
+                    2,
+                    tokens.px(96.0),
+                    bend_label.as_ref(),
+                    true,
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            },
+        );
         if (bend - self.bend).abs() > f32::EPSILON {
             self.bend = bend.clamp(-FULL_BEND, FULL_BEND);
             self.preview_dirty = true;

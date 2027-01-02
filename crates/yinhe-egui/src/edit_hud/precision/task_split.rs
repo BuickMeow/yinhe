@@ -6,7 +6,9 @@ use yinhe_editor_core::document::Document;
 use yinhe_editor_core::edit_state::SelRectState;
 use yinhe_editor_core::{SplitMode, SplitNotesParams, SplitParamError, split_note_pieces};
 
-use super::{PrecisionBase, body_text, compare_hold, row_labeled, slider_u32_row, warning_text};
+use super::{
+    PrecisionBase, body_text, compare_hold, row_labeled_field, slider_u32_row, warning_text,
+};
 use crate::ui_kit::controls;
 use crate::ui_kit::tokens::Tokens;
 
@@ -215,7 +217,19 @@ impl SplitTask {
         let options = [grid_label.to_string(), equal_label.to_string()];
         let refs: Vec<&str> = options.iter().map(|s| s.as_str()).collect();
         let mut index = usize::from(self.mode == SplitMode::Equal);
-        if controls::segmented_control(ui, tokens, &refs, &mut index, "split_task_mode", true) {
+        let mode_row_start = ui.cursor().min;
+        let mode_changed =
+            controls::segmented_control(ui, tokens, &refs, &mut index, "split_task_mode", true);
+        let mode_row_end = egui::pos2(
+            ui.max_rect().right(),
+            ui.cursor().min.y.max(mode_row_start.y + 1.0),
+        );
+        crate::panel_catalog::publish_field_rect(
+            ui.ctx(),
+            crate::panel_catalog::FieldId::SplitMode,
+            egui::Rect::from_min_max(mode_row_start, mode_row_end),
+        );
+        if mode_changed {
             let next = if index == 1 {
                 SplitMode::Equal
             } else {
@@ -232,22 +246,28 @@ impl SplitTask {
             SplitMode::Grid => {
                 let label = t!("edit_hud.task.split.grid");
                 let mut interval = i64::from(self.interval);
-                row_labeled(ui, tokens, label.as_ref(), |ui, tokens| {
-                    if controls::number_field_i64(
-                        ui,
-                        tokens,
-                        &mut interval,
-                        0..=i64::from(u32::MAX),
-                        1,
-                        tokens.px(96.0),
-                        label.as_ref(),
-                        true,
-                    )
-                    .changed()
-                    {
-                        changed = true;
-                    }
-                });
+                row_labeled_field(
+                    ui,
+                    tokens,
+                    crate::panel_catalog::FieldId::SplitGrid,
+                    label.as_ref(),
+                    |ui, tokens| {
+                        if controls::number_field_i64(
+                            ui,
+                            tokens,
+                            &mut interval,
+                            0..=i64::from(u32::MAX),
+                            1,
+                            tokens.px(96.0),
+                            label.as_ref(),
+                            true,
+                        )
+                        .changed()
+                        {
+                            changed = true;
+                        }
+                    },
+                );
                 if interval.clamp(0, i64::from(u32::MAX)) as u32 != self.interval {
                     self.interval = interval.clamp(0, i64::from(u32::MAX)) as u32;
                     self.preview_dirty = true;
@@ -256,22 +276,28 @@ impl SplitTask {
             SplitMode::Equal => {
                 let label = t!("edit_hud.task.split.parts");
                 let mut parts = i64::from(self.parts);
-                row_labeled(ui, tokens, label.as_ref(), |ui, tokens| {
-                    if controls::number_field_i64(
-                        ui,
-                        tokens,
-                        &mut parts,
-                        0..=i64::from(u32::MAX),
-                        1,
-                        tokens.px(96.0),
-                        label.as_ref(),
-                        true,
-                    )
-                    .changed()
-                    {
-                        changed = true;
-                    }
-                });
+                row_labeled_field(
+                    ui,
+                    tokens,
+                    crate::panel_catalog::FieldId::SplitParts,
+                    label.as_ref(),
+                    |ui, tokens| {
+                        if controls::number_field_i64(
+                            ui,
+                            tokens,
+                            &mut parts,
+                            0..=i64::from(u32::MAX),
+                            1,
+                            tokens.px(96.0),
+                            label.as_ref(),
+                            true,
+                        )
+                        .changed()
+                        {
+                            changed = true;
+                        }
+                    },
+                );
                 if parts.clamp(0, i64::from(u32::MAX)) as u32 != self.parts {
                     self.parts = parts.clamp(0, i64::from(u32::MAX)) as u32;
                     self.preview_dirty = true;
@@ -281,7 +307,8 @@ impl SplitTask {
 
         let duty_label = t!("edit_hud.task.split.duty");
         let mut duty = u32::from(self.duty_percent);
-        if slider_u32_row(
+        let duty_row_start = ui.cursor().min;
+        let duty_changed = slider_u32_row(
             ui,
             tokens,
             duty_label.as_ref(),
@@ -289,7 +316,17 @@ impl SplitTask {
             0..=100,
             "split_task_duty",
             "%",
-        ) {
+        );
+        let duty_row_end = egui::pos2(
+            ui.max_rect().right(),
+            ui.cursor().min.y.max(duty_row_start.y + 1.0),
+        );
+        crate::panel_catalog::publish_field_rect(
+            ui.ctx(),
+            crate::panel_catalog::FieldId::SplitDuty,
+            egui::Rect::from_min_max(duty_row_start, duty_row_end),
+        );
+        if duty_changed {
             let next = duty.min(100) as u8;
             if next != self.duty_percent {
                 self.duty_percent = next;

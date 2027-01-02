@@ -522,7 +522,7 @@ fn panel_system_bench() {
     host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
         has_doc: true,
         selection_available: true,
-        task_active: false,
+        active_task: None,
         commands_blocked: false,
     };
     let context = crate::edit_hud::resolve_context(&ctx, &doc, crate::tool::Tool::Select);

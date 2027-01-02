@@ -162,10 +162,20 @@ impl QuantizeTask {
                 t!("edit_hud.task.quantize.grid_unavailable").as_ref(),
             );
         } else {
+            let grid_row_start = ui.cursor().min;
             body_text(
                 ui,
                 tokens,
                 t!("edit_hud.task.quantize.grid", ticks = self.interval).as_ref(),
+            );
+            let grid_row_end = egui::pos2(
+                ui.max_rect().right(),
+                ui.cursor().min.y.max(grid_row_start.y + 1.0),
+            );
+            crate::panel_catalog::publish_field_rect(
+                ui.ctx(),
+                crate::panel_catalog::FieldId::QuantizeGrid,
+                egui::Rect::from_min_max(grid_row_start, grid_row_end),
             );
         }
 
@@ -173,7 +183,8 @@ impl QuantizeTask {
         let length_label = t!("edit_hud.task.quantize.length");
         let mut quantize_start = self.quantize_start;
         let mut quantize_length = self.quantize_length;
-        ui.horizontal_wrapped(|ui| {
+        let options_row_start = ui.cursor().min;
+        let options_row = ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = tokens.px(12.0);
             if controls::checkbox(ui, tokens, &mut quantize_start, start_label.as_ref(), true)
                 .changed()
@@ -192,6 +203,25 @@ impl QuantizeTask {
                 changed = true;
             }
         });
+        let options_row_end = egui::pos2(
+            ui.max_rect().right(),
+            options_row
+                .response
+                .rect
+                .max
+                .y
+                .max(options_row_start.y + 1.0),
+        );
+        crate::panel_catalog::publish_field_rect(
+            ui.ctx(),
+            crate::panel_catalog::FieldId::QuantizeStart,
+            egui::Rect::from_min_max(options_row_start, options_row_end),
+        );
+        crate::panel_catalog::publish_field_rect(
+            ui.ctx(),
+            crate::panel_catalog::FieldId::QuantizeLength,
+            egui::Rect::from_min_max(options_row_start, options_row_end),
+        );
         if quantize_start != self.quantize_start {
             self.quantize_start = quantize_start;
             self.preview_dirty = true;
@@ -203,6 +233,7 @@ impl QuantizeTask {
 
         let strength_label = t!("edit_hud.task.quantize.strength");
         let mut strength = u32::from(self.strength);
+        let strength_row_start = ui.cursor().min;
         let strength_changed = slider_u32_row(
             ui,
             tokens,
@@ -211,6 +242,15 @@ impl QuantizeTask {
             0..=100,
             "quantize_strength",
             "%",
+        );
+        let strength_row_end = egui::pos2(
+            ui.max_rect().right(),
+            ui.cursor().min.y.max(strength_row_start.y + 1.0),
+        );
+        crate::panel_catalog::publish_field_rect(
+            ui.ctx(),
+            crate::panel_catalog::FieldId::QuantizeStrength,
+            egui::Rect::from_min_max(strength_row_start, strength_row_end),
         );
         if strength_changed {
             let next = strength.min(100) as u8;

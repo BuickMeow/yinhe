@@ -7,7 +7,7 @@ use yinhe_editor_core::edit_state::SelRectState;
 use yinhe_editor_core::{RepeatExtentParams, RiffExtentStats, riff_ghost_notes_in_window};
 use yinhe_types::{MirinaeRegion, RegionId};
 
-use super::{PrecisionBase, body_text, compare_hold, row_labeled};
+use super::{PrecisionBase, body_text, compare_hold, row_labeled_field};
 use crate::piano_view::drag::riff_extent_breakdown;
 use crate::ui_kit::controls;
 use crate::ui_kit::tokens::Tokens;
@@ -216,21 +216,27 @@ impl RiffTask {
         // 横向延伸与新增次数：延伸量是唯一事实源，次数/余量由周期换算显示。
         let mut extent_x = self.extent_ticks;
         let label_x = t!("edit_hud.task.riff.extend_x");
-        row_labeled(ui, tokens, label_x.as_ref(), |ui, tokens| {
-            let resp = controls::number_field_i64(
-                ui,
-                tokens,
-                &mut extent_x,
-                -i64::from(u32::MAX)..=i64::from(u32::MAX),
-                period_x,
-                tokens.px(96.0),
-                label_x.as_ref(),
-                true,
-            );
-            if resp.changed() {
-                changed = true;
-            }
-        });
+        row_labeled_field(
+            ui,
+            tokens,
+            crate::panel_catalog::FieldId::RiffExtentX,
+            label_x.as_ref(),
+            |ui, tokens| {
+                let resp = controls::number_field_i64(
+                    ui,
+                    tokens,
+                    &mut extent_x,
+                    -i64::from(u32::MAX)..=i64::from(u32::MAX),
+                    period_x,
+                    tokens.px(96.0),
+                    label_x.as_ref(),
+                    true,
+                );
+                if resp.changed() {
+                    changed = true;
+                }
+            },
+        );
         if extent_x != self.extent_ticks {
             self.extent_ticks = extent_x;
             self.preview_dirty = true;
@@ -239,26 +245,32 @@ impl RiffTask {
         let mut repeats_x = i64::try_from(full_x).unwrap_or(i64::MAX);
         let max_repeats_x = (i64::from(u32::MAX) / period_x).max(0);
         let repeat_label = t!("edit_hud.task.riff.repeat_x");
-        row_labeled(ui, tokens, repeat_label.as_ref(), |ui, tokens| {
-            let resp = controls::number_field_i64(
-                ui,
-                tokens,
-                &mut repeats_x,
-                0..=max_repeats_x,
-                1,
-                tokens.px(80.0),
-                repeat_label.as_ref(),
-                true,
-            );
-            if resp.changed() {
-                let sign = if self.extent_ticks < 0 { -1 } else { 1 };
-                let abs_new = (repeats_x as u128 * period_x as u128 + tail_x as u128)
-                    .min(u128::from(u32::MAX)) as i64;
-                self.extent_ticks = sign * abs_new;
-                self.preview_dirty = true;
-                changed = true;
-            }
-        });
+        row_labeled_field(
+            ui,
+            tokens,
+            crate::panel_catalog::FieldId::RiffRepeatX,
+            repeat_label.as_ref(),
+            |ui, tokens| {
+                let resp = controls::number_field_i64(
+                    ui,
+                    tokens,
+                    &mut repeats_x,
+                    0..=max_repeats_x,
+                    1,
+                    tokens.px(80.0),
+                    repeat_label.as_ref(),
+                    true,
+                );
+                if resp.changed() {
+                    let sign = if self.extent_ticks < 0 { -1 } else { 1 };
+                    let abs_new = (repeats_x as u128 * period_x as u128 + tail_x as u128)
+                        .min(u128::from(u32::MAX)) as i64;
+                    self.extent_ticks = sign * abs_new;
+                    self.preview_dirty = true;
+                    changed = true;
+                }
+            },
+        );
         body_text(
             ui,
             tokens,
@@ -267,21 +279,27 @@ impl RiffTask {
 
         let mut extent_y = self.extent_keys;
         let label_y = t!("edit_hud.task.riff.extend_y");
-        row_labeled(ui, tokens, label_y.as_ref(), |ui, tokens| {
-            let resp = controls::number_field_i64(
-                ui,
-                tokens,
-                &mut extent_y,
-                -i64::from(yinhe_types::MAX_KEY)..=i64::from(yinhe_types::MAX_KEY),
-                period_y,
-                tokens.px(96.0),
-                label_y.as_ref(),
-                true,
-            );
-            if resp.changed() {
-                changed = true;
-            }
-        });
+        row_labeled_field(
+            ui,
+            tokens,
+            crate::panel_catalog::FieldId::RiffExtentY,
+            label_y.as_ref(),
+            |ui, tokens| {
+                let resp = controls::number_field_i64(
+                    ui,
+                    tokens,
+                    &mut extent_y,
+                    -i64::from(yinhe_types::MAX_KEY)..=i64::from(yinhe_types::MAX_KEY),
+                    period_y,
+                    tokens.px(96.0),
+                    label_y.as_ref(),
+                    true,
+                );
+                if resp.changed() {
+                    changed = true;
+                }
+            },
+        );
         if extent_y != self.extent_keys {
             self.extent_keys = extent_y;
             self.preview_dirty = true;
@@ -290,26 +308,33 @@ impl RiffTask {
         let mut repeats_y = i64::try_from(full_y).unwrap_or(i64::MAX);
         let max_repeats_y = (i64::from(yinhe_types::MAX_KEY) / period_y).max(0);
         let repeat_label_y = t!("edit_hud.task.riff.repeat_y");
-        row_labeled(ui, tokens, repeat_label_y.as_ref(), |ui, tokens| {
-            let resp = controls::number_field_i64(
-                ui,
-                tokens,
-                &mut repeats_y,
-                0..=max_repeats_y,
-                1,
-                tokens.px(80.0),
-                repeat_label_y.as_ref(),
-                true,
-            );
-            if resp.changed() {
-                let sign = if self.extent_keys < 0 { -1 } else { 1 };
-                let abs_new = (repeats_y as u128 * period_y as u128 + tail_y as u128)
-                    .min(u128::from(yinhe_types::MAX_KEY)) as i64;
-                self.extent_keys = sign * abs_new;
-                self.preview_dirty = true;
-                changed = true;
-            }
-        });
+        row_labeled_field(
+            ui,
+            tokens,
+            crate::panel_catalog::FieldId::RiffRepeatY,
+            repeat_label_y.as_ref(),
+            |ui, tokens| {
+                let resp = controls::number_field_i64(
+                    ui,
+                    tokens,
+                    &mut repeats_y,
+                    0..=max_repeats_y,
+                    1,
+                    tokens.px(80.0),
+                    repeat_label_y.as_ref(),
+                    true,
+                );
+                if resp.changed() {
+                    let sign = if self.extent_keys < 0 { -1 } else { 1 };
+                    let abs_new = (repeats_y as u128 * period_y as u128 + tail_y as u128)
+                        .min(u128::from(yinhe_types::MAX_KEY))
+                        as i64;
+                    self.extent_keys = sign * abs_new;
+                    self.preview_dirty = true;
+                    changed = true;
+                }
+            },
+        );
         body_text(
             ui,
             tokens,

@@ -27,6 +27,11 @@ pub(crate) struct LayoutHost {
         crate::right_panel::dock::DockSide,
         yinhe_editor_core::right_panel_layout::PanelKind,
     )>,
+    /// 首页字段结果在侧栏中的待滚动目标（运行期，消费一次）。
+    pub sidebar_field_focus: Option<(
+        crate::right_panel::dock::DockSide,
+        crate::panel_catalog::FieldId,
+    )>,
 
     // ── 底部设备栏 / 混音台 / 主输出表 ──
     /// 工程走带视图是否显示（至少一个视图必须开着）。

@@ -436,6 +436,11 @@ pub(crate) fn show_region_panel(
         &grid_checkbox_label,
         writable,
     );
+    crate::panel_catalog::publish_field_rect(
+        ui.ctx(),
+        crate::panel_catalog::FieldId::RegionGrid,
+        resp.rect,
+    );
     if resp.changed() && writable {
         let enable = grid_checked;
         match &mut working {
@@ -477,6 +482,7 @@ pub(crate) fn show_region_panel(
     let grid_enabled = summary.grid_any_on() && writable;
     // 步长（tick）。
     let step_display = param_display(summary.grid_step.clone(), |v| v.to_string());
+    let row_start = ui.cursor().min;
     let step_action = param_number_row(
         ui,
         tokens,
@@ -502,6 +508,7 @@ pub(crate) fn show_region_panel(
         },
         "tick",
     );
+    publish_region_row(ui, row_start, crate::panel_catalog::FieldId::RegionGridStep);
     if let Some(value) = step_action
         && writable
     {
@@ -536,6 +543,7 @@ pub(crate) fn show_region_panel(
         RegionGridAlign::Grid => 0usize,
         RegionGridAlign::RowStart => 1usize,
     });
+    let row_start = ui.cursor().min;
     row_simple(ui, tokens, &align_label, |ui, tokens| {
         if controls::segmented_control_optional(
             ui,
@@ -571,6 +579,11 @@ pub(crate) fn show_region_panel(
             }
         }
     });
+    publish_region_row(
+        ui,
+        row_start,
+        crate::panel_catalog::FieldId::RegionGridAlign,
+    );
 
     // 占空比（%）：与普通音符 Gate（tick）区分。
     let duty_display = param_display(summary.grid_duty.clone(), format_gate_percent);
@@ -585,6 +598,7 @@ pub(crate) fn show_region_panel(
                 .map(|(lo, _)| f64::from(lo) * 100.0)
                 .unwrap_or(f64::from(fallback_grid.gate) * 100.0)
         });
+    let row_start = ui.cursor().min;
     let duty_action = param_number_row(
         ui,
         tokens,
@@ -601,6 +615,7 @@ pub(crate) fn show_region_panel(
         },
         "%",
     );
+    publish_region_row(ui, row_start, crate::panel_catalog::FieldId::RegionGridDuty);
     if let Some(percent) = duty_action
         && writable
     {
@@ -636,6 +651,7 @@ pub(crate) fn show_region_panel(
     ];
     let gradient_refs: Vec<&str> = gradient_options.iter().map(|s| s.as_str()).collect();
     let mut gradient_active = summary.gradient_uniform().map(GradientMode::index);
+    let row_start = ui.cursor().min;
     row_simple(ui, tokens, &gradient_label, |ui, tokens| {
         if controls::segmented_control_optional(
             ui,
@@ -670,6 +686,7 @@ pub(crate) fn show_region_panel(
             }
         }
     });
+    publish_region_row(ui, row_start, crate::panel_catalog::FieldId::RegionGradient);
 
     // 固定力度：仅在全部固定渐变时适用；水平/行内时禁用。
     let velocity_enabled = writable && summary.all_gradient_fixed();
@@ -679,6 +696,7 @@ pub(crate) fn show_region_panel(
         .uniform()
         .or_else(|| summary.velocity.range().map(|(lo, _)| lo))
         .unwrap_or(100) as f64;
+    let row_start = ui.cursor().min;
     let velocity_action = param_number_row(
         ui,
         tokens,
@@ -694,6 +712,7 @@ pub(crate) fn show_region_panel(
         },
         "",
     );
+    publish_region_row(ui, row_start, crate::panel_catalog::FieldId::RegionVelocity);
     if let Some(value) = velocity_action
         && writable
         && velocity_enabled
@@ -730,6 +749,7 @@ pub(crate) fn show_region_panel(
         .uniform()
         .or_else(|| summary.grad_end.range().map(|(lo, _)| lo))
         .unwrap_or(127) as f64;
+    let row_start = ui.cursor().min;
     let start_action = param_number_row(
         ui,
         tokens,
@@ -744,6 +764,11 @@ pub(crate) fn show_region_panel(
             max: 127.0,
         },
         "",
+    );
+    publish_region_row(
+        ui,
+        row_start,
+        crate::panel_catalog::FieldId::RegionGradientStart,
     );
     if let Some(value) = start_action
         && writable
@@ -766,6 +791,7 @@ pub(crate) fn show_region_panel(
             }
         }
     }
+    let row_start = ui.cursor().min;
     let end_action = param_number_row(
         ui,
         tokens,
@@ -780,6 +806,11 @@ pub(crate) fn show_region_panel(
             max: 127.0,
         },
         "",
+    );
+    publish_region_row(
+        ui,
+        row_start,
+        crate::panel_catalog::FieldId::RegionGradientEnd,
     );
     if let Some(value) = end_action
         && writable
@@ -948,6 +979,11 @@ fn row_simple(
         );
         add(ui, tokens);
     });
+}
+
+fn publish_region_row(ui: &egui::Ui, start: egui::Pos2, field: crate::panel_catalog::FieldId) {
+    let end = egui::pos2(ui.max_rect().right(), ui.cursor().min.y.max(start.y + 1.0));
+    crate::panel_catalog::publish_field_rect(ui.ctx(), field, egui::Rect::from_min_max(start, end));
 }
 
 #[allow(clippy::too_many_arguments)]

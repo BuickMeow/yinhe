@@ -53,7 +53,7 @@ fn base_state(context: HudContext) -> NavState {
     host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
         has_doc: true,
         selection_available: false,
-        task_active: false,
+        active_task: None,
         commands_blocked: false,
     };
     NavState {
@@ -466,4 +466,300 @@ fn home_shared_panel_opens_temporary_page_and_records_recent_without_layout_chan
     click_pos(&mut h, tab);
     assert_eq!(h.state().host.nav.temp_page, None);
     assert_eq!(h.state().prefs.groups, before);
+}
+
+#[test]
+fn home_field_result_requests_field_focus_without_executing() {
+    let context = HudContext::RegionDefaults {
+        defaults: yinhe_editor_core::edit_state::RegionCreateDefaults::default(),
+        effective_velocity: 100,
+        fallback_grid: yinhe_types::RegionGrid::new(120, yinhe_types::RegionGridAlign::Grid, 1.0),
+    };
+    let mut h = make_harness(base_state(context));
+    h.run();
+    h.run();
+    let home = h
+        .get_by_role_and_label(Role::Button, t!("edit_hud.nav.home").as_ref())
+        .rect()
+        .center();
+    click_pos(&mut h, home);
+    let search = h
+        .get_by_role_and_label(Role::TextInput, t!("panel.home.search").as_ref())
+        .rect()
+        .center();
+    click_pos(&mut h, search);
+    h.event(Event::Text("网格步长".into()));
+    h.step();
+    h.step();
+    let label = t!("edit_hud.region.grid_step").to_string();
+    let row = h
+        .query_all_by_role_and_label(Role::Button, &label)
+        .next()
+        .expect("字段别名应出现在首页搜索");
+    assert!(!row.accesskit_node().is_disabled());
+    let pos = row.rect().center();
+    click_pos(&mut h, pos);
+    assert!(
+        h.state().requests.iter().any(|r| matches!(
+            r,
+            nav::HudRequest::ActivateCatalog {
+                id: crate::panel_catalog::CatalogId::Field(
+                    crate::panel_catalog::FieldId::RegionGridStep
+                ),
+                ..
+            }
+        )),
+        "字段结果应请求 App 定位并滚动: {:?}",
+        h.state().requests
+    );
+    assert!(
+        !h.state()
+            .requests
+            .iter()
+            .any(|r| matches!(r, nav::HudRequest::ExecuteCatalog(_))),
+        "打开字段不得执行任何编辑动作"
+    );
+}
+
+#[test]
+fn collapsed_hud_group_expands_and_scrolls_field_focus_to_control() {
+    struct FocusState {
+        prefs: EditHudPreferences,
+        host: EditHudHost,
+        context: HudContext,
+        rect: egui::Rect,
+        field_rect: Option<egui::Rect>,
+    }
+    let context = HudContext::RegionDefaults {
+        defaults: yinhe_editor_core::edit_state::RegionCreateDefaults::default(),
+        effective_velocity: 100,
+        fallback_grid: yinhe_types::RegionGrid::new(120, yinhe_types::RegionGridAlign::Grid, 1.0),
+    };
+    let mut prefs = EditHudPreferences {
+        groups: RightPanelLayout {
+            columns: vec![
+                PanelColumn {
+                    tabs: vec![PanelKind::Smart],
+                    active: 0,
+                    height_weight: 1.0,
+                    collapsed: false,
+                },
+                PanelColumn {
+                    tabs: vec![PanelKind::Mirinae],
+                    active: 0,
+                    height_weight: 1.0,
+                    collapsed: true,
+                },
+            ],
+        },
+        ..Default::default()
+    };
+    let mut host = EditHudHost::default();
+    host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
+        has_doc: true,
+        ..Default::default()
+    };
+    // 首页字段定位走 activation 路径：展开目标组并选中标签。
+    assert!(nav::activate_existing_tab(
+        &mut prefs,
+        &mut host.nav,
+        PanelKind::Mirinae
+    ));
+    assert!(!prefs.groups.columns[1].collapsed);
+    assert_eq!(
+        prefs.groups.columns[1].active_kind(),
+        Some(PanelKind::Mirinae)
+    );
+    let initial = FocusState {
+        prefs,
+        host,
+        context,
+        rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(600.0, 220.0)),
+        field_rect: None,
+    };
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            crate::theme::apply_to_ctx(ctx);
+        })
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .with_size(egui::vec2(800.0, 300.0))
+        .build_ui_state(
+            |ui, st: &mut FocusState| {
+                let _ = show_panel(
+                    ui.ctx(),
+                    st.rect,
+                    &st.context,
+                    Some(crate::selection::note_fields::FieldTargetKey {
+                        doc_id: 1,
+                        revision: 1,
+                        selection_hash: 1,
+                    }),
+                    &mut st.prefs,
+                    &mut st.host,
+                );
+                st.field_rect = crate::panel_catalog::field_rect(
+                    ui.ctx(),
+                    crate::panel_catalog::FieldId::RegionGradientEnd,
+                );
+            },
+            initial,
+        );
+    h.run();
+    for _ in 0..10 {
+        h.step();
+    }
+    let first = h.state().field_rect.expect("目标字段应绘制并登记矩形");
+    assert!(
+        first.max.y > 220.0,
+        "目标字段在可视区外，便于验证真实滚动: {first:?}"
+    );
+    h.state_mut().host.nav.field_focus = Some(crate::panel_catalog::FieldFocus {
+        panel: PanelKind::Mirinae,
+        field: crate::panel_catalog::FieldId::RegionGradientEnd,
+    });
+    h.step();
+    assert!(h.state().host.nav.field_focus.is_none(), "定位目标消费一次");
+    for _ in 0..45 {
+        h.step();
+    }
+    let final_rect = h.state().field_rect.expect("滚动后字段仍绘制");
+    assert!(
+        final_rect.is_positive() && final_rect.min.y >= 0.0 && final_rect.max.y <= 220.0,
+        "字段应滚入 HUD 可视区: first={first:?} final={final_rect:?}"
+    );
+    assert!(
+        final_rect.min.y < first.min.y - 1.0,
+        "字段位置应产生实际滚动偏移: first={first:?} final={final_rect:?}"
+    );
+}
+
+#[test]
+fn field_focus_helper_expands_collapsed_hud_group_and_exits_overlay() {
+    let mut prefs = EditHudPreferences {
+        collapsed: true,
+        hidden: false,
+        groups: RightPanelLayout {
+            columns: vec![
+                PanelColumn {
+                    tabs: vec![PanelKind::Smart],
+                    active: 0,
+                    height_weight: 1.0,
+                    collapsed: false,
+                },
+                PanelColumn {
+                    tabs: vec![PanelKind::Mirinae],
+                    active: 0,
+                    height_weight: 1.0,
+                    collapsed: true,
+                },
+            ],
+        },
+        ..Default::default()
+    };
+    let mut nav = nav::HudNav {
+        overlay: nav::HudOverlay::Home,
+        temp_page: Some(PanelKind::Summary),
+        ..Default::default()
+    };
+    let field = crate::panel_catalog::FieldId::RegionGradientEnd;
+    let changed = nav::focus_field_in_hud(&mut prefs, &mut nav, field);
+    assert!(changed);
+    assert!(!prefs.collapsed && !prefs.hidden);
+    assert!(!prefs.groups.columns[1].collapsed);
+    assert_eq!(
+        prefs.groups.columns[1].active_kind(),
+        Some(PanelKind::Mirinae)
+    );
+    assert_eq!(
+        prefs.groups.columns[0].active_kind(),
+        Some(PanelKind::Smart)
+    );
+    assert_eq!(nav.overlay, nav::HudOverlay::None);
+    assert_eq!(nav.temp_page, None);
+    assert_eq!(
+        nav.field_focus,
+        Some(crate::panel_catalog::FieldFocus {
+            panel: PanelKind::Mirinae,
+            field,
+        })
+    );
+}
+
+#[test]
+fn extreme_narrow_hud_keeps_nav_controls_reachable() {
+    struct NarrowState {
+        prefs: EditHudPreferences,
+        host: EditHudHost,
+        context: HudContext,
+        rect: egui::Rect,
+        requests: Vec<nav::HudRequest>,
+    }
+    let mut host = EditHudHost::default();
+    host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
+        has_doc: true,
+        ..Default::default()
+    };
+    let state = NarrowState {
+        prefs: EditHudPreferences::default(),
+        host,
+        context: HudContext::Resting { project_notes: 7 },
+        rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 120.0)),
+        requests: Vec::new(),
+    };
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            crate::fonts::install(ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+            crate::theme::apply_to_ctx(ctx);
+        })
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .with_size(egui::vec2(220.0, 140.0))
+        .build_ui_state(
+            |ui, st: &mut NarrowState| {
+                let r = show_panel(
+                    ui.ctx(),
+                    st.rect,
+                    &st.context,
+                    None,
+                    &mut st.prefs,
+                    &mut st.host,
+                );
+                if !r.requests.is_empty() {
+                    st.requests = r.requests;
+                }
+            },
+            state,
+        );
+    h.run();
+    h.run();
+    let in_bounds = |rect: egui::Rect| {
+        rect.is_positive()
+            && rect.min.x >= 0.0
+            && rect.min.y >= 0.0
+            && rect.max.x <= 220.0
+            && rect.max.y <= 140.0
+    };
+    for key in [
+        "edit_hud.nav.home",
+        "edit_hud.nav.add",
+        "edit_hud.action.collapse",
+    ] {
+        let label = t!(key).to_string();
+        let rect = h
+            .query_all_by_role_and_label(Role::Button, &label)
+            .next()
+            .unwrap_or_else(|| panic!("极窄窗缺少按钮 {key}"))
+            .rect();
+        assert!(in_bounds(rect), "极窄窗按钮越界 {key}: {rect:?}");
+        let pos = rect.center();
+        crate::test_support::click_at(&mut h, pos);
+        if key == "edit_hud.nav.home" {
+            assert_eq!(h.state().host.nav.overlay, nav::HudOverlay::Home);
+        }
+        if key == "edit_hud.action.collapse" {
+            assert!(h.state().prefs.collapsed);
+        }
+    }
 }

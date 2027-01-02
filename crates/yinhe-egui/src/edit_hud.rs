@@ -20,7 +20,7 @@ mod humanize;
 pub(crate) mod nav;
 #[cfg(test)]
 mod nav_tests;
-mod precision;
+pub(crate) mod precision;
 mod region;
 #[cfg(test)]
 mod task_host_tests;
@@ -2503,11 +2503,10 @@ fn catalog_input_for(
         || !doc.edit.arr_sel_rect.is_empty()
         || !doc.edit.chan_ar_sel.is_empty()
         || !doc.edit.selected.is_empty();
-    let task_active = host.humanize_task.is_some() || host.precision_task.is_some();
     crate::panel_catalog::CatalogAvailabilityInput {
         has_doc: true,
         selection_available,
-        task_active,
+        active_task: active_task_panel_kind(host),
         commands_blocked: false,
     }
 }
@@ -2597,6 +2596,25 @@ pub(crate) fn show_sidebar_panel(
     }
 }
 
+/// 分离 PR 窗口发起侧栏定位时，把实际承载侧栏的主窗口拉到前台。
+fn raise_sidebar_window_from(ctx: &egui::Context, viewport: egui::ViewportId) {
+    if viewport != egui::ViewportId::ROOT {
+        crate::dialog::raise_viewport(ctx, egui::ViewportId::ROOT);
+    }
+}
+
+fn raise_sidebar_window(ctx: &egui::Context) {
+    raise_sidebar_window_from(ctx, ctx.viewport_id());
+}
+
+fn scroll_hud_field(ui: &egui::Ui, field: crate::panel_catalog::FieldId) -> bool {
+    let Some(rect) = crate::panel_catalog::field_rect(ui.ctx(), field) else {
+        return false;
+    };
+    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    true
+}
+
 /// 纯渲染入口（测试/无文档）：不读写文档与全局设置。
 #[allow(dead_code)]
 pub(crate) fn show_panel(
@@ -2627,6 +2645,7 @@ pub(crate) fn show_panel_with_doc(
     let inner_w = (width - tokens.px(PAD) * 2.0).max(1.0);
     let max_h = (view_rect.height() - margin * 2.0).max(tokens.px(HEADER_H));
     let legacy_task = active_task_kind_for_context(context);
+    let pending_field_focus = host.nav.field_focus;
     let showing_task_kind = hud_showing_task_kind(context, prefs, host);
     let is_task = legacy_task.is_some() || showing_task_kind.is_some();
     let footer_h = if showing_task_kind.is_some() {
@@ -3120,6 +3139,12 @@ pub(crate) fn show_panel_with_doc(
                                         )
                                     };
                                     body_out.merge(out);
+                                    if let Some(focus) = pending_field_focus
+                                        && focus.panel == kind
+                                    {
+                                        let _ = scroll_hud_field(ui, focus.field);
+                                        host.nav.field_focus = None;
+                                    }
                                 });
                             if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
                                 host.body_height = scroll_out.content_size.y;
@@ -3162,6 +3187,12 @@ pub(crate) fn show_panel_with_doc(
                                             yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
                                         );
                                         body_out.merge(out);
+                                        if let Some(focus) = pending_field_focus
+                                            && focus.panel == kind
+                                        {
+                                            let _ = scroll_hud_field(ui, focus.field);
+                                            host.nav.field_focus = None;
+                                        }
                                     });
                                 });
                             if (scroll_out.content_size.y - host.body_height).abs() > 0.5 {
@@ -3376,6 +3407,8 @@ pub(crate) fn show_panel_with_doc(
                                         } else {
                                             body_max_h
                                         };
+                                        let group_top = ui.cursor().min.y;
+                                        let mut field_scrolled = false;
                                         let scroll_out = egui::ScrollArea::vertical()
                                             .id_salt(("hud_group_scroll", gi))
                                             .max_height(inner_max_h)
@@ -3418,8 +3451,32 @@ pub(crate) fn show_panel_with_doc(
                                                         yinhe_editor_core::audio_settings::ui_session::PanelContainer::Hud,
                                                     );
                                                     body_out.merge(out);
+                                                    if let Some(focus) = pending_field_focus
+                                                        && focus.panel == kind
+                                                    {
+                                                        field_scrolled =
+                                                            scroll_hud_field(ui, focus.field);
+                                                    }
                                                 });
                                             });
+                                        if let Some(focus) = pending_field_focus
+                                            && focus.panel == kind
+                                        {
+                                            if multi && field_scrolled {
+                                                // 内层 ScrollArea 已将字段滚入组内；再让整个组在外层可见。
+                                                let group_bottom =
+                                                    ui.cursor().min.y.max(group_top + 1.0);
+                                                let group_rect = egui::Rect::from_min_max(
+                                                    egui::pos2(ui.max_rect().left(), group_top),
+                                                    egui::pos2(ui.max_rect().right(), group_bottom),
+                                                );
+                                                ui.scroll_to_rect(
+                                                    group_rect,
+                                                    Some(egui::Align::Center),
+                                                );
+                                            }
+                                            host.nav.field_focus = None;
+                                        }
                                         if !multi {
                                             single_height = scroll_out.content_size.y;
                                             if (scroll_out.content_size.y - host.body_height).abs()
@@ -3630,12 +3687,10 @@ impl crate::app::App {
             || !doc.edit.arr_sel_rect.is_empty()
             || !doc.edit.chan_ar_sel.is_empty()
             || !doc.edit.selected.is_empty();
-        let task_active = self.layout.edit_hud.humanize_task.is_some()
-            || self.layout.edit_hud.precision_task.is_some();
         crate::panel_catalog::CatalogAvailabilityInput {
             has_doc: true,
             selection_available,
-            task_active,
+            active_task: active_task_panel_kind(&self.layout.edit_hud),
             commands_blocked: false,
         }
     }
@@ -3781,6 +3836,148 @@ impl crate::app::App {
         started
     }
 
+    fn focus_sidebar_field(
+        &mut self,
+        side: crate::right_panel::dock::DockSide,
+        field: crate::panel_catalog::FieldId,
+    ) {
+        use crate::right_panel::dock::DockSide;
+        let panel = field.panel();
+        let in_layout = match side {
+            DockSide::Left => self.layout.left_panel_layout.find_tab(panel),
+            DockSide::Right => self.layout.right_panel_layout.find_tab(panel),
+        };
+        if let Some((ci, ti)) = in_layout {
+            match side {
+                DockSide::Left => {
+                    self.layout.left_panel_layout.columns[ci].active = ti;
+                    self.layout.left_panel_layout.columns[ci].collapsed = false;
+                    self.layout.left_panel_open = true;
+                }
+                DockSide::Right => {
+                    self.layout.right_panel_layout.columns[ci].active = ti;
+                    self.layout.right_panel_layout.columns[ci].collapsed = false;
+                    self.layout.right_tab = Some(crate::panel_state::RightTab::Info);
+                }
+            }
+            self.layout.sidebar_temp = None;
+            self.layout_needs_save = true;
+        } else {
+            self.layout.sidebar_temp = Some((side, panel));
+            match side {
+                DockSide::Left => self.layout.left_panel_open = true,
+                DockSide::Right => self.layout.right_tab = Some(crate::panel_state::RightTab::Info),
+            }
+        }
+        self.layout.sidebar_field_focus = Some((side, field));
+    }
+
+    fn focus_catalog_field(&mut self, ctx: &egui::Context, field: crate::panel_catalog::FieldId) {
+        use yinhe_editor_core::audio_settings::ui_session::PanelContainer;
+        let panel = field.panel();
+        let id = crate::panel_catalog::CatalogId::Field(field);
+        let active_task = active_task_panel_kind(&self.layout.edit_hud);
+        let task_host = self.layout.edit_hud.task_host;
+        self.layout.edit_hud.nav.field_focus = None;
+        self.layout.sidebar_field_focus = None;
+        self.layout.edit_hud.nav.exit_overlay();
+        self.layout.edit_hud.nav.temp_task_active = false;
+
+        // 活动任务字段优先定位实际承载任务的面板，而不是另一个同源展示。
+        if active_task == Some(panel) {
+            match task_host {
+                PanelContainer::Hud => {
+                    if self.settings.audio().layout.edit_hud.groups.contains(panel) {
+                        let mut prefs = self.settings.audio().layout.edit_hud.clone();
+                        let mut nav = std::mem::take(&mut self.layout.edit_hud.nav);
+                        let changed = nav::focus_field_in_hud(&mut prefs, &mut nav, field);
+                        self.layout.edit_hud.nav = nav;
+                        self.settings.audio_mut().layout.edit_hud = prefs;
+                        if changed {
+                            self.settings.audio_mut().save();
+                        }
+                    } else {
+                        let hud = &mut self.settings.audio_mut().layout.edit_hud;
+                        let changed = hud.collapsed || hud.hidden;
+                        hud.collapsed = false;
+                        hud.hidden = false;
+                        if changed {
+                            self.settings.audio_mut().save();
+                        }
+                        self.layout.edit_hud.nav.temp_task_active = true;
+                        self.layout.edit_hud.nav.field_focus =
+                            Some(crate::panel_catalog::FieldFocus { panel, field });
+                    }
+                    self.push_catalog_recent(id);
+                    ctx.request_repaint();
+                    return;
+                }
+                PanelContainer::Left | PanelContainer::Right => {
+                    let side = if task_host == PanelContainer::Left {
+                        crate::right_panel::dock::DockSide::Left
+                    } else {
+                        crate::right_panel::dock::DockSide::Right
+                    };
+                    self.focus_sidebar_field(side, field);
+                    raise_sidebar_window(ctx);
+                    self.push_catalog_recent(id);
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+
+        // 已在 HUD 固定：展开对应组和标签，保留其它组。
+        if self.settings.audio().layout.edit_hud.groups.contains(panel) {
+            let mut prefs = self.settings.audio().layout.edit_hud.clone();
+            let mut nav = std::mem::take(&mut self.layout.edit_hud.nav);
+            let changed = nav::focus_field_in_hud(&mut prefs, &mut nav, field);
+            self.layout.edit_hud.nav = nav;
+            self.settings.audio_mut().layout.edit_hud = prefs;
+            if changed {
+                self.settings.audio_mut().save();
+            }
+            self.push_catalog_recent(id);
+            ctx.request_repaint();
+            return;
+        }
+        // 已在左右侧栏固定：展开对应分组并滚到字段。
+        if self.layout.left_panel_layout.find_tab(panel).is_some() {
+            self.focus_sidebar_field(crate::right_panel::dock::DockSide::Left, field);
+            raise_sidebar_window(ctx);
+            self.push_catalog_recent(id);
+            ctx.request_repaint();
+            return;
+        }
+        if self.layout.right_panel_layout.find_tab(panel).is_some() {
+            self.focus_sidebar_field(crate::right_panel::dock::DockSide::Right, field);
+            raise_sidebar_window(ctx);
+            self.push_catalog_recent(id);
+            ctx.request_repaint();
+            return;
+        }
+        if panel.allows_hud() {
+            // 未固定：HUD 临时查看并滚到字段，不写用户布局。
+            self.layout.edit_hud.nav.temp_page = Some(panel);
+            self.layout.edit_hud.nav.field_focus =
+                Some(crate::panel_catalog::FieldFocus { panel, field });
+            self.layout.edit_hud.visible_last_frame = true;
+        } else {
+            // 侧栏专属面板：在合适侧栏临时打开并滚到字段，不写用户布局。
+            let side = match panel {
+                PanelKind::Layers
+                | PanelKind::Soundfont
+                | PanelKind::EventBrowser
+                | PanelKind::History => crate::right_panel::dock::DockSide::Left,
+                _ => crate::right_panel::dock::DockSide::Right,
+            };
+            self.focus_sidebar_field(side, field);
+            raise_sidebar_window(ctx);
+        }
+        self.push_catalog_recent(id);
+        ctx.request_repaint();
+    }
+
     fn handle_catalog_activate(
         &mut self,
         ctx: &egui::Context,
@@ -3805,6 +4002,7 @@ impl crate::app::App {
                     self.start_task_from_catalog(ctx, kind);
                 } else if !kind.allows_hud() {
                     let _ = self.open_panel_in_sidebar(kind);
+                    raise_sidebar_window(ctx);
                     self.push_catalog_recent(id);
                     self.layout.edit_hud.nav.exit_overlay();
                     self.layout.edit_hud.nav.temp_task_active = false;
@@ -3815,6 +4013,9 @@ impl crate::app::App {
                     self.layout.edit_hud.nav.temp_task_active = false;
                     self.push_catalog_recent(id);
                 }
+            }
+            crate::panel_catalog::CatalogId::Field(field) => {
+                self.focus_catalog_field(ctx, field);
             }
             crate::panel_catalog::CatalogId::Tool(tool) => {
                 self.active_tool = tool;
@@ -3915,6 +4116,7 @@ impl crate::app::App {
                 }
             }
             self.layout.edit_hud.nav.temp_task_active = false;
+            raise_sidebar_window(ctx);
             ctx.request_repaint();
             return;
         }
@@ -3955,11 +4157,15 @@ impl crate::app::App {
                 nav::HudRequest::OpenSidebar(kind) => {
                     let opened = self.open_panel_in_sidebar(kind);
                     let _ = opened;
+                    raise_sidebar_window(ctx);
                     self.push_catalog_recent(crate::panel_catalog::CatalogId::Panel(kind));
                     self.layout.edit_hud.nav.exit_overlay();
                     self.layout.edit_hud.nav.temp_task_active = false;
                 }
                 nav::HudRequest::OpenCustomize(source) => {
+                    if ctx.viewport_id() != egui::ViewportId::ROOT {
+                        crate::dialog::raise_viewport(ctx, egui::ViewportId::ROOT);
+                    }
                     crate::panel_customize::open(self.settings.audio_mut(), source);
                 }
                 nav::HudRequest::FocusTaskHost => {
@@ -5027,6 +5233,122 @@ mod tests {
         h.step();
         assert_eq!(velocities(&h.state().doc), vec![50, 90]);
         assert_eq!(h.state().changes, 1);
+    }
+
+    #[test]
+    fn detached_viewport_sidebar_jump_raises_main_window_only_outside_root() {
+        let ctx = egui::Context::default();
+        let child = crate::app::floating::pianoroll_id();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                raise_sidebar_window_from(ctx, child);
+            },
+        );
+        let cmds = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default();
+        assert!(
+            cmds.contains(&egui::ViewportCommand::Visible(true))
+                && cmds.contains(&egui::ViewportCommand::Focus),
+            "分离视口侧栏跳转应拉起主窗: {cmds:?}"
+        );
+        out.textures_delta.clear();
+
+        // 主窗自身发起跳转不应重复抢焦点。
+        let ctx2 = egui::Context::default();
+        let mut out2 = ctx2.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                raise_sidebar_window_from(ctx, egui::ViewportId::ROOT);
+            },
+        );
+        let cmds2 = out2
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default();
+        out2.textures_delta.clear();
+        assert!(
+            !cmds2.iter().any(|c| matches!(
+                c,
+                egui::ViewportCommand::Visible(_) | egui::ViewportCommand::Focus
+            )),
+            "主窗内跳转不应发送抢焦点命令: {cmds2:?}"
+        );
+    }
+
+    #[test]
+    fn detached_pianoroll_viewport_renders_hud_and_locates_field_independently() {
+        let child = crate::app::floating::pianoroll_id();
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, crate::fonts::WEIGHT_MEDIUM, "zh-CN");
+        crate::theme::apply_to_ctx(&ctx);
+        let doc = doc_with_two_notes();
+        let summary = SelectedNoteSummary {
+            count: 2,
+            ..Default::default()
+        };
+        let context = HudContext::Notes { summary };
+        let target = crate::selection::note_fields::FieldTargetKey::from_doc(&doc);
+        let mut prefs = EditHudPreferences::default();
+        let mut host = EditHudHost::default();
+        host.nav.catalog_input = crate::panel_catalog::CatalogAvailabilityInput {
+            has_doc: true,
+            selection_available: true,
+            ..Default::default()
+        };
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(640.0, 420.0));
+        let raw = egui::RawInput {
+            viewport_id: child,
+            viewports: std::iter::once((child, egui::ViewportInfo::default())).collect(),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 420.0),
+            )),
+            ..Default::default()
+        };
+        let mut rendered_rect = egui::Rect::NOTHING;
+        let mut field_rect = None;
+        let mut out = ctx.run_ui(raw, |ui| {
+            assert_eq!(ui.ctx().viewport_id(), child, "回调应在分离 PR 视口");
+            let r = show_panel_with_doc(
+                ui.ctx(),
+                view,
+                &context,
+                Some(target),
+                &mut prefs,
+                &mut host,
+                Some(&doc),
+            );
+            rendered_rect = r.rect;
+            field_rect = crate::panel_catalog::field_rect(
+                ui.ctx(),
+                crate::panel_catalog::FieldId::NoteVelocity,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(rendered_rect.is_positive(), "分离 PR 视口应绘制 HUD");
+        assert_eq!(host.owner, Some(child), "HUD 记录实际承载视口");
+        assert!(field_rect.is_some(), "分离 PR 视口应登记字段矩形");
+        assert_eq!(
+            prefs.groups.columns[0].active_kind(),
+            Some(PanelKind::Smart)
+        );
     }
 
     /// 离屏同状态截图（深/浅主题 + 音符属性 + 密集真实画布背景），默认忽略，按需手动生成。

@@ -411,6 +411,9 @@ impl App {
                 let temp_left = self.layout.sidebar_temp.and_then(|(side, kind)| {
                     (side == crate::right_panel::dock::DockSide::Left).then_some(kind)
                 });
+                let field_left = self.layout.sidebar_field_focus.and_then(|(side, field)| {
+                    (side == crate::right_panel::dock::DockSide::Left).then_some(field)
+                });
                 let doc = self
                     .docs
                     .workspace_mut()
@@ -436,6 +439,7 @@ impl App {
                             active_tool,
                             yinhe_editor_core::audio_settings::ui_session::PanelContainer::Left,
                             temp_left,
+                            field_left,
                         )
                     })
                     .inner;
@@ -466,6 +470,9 @@ impl App {
                 }
                 if out.temp_close {
                     self.layout.sidebar_temp = None;
+                }
+                if out.field_focus_consumed {
+                    self.layout.sidebar_field_focus = None;
                 }
                 if !out.requests.is_empty() {
                     self.handle_hud_requests(ui.ctx(), out.requests);
@@ -585,6 +592,9 @@ impl App {
                 let temp_right = self.layout.sidebar_temp.and_then(|(side, kind)| {
                     (side == crate::right_panel::dock::DockSide::Right).then_some(kind)
                 });
+                let field_right = self.layout.sidebar_field_focus.and_then(|(side, field)| {
+                    (side == crate::right_panel::dock::DockSide::Right).then_some(field)
+                });
                 let mut local_tab = self
                     .layout
                     .right_tab
@@ -613,6 +623,7 @@ impl App {
                     active_tool,
                     yinhe_editor_core::audio_settings::ui_session::PanelContainer::Right,
                     temp_right,
+                    field_right,
                 );
                 ui.set_clip_rect(old_clip);
                 ui.painter().with_clip_rect(full).rect_stroke(
@@ -674,6 +685,9 @@ impl App {
                 }
                 if out.temp_close {
                     self.layout.sidebar_temp = None;
+                }
+                if out.field_focus_consumed {
+                    self.layout.sidebar_field_focus = None;
                 }
                 if !out.requests.is_empty() {
                     self.handle_hud_requests(ui.ctx(), out.requests);
